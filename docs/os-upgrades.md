@@ -83,6 +83,14 @@ the agent, so it goes on if the agent restarts or loses the control plane.
      names it under `[ThirdPartyMirrors]` and adds `pgdg` to `[Sources]
      Pockets`, so the upgrader moves `noble-pgdg` to `resolute-pgdg` itself
      and turns it off only if apt.postgresql.org does not serve that suite.
+     Database vendors' sources whose suite is the release's codename alone
+     (repo.mysql.com, MariaDB's, packages.redis.io, repo.percona.com,
+     TimescaleDB's packagecloud) are named under `[ThirdPartyMirrors]` too, so
+     they move to the new codename when the vendor serves it. MongoDB's suite
+     (`noble/mongodb-org/8.0`) cannot be moved that way, so it is turned off.
+     The check says ahead what happens to each one, and whether the vendor
+     serves the new release; none of it stops the upgrade, and what is
+     installed from a source that is turned off keeps running.
    - Debian: the Debian entries in `/etc/apt/sources.list`,
      `sources.list.d/*.list` and `*.sources` are pointed at the new codename
      (a copy of each file is kept under the agent's state directory); other
@@ -252,9 +260,22 @@ On Debian and Ubuntu servers with PostgreSQL's own packages
   (only if it is empty), `pg_upgradecluster -v N -m dump|upgrade` (pg_upgrade's
   copy for clusters over 5 GB), check the new cluster answers on the old port,
   and `vacuumdb --all --analyze-in-stages`. The old cluster is kept, stopped, on
-  another port. The card says what stands in the way first: a missing
-  extension package for N, too little disk, replication, a non-empty cluster of
-  N with the same name, or argus-control on the server.
+  another port. The card says what stands in the way first: an extension a
+  database uses with no build for N, too little disk, replication, a non-empty
+  cluster of N with the same name, or argus-control on the server.
+
+  Extensions are judged by what the databases use, not by what is installed.
+  The check asks every database for its extensions and the cluster for its
+  preloaded libraries, and finds the package each came from
+  (`postgresql-17-tds-fdw`, `timescaledb-2-postgresql-17`); the run installs
+  the same package for N. If apt has no build for N of one a database uses,
+  the card names the database. If an older version than the newest has
+  everything, the offer is that version, and the card says why. An extension
+  package no database uses does not stop the offer: it stays with the old
+  version. One installed by hand needs building for N first. Once the new
+  packages are in, the run checks every extension and library is there for N
+  before it touches the cluster; otherwise it stops, with the old cluster
+  running as before.
 - **The old cluster left behind.** Once your applications work on the new
   version, **Remove PostgreSQL 17 main** runs `pg_dropcluster` and removes that
   version's server packages, unless apt would remove anything else with them.

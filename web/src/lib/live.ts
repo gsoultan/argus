@@ -2496,6 +2496,8 @@ export interface PostgresUpkeep {
     /** Subscriptions this cluster itself has. */
     subscriptions?: string[]
     blockers?: string[]
+    /** What to know that does not stop the run: a newer version passed over, an unused extension package left behind. */
+    notes?: string[]
   }
   /** The stopped cluster an upgrade left, which a postgres_drop_old run removes. */
   old_cluster?: {
@@ -2534,6 +2536,8 @@ export interface ReleaseInfo {
   stranded?: StrandedPackages
   /** RabbitMQ stands in the way, and a prepare_rabbitmq run can clear it. */
   prepare_rabbitmq?: boolean
+  /** What the upgrade does that does not stop it: a database vendor's apt source kept or turned off. */
+  notes?: string[]
 }
 
 /** Installed packages no apt source offers: the ones the agent showed nothing uses, and why it keeps the rest. */

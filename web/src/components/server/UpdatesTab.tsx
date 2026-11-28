@@ -343,6 +343,9 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
         </Button>
       ) : undefined}>
       <Stack gap={SP.cozy}>
+        {(rel.notes ?? []).map((n) => (
+          <Text key={n} size={FS.meta} c="dimmed" lh={1.5}>{n[0]?.toUpperCase() + n.slice(1)}.</Text>
+        ))}
         {blockers.length > 0 ? (
           <Alert color="amber" p="xs" title="Not ready yet">
             <Stack gap={SP.cozy}>

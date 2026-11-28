@@ -87,6 +87,9 @@ type ReleaseInfo struct {
 	// PrepareRabbitMQ is RabbitMQ standing in the way of the upgrade in a
 	// way a prepare_rabbitmq run can fix (packages_rabbitmq.go).
 	PrepareRabbitMQ bool `json:"prepare_rabbitmq,omitempty"`
+	// Notes are what the upgrade does that a person should know and that
+	// does not stop it: a database vendor's apt source kept or turned off.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // ReleaseChange is the upgrade a run is making.
@@ -277,6 +280,7 @@ func (c PackageChecker) release(ctx context.Context, r PackageReport) *ReleaseIn
 		if b, pgdgMissing = c.pgdgRelease(ctx, info.Version, info.Next, info.NextName); b != "" {
 			info.Blockers = append(info.Blockers, b)
 		}
+		info.Notes = vendorRelease(ctx, ubuntuCodenames[info.Version], ubuntuCodenames[info.Next], info.NextName)
 	}
 	if info.Tool == releaseToolUbuntu || info.Tool == releaseToolDebian {
 		info.Stranded = c.stranded(ctx, pgdgMissing)

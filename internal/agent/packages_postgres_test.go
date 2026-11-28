@@ -79,7 +79,13 @@ func pgHost(t *testing.T, size string, extra map[string]func(io.Writer, []string
 	oldFree, oldDir := pgFree, pgBackupDir
 	pgFree = func(string) int64 { return h.free }
 	pgBackupDir = filepath.Join(h.dir, "pgbackups")
-	t.Cleanup(func() { pgFree, pgBackupDir = oldFree, oldDir })
+	oldPG, oldInfo, oldRoot := pgClusterDir, dpkgInfoDir, pgFilesRoot
+	pgClusterDir, dpkgInfoDir, pgFilesRoot = filepath.Join(h.dir, "etc-postgresql"), filepath.Join(h.dir, "dpkg-info"),
+		filepath.Join(h.dir, "root")
+	t.Cleanup(func() {
+		pgFree, pgBackupDir = oldFree, oldDir
+		pgClusterDir, dpkgInfoDir, pgFilesRoot = oldPG, oldInfo, oldRoot
+	})
 	on := map[string]func(io.Writer, []string) int{
 		"pg_lsclusters --no-header": func(w io.Writer, _ []string) int { fmt.Fprint(w, lsclusters17); return 0 },
 		"apt-cache pkgnames postgresql-": func(w io.Writer, _ []string) int {

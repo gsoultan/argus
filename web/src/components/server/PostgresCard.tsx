@@ -105,6 +105,7 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
           {' '}{gb(u.size_bytes)}; it is down while it is upgraded, {u.method === 'upgrade' ? 'usually minutes, since its files are copied' : 'for as long as a dump and restore takes'}.
         </Text>
         <LogicalReplication u={u} />
+        {(u.notes ?? []).map((n) => <Text key={n} size={FS.meta} c="dimmed" lh={1.5}>{cap(n)}.</Text>)}
         {blockers.length > 0 && (
           <List size="sm" spacing={4}>
             {blockers.map((b) => <List.Item key={b}>{cap(b)}.</List.Item>)}
