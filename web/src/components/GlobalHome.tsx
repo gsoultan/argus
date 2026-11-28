@@ -1,4 +1,3 @@
-import { lazy, Suspense } from 'react'
 import { Badge, Box, Button, Card, Group, SimpleGrid, Skeleton, Stack, Table, Text, ThemeIcon } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -11,9 +10,9 @@ import { controlStatusQuery, controlUpdateKey } from '~/lib/queries'
 import { controlUpdate, organizations } from '~/lib/live'
 import { controlBackups, controlBackupsKey } from '~/lib/controlBackups'
 import { useReadinessNeeds } from '~/components/ControlReadiness'
+import { ControlResources } from '~/components/ControlResources'
 import { FS, SP } from '~/theme'
 
-const ControlCard = lazy(() => import('~/components/home/ControlCard'))
 
 /**
  * Global › Home: Argus itself at a glance, for super admins. What needs
@@ -86,45 +85,44 @@ export function GlobalHome({ onOpen }: { onOpen: (section: string) => void }) {
         </Box>
       )}
 
-      <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md">
-        <Box>
-          <Label>argus-control's resources</Label>
-          <Suspense fallback={<Skeleton h={300} radius="md" />}><ControlCard /></Suspense>
-        </Box>
-        <Box>
-          <Label>Organizations</Label>
-          <SectionCard
-            title={`${orgs?.length ?? '…'} organizations`}
-            icon={IconBuilding}
-            iconColor="violet"
-            description="Each keeps its own servers, people, teams, recordings and audit. Global sees only these counts."
-            action={<Button variant="subtle" size="compact-sm" onClick={() => onOpen('organizations')}>Manage ›</Button>}
-            flush
-          >
-            {!orgs ? <Skeleton h={120} m="md" /> : (
-              <Table verticalSpacing="xs">
-                <Table.Thead>
-                  <Table.Tr><Table.Th>Organization</Table.Th><Table.Th ta="right">Servers</Table.Th><Table.Th ta="right">People</Table.Th></Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {orgs.map((o) => (
-                    <Table.Tr key={o.id}>
-                      <Table.Td>
-                        <Group gap={SP.snug}>
-                          <Text size="sm" fw={500}>{o.name}</Text>
-                          {o.disabledAt && <Badge size="xs" color="slate" variant="light">Disabled</Badge>}
-                        </Group>
-                      </Table.Td>
-                      <Table.Td ta="right"><Text size="sm">{o.counts?.servers ?? '—'}</Text></Table.Td>
-                      <Table.Td ta="right"><Text size="sm">{o.counts?.people ?? '—'}</Text></Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            )}
-          </SectionCard>
-        </Box>
-      </SimpleGrid>
+      <Box>
+        <Label>argus-control's resources</Label>
+        <ControlResources />
+      </Box>
+
+      <Box>
+        <Label>Organizations</Label>
+        <SectionCard
+          title={`${orgs?.length ?? '…'} organizations`}
+          icon={IconBuilding}
+          iconColor="violet"
+          description="Each keeps its own servers, people, teams, recordings and audit. Global sees only these counts."
+          action={<Button variant="subtle" size="compact-sm" onClick={() => onOpen('organizations')}>Manage ›</Button>}
+          flush
+        >
+          {!orgs ? <Skeleton h={120} m="md" /> : (
+            <Table verticalSpacing="xs">
+              <Table.Thead>
+                <Table.Tr><Table.Th>Organization</Table.Th><Table.Th ta="right">Servers</Table.Th><Table.Th ta="right">People</Table.Th></Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {orgs.map((o) => (
+                  <Table.Tr key={o.id}>
+                    <Table.Td>
+                      <Group gap={SP.snug}>
+                        <Text size="sm" fw={500}>{o.name}</Text>
+                        {o.disabledAt && <Badge size="xs" color="slate" variant="light">Disabled</Badge>}
+                      </Group>
+                    </Table.Td>
+                    <Table.Td ta="right"><Text size="sm">{o.counts?.servers ?? '—'}</Text></Table.Td>
+                    <Table.Td ta="right"><Text size="sm">{o.counts?.people ?? '—'}</Text></Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          )}
+        </SectionCard>
+      </Box>
     </Stack>
   )
 }

@@ -59,7 +59,7 @@ export function Sidebar({ role, counts, folded, onFold, phone }: {
         ))}
       </Box>
       <Box px={icons ? 8 : 10} py={8} style={{ borderTop: '1px solid var(--color-line)' }}>
-        {bottomFor(role, me?.superAdmin === true).map((item) => (
+        {bottomFor(role, me?.superAdmin === true && !inGlobal).map((item) => (
           <Entry key={item.to} item={item} icons={icons} counts={counts}
             active={!inGlobal && isItemActive(pathname, tabStr, item, [])} />
         ))}
