@@ -183,6 +183,7 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 				" start` (set its port back to "+port+" in /etc/postgresql/"+from+"/"+name+"/postgresql.conf first).")})
 	}
 	fmt.Fprintln(a.lw, "argus: "+strings.TrimSpace(string(ver)))
+	replication := a.pgLogicalKept(ctx, up, port)
 
 	// 6. Statistics, which an upgrade does not carry.
 	a.update(func(s *PackageRunStatus) {
@@ -201,7 +202,43 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 	}
 	return a.finish(RunDone, fmt.Sprintf("PostgreSQL %s is now %s on port %s (%s). %s, and its backup is %s. Once "+
 		"your applications work, remove it from the Updates tab; until then, going back is stopping %s and "+
-		"starting %s.%s", name, to, port, pgVersionLine(string(ver)), kept, backup, to, from, analyzed), nil)
+		"starting %s.%s%s", name, to, port, pgVersionLine(string(ver)), kept, backup, to, from, replication, analyzed), nil)
+}
+
+// pgLogicalKept checks the logical slots and subscriptions the old cluster
+// had are on the new one, and says so, or says which are missing.
+func (a *PackageApplier) pgLogicalKept(ctx context.Context, up PgUpgrade, port string) string {
+	if len(up.LogicalSlots) == 0 && len(up.Subscriptions) == 0 {
+		return ""
+	}
+	out, code, err := output(ctx, a.Run, nil, "runuser", "-u", "postgres", "--", pgBin(up.To, "psql"), "-X", "-A",
+		"-t", "-q", "-p", port, "-c", "select 's', slot_name from pg_replication_slots where slot_type = 'logical' "+
+			"union all select 'u', subname from pg_subscription")
+	if err != nil || code != 0 {
+		return fmt.Sprintf(" Argus could not check its logical replication carried over (exit %d%s); look at "+
+			"pg_replication_slots and pg_subscription.", code, errSuffix(err))
+	}
+	have := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		have[strings.TrimSpace(line)] = true
+	}
+	var missing []string
+	for _, s := range up.LogicalSlots {
+		if !have["s|"+s] {
+			missing = append(missing, "slot "+s)
+		}
+	}
+	for _, s := range up.Subscriptions {
+		if !have["u|"+s] {
+			missing = append(missing, "subscription "+s)
+		}
+	}
+	if len(missing) > 0 {
+		return " Its logical replication did not all carry over, missing: " + strings.Join(missing, ", ") +
+			"; set those up again before the subscribers fall behind."
+	}
+	return fmt.Sprintf(" Its logical replication carried over (%d slot(s), %d subscription(s)); subscribers "+
+		"catch up on their own.", len(up.LogicalSlots), len(up.Subscriptions))
 }
 
 func pgVersionLine(s string) string {

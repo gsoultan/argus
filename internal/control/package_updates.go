@@ -124,7 +124,11 @@ type PgUpgrade struct {
 	SizeBytes int64    `json:"size_bytes"`
 	FreeBytes int64    `json:"free_bytes"`
 	Method    string   `json:"method"`
-	Blockers  []string `json:"blockers,omitempty"`
+	// LogicalSlots and Subscriptions are the cluster's logical replication,
+	// which pg_upgrade keeps; the agent upgrades such a cluster that way.
+	LogicalSlots  []string `json:"logical_slots,omitempty"`
+	Subscriptions []string `json:"subscriptions,omitempty"`
+	Blockers      []string `json:"blockers,omitempty"`
 }
 
 func (u *PgUpgrade) expect() string { return u.From + "/" + u.Cluster + ":" + u.To }
@@ -306,7 +310,9 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 			clip(&u.To, 10)
 			clip(&u.Method, 20)
 			u.Packages = list(u.Packages, 100, 200)
-			u.Blockers = list(u.Blockers, 20, 500)
+			u.LogicalSlots = list(u.LogicalSlots, 100, 64)
+			u.Subscriptions = list(u.Subscriptions, 100, 64)
+			u.Blockers = list(u.Blockers, 40, 500)
 		}
 		if o := pg.OldCluster; o != nil {
 			clip(&o.Version, 10)
