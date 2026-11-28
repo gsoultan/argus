@@ -68,7 +68,7 @@ export function SuperAdmins({ me }: { me: string }) {
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Person</Table.Th>
-                <Table.Th>Home organization</Table.Th>
+                <Table.Th>Also in organizations</Table.Th>
                 <Table.Th>Since</Table.Th>
                 <Table.Th>Second factor</Table.Th>
                 <Table.Th />
@@ -81,7 +81,13 @@ export function SuperAdmins({ me }: { me: string }) {
                     <Text size="sm" fw={500}>{s.displayName || s.email}{s.email === me && <Text span size={FS.micro} c="dimmed"> · you</Text>}</Text>
                     <Text size={FS.micro} c="dimmed">{s.email}</Text>
                   </Table.Td>
-                  <Table.Td><Text size="sm">{s.home.name}</Text></Table.Td>
+                  <Table.Td>
+                    {s.roles.length === 0
+                      ? <Text size={FS.meta} c="dimmed">None</Text>
+                      : <Group gap={6}>{s.roles.map((r) => (
+                          <Badge key={r.org} variant="light" color="slate" tt="none" fw={500}>{r.org} · {r.role}</Badge>
+                        ))}</Group>}
+                  </Table.Td>
                   <Table.Td>
                     {s.grantedBy ? (
                       <Text size="sm">{relTime(s.grantedAt)} <Text span size={FS.micro} c="dimmed">by {s.grantedBy}</Text></Text>
@@ -130,7 +136,7 @@ export function SuperAdmins({ me }: { me: string }) {
           <Stack gap="sm">
             <Text size={FS.body} lh={1.5}>
               {removing.displayName || removing.email} will no longer be able to open Global. Their
-              role in {removing.home.name} and any other organization stays as it is.
+              roles in organizations stay as they are.
             </Text>
             <Group justify="flex-end">
               <Button variant="subtle" color="slate" onClick={() => setRemoving(null)}>Cancel</Button>

@@ -2218,6 +2218,8 @@ export interface SuperAdmin {
   displayName: string
   /** The organization their password lives in. */
   home: { id: string; name: string }
+  /** Their roles in organizations, for context only: none of it comes from Global. */
+  roles: { org: string; role: string }[]
   grantedAt: string
   /** Empty when it was given by the upgrade that introduced Global. */
   grantedBy: string
