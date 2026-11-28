@@ -79,7 +79,10 @@ the agent, so it goes on if the agent restarts or loses the control plane.
      `RemoveObsoletes=no` in `/etc/update-manager/release-upgrades.d/argus.cfg`
      for the run, so nothing the server had is removed because the new release
      no longer ships it. Third-party apt sources are turned off by the upgrader,
-     as always.
+     except apt.postgresql.org: when the server has it on, `argus.cfg` also
+     names it under `[ThirdPartyMirrors]` and adds `pgdg` to `[Sources]
+     Pockets`, so the upgrader moves `noble-pgdg` to `resolute-pgdg` itself
+     and turns it off only if apt.postgresql.org does not serve that suite.
    - Debian: the Debian entries in `/etc/apt/sources.list`,
      `sources.list.d/*.list` and `*.sources` are pointed at the new codename
      (a copy of each file is kept under the agent's state directory); other
@@ -135,6 +138,19 @@ then wants to remove one of them, refuses because its deny list protects
 `postgresql-*` packages, and stops. The run names the package and the others
 no source offers. Remove the ones you do not use, or make sure the source has
 packages for the new release, then try again.
+
+Because Argus keeps apt.postgresql.org on for the run, the check before it
+asks apt.postgresql.org whether it serves the new release and which of the
+PostgreSQL packages installed from it it has there. The ones it lacks are a
+blocker on the card, and go into the list below, where those nothing uses
+(an extension for a PostgreSQL version with no cluster, or one no database
+has) can be removed. The run also handles a `libpq5` that no source offers
+and that ranks above every sourced one (Percona's `2:15.8-1.jammy`, say):
+newer psql fails against it with `undefined symbol: PQsendPipelineSync`, and
+the run puts the sourced one back first (`apt-get install --allow-downgrades`),
+after a simulation that must remove nothing. Argus's own packages
+(`argus-agent`, `argus-control`) come from no apt source on purpose and are not
+listed.
 
 To catch this before an upgrade starts, the **New release available** card
 lists the installed packages that no apt source offers. The agent works out

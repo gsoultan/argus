@@ -54,13 +54,24 @@ var pgClusterDir = "/etc/postgresql"
 var reUpgraderDenied = regexp.MustCompile(`^postgresql-.*[0-9][0-9]`)
 
 // stranded works the list out. nil when the server has nothing stranded or
-// apt could not say.
-func (c PackageChecker) stranded(ctx context.Context) *StrandedPackages {
+// apt could not say. extra are packages a source offers now but not for
+// the new release (packages_release_pgdg.go), stranded by the upgrade.
+func (c PackageChecker) stranded(ctx context.Context, extra []string) *StrandedPackages {
 	out, code, err := output(ctx, c.Run, aptEnv, "apt", "list", "--installed")
 	if err != nil || code != 0 {
 		return nil
 	}
 	local, auto := parseAptInstalledLocal(out)
+	local = sortedUnique(append(local, extra...))
+	// Argus's own packages come from no apt source on purpose, and an
+	// upgrade keeps them: they are not the stranded kind.
+	own := local[:0]
+	for _, p := range local {
+		if p != "argus-agent" && p != "argus-control" {
+			own = append(own, p)
+		}
+	}
+	local = own
 	if len(local) == 0 {
 		return nil
 	}
@@ -345,6 +356,9 @@ func strandedInUse(p string, automatic bool, newestClient string, pg pgUse, file
 		return "" // debugging symbols: nothing runs them
 	case strings.HasSuffix(p, "-doc"):
 		return ""
+	case p == "percona-release":
+		return "Percona's tool for its apt sources; the upgrade keeps it, and it does not stop the upgrade. Remove " +
+			"it yourself if you no longer use Percona's packages"
 	case p == "postgresql-common" || p == "postgresql-client-common" || p == "postgresql" ||
 		p == "postgresql-client" || p == "postgresql-contrib":
 		if len(pg.clusters) > 0 {

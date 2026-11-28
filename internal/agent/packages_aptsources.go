@@ -155,6 +155,9 @@ type pgdgEntry struct {
 	file    string
 	enabled bool
 	suites  []string
+	// uri is the entry's apt.postgresql.org address, comps its components.
+	uri   string
+	comps []string
 }
 
 // pgdgProblem is the PGDG entry to fix, nil when one is on and names this
@@ -217,7 +220,7 @@ func pgdgSuiteFits(suites []string, codename string) bool {
 func pgdgDeb822(file string, b []byte) []pgdgEntry {
 	var out []pgdgEntry
 	for _, st := range reStanzaGap.Split(string(b), -1) {
-		var uris, suites []string
+		var uris, suites, comps []string
 		enabled := true
 		for _, l := range strings.Split(st, "\n") {
 			if strings.HasPrefix(l, "#") || strings.HasPrefix(l, " ") {
@@ -232,13 +235,15 @@ func pgdgDeb822(file string, b []byte) []pgdgEntry {
 				uris = strings.Fields(v)
 			case "suites":
 				suites = strings.Fields(v)
+			case "components":
+				comps = strings.Fields(v)
 			case "enabled":
 				enabled = !strings.EqualFold(strings.TrimSpace(v), "no")
 			}
 		}
 		for _, u := range uris {
 			if pgdgHost(u) {
-				out = append(out, pgdgEntry{file: file, enabled: enabled, suites: suites})
+				out = append(out, pgdgEntry{file: file, enabled: enabled, suites: suites, uri: u, comps: comps})
 				break
 			}
 		}
@@ -254,7 +259,8 @@ func pgdgOneLine(file string, b []byte) []pgdgEntry {
 	for _, raw := range strings.Split(string(b), "\n") {
 		on, uri, suite, ok := parseDebLine(raw)
 		if ok && pgdgHost(uri) {
-			out = append(out, pgdgEntry{file: file, enabled: on, suites: []string{suite}})
+			out = append(out, pgdgEntry{file: file, enabled: on, suites: []string{suite}, uri: uri,
+				comps: debLineComponents(raw, suite)})
 		}
 	}
 	return out
@@ -290,6 +296,45 @@ func parseDebLine(raw string) (on bool, uri, suite string, ok bool) {
 		return false, "", "", false
 	}
 	return on, f[i], f[i+1], true
+}
+
+// debLineComponents is what follows the suite on a one-line entry.
+func debLineComponents(raw, suite string) []string {
+	f := strings.Fields(raw)
+	for i, w := range f {
+		if w == suite {
+			var comps []string
+			for _, c := range f[i+1:] {
+				if strings.HasPrefix(c, "#") {
+					break
+				}
+				comps = append(comps, c)
+			}
+			return comps
+		}
+	}
+	return nil
+}
+
+// pgdgEntries is every apt.postgresql.org entry in apt's sources.
+func pgdgEntries() []pgdgEntry {
+	dir := filepath.Join(aptSourcesRoot, "sources.list.d")
+	var found []pgdgEntry
+	files, _ := filepath.Glob(filepath.Join(dir, "*.sources"))
+	lists, _ := filepath.Glob(filepath.Join(dir, "*.list"))
+	sort.Strings(files)
+	sort.Strings(lists)
+	for _, p := range files {
+		if b, err := os.ReadFile(p); err == nil {
+			found = append(found, pgdgDeb822(rel(p), b)...)
+		}
+	}
+	for _, p := range append(lists, filepath.Join(aptSourcesRoot, "sources.list")) {
+		if b, err := os.ReadFile(p); err == nil {
+			found = append(found, pgdgOneLine(rel(p), b)...)
+		}
+	}
+	return found
 }
 
 // pgdgSuiteFor moves a PGDG suite to this release: noble-pgdg becomes
