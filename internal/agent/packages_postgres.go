@@ -87,6 +87,12 @@ type PgUpgrade struct {
 	// Method is pg_upgradecluster's: dump for small clusters, upgrade
 	// (pg_upgrade, copying the files) for big ones.
 	Method string `json:"method"`
+	// LogicalSlots are the cluster's logical replication slots, each a
+	// subscriber elsewhere reading its changes; Subscriptions are what it
+	// itself subscribes to. Neither blocks: pg_upgrade keeps both from 17 on,
+	// so a cluster with either always moves with Method "upgrade".
+	LogicalSlots  []string `json:"logical_slots,omitempty"`
+	Subscriptions []string `json:"subscriptions,omitempty"`
 	// Blockers are why the run would not start now, each something to fix.
 	Blockers []string `json:"blockers,omitempty"`
 }
@@ -125,6 +131,7 @@ var (
 
 var (
 	rePgMajor     = regexp.MustCompile(`^[0-9]{1,3}$`)
+	rePgSyncSlot  = regexp.MustCompile(`^pg_[0-9]+_sync_[0-9]+_[0-9]+$`)
 	rePgClusterNm = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	rePgServerPkg = regexp.MustCompile(`^postgresql-([0-9]{1,3})$`)
 	rePgClientPkg = regexp.MustCompile(`^postgresql-client-([0-9]{1,3})$`)
@@ -353,26 +360,26 @@ func (c PackageChecker) pgUpgrade(ctx context.Context, clusters []PgCluster, ins
 		}
 		return strings.TrimSpace(string(b)), err
 	}
-	row, err := psql(src.Port, "postgres", "select (select sum(pg_database_size(oid)) from pg_database)::bigint, "+
-		"pg_is_in_recovery(), (select count(*) from pg_stat_replication)")
+	row, err := psql(src.Port, "postgres", pgReplicationQuery(src.Version))
 	if err != nil {
 		u.Blockers = append(u.Blockers, fmt.Sprintf("Argus could not ask PostgreSQL %s %s (port %d) how big it is: %v",
 			src.Version, src.Name, src.Port, err))
-	} else {
-		f := strings.Split(row, "|")
-		if len(f) == 3 {
-			u.SizeBytes, _ = strconv.ParseInt(f[0], 10, 64)
-			if f[1] == "t" {
-				u.Blockers = append(u.Blockers, "this cluster is a standby of another server; upgrade the primary "+
-					"and its standbys together, by hand")
-			}
-			if f[2] != "0" {
-				u.Blockers = append(u.Blockers, "this cluster sends its changes to "+f[2]+" standby server(s); a major "+
-					"upgrade breaks replication, so upgrade the primary and its standbys together, by hand")
-			}
+	} else if f := strings.Split(row, "|"); len(f) == 5 {
+		u.SizeBytes, _ = strconv.ParseInt(f[0], 10, 64)
+		if f[1] == "t" {
+			u.Blockers = append(u.Blockers, "this cluster is a standby of another server; upgrade the primary "+
+				"and its standbys together, by hand")
 		}
+		if f[2] != "0" {
+			u.Blockers = append(u.Blockers, "this cluster sends its changes to "+f[2]+" physical standby server(s); a "+
+				"major upgrade breaks streaming replication, so upgrade the primary and its standbys together, by hand")
+		}
+		u.Blockers = append(u.Blockers, u.logicalReplication(f[3], f[4])...)
+	} else {
+		u.Blockers = append(u.Blockers, fmt.Sprintf("Argus could not read PostgreSQL %s %s's (port %d) answer about "+
+			"its size and replication: %q", src.Version, src.Name, src.Port, tail([]byte(row), 200)))
 	}
-	if u.SizeBytes >= pgDumpMethodBelow {
+	if u.SizeBytes >= pgDumpMethodBelow || len(u.LogicalSlots) > 0 || len(u.Subscriptions) > 0 {
 		u.Method = "upgrade"
 	}
 
@@ -419,6 +426,89 @@ func (c PackageChecker) pgUpgrade(ctx context.Context, clusters []PgCluster, ins
 			"the console would go down part way. Upgrade it by hand, as the operating system upgrade guide describes")
 	}
 	return u
+}
+
+// pgReplicationQuery asks a cluster, in one row, for its size, whether it is
+// a standby, how many physical standbys stream from it, its logical slots as
+// name:active:wal_status, and its subscriptions.
+//
+// pg_stat_replication has a row for every walsender, logical ones included:
+// a subscriber elsewhere holds one per subscription, and more while it
+// copies tables. A walsender that holds a logical slot is a subscriber, not
+// a standby, so only the others count as standbys.
+func pgReplicationQuery(ver string) string {
+	walStatus := "coalesce(wal_status, '')"
+	if n, _ := strconv.Atoi(ver); n < 13 {
+		walStatus = "''"
+	}
+	return "select (select sum(pg_database_size(oid)) from pg_database)::bigint, pg_is_in_recovery(), " +
+		"(select count(*) from pg_stat_replication r where not exists (select 1 from pg_replication_slots s " +
+		"where s.slot_type = 'logical' and s.active_pid = r.pid)), " +
+		"(select coalesce(string_agg(translate(slot_name, '|,:', '___') || ':' || case when active then 'a' else 'i' end " +
+		"|| ':' || " + walStatus + ", ',' order by slot_name), '') from pg_replication_slots where slot_type = 'logical' " +
+		"and not temporary), " +
+		"(select coalesce(string_agg(translate(subname, '|,', '__'), ',' order by subname), '') from pg_subscription)"
+}
+
+// logicalReplication reads the slots and subscriptions pgReplicationQuery
+// found into u, and says what keeps them from moving with the cluster.
+//
+// A dump and restore drops logical slots, and the subscribers would then
+// resume at positions the new cluster has not reached, silently skipping
+// changes. pg_upgrade from 17 on carries the slots, the subscriptions and
+// where each had got to, provided every slot is usable and has been read to
+// the end, which is what an active subscriber does as the old cluster stops.
+func (u *PgUpgrade) logicalReplication(slots, subs string) []string {
+	var blockers, idle, lost, copying []string
+	for _, sl := range strings.Split(slots, ",") {
+		p := strings.Split(sl, ":")
+		if len(p) != 3 || p[0] == "" {
+			continue
+		}
+		// A subscriber copying a table holds a slot of its own until the
+		// copy is done; it is not a subscription to carry.
+		if rePgSyncSlot.MatchString(p[0]) {
+			copying = append(copying, p[0])
+			continue
+		}
+		u.LogicalSlots = append(u.LogicalSlots, p[0])
+		switch {
+		case p[2] == "lost":
+			lost = append(lost, p[0])
+		case p[1] != "a":
+			idle = append(idle, p[0])
+		}
+	}
+	for _, sub := range strings.Split(subs, ",") {
+		if sub != "" {
+			u.Subscriptions = append(u.Subscriptions, sub)
+		}
+	}
+	if len(copying) > 0 {
+		blockers = append(blockers, fmt.Sprintf("a subscriber is still copying tables from this cluster (%d "+
+			"table sync slot(s), such as %s); wait until the copy is done. If it never ends, the subscriber's log "+
+			"says why, often a row it already has", len(copying), copying[0]))
+	}
+	if len(u.LogicalSlots) == 0 && len(u.Subscriptions) == 0 {
+		return blockers
+	}
+	if n, _ := strconv.Atoi(u.From); n < 17 {
+		return append(blockers, fmt.Sprintf("this cluster uses logical replication (%s), and only pg_upgrade from "+
+			"PostgreSQL 17 on keeps it; from %s a dump and restore drops the slots and subscribers would skip "+
+			"changes, so upgrade it by hand and set its logical replication up again afterwards",
+			strings.Join(append(append([]string{}, u.LogicalSlots...), u.Subscriptions...), ", "), u.From))
+	}
+	for _, s := range lost {
+		blockers = append(blockers, fmt.Sprintf("logical replication slot %s has lost the WAL its subscriber needs, "+
+			"and pg_upgrade does not carry a broken slot: set that subscription up again, or drop the slot if "+
+			"nothing uses it (`select pg_drop_replication_slot('%s')`)", s, s))
+	}
+	for _, s := range idle {
+		blockers = append(blockers, fmt.Sprintf("logical replication slot %s has no subscriber connected, and "+
+			"pg_upgrade only carries a slot whose subscriber has read everything: reconnect its subscriber, or "+
+			"drop the slot if nothing uses it (`select pg_drop_replication_slot('%s')`)", s, s))
+	}
+	return blockers
 }
 
 // pgInstalled reads every installed package whose name starts with

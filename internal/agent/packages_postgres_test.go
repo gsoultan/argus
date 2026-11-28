@@ -99,7 +99,7 @@ func pgHost(t *testing.T, size string, extra map[string]func(io.Writer, []string
 			return 0
 		},
 		"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
-			fmt.Fprint(w, size+"|f|0\n")
+			fmt.Fprint(w, size+"|f|0||\n")
 			return 0
 		},
 	}
@@ -130,7 +130,7 @@ func TestPostgresUpgradeOffered(t *testing.T) {
 func TestPostgresUpgradeBlockers(t *testing.T) {
 	sr := pgHost(t, fmt.Sprint(int64(30)<<30), map[string]func(io.Writer, []string) int{
 		"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
-			fmt.Fprint(w, fmt.Sprint(int64(30)<<30)+"|f|2\n")
+			fmt.Fprint(w, fmt.Sprint(int64(30)<<30)+"|f|2|stale:i:lost,idle:i:reserved|\n")
 			return 0
 		},
 	})
@@ -142,10 +142,63 @@ func TestPostgresUpgradeBlockers(t *testing.T) {
 		t.Fatalf("upgrade = %+v", u)
 	}
 	all := strings.Join(u.Blockers, "\n")
-	for _, want := range []string{"apt has no postgresql-19-mystery", "2 standby server(s)", "needs about 61.00 GB free",
+	for _, want := range []string{"apt has no postgresql-19-mystery", "2 physical standby server(s)", "needs about 61.00 GB free",
+		"slot stale has lost the WAL", "slot idle has no subscriber connected",
 		"argus-control runs on this server"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing %q in %s", want, all)
+		}
+	}
+}
+
+// Logical subscribers hold walsenders too, which pg_stat_replication lists
+// beside physical standbys: they are not standbys, and the upgrade keeps
+// them with pg_upgrade instead of blocking.
+func TestPostgresUpgradeLogicalSubscribers(t *testing.T) {
+	sr := pgHost(t, "1048576", map[string]func(io.Writer, []string) int{
+		"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
+			fmt.Fprint(w, "1048576|f|0|athena_sub:a:reserved,autocount_sub:a:extended|\n")
+			return 0
+		},
+	})
+	u := pgChecker(sr).postgres(context.Background(), pgInstalledOn("postgresql-17")).Upgrade
+	if u == nil || len(u.Blockers) != 0 || u.Method != "upgrade" ||
+		strings.Join(u.LogicalSlots, ",") != "athena_sub,autocount_sub" || len(u.Subscriptions) != 0 {
+		t.Fatalf("upgrade = %+v", u)
+	}
+	if !sr.ran("runuser -u postgres -- psql -X -A -t -q -p 5432 -d postgres -c "+pgReplicationQuery("17")) ||
+		!strings.Contains(pgReplicationQuery("17"), "where s.slot_type = 'logical' and s.active_pid = r.pid") {
+		t.Errorf("standbys counted without leaving out logical walsenders: %q", sr.calls)
+	}
+}
+
+func TestPgLogicalReplication(t *testing.T) {
+	for _, tc := range []struct {
+		from, slots, subs   string
+		want                []string
+		slotsKept, subsKept int
+	}{
+		{"17", "", "", nil, 0, 0},
+		{"18", "", "athena_sub,autocount_sub", nil, 0, 2},
+		{"16", "a:a:reserved", "", []string{"only pg_upgrade from PostgreSQL 17 on keeps it"}, 1, 0},
+		{"16", "", "s1", []string{"(s1)"}, 0, 1},
+		{"18", "pg_16390_sync_16384_7713298142827162561:i:reserved,a:a:reserved", "",
+			[]string{"still copying tables from this cluster (1 table sync slot(s)"}, 1, 0},
+		{"18", "gone:i:lost,off:i:reserved", "", []string{"slot gone has lost the WAL",
+			"slot off has no subscriber connected"}, 2, 0},
+	} {
+		u := &PgUpgrade{From: tc.from}
+		got := strings.Join(u.logicalReplication(tc.slots, tc.subs), "\n")
+		if len(tc.want) == 0 && got != "" {
+			t.Errorf("%+v: blockers %s", tc, got)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%+v: missing %q in %s", tc, w, got)
+			}
+		}
+		if len(u.LogicalSlots) != tc.slotsKept || len(u.Subscriptions) != tc.subsKept {
+			t.Errorf("%+v: slots %q, subscriptions %q", tc, u.LogicalSlots, u.Subscriptions)
 		}
 	}
 }
@@ -221,6 +274,53 @@ func TestApplyPostgresUpgrade(t *testing.T) {
 	}
 	if sr.ran("pg_dropcluster") {
 		t.Error("dropped a cluster that was not there")
+	}
+}
+
+// A publisher moves with pg_upgrade whatever its size, and the run checks
+// its slots came along.
+func TestApplyPostgresUpgradeKeepsLogicalSlots(t *testing.T) {
+	upgraded := false
+	for _, carried := range []bool{true, false} {
+		upgraded = false
+		sr := pgHost(t, "1024", map[string]func(io.Writer, []string) int{
+			"pg_lsclusters --no-header": func(w io.Writer, _ []string) int {
+				if upgraded {
+					fmt.Fprint(w, "17 main 5433 down postgres /a /b\n19 main 5432 online postgres /c /d\n")
+				} else {
+					fmt.Fprint(w, lsclusters17)
+				}
+				return 0
+			},
+			"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
+				fmt.Fprint(w, "1024|f|0|athena_sub:a:reserved,autocount_sub:a:reserved|\n")
+				return 0
+			},
+			"dpkg-query -W -f ${Package}\t${db:Status-Abbrev}\t${Version}\n postgresql*": func(w io.Writer, _ []string) int {
+				fmt.Fprint(w, "postgresql-17\tii \t17.12-1.pgdg24.04+1\n")
+				return 0
+			},
+			"pg_upgradecluster": func(io.Writer, []string) int { upgraded = true; return 0 },
+			"runuser -u postgres -- /usr/lib/postgresql/19/bin/psql": func(w io.Writer, _ []string) int {
+				fmt.Fprintln(w, "PostgreSQL 19.0 (Ubuntu 19.0-2.pgdg24.04+1) on x86_64-pc-linux-gnu")
+				return 0
+			},
+			"runuser -u postgres -- /usr/lib/postgresql/19/bin/psql -X -A -t -q -p 5432 -c select 's'": func(w io.Writer, _ []string) int {
+				fmt.Fprintln(w, "s|athena_sub")
+				if carried {
+					fmt.Fprintln(w, "s|autocount_sub")
+				}
+				return 0
+			},
+		})
+		st := pgApplier(t, sr, PackagesPostgresUpgrade, "17/main:19").Apply(context.Background())
+		want := "Its logical replication carried over (2 slot(s), 0 subscription(s))"
+		if !carried {
+			want = "missing: slot autocount_sub"
+		}
+		if st.State != RunDone || !strings.Contains(st.Message, want) || !sr.ran("pg_upgradecluster -v 19 -m upgrade 17 main") {
+			t.Fatalf("carried %v: run = %+v\n%q", carried, st, sr.calls)
+		}
 	}
 }
 

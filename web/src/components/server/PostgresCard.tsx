@@ -104,6 +104,7 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
           Optional. {u.from} keeps getting fixes until its end of life, so this is when it suits you. The cluster holds
           {' '}{gb(u.size_bytes)}; it is down while it is upgraded, {u.method === 'upgrade' ? 'usually minutes, since its files are copied' : 'for as long as a dump and restore takes'}.
         </Text>
+        <LogicalReplication u={u} />
         {blockers.length > 0 && (
           <List size="sm" spacing={4}>
             {blockers.map((b) => <List.Item key={b}>{cap(b)}.</List.Item>)}
@@ -122,6 +123,23 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
         )}
       </Stack>
     </Alert>
+  )
+}
+
+/** What happens to the cluster's logical replication, which does not stop an upgrade. */
+function LogicalReplication({ u }: { u: NonNullable<PostgresUpkeep['upgrade']> }) {
+  const slots = u.logical_slots ?? []
+  const subs = u.subscriptions ?? []
+  if (slots.length === 0 && subs.length === 0) return null
+  const names = (l: string[]) => l.map((n, i) => <span key={n}>{i > 0 ? ', ' : ''}<Code>{n}</Code></span>)
+  return (
+    <Text size={FS.body} lh={1.5}>
+      {slots.length > 0 && <>Logical subscribers read this cluster&apos;s changes through {slots.length === 1 ? 'the slot' : `${slots.length} slots`} {names(slots)}. </>}
+      {subs.length > 0 && <>It subscribes to other servers through {names(subs)}. </>}
+      Neither is a standby. The upgrade uses pg_upgrade, which keeps {slots.length + subs.length === 1 ? 'it' : 'them'} and where
+      {slots.length + subs.length === 1 ? ' it' : ' each'} had got to, so replication pauses while the cluster is down and
+      catches up once {u.to} runs.
+    </Text>
   )
 }
 
@@ -265,7 +283,11 @@ function ConfirmUpgrade({ assetId, name, view: v, pg, onClose }: {
             Runs <Code>pg_upgradecluster -m {u.method} {u.from} {u.cluster}</Code>. Settings carry over, and {u.to} takes
             port {u.port}. Applications cannot connect until it is done.
           </List.Item>
-          <List.Item>Checks {u.to} answers on port {u.port}, then refreshes its statistics (vacuumdb --analyze-in-stages).</List.Item>
+          <List.Item>
+            Checks {u.to} answers on port {u.port}
+            {(u.logical_slots?.length || u.subscriptions?.length) ? ' and still has its logical replication slots and subscriptions' : ''},
+            then refreshes its statistics (vacuumdb --analyze-in-stages).
+          </List.Item>
         </List>
         <Alert color="amber" p="xs">
           <Text size={FS.body} lh={1.5}>

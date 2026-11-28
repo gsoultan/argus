@@ -2491,6 +2491,10 @@ export interface PostgresUpkeep {
     size_bytes: number
     free_bytes: number
     method: 'dump' | 'upgrade' | string
+    /** Logical replication slots: subscribers elsewhere reading this cluster's changes. */
+    logical_slots?: string[]
+    /** Subscriptions this cluster itself has. */
+    subscriptions?: string[]
     blockers?: string[]
   }
   /** The stopped cluster an upgrade left, which a postgres_drop_old run removes. */

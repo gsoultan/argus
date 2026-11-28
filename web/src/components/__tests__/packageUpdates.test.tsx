@@ -504,6 +504,17 @@ describe('PostgreSQL', () => {
     expect((screen.getByRole('button', { name: 'Upgrade to PostgreSQL 19…' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('names logical subscribers as such, without turning the button off', async () => {
+    const v = pgView()
+    Object.assign(v.report!.postgres!.upgrade!, { method: 'upgrade', logical_slots: ['athena_sub', 'autocount_sub'] })
+    live.assetPackages.mockResolvedValue(v)
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText(/Logical subscribers read this cluster/)).toBeTruthy()
+    expect(screen.getByText('athena_sub')).toBeTruthy()
+    expect(screen.getByText(/Neither is a standby/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Upgrade to PostgreSQL 19…' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('removes the old cluster an upgrade left, only when asked', async () => {
     live.assetPackages.mockResolvedValue(pgView({ postgres: {
       clusters: [{ version: '17', name: 'main', port: 5433, online: false }, { version: '19', name: 'main', port: 5432, online: true }],
