@@ -332,6 +332,14 @@ up on their next heartbeat. `--keep-shipped` on one daemon's command line
 console on that server. A recording the control plane does not have -- still
 queued, or refused -- is never deleted.
 
+A recording nothing tracks -- one an agent before shipping receipts shipped,
+or one recorded before the server was enrolled -- is queued again once it has
+been untouched for an hour, with its chain head recomputed from the file. One
+the control plane already holds then gets a receipt and expires like any
+other; one it has no session for is set aside under `uploads/<id>.refused`
+and stays on the server. Database recordings (`.argussql`) stream to the
+control plane as they are made and are not touched.
+
 ### Recording archive
 
 The bucket (or the control plane's recordings directory) keeps recordings

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,9 +66,17 @@ type Uploads struct {
 	Keep          time.Duration
 	CompressAfter time.Duration
 
-	mu       sync.Mutex
-	warned   map[string]bool
-	lastTidy time.Time
+	// Recordings is the directory recordings are written to. Set, Run adopts
+	// the ones in it that nothing tracks; see Adopt.
+	Recordings string
+	// Recording reports whether a session is being recorded now, so Adopt
+	// leaves an open recording alone. Nil, only age protects one.
+	Recording func(id string) bool
+
+	mu        sync.Mutex
+	warned    map[string]bool
+	lastTidy  time.Time
+	lastAdopt time.Time
 }
 
 // DefaultKeepShipped is how long a shipped recording stays on the host when
@@ -96,6 +105,9 @@ type uploadMarker struct {
 	ID        string `json:"id"`
 	Path      string `json:"path"`
 	ChainHead string `json:"chain_head"`
+	// Adopted is a recording Adopt found with nothing tracking it, whose
+	// head was computed from the file rather than given at seal.
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 // NewUploads keeps its queue under stateDir. A nil send queues nothing.
@@ -137,6 +149,10 @@ func (u *Uploads) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
+		if u.Recordings != "" && (u.lastAdopt.IsZero() || time.Since(u.lastAdopt) >= time.Hour) {
+			u.Adopt(time.Now())
+			u.lastAdopt = time.Now()
+		}
 		u.Pass(ctx)
 		if u.lastTidy.IsZero() || time.Since(u.lastTidy) >= 10*time.Minute {
 			u.Tidy(time.Now())
@@ -193,7 +209,10 @@ func (u *Uploads) Pass(ctx context.Context) int {
 			_ = os.Remove(marker)
 			u.forget(m.ID)
 			u.log.Info("recording shipped to the control plane", "session", m.ID)
-		case errors.As(err, &ue) && !ue.Retry():
+		case errors.As(err, &ue) && (!ue.Retry() || (m.Adopted && ue.Status == http.StatusConflict)):
+			// An adopted recording the control plane has no matching
+			// session for -- never reported, or never sealed -- will not
+			// have one later either, so it is not retried for ever.
 			// Kept, renamed, so it is not sent again and is easy to find.
 			_ = os.Rename(marker, strings.TrimSuffix(marker, ".json")+".refused")
 			u.forget(m.ID)

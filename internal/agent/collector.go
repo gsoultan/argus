@@ -551,6 +551,17 @@ func (c *Collector) ShimCount() int {
 	return len(c.conns)
 }
 
+// IsRecording reports whether id is a session being recorded now: a login,
+// a console session or a desktop.
+func (c *Collector) IsRecording(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, active := c.active[id]
+	_, tunnel := c.tunnels[id]
+	_, hangup := c.hangups[id]
+	return active || tunnel || hangup
+}
+
 // ActiveCount reports sessions currently being recorded.
 func (c *Collector) ActiveCount() int {
 	c.mu.Lock()
