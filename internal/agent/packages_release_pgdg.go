@@ -311,31 +311,71 @@ func itOrThem(n int) string {
 	return "them"
 }
 
-// libpqAhead is why libpq5 stands in the way, or "": installed in a
-// version no source offers, ahead of every version a source does, which
-// apt therefore never replaces. A leftover from another vendor's build
-// (Percona's 2:15.8-1.jammy, its epoch above any PGDG or Ubuntu version)
-// does that: psql from a newer PostgreSQL fails against it ("undefined
-// symbol: PQsendPipelineSync"), and the upgrader cannot move it without a
-// downgrade, which it does not do.
-func (c PackageChecker) libpqAhead(ctx context.Context) string {
+// libpqAhead is libpq5 installed in a version no source offers, ahead of
+// every version a source does, which apt therefore never replaces: best is
+// the sourced version to go back to, from its host, and pkgs the apt-get
+// arguments that do it (libpq-dev with it, when installed). A leftover from
+// another vendor's build (Percona's 2:15.8-1.jammy, its epoch above any
+// PGDG or Ubuntu version) does that: psql from a newer PostgreSQL fails
+// against it ("undefined symbol: PQsendPipelineSync"), and the upgrader
+// cannot move it without a downgrade, which it does not do.
+func (c PackageChecker) libpqAhead(ctx context.Context) (installed, best, from string, pkgs []string) {
 	b, code, err := output(ctx, c.Run, aptEnv, "apt-cache", "policy", "libpq5")
 	if err != nil || code != 0 {
-		return ""
+		return "", "", "", nil
 	}
-	installed, best, bestFrom := parseLibpqPolicy(b)
+	installed, best, from = parseLibpqPolicy(b)
 	if installed == "" || best == "" {
-		return ""
+		return "", "", "", nil
 	}
-	dev := ""
+	pkgs = []string{"libpq5=" + best}
 	if s, code, err := output(ctx, c.Run, nil, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}", "libpq-dev"); err == nil &&
 		code == 0 && strings.HasPrefix(string(s), "ii") {
-		dev = " libpq-dev=" + best
+		pkgs = append(pkgs, "libpq-dev="+best)
 	}
-	return fmt.Sprintf("libpq5 %s is installed, a version no apt source offers (often another vendor's build, "+
-		"such as Percona's), and apt will not replace it with %s's %s because it ranks higher. PostgreSQL's newer "+
-		"psql fails against it, and the upgrade cannot carry it over. Put the sourced one back: `sudo apt-get "+
-		"install --allow-downgrades libpq5=%s%s`, then Check for updates", installed, bestFrom, best, best, dev)
+	return installed, best, from, pkgs
+}
+
+// fixLibpq puts the sourced libpq5 back before a release upgrade, when the
+// installed one is ahead of every source (libpqAhead). It simulates first
+// and goes on only if nothing would be removed.
+func (a *PackageApplier) fixLibpq(ctx context.Context) error {
+	installed, best, from, pkgs := a.libpqAhead(ctx)
+	if installed == "" {
+		return nil
+	}
+	by := "sudo apt-get install --allow-downgrades " + strings.Join(pkgs, " ")
+	fmt.Fprintf(a.lw, "argus: libpq5 %s is from no apt source and ranks above %s's %s, so apt never replaces it "+
+		"and newer psql fails against it; putting %s back\n", installed, from, best, best)
+	a.update(func(s *PackageRunStatus) {
+		s.Step, s.Message = "libpq", "putting "+from+"'s libpq5 "+best+" back in place of "+installed
+	})
+	stop := func(why string) error {
+		msg := fmt.Sprintf("not upgraded, nothing was changed: libpq5 %s is from no apt source and ranks above "+
+			"%s's %s, and %s. Run `%s` on the server, then Check for updates and ask again", installed, from, best,
+			why, by)
+		return &outcomeError{msg: msg, outcome: RunOutcome{Changed: ChangedNo, Why: why, Next: againSteps}}
+	}
+	args := append([]string{"-s", "-q", "-o", "Debug::NoLocking=1", "--allow-downgrades", "install"}, pkgs...)
+	b, code, err := output(ctx, a.Run, aptEnv, "apt-get", args...)
+	if err != nil || code != 0 {
+		return stop("apt-get could not work out putting it back: " + tail(b, 300))
+	}
+	if sim := parseAptFullSimulate(b); len(sim.Remove) > 0 {
+		return stop("putting it back would remove " + strings.Join(sim.Remove, ", "))
+	}
+	opts := append(append([]string{}, aptLock...), "-y", "-q", "--allow-downgrades", "-o",
+		"Dpkg::Options::=--force-confold", "install")
+	code, err = a.Run(ctx, a.lw, aptEnv, "apt-get", append(opts, pkgs...)...)
+	a.lw.Flush()
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return a.aptPartWay(ctx, "apt-get install libpq5", code, nil, nil, "/var/log/apt/term.log")
+	}
+	a.caughtUp += len(pkgs)
+	return nil
 }
 
 // parseLibpqPolicy reads apt-cache policy for one package: the installed

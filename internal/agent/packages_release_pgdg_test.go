@@ -213,6 +213,8 @@ func TestReleaseCheckPGDG(t *testing.T) {
 		},
 		"apt list --installed": func(w io.Writer, _ []string) int {
 			fmt.Fprintln(w, "openssl/noble-updates,now 3.0.13-0ubuntu3 amd64 [installed]")
+			// Argus's own package is local on purpose: not stranded.
+			fmt.Fprintln(w, "argus-agent/now 1.4.0 amd64 [installed,local]")
 			return 0
 		},
 	}}
@@ -296,11 +298,50 @@ func TestLibpqAhead(t *testing.T) {
 		"apt-cache policy libpq5":                        func(w io.Writer, _ []string) int { io.WriteString(w, libpqPercona); return 0 },
 		"dpkg-query -W -f ${db:Status-Abbrev} libpq-dev": func(w io.Writer, _ []string) int { io.WriteString(w, "ii "); return 0 },
 	}}
-	b := PackageChecker{Run: sr.run}.libpqAhead(context.Background())
-	for _, want := range []string{"libpq5 2:15.8-1.jammy is installed", "apt.postgresql.org's 18.1-1.pgdg24.04+1",
-		"`sudo apt-get install --allow-downgrades libpq5=18.1-1.pgdg24.04+1 libpq-dev=18.1-1.pgdg24.04+1`"} {
-		if !strings.Contains(b, want) {
-			t.Errorf("blocker %q lacks %q", b, want)
-		}
+	inst, best, _, pkgs := PackageChecker{Run: sr.run}.libpqAhead(context.Background())
+	if inst != "2:15.8-1.jammy" || strings.Join(pkgs, " ") != "libpq5="+best+" libpq-dev="+best {
+		t.Errorf("libpqAhead = %q %v", inst, pkgs)
+	}
+}
+
+// Before the upgrade, the run puts the sourced libpq5 back, after a
+// simulation that removes nothing.
+func TestApplyReleaseFixesLibpq(t *testing.T) {
+	h := newReleaseHost(t, nobleNamed)
+	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{
+		"do-release-upgrade -c": func(w io.Writer, _ []string) int {
+			fmt.Fprintln(w, "New release '26.04.1 LTS' available.")
+			return 0
+		},
+		"apt-cache policy libpq5": func(w io.Writer, _ []string) int { io.WriteString(w, libpqPercona); return 0 },
+		"apt-get -s -q -o Debug::NoLocking=1 --allow-downgrades install": func(w io.Writer, _ []string) int {
+			fmt.Fprintln(w, "Inst libpq5 [2:15.8-1.jammy] (18.1-1.pgdg24.04+1 apt.postgresql.org [amd64])")
+			return 0
+		},
+		"do-release-upgrade -f DistUpgradeViewNonInteractive": func(w io.Writer, _ []string) int {
+			h.setOS(t, "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\nPRETTY_NAME=\"Ubuntu 26.04.1 LTS\"\n")
+			return 0
+		},
+	}}
+	a, _ := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "26.04")
+	if st := a.Apply(context.Background()); st.State != RunRebooting {
+		t.Fatalf("run = %+v", st)
+	}
+	if !sr.ran("apt-get -o DPkg::Lock::Timeout=120 -y -q --allow-downgrades -o Dpkg::Options::=--force-confold install libpq5=18.1-1.pgdg24.04+1") {
+		t.Errorf("libpq5 not put back: %q", sr.calls)
+	}
+
+	// A put-back that would remove something is a person's call.
+	h.setOS(t, nobleNamed)
+	sr.on["apt-get -s -q -o Debug::NoLocking=1 --allow-downgrades install"] = func(w io.Writer, _ []string) int {
+		fmt.Fprintln(w, "Remv postgresql-15 [15.8-1.jammy]")
+		return 0
+	}
+	sr.calls = nil
+	a, _ = releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "26.04")
+	st := a.Apply(context.Background())
+	if st.State != RunFailed || !strings.Contains(st.Message, "would remove postgresql-15") ||
+		sr.ran("do-release-upgrade -f") {
+		t.Fatalf("run = %+v", st)
 	}
 }

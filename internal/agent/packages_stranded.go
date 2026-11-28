@@ -63,6 +63,15 @@ func (c PackageChecker) stranded(ctx context.Context, extra []string) *StrandedP
 	}
 	local, auto := parseAptInstalledLocal(out)
 	local = sortedUnique(append(local, extra...))
+	// Argus's own packages come from no apt source on purpose, and an
+	// upgrade keeps them: they are not the stranded kind.
+	own := local[:0]
+	for _, p := range local {
+		if p != "argus-agent" && p != "argus-control" {
+			own = append(own, p)
+		}
+	}
+	local = own
 	if len(local) == 0 {
 		return nil
 	}
@@ -347,6 +356,9 @@ func strandedInUse(p string, automatic bool, newestClient string, pg pgUse, file
 		return "" // debugging symbols: nothing runs them
 	case strings.HasSuffix(p, "-doc"):
 		return ""
+	case p == "percona-release":
+		return "Percona's tool for its apt sources; the upgrade keeps it, and it does not stop the upgrade. Remove " +
+			"it yourself if you no longer use Percona's packages"
 	case p == "postgresql-common" || p == "postgresql-client-common" || p == "postgresql" ||
 		p == "postgresql-client" || p == "postgresql-contrib":
 		if len(pg.clusters) > 0 {

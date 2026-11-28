@@ -77,6 +77,11 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 		if err := a.answerGrub(ctx); err != nil {
 			return a.unchanged(err.Error())
 		}
+		if err := a.fixLibpq(ctx); err != nil {
+			a.lw.Flush()
+			a.writeReport(ctx, m)
+			return a.failErr(err, &RunOutcome{Changed: ChangedUnknown})
+		}
 		// The upgraders want the release they leave fully up to date, which
 		// is more than the updates the console lists (phased ones, and those
 		// apt keeps back without a full upgrade).

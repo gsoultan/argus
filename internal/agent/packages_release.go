@@ -277,9 +277,6 @@ func (c PackageChecker) release(ctx context.Context, r PackageReport) *ReleaseIn
 		if b, pgdgMissing = c.pgdgRelease(ctx, info.Version, info.Next, info.NextName); b != "" {
 			info.Blockers = append(info.Blockers, b)
 		}
-		if b := c.libpqAhead(ctx); b != "" {
-			info.Blockers = append(info.Blockers, b)
-		}
 	}
 	if info.Tool == releaseToolUbuntu || info.Tool == releaseToolDebian {
 		info.Stranded = c.stranded(ctx, pgdgMissing)
