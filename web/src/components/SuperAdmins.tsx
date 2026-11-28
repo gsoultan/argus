@@ -53,7 +53,7 @@ export function SuperAdmins({ me }: { me: string }) {
         title="Users"
         icon={IconUsers}
         iconColor="teal"
-        description="The people who can open Global. Each is a super admin. Being one gives no access to any organization's servers, databases or people; that comes from a role in the organization."
+        description="The people who manage the Argus platform: updates, backups, setup, the Argus-wide settings and the organizations. Being one gives no access to any organization's servers, databases or people; that comes from a role in the organization."
         action={<Button size="xs" leftSection={<IconPlus size={14} />} onClick={addModal.open}>Add user</Button>}
         flush
       >
