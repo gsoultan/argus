@@ -2508,6 +2508,15 @@ export interface PostgresUpkeep {
     packages?: string[]
     backups?: string[]
   }
+  /** Clusters whose databases need their indexes rebuilt after the system's collation version changed. */
+  collation?: {
+    version: string
+    cluster: string
+    port: number
+    databases: string[]
+    recorded?: string
+    actual?: string
+  }[]
 }
 
 /** Files apt ignores, and apt.postgresql.org turned off or on another release. */
@@ -2588,7 +2597,7 @@ export interface PackageRun {
   assetId?: string
   mode: 'all' | 'security' | 'selected' | 'reboot' | 'install' | 'remove' | 'script'
     | 'file_install' | 'app_install' | 'app_uninstall' | 'app_disable' | 'app_restore' | 'release_upgrade'
-    | 'prepare_rabbitmq' | 'postgres_upgrade' | 'postgres_drop_old' | 'apt_sources_fix'
+    | 'prepare_rabbitmq' | 'postgres_upgrade' | 'postgres_drop_old' | 'apt_sources_fix' | 'postgres_reindex'
   /** A release upgrade: the version it goes to, as it was approved. */
   release?: string
   /** A PostgreSQL run: "17/main:19" for an upgrade, "17/main" for removing the old cluster. */

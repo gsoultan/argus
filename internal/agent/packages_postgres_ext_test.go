@@ -176,3 +176,52 @@ func TestPgPackageFor(t *testing.T) {
 		}
 	}
 }
+
+// After 24.04 to 26.04 every database warns of a collation version
+// mismatch: the check lists them, and the run rebuilds first and records
+// the version only once that worked.
+func TestPostgresCollationRebuild(t *testing.T) {
+	fixed := false
+	rows := func(w io.Writer, _ []string) int {
+		fmt.Fprintln(w, "WARNING:  database \"postgres\" has a collation version mismatch")
+		if !fixed {
+			fmt.Fprint(w, "athena_db_etl|2.39|2.43\npostgres|2.39|2.43\ntemplate0|2.39|2.43\n")
+		}
+		return 0
+	}
+	reindex := 0
+	sr := pgHost(t, "1048576", map[string]func(io.Writer, []string) int{
+		"runuser -u postgres -- psql -X -A -t -q -p 5432 -d postgres -c select translate(datname": rows,
+		"dpkg-query -W -f ${Package}\t${db:Status-Abbrev}\t${Version}\n postgresql*": say(
+			"postgresql-17\tii \t17.12-1.pgdg26.04+1\n", 0),
+		"runuser -u postgres -- /usr/lib/postgresql/17/bin/reindexdb -p 5432 --all --concurrently": func(io.Writer, []string) int {
+			reindex++
+			return 1
+		},
+	})
+	pu := pgChecker(sr).postgres(context.Background(), pgInstalledOn("postgresql-17"))
+	if pu == nil || len(pu.Collation) != 1 {
+		t.Fatalf("postgres = %+v", pu)
+	}
+	col := pu.Collation[0]
+	if col.Expect() != "17/main" || strings.Join(col.Databases, ",") != "athena_db_etl,postgres,template0" ||
+		col.Recorded != "2.39" || col.Actual != "2.43" {
+		t.Fatalf("collation = %+v", col)
+	}
+
+	// reindexdb fails: nothing is recorded, so the warning stays.
+	st := pgApplier(t, sr, PackagesPostgresReindex, "17/main").Apply(context.Background())
+	if st.State == RunDone || reindex != 1 || sr.ran("runuser -u postgres -- /usr/lib/postgresql/17/bin/psql") {
+		t.Fatalf("run = %+v\n%q", st, sr.calls)
+	}
+
+	sr.on["runuser -u postgres -- /usr/lib/postgresql/17/bin/reindexdb -p 5432 --all --concurrently"] =
+		func(io.Writer, []string) int { reindex++; fixed = true; return 0 }
+	sr.calls = nil
+	st = pgApplier(t, sr, PackagesPostgresReindex, "17/main").Apply(context.Background())
+	if st.State != RunDone || !strings.Contains(st.Message, "recorded collation version 2.43 for athena_db_etl, "+
+		"postgres, template0") || !sr.ran("runuser -u postgres -- /usr/lib/postgresql/17/bin/psql -X -q -p 5432 -d "+
+		"postgres -c ALTER DATABASE \"athena_db_etl\" REFRESH COLLATION VERSION") {
+		t.Fatalf("run = %+v\n%q", st, sr.calls)
+	}
+}

@@ -283,6 +283,13 @@ func (c PackageChecker) release(ctx context.Context, r PackageReport) *ReleaseIn
 		info.Notes = vendorRelease(ctx, ubuntuCodenames[info.Version], ubuntuCodenames[info.Next], info.NextName)
 	}
 	if info.Tool == releaseToolUbuntu || info.Tool == releaseToolDebian {
+		if _, err := c.Look("pg_lsclusters"); err == nil {
+			info.Notes = append(info.Notes, "The new release brings a newer glibc, which can change how PostgreSQL "+
+				"sorts text. Afterwards PostgreSQL warns of a collation version mismatch, and the PostgreSQL card "+
+				"offers to rebuild the indexes")
+		}
+	}
+	if info.Tool == releaseToolUbuntu || info.Tool == releaseToolDebian {
 		info.Stranded = c.stranded(ctx, pgdgMissing)
 	}
 	return info

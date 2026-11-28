@@ -23,7 +23,7 @@ func validPostgresExpect(mode, expect string) bool {
 	switch mode {
 	case PackagesPostgresUpgrade:
 		return rePgUpgradeExpect.MatchString(expect)
-	case PackagesPostgresDropOld:
+	case PackagesPostgresDropOld, PackagesPostgresReindex:
 		return rePgClusterExpect.MatchString(expect)
 	case PackagesAptSourcesFix:
 		return reHash.MatchString(expect)

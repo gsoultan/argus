@@ -28,7 +28,7 @@ export async function startPackageRun(
   assetId: string,
   body: {
     mode: 'all' | 'security' | 'selected' | 'reboot' | 'release_upgrade' | 'prepare_rabbitmq'
-      | 'postgres_upgrade' | 'postgres_drop_old' | 'apt_sources_fix'
+      | 'postgres_upgrade' | 'postgres_drop_old' | 'apt_sources_fix' | 'postgres_reindex'
     packages?: string[]
     reboot: PackageReboot
     release?: string

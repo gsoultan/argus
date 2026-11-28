@@ -45,6 +45,9 @@ type PostgresUpkeep struct {
 	Upgrade *PgUpgrade `json:"upgrade,omitempty"`
 	// OldCluster is the stopped cluster an upgrade left behind.
 	OldCluster *PgOldCluster `json:"old_cluster,omitempty"`
+	// Collation is the clusters whose databases were built with another
+	// collation version than the system has (packages_postgres_collation.go).
+	Collation []PgCollation `json:"collation,omitempty"`
 }
 
 // PgCluster is one line of pg_lsclusters.
@@ -167,6 +170,7 @@ func (c PackageChecker) postgres(ctx context.Context, installed map[string]strin
 	if pu.OldCluster != nil {
 		pu.OldCluster.Backups = pgBackupsOf(pu.OldCluster.Version, pu.OldCluster.Cluster)
 	}
+	pu.Collation = c.pgCollations(ctx, pu.Clusters)
 	// The newest version apt has, unless something the databases use has no
 	// build for it yet and an older one has everything.
 	var newest *PgUpgrade

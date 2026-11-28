@@ -229,7 +229,7 @@ func (a *API) packageRunEnded(ctx context.Context, r PackageRun) {
 			PackagesScript: "A script on ", PackagesFileInstall: "Installing on ", PackagesReboot: "Rebooting ",
 			PackagesRelease: "Upgrading the release of ", PackagesPrepareRabbitMQ: "Preparing RabbitMQ on ",
 			PackagesPostgresUpgrade: "Upgrading PostgreSQL on ", PackagesPostgresDropOld: "Removing old PostgreSQL from ",
-			PackagesAptSourcesFix: "Fixing apt sources on "}[r.Mode]
+			PackagesAptSourcesFix: "Fixing apt sources on ", PackagesPostgresReindex: "Rebuilding PostgreSQL's indexes on "}[r.Mode]
 		if verb == "" {
 			verb = "Updating "
 		}
@@ -282,6 +282,11 @@ func describeMode(r PackageRun) string {
 		return "an old PostgreSQL cluster"
 	case PackagesAptSourcesFix:
 		return "apt sources fix"
+	case PackagesPostgresReindex:
+		if m := rePgClusterTarget.FindStringSubmatch(r.Target); m != nil {
+			return "PostgreSQL " + m[1] + " " + m[2] + "'s indexes"
+		}
+		return "PostgreSQL's indexes"
 	case PackagesInstall, PackagesRemove:
 		return describeSoftware(r.Mode, r.Items, r.Purge)
 	case PackagesScript:
@@ -332,6 +337,8 @@ func runPhrase(r PackageRun) string {
 		return "removing " + describeMode(r)
 	case PackagesAptSourcesFix:
 		return "tidying apt's sources"
+	case PackagesPostgresReindex:
+		return "rebuilding " + describeMode(r)
 	}
 	return "installing " + describeMode(r)
 }
@@ -365,6 +372,8 @@ func runNoun(r PackageRun) string {
 		return "old PostgreSQL removal"
 	case PackagesAptSourcesFix:
 		return "apt sources fix"
+	case PackagesPostgresReindex:
+		return "PostgreSQL index rebuild"
 	}
 	return "update run"
 }
@@ -584,6 +593,17 @@ func postgresReady(w http.ResponseWriter, t packageTarget, in runRequest) bool {
 			return false
 		}
 		return true
+	case PackagesPostgresReindex:
+		if pg != nil {
+			for i := range pg.Collation {
+				if pg.Collation[i].expect() == in.Expect {
+					return true
+				}
+			}
+		}
+		writeErr(w, http.StatusConflict, "PostgreSQL "+strings.Replace(in.Expect, "/", " ", 1)+
+			" has no databases to rebuild"+again)
+		return false
 	case PackagesAptSourcesFix:
 		if src == nil || src.Fingerprint != in.Expect {
 			writeErr(w, http.StatusConflict, "apt's sources on this server changed since they were shown"+again)
@@ -702,9 +722,10 @@ func (in *runRequest) validate() error {
 	case PackagesPrepareRabbitMQ:
 		in.Packages, in.Reboot, in.Release, in.Expect = nil, "never", "", ""
 		return nil
-	case PackagesPostgresUpgrade, PackagesPostgresDropOld, PackagesAptSourcesFix:
+	case PackagesPostgresUpgrade, PackagesPostgresDropOld, PackagesAptSourcesFix, PackagesPostgresReindex:
 		ok := map[string]*regexp.Regexp{PackagesPostgresUpgrade: rePgUpgradeTarget,
-			PackagesPostgresDropOld: rePgClusterTarget, PackagesAptSourcesFix: reFingerprint}[in.Mode]
+			PackagesPostgresDropOld: rePgClusterTarget, PackagesAptSourcesFix: reFingerprint,
+			PackagesPostgresReindex: rePgClusterTarget}[in.Mode]
 		if !ok.MatchString(in.Expect) {
 			return errors.New("say what this run is for, as the server's Updates tab shows it")
 		}
@@ -732,7 +753,7 @@ func (in *runRequest) validate() error {
 		in.Packages = dedupe(in.Packages)
 	default:
 		return errors.New("say what to do: all, security, selected, reboot, release_upgrade, prepare_rabbitmq, " +
-			"postgres_upgrade, postgres_drop_old or apt_sources_fix")
+			"postgres_upgrade, postgres_drop_old, postgres_reindex or apt_sources_fix")
 	}
 	in.Release, in.Expect = "", ""
 	switch in.Reboot {
@@ -962,6 +983,8 @@ func (a *API) packageRunsAsked(r *http.Request, by string, runs []PackageRun, li
 				PackagesPostgresUpgrade: "upgrade " + describeMode(run) + " (a backup first, the old cluster kept stopped)",
 				PackagesPostgresDropOld: "drop " + describeMode(run) + " and remove its packages",
 				PackagesAptSourcesFix:   "move aside the files apt ignores and point apt.postgresql.org at the server's release",
+				PackagesPostgresReindex: "rebuild every index of " + strings.TrimSuffix(describeMode(run), "'s indexes") +
+					" and record the system's collation version",
 			}[run.Mode]
 			detail = fmt.Sprintf("Asked to %s on %s%s.", what, run.AssetHostname, waits)
 			title = by + " asks for " + runPhrase(run) + " on " + run.AssetHostname

@@ -115,7 +115,7 @@ export function changedOf(r: PackageRun): RunOutcome['changed'] {
   if (r.state === 'done') {
     if (r.mode === 'release_upgrade' || r.mode === 'reboot') return 'yes'
     if (r.mode === 'prepare_rabbitmq') return r.message?.includes('nothing was changed') ? 'no' : 'yes'
-    if (r.mode === 'postgres_upgrade' || r.mode === 'postgres_drop_old' || r.mode === 'apt_sources_fix') {
+    if (r.mode === 'postgres_upgrade' || r.mode === 'postgres_drop_old' || r.mode === 'apt_sources_fix' || r.mode === 'postgres_reindex') {
       return /nothing was changed|need nothing any more/.test(r.message ?? '') ? 'no' : 'yes'
     }
     if (r.upgraded.length > 0 || (r.mode === 'install' || r.mode === 'remove')) return 'yes'
@@ -147,6 +147,9 @@ export function headline(r: PackageRun): string {
     case 'postgres_drop_old':
       if (ok) return 'The old PostgreSQL cluster is removed'
       return changedOf(r) === 'no' ? 'The old PostgreSQL cluster was not removed' : `Removing the old PostgreSQL cluster ${stopped}`
+    case 'postgres_reindex':
+      if (ok) return changedOf(r) === 'no' ? 'PostgreSQL needed no rebuild' : "PostgreSQL's indexes are rebuilt"
+      return changedOf(r) === 'no' ? "PostgreSQL's indexes were not rebuilt" : `Rebuilding PostgreSQL's indexes ${stopped}`
     case 'apt_sources_fix':
       if (ok) return changedOf(r) === 'no' ? "apt's sources needed nothing" : "apt's sources are fixed"
       return changedOf(r) === 'no' ? "apt's sources were not changed" : `Fixing apt's sources ${stopped}`
@@ -171,7 +174,7 @@ function changedDetail(r: PackageRun, c: RunOutcome['changed']): string | null {
     if (r.mode === 'release_upgrade') return r.rebooted ? `Every package moved to ${r.release ?? 'the new release'}, and the server rebooted into it.` : null
     if (r.mode === 'reboot') return 'Nothing was installed; the server restarted.'
     if (r.mode === 'prepare_rabbitmq') return c === 'no' ? 'RabbitMQ was ready already.' : 'RabbitMQ was upgraded and its feature flags enabled. The release upgrade can go ahead.'
-    if (r.mode === 'postgres_upgrade' || r.mode === 'postgres_drop_old' || r.mode === 'apt_sources_fix') return r.message || null
+    if (r.mode === 'postgres_upgrade' || r.mode === 'postgres_drop_old' || r.mode === 'apt_sources_fix' || r.mode === 'postgres_reindex') return r.message || null
     if (r.upgraded.length > 0) return `${r.upgraded.length} package${r.upgraded.length === 1 ? '' : 's'} replaced${r.restarted.length ? `, ${r.restarted.join(', ')} restarted` : ''}.`
     return null
   }

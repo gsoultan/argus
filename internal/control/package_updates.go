@@ -95,7 +95,21 @@ type PostgresUpkeep struct {
 	NewerClient *PgNewerClient `json:"newer_client,omitempty"`
 	Upgrade     *PgUpgrade     `json:"upgrade,omitempty"`
 	OldCluster  *PgOldCluster  `json:"old_cluster,omitempty"`
+	Collation   []PgCollation  `json:"collation,omitempty"`
 }
+
+// PgCollation is a cluster whose databases need their indexes rebuilt after
+// the system's collation version changed; a postgres_reindex run does it.
+type PgCollation struct {
+	Version   string   `json:"version"`
+	Cluster   string   `json:"cluster"`
+	Port      int      `json:"port"`
+	Databases []string `json:"databases"`
+	Recorded  string   `json:"recorded,omitempty"`
+	Actual    string   `json:"actual,omitempty"`
+}
+
+func (p *PgCollation) expect() string { return p.Version + "/" + p.Cluster }
 
 // PgCluster is one PostgreSQL cluster on the server.
 type PgCluster struct {
@@ -606,7 +620,7 @@ func scanPackageRun(row rowScanner, withLog bool) (PackageRun, error) {
 	if r.Mode == PackagesRelease {
 		r.Release = r.expect
 	}
-	if r.Mode == PackagesPostgresUpgrade || r.Mode == PackagesPostgresDropOld {
+	if r.Mode == PackagesPostgresUpgrade || r.Mode == PackagesPostgresDropOld || r.Mode == PackagesPostgresReindex {
 		r.Target = r.expect
 	}
 	if r.Items == nil {
@@ -667,11 +681,15 @@ const (
 	PackagesPostgresUpgrade = "postgres_upgrade"
 	PackagesPostgresDropOld = "postgres_drop_old"
 	PackagesAptSourcesFix   = "apt_sources_fix"
+	// PackagesPostgresReindex rebuilds a cluster's indexes after the
+	// system's collation version changed; expect is "17/main".
+	PackagesPostgresReindex = "postgres_reindex"
 )
 
 // isPostgresMode is a run of the PostgreSQL card on the Updates tab.
 func isPostgresMode(m string) bool {
-	return m == PackagesPostgresUpgrade || m == PackagesPostgresDropOld || m == PackagesAptSourcesFix
+	return m == PackagesPostgresUpgrade || m == PackagesPostgresDropOld || m == PackagesAptSourcesFix ||
+		m == PackagesPostgresReindex
 }
 
 // PackageRule says what happens on servers with a tag.

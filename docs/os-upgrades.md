@@ -276,6 +276,15 @@ On Debian and Ubuntu servers with PostgreSQL's own packages
   packages are in, the run checks every extension and library is there for N
   before it touches the cluster; otherwise it stops, with the old cluster
   running as before.
+- **Indexes to rebuild after a release upgrade.** A new release brings a new
+  glibc (Ubuntu 24.04 to 26.04: 2.39 to 2.43), which can sort text
+  differently, so indexes on text may be out of order and PostgreSQL warns of
+  a "collation version mismatch" on every connection. The card lists the
+  databases (PostgreSQL 15 and later record the version) and offers
+  **Rebuild indexes**: `reindexdb --all --concurrently`, which keeps tables
+  usable, and only once that worked `ALTER DATABASE … REFRESH COLLATION
+  VERSION` for each, which ends the warning. The release check says ahead
+  that this will be needed.
 - **The old cluster left behind.** Once your applications work on the new
   version, **Remove PostgreSQL 17 main** runs `pg_dropcluster` and removes that
   version's server packages, unless apt would remove anything else with them.
