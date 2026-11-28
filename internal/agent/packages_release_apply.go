@@ -260,7 +260,11 @@ func (a *PackageApplier) upgradeUbuntu(ctx context.Context, info *ReleaseInfo) e
 	if err := os.MkdirAll(ubuntuUpgradeOverrides, 0o755); err != nil {
 		return fmt.Errorf("cannot write the upgrade's settings: %w", err)
 	}
-	if err := writeFileAtomic(cfg, []byte(ubuntuOverride), 0o644); err != nil {
+	override := ubuntuOverrideFor(osRelease()["VERSION_CODENAME"])
+	if override != ubuntuOverride {
+		fmt.Fprintln(a.lw, "argus: apt.postgresql.org stays on for the upgrade and moves to the new release's -pgdg suite")
+	}
+	if err := writeFileAtomic(cfg, []byte(override), 0o644); err != nil {
 		return fmt.Errorf("cannot write the upgrade's settings: %w", err)
 	}
 	defer os.Remove(cfg)
@@ -375,9 +379,11 @@ func distUpgradeFailure(log []byte) (why string, restored bool) {
 		if len(noSource) > 0 {
 			why += ". No source offers these installed packages for the new release either: " + strings.Join(noSource, ", ")
 		}
-		why += ". They usually come from a third-party source, such as apt.postgresql.org, which the upgrader " +
-			"turns off while it runs. Remove the ones you do not use, or make sure that source has packages for " +
-			"the new release, then try again"
+		why += ". They usually come from a third-party source, such as apt.postgresql.org. Argus keeps " +
+			"apt.postgresql.org on for the upgrade, so if " + denied + " came from it, it has no version of it for " +
+			"the new release. The one fix: if no database uses its extension, remove " + denied + " (Check for " +
+			"updates lists the packages nothing uses, with a button to remove them); if one does, wait until its " +
+			"source publishes it for the new release. Then try again"
 		return why, restored
 	}
 	if len(errs) > 3 {

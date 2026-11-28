@@ -54,13 +54,15 @@ var pgClusterDir = "/etc/postgresql"
 var reUpgraderDenied = regexp.MustCompile(`^postgresql-.*[0-9][0-9]`)
 
 // stranded works the list out. nil when the server has nothing stranded or
-// apt could not say.
-func (c PackageChecker) stranded(ctx context.Context) *StrandedPackages {
+// apt could not say. extra are packages a source offers now but not for
+// the new release (packages_release_pgdg.go), stranded by the upgrade.
+func (c PackageChecker) stranded(ctx context.Context, extra []string) *StrandedPackages {
 	out, code, err := output(ctx, c.Run, aptEnv, "apt", "list", "--installed")
 	if err != nil || code != 0 {
 		return nil
 	}
 	local, auto := parseAptInstalledLocal(out)
+	local = sortedUnique(append(local, extra...))
 	if len(local) == 0 {
 		return nil
 	}

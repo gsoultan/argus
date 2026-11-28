@@ -271,8 +271,18 @@ func (c PackageChecker) release(ctx context.Context, r PackageReport) *ReleaseIn
 			info.PrepareRabbitMQ = prep
 		}
 	}
+	var pgdgMissing []string
+	if info.Tool == releaseToolUbuntu {
+		var b string
+		if b, pgdgMissing = c.pgdgRelease(ctx, info.Version, info.Next, info.NextName); b != "" {
+			info.Blockers = append(info.Blockers, b)
+		}
+		if b := c.libpqAhead(ctx); b != "" {
+			info.Blockers = append(info.Blockers, b)
+		}
+	}
 	if info.Tool == releaseToolUbuntu || info.Tool == releaseToolDebian {
-		info.Stranded = c.stranded(ctx)
+		info.Stranded = c.stranded(ctx, pgdgMissing)
 	}
 	return info
 }
