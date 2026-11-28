@@ -233,6 +233,12 @@ export interface Identity {
    * again on every such request; this only draws the menu entry.
    */
   platformOwner?: boolean
+  /**
+   * True for a super admin: they may open Global from any organization.
+   * Absent from a control plane older than Global, where platformOwner says
+   * the same thing for the default organization only.
+   */
+  superAdmin?: boolean
   /** Monitoring has something for them: every check for the fleet roles, the ones given to them for anyone else. */
   seesChecks?: boolean
 }
@@ -2198,6 +2204,40 @@ export async function renameOrganization(id: string, name: string): Promise<Orga
 export async function setOrganizationDisabled(id: string, disabled: boolean): Promise<Organization> {
   return post<Organization>(
     `/api/v1/platform/organizations/${encodeURIComponent(id)}/${disabled ? 'disable' : 'enable'}`, {})
+}
+
+/* ── Super admins ───────────────────────────────────────────────────────── */
+
+/**
+ * Someone who may open Global: Argus's own updates, backups, setup and
+ * organizations. Install-wide, not a role in any organization, and it gives
+ * no access to any organization's servers.
+ */
+export interface SuperAdmin {
+  email: string
+  displayName: string
+  /** The organization their password lives in. */
+  home: { id: string; name: string }
+  grantedAt: string
+  /** Empty when it was given by the upgrade that introduced Global. */
+  grantedBy: string
+  /** The role they had in the default organization when the upgrade gave it. */
+  fromRole?: string
+  mfaEnrolled: boolean
+}
+
+export async function superAdmins(): Promise<SuperAdmin[]> {
+  return get<SuperAdmin[]>('/api/v1/platform/super-admins')
+}
+
+/** Makes someone a super admin, by the address they sign in with. */
+export async function addSuperAdmin(email: string): Promise<SuperAdmin> {
+  return post<SuperAdmin>('/api/v1/platform/super-admins', { email })
+}
+
+/** Takes it away. Refused for the last one. Their organization roles stay. */
+export async function removeSuperAdmin(email: string): Promise<void> {
+  await send('DELETE', `/api/v1/platform/super-admins/${encodeURIComponent(email)}`)
 }
 
 /* ── Control plane status ───────────────────────────────────────────────── */

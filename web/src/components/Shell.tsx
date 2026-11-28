@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { notifyError } from '~/lib/notify'
 import {
   IconAlertTriangle, IconBuilding, IconCheck, IconSettings, IconChevronDown, IconInfoCircle, IconKey, IconLogout,
-  IconSearch, IconShieldLock,
+  IconSearch, IconShieldLock, IconWorld,
 } from '@tabler/icons-react'
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { SessionsProvider, useSessions } from '~/lib/sessions'
@@ -305,7 +305,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               <OrgSwitcher
                 current={me.org}
                 orgs={me.orgs?.length ? me.orgs : [{ ...me.org, role: me.role, home: true }]}
-                canManage={me.platformOwner === true}
+                canManage={me.superAdmin === true}
+                inGlobal={pathname === '/global'}
               />
             )}
 
@@ -663,10 +664,12 @@ function DataSourceBadge({ source }: { source: DataSource }) {
  * reloads, so every query on screen starts over there: nothing from the
  * organization being left survives the switch, which is the point of it.
  */
-function OrgSwitcher({ current, orgs, canManage }: {
+function OrgSwitcher({ current, orgs, canManage, inGlobal }: {
   current: NonNullable<Identity['org']>
   orgs: NonNullable<Identity['orgs']>
   canManage: boolean
+  /** Global is open: the button says so, and the organization it came from is one click back. */
+  inGlobal: boolean
 }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -678,12 +681,14 @@ function OrgSwitcher({ current, orgs, canManage }: {
           variant="default"
           size="xs"
           radius="md"
-          aria-label={`Organization: ${current.name}. Open the organization menu`}
-          leftSection={<IconBuilding size={14} color="var(--mantine-color-violet-6)" />}
+          aria-label={inGlobal ? 'Global. Open the organization menu' : `Organization: ${current.name}. Open the organization menu`}
+          leftSection={inGlobal
+            ? <IconWorld size={14} color="var(--mantine-color-teal-6)" />
+            : <IconBuilding size={14} color="var(--mantine-color-violet-6)" />}
           rightSection={<IconChevronDown size={13} opacity={0.6} />}
           styles={{ label: { maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis' } }}
         >
-          {current.name}
+          {inGlobal ? 'Global' : current.name}
         </Button>
       </Menu.Target>
       <Menu.Dropdown>
@@ -692,11 +697,15 @@ function OrgSwitcher({ current, orgs, canManage }: {
           <Menu.Item
             key={o.id}
             disabled={switching !== null && o.slug !== switching}
-            fw={o.id === current.id ? 600 : undefined}
-            leftSection={o.id === current.id ? <IconCheck size={14} color="var(--mantine-color-violet-6)" /> : <Box w={14} />}
+            fw={o.id === current.id && !inGlobal ? 600 : undefined}
+            leftSection={o.id === current.id && !inGlobal ? <IconCheck size={14} color="var(--mantine-color-violet-6)" /> : <Box w={14} />}
             rightSection={<Text size={FS.micro} c="dimmed">{roleLabel(o.role as UserRole)}</Text>}
             onClick={async () => {
-              if (o.id === current.id) return
+              if (o.id === current.id) {
+                // Back from Global to the organization the session is in.
+                if (inGlobal) void navigate({ to: '/' })
+                return
+              }
               setSwitching(o.slug)
               try {
                 await switchOrganization(o.slug)
@@ -718,8 +727,16 @@ function OrgSwitcher({ current, orgs, canManage }: {
           <>
             <Menu.Divider />
             <Menu.Item
+              fw={inGlobal ? 600 : undefined}
+              leftSection={inGlobal ? <IconCheck size={14} color="var(--mantine-color-teal-6)" /> : <IconWorld size={14} color="var(--mantine-color-teal-6)" />}
+              rightSection={<Text size={FS.micro} c="dimmed">Super admins</Text>}
+              onClick={() => void navigate({ to: '/global' })}
+            >
+              Global
+            </Menu.Item>
+            <Menu.Item
               leftSection={<IconSettings size={14} />}
-              onClick={() => void navigate({ to: '/settings', search: { section: 'organizations' } })}
+              onClick={() => void navigate({ to: '/global', search: { section: 'organizations' } })}
             >
               Manage organizations
             </Menu.Item>

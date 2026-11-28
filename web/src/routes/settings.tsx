@@ -5,9 +5,9 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate, useSearch } from '@tanstack/react-router'
 import {
-  IconActivityHeartbeat, IconAlertTriangle, IconBrandTelegram, IconBuilding, IconChecklist, IconDeviceDesktop, IconDevices, IconDeviceFloppy, IconInfoCircle, IconLock, IconLockPassword,
+  IconActivityHeartbeat, IconAlertTriangle, IconBrandTelegram, IconBuilding, IconCrown, IconHome, IconChecklist, IconDeviceDesktop, IconDevices, IconDeviceFloppy, IconInfoCircle, IconLock, IconLockPassword,
   IconDatabase, IconDatabaseExport, IconFileText, IconLifebuoy, IconNetwork, IconPackage, IconRefresh, IconShieldLock, IconTerminal2, type IconProps,
 } from '@tabler/icons-react'
 import { PageBody, PageHeader, SectionCard } from '~/components/page'
@@ -21,6 +21,8 @@ import { DIRECT_SSH_CHOICES, directSshLabel, directSshLoosens } from '~/lib/dire
 import { guard } from '~/lib/guard'
 import { EnrolledAgents } from '~/components/EnrolledAgents'
 import { Organizations } from '~/components/Organizations'
+import { SuperAdmins } from '~/components/SuperAdmins'
+import { GlobalHome } from '~/components/GlobalHome'
 import { ApprovalPolicySettings } from '~/components/ApprovalPolicySettings'
 import { TelegramBots } from '~/components/TelegramBots'
 import { SecretsServers } from '~/components/SecretsServers'
@@ -43,7 +45,7 @@ import {
 
 export const Route = createFileRoute('/settings')({
   beforeLoad: ({ context }) => guard(context.queryClient, 'fleet'),
-  component: Settings,
+  component: () => <SettingsPage scope="org" />,
   // Which section is open, so a reload or a shared link lands on it.
   validateSearch: (s: Record<string, unknown>): { section?: string } => ({
     ...(typeof s.section === 'string' && s.section ? { section: s.section } : {}),
@@ -80,7 +82,7 @@ const ALL_FIELDS = RECORDING_POLICY
 const CAN_EDIT_POLICY = new Set(['owner', 'admin'])
 
 type PolicySectionId = 'access' | 'recording' | 'hosts'
-type PlatformSectionId = 'organizations' | 'status' | 'control-updates' | 'control-backups' | 'control-readiness'
+type PlatformSectionId = 'global-home' | 'organizations' | 'super-admins' | 'status' | 'control-updates' | 'control-backups' | 'control-readiness'
 type ServerSectionId = 'asset-types' | 'updates' | 'software' | 'logs' | 'disks'
 type OrgSectionId = 'approval-policy' | 'telegram' | 'secrets-servers'
 type SectionId = PolicySectionId | ControlSectionId | PlatformSectionId | ServerSectionId | OrgSectionId
@@ -106,12 +108,24 @@ const POLICY_FIELDS: Record<PolicySectionId, FieldSpec[]> = {
   hosts: [],
 }
 
-function Settings() {
+/**
+ * Settings, in one of two places with the same layout:
+ *
+ * - `org`: an organization's own rules, at /settings, for its admins.
+ * - `global`: Argus itself, at /global, for super admins only. Updates,
+ *   backups, status, the Argus-wide settings and the organizations. It holds
+ *   no servers, databases or people; those are always an organization's.
+ *
+ * Before Global these were all one page in the default organization, where
+ * every organization's admins could also read and save the Argus-wide parts.
+ */
+export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
+  const global = scope === 'global'
   const { data: saved } = useQuery(policyQuery())
   const { data: me } = useQuery(meQuery())
   const savePolicy = useSavePolicy()
   const [confirmOpen, confirm] = useDisclosure(false)
-  const { section } = Route.useSearch()
+  const { section } = useSearch({ strict: false }) as { section?: string }
   const navigate = useNavigate()
 
   /**
@@ -131,8 +145,13 @@ function Settings() {
   // control.yaml and control.env by hand. Admins and owners only, and only
   // against a real control plane -- there is no fixture of a configuration
   // file worth pretending to edit.
-  const showControl = canEdit && isConfigured()
-  const ctl = useControlSettings(showControl)
+  const superAdmin = me?.superAdmin === true
+  const showControl = global ? superAdmin && isConfigured() : false
+  // Outside the default organization, Storage and Cloud identities are the
+  // organization's own view: its own recording storage, and the identities
+  // Global lets it use.
+  const orgOwn = !global && canEdit && isConfigured() && me?.org !== undefined && !me.org.default
+  const ctl = useControlSettings(showControl || orgOwn)
 
   const toggled = useMemo(() => {
     if (!saved || !draft) return []
@@ -153,19 +172,25 @@ function Settings() {
   }))
   const controlItems: NavItem[] = showControl
     ? CONTROL_SECTIONS.map((c) => ({ id: c.id, label: c.label, icon: c.icon, changed: ctl.changedSections.includes(c) }))
-    : []
+    : orgOwn
+      ? CONTROL_SECTIONS.filter((c) => c.id === 'storage' || c.id === 'cloud')
+        .map((c) => ({ id: c.id, label: c.id === 'storage' ? 'Recording storage' : c.label, icon: c.icon, changed: false }))
+      : []
   // Organizations: platform owners only, and only against a real control
   // plane. The server decides who that is; this only places the entry.
-  const platformItems: NavItem[] = me?.platformOwner && isConfigured()
-    ? [{ id: 'organizations', label: 'Organizations', icon: IconBuilding, changed: false }]
+  const platformItems: NavItem[] = global && superAdmin && isConfigured()
+    ? [
+      { id: 'organizations', label: 'Organizations', icon: IconBuilding, changed: false },
+      { id: 'super-admins', label: 'Super admins', icon: IconCrown, changed: false },
+    ]
     : []
   // Status: argus-control's own health. The same audience as Organizations,
   // because the host and the database it describes are every organization's.
-  const showStatus = Boolean(me?.platformOwner) && isConfigured()
+  const showStatus = global && superAdmin && isConfigured()
   const problems = useStatusProblems(showStatus)
   const readinessNeeds = useReadinessNeeds(showStatus)
   const statusItems: NavItem[] = showStatus
-    ? [{
+    ? [{ id: 'global-home', label: 'Home', icon: IconHome, changed: false }, {
         id: 'status', label: 'Status', icon: IconActivityHeartbeat, changed: false,
         ...(problems && problems.length > 0
           ? { count: { n: problems.length, color: problems.some((p) => p.severity === 'critical') ? 'rose' : 'amber' } }
@@ -180,7 +205,7 @@ function Settings() {
     : []
   // Operating system updates: read by whoever reads the fleet, changed by
   // an admin or owner, and only against a real control plane.
-  const serverItems: NavItem[] = isConfigured() && me && (canEdit || me.role === 'auditor')
+  const serverItems: NavItem[] = !global && isConfigured() && me && (canEdit || me.role === 'auditor')
     ? [
       { id: 'asset-types', label: 'Asset types', icon: IconDevices, changed: false },
       { id: 'updates', label: 'Updates', icon: IconPackage, changed: false },
@@ -191,7 +216,7 @@ function Settings() {
     : []
   // The organization's approval policy: everyone signed in reads it, owners
   // change it (approval_policy.go decides who).
-  const orgItems: NavItem[] = isConfigured() && me
+  const orgItems: NavItem[] = !global && isConfigured() && me
     ? [
       { id: 'approval-policy', label: 'Approval policy', icon: IconChecklist, changed: false },
       // The organization's own Telegram bots: admins and owners only.
@@ -200,22 +225,27 @@ function Settings() {
       ...(canEdit ? [{ id: 'secrets-servers' as const, label: 'Secrets servers', icon: IconLockPassword, changed: false }] : []),
     ]
     : []
-  const items = [...orgItems, ...statusItems, ...policyItems, ...serverItems, ...controlItems, ...platformItems]
+  const shownPolicy = global ? [] : policyItems
+  const items = [...orgItems, ...statusItems, ...shownPolicy, ...serverItems, ...controlItems, ...platformItems]
   // The same headings as the sidebar, so a setting is found where its
   // feature lives: Connect's rules under Connect, Cloud's under Cloud, and
   // how Argus itself runs at the end, for the people who run it.
   const byId = (ids: string[]) => ids.flatMap((id) => items.filter((i) => i.id === id))
-  const ARGUS_ITSELF = ['status', 'control-updates', 'control-backups', 'control-readiness',
-    'addresses', 'certificate', 'database', 'storage', 'signin', 'security', 'alerts', 'organizations']
-  const sectionGroups = [
-    { title: 'Organization', items: orgItems },
-    { title: 'Connect', items: [...policyItems, ...serverItems] },
-    { title: 'Cloud', items: byId(['cloud']) },
-    { title: 'Argus itself', items: byId(ARGUS_ITSELF) },
-  ].filter((g) => g.items.length > 0)
-  const active: SectionId = items.find((i) => i.id === section)?.id ?? 'access'
+  const sectionGroups = (global
+    ? [
+      { title: 'Global', items: byId(['global-home']) },
+      { title: 'Argus itself', items: byId(['status', 'control-updates', 'control-backups', 'control-readiness']) },
+      { title: 'Argus-wide settings', items: byId(['addresses', 'certificate', 'database', 'storage', 'signin', 'security', 'alerts', 'cloud']) },
+      { title: 'Organizations', items: platformItems },
+    ]
+    : [
+      { title: 'Organization', items: [...orgItems, ...byId(['storage'])] },
+      { title: 'Connect', items: [...policyItems, ...serverItems] },
+      { title: 'Cloud', items: byId(['cloud']) },
+    ]).filter((g) => g.items.length > 0)
+  const active: SectionId = items.find((i) => i.id === section)?.id ?? (global ? 'global-home' : 'access')
   const open = (id: string | null) => {
-    if (id) void navigate({ to: '/settings', search: { section: id }, replace: true })
+    if (id) void navigate({ to: global ? '/global' : '/settings', search: { section: id }, replace: true })
   }
 
   const set = (key: PolicyKey, value: boolean) => {
@@ -253,10 +283,12 @@ function Settings() {
   return (
     <Box>
       <PageHeader
-        title="Settings"
-        description="The rules for sessions, and how Argus itself runs. The defaults are the safe choice."
+        title={global ? 'Global' : 'Settings'}
+        description={global
+          ? 'How Argus itself runs, for every organization on it. Only super admins can open this, and it holds no servers, databases or people of its own.'
+          : `${me?.org ? `${me.org.name}'s` : 'The'} rules for sessions and its servers. The defaults are the safe choice.`}
         actions={
-          changeCount > 0 ? (
+          !global && changeCount > 0 ? (
             <>
               <Button variant="subtle" color="slate" onClick={discard}>
                 Discard
@@ -274,7 +306,7 @@ function Settings() {
       />
 
       <PageBody>
-        {!canEdit && me && (
+        {!global && !canEdit && me && (
           <Alert color="slate" icon={<IconInfoCircle size={16} />} title="Read-only" p="xs">
             <Text size={FS.body} lh={1.5}>
               Session policy is changed by an owner or admin. Your role is{' '}
@@ -307,23 +339,26 @@ function Settings() {
         {/* One section at a time, picked from the list, so no section is
             further down a long page than the screen. */}
         <Group align="flex-start" gap="lg" wrap="nowrap">
-          <Box component="nav" aria-label="Settings sections" w={210} visibleFrom="md" style={{ flexShrink: 0 }}>
-            {sectionGroups.map((g) => (
-              <SectionNav key={g.title} title={g.title} items={g.items} active={active} onOpen={open} />
-            ))}
-          </Box>
+          {/* Global's sections are the sidebar itself (nav.ts globalGroups). */}
+          {!global && (
+            <Box component="nav" aria-label="Settings sections" w={210} visibleFrom="md" style={{ flexShrink: 0 }}>
+              {sectionGroups.map((g) => (
+                <SectionNav key={g.title} title={g.title} items={g.items} active={active} onOpen={open} />
+              ))}
+            </Box>
+          )}
 
           <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
-            <Select
+            {!global && <Select
               hiddenFrom="md"
               aria-label="Settings section"
               allowDeselect={false}
               value={active}
               onChange={open}
               data={sectionGroups.map((g) => ({ group: g.title, items: g.items.map(navOption) }))}
-            />
+            />}
 
-            {active === 'access' && (
+            {!global && active === 'access' && (
               <>
                 <SectionCard
                   title="Through the console"
@@ -346,7 +381,7 @@ function Settings() {
               </>
             )}
 
-            {active === 'recording' && (
+            {!global && active === 'recording' && (
               <>
                 <PolicyCard
                   icon={IconLock}
@@ -374,7 +409,7 @@ function Settings() {
               </>
             )}
 
-            {active === 'hosts' && (
+            {!global && active === 'hosts' && (
               <>
                 <EnrolledAgents />
                 <HostsAndTrust />
@@ -397,16 +432,19 @@ function Settings() {
                 <ApprovalLocksCard />
               </>
             )}
+            {active === 'super-admins' && platformItems.length > 0 && me && <SuperAdmins me={me.email} />}
 
+            {active === 'global-home' && statusItems.length > 0 && <GlobalHome onOpen={open} />}
             {active === 'status' && statusItems.length > 0 && <ControlStatusSection onOpen={open} />}
             {active === 'control-updates' && statusItems.length > 0 && <ControlUpdateSection />}
             {active === 'control-backups' && statusItems.length > 0 && <ControlBackupsSection />}
             {active === 'control-readiness' && statusItems.length > 0 && <ControlReadinessSection onOpen={open} />}
 
             {/* Outside the default organization, Storage is the organization's own. */}
-            {showControl && active === 'storage' && me?.org && !me.org.default && <OrgStorage />}
+            {orgOwn && active === 'storage' && <OrgStorage />}
+            {orgOwn && active === 'cloud' && (ctl.loading ? <Skeleton h={240} /> : <ControlSection id="cloud" ctl={ctl} />)}
 
-            {showControl && controlItems.some((c) => c.id === active) && !(active === 'storage' && me?.org && !me.org.default) && (
+            {showControl && controlItems.some((c) => c.id === active) && (
               <>
                 <ControlSaveBar ctl={ctl} />
                 {ctl.loading ? (
@@ -414,7 +452,7 @@ function Settings() {
                 ) : (
                   <ControlSection id={active as ControlSectionId} ctl={ctl} />
                 )}
-                {active === 'security' && me?.platformOwner && (
+                {active === 'security' && (
                   <FleetRecoveryKey />
                 )}
               </>

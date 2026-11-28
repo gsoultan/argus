@@ -33,7 +33,7 @@ export default function ControlCard() {
               {n} problem{n === 1 ? '' : 's'}
             </Badge>
       ) : undefined}
-      action={<AnchorLink to="/settings" search={{ section: 'status' }} size={FS.meta}>Status ›</AnchorLink>}
+      action={<AnchorLink to="/global" search={{ section: 'status' }} size={FS.meta}>Status ›</AnchorLink>}
     >
       {!st ? (
         error || data !== undefined

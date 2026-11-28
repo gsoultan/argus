@@ -26,3 +26,12 @@ export async function guard(queryClient: QueryClient, audience: Audience): Promi
   const me = await queryClient.ensureQueryData(meQuery()).catch(() => undefined)
   if (me && !canSee(me.role, audience)) throw redirect({ to: '/assets', replace: true })
 }
+
+/**
+ * Global: super admins only. Anyone else lands on Home; the control plane
+ * answers 404 to their requests there anyway.
+ */
+export async function guardGlobal(queryClient: QueryClient): Promise<void> {
+  const me = await queryClient.ensureQueryData(meQuery()).catch(() => undefined)
+  if (me && me.superAdmin !== true) throw redirect({ to: '/', replace: true })
+}

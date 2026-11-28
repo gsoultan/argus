@@ -176,7 +176,7 @@ function Cloud() {
           )}
           {tab === 'overview' && (
             accounts.data ? (
-              <CloudOverview accounts={list} bases={accounts.data.bases} admin={admin} platform={!me?.org || me.org.default} onTab={setTab}
+              <CloudOverview accounts={list} bases={accounts.data.bases} admin={admin} platform={me?.superAdmin === true} onTab={setTab}
                 findings={findings.data}
                 instances={q.instance.data} firewalls={q.firewall.data} volumes={q.volume.data} addresses={q.address.data} />
             ) : (

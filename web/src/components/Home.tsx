@@ -24,7 +24,6 @@ import { FS, SP } from '~/theme'
 import type { AuditEvent, User } from '~/types/domain'
 
 // Each drawn for one kind of reader only, so each is its own download.
-const ControlCard = lazy(() => import('~/components/home/ControlCard'))
 const PersonalHome = lazy(() => import('~/components/home/PersonalHome'))
 
 /**
@@ -106,7 +105,7 @@ interface Need {
 
 function NeedsYou({ me }: { me: User | undefined }) {
   const admin = canSee(me?.role, 'admin')
-  const platform = Boolean(me?.platformOwner) && isConfigured()
+  const platform = Boolean(me?.superAdmin) && isConfigured()
   const { data: stats } = useQuery(statsQuery())
   const { data: held } = useQuery(directLoginsQuery())
   const { data: pending } = useQuery(requestsQuery('pending'))
@@ -185,11 +184,10 @@ function NeedCard({ need: n }: { need: Need }) {
  * The fleet, live: what needs someone, five numbers, the day by hour, who is
  * on a server, how the servers are doing, and the audit log as it is written.
  * All of it from one dashboard the control plane builds and streams; see
- * lib/homeLive.ts. argus-control's own card is for platform managers.
+ * lib/homeLive.ts. argus-control's own resources are on Global's Home.
  */
 function FleetHome({ me }: { me: User }) {
   useEffect(() => retainHome(), [])
-  const platform = Boolean(me.platformOwner) && isConfigured()
   return (
     <Stack gap="lg">
       <FleetNeeds me={me} />
@@ -204,7 +202,6 @@ function FleetHome({ me }: { me: User }) {
         </Stack>
         <Stack gap="md" className="argus-homegrid-side">
           <FleetHealth />
-          {platform && <Suspense fallback={<Skeleton h={240} radius="md" />}><ControlCard /></Suspense>}
         </Stack>
       </Box>
       <HappeningNow words={eventWords} />
@@ -219,7 +216,7 @@ function FleetHome({ me }: { me: User }) {
  */
 function FleetNeeds({ me }: { me: User }) {
   const admin = canSee(me.role, 'admin')
-  const platform = Boolean(me.platformOwner) && isConfigured()
+  const platform = Boolean(me.superAdmin) && isConfigured()
   const { waiting, unreviewed, fullDisks, failed15m, down } = useLiveNeeds()
   const { data: status } = useQuery({ ...controlStatusQuery(), enabled: platform })
   if (!waiting) return <Skeleton h={48} radius="md" />
@@ -279,7 +276,7 @@ function controlNeed(status: unknown): Need | null {
     key: 'control', icon: IconActivityHeartbeat, color: critical ? 'rose' : 'amber',
     title: problems.length === 1 ? `argus-control: ${lowerFirst(problems[0]!.title)}` : `argus-control has ${problems.length} problems`,
     detail: problems.length === 1 ? (problems[0]!.detail ?? '') : problems.map((p) => p.title).slice(0, 2).join(' · '),
-    action: <ButtonLink variant="subtle" size="compact-sm" style={{ flexShrink: 0 }} to="/settings" search={{ section: 'status' }}>Status ›</ButtonLink>,
+    action: <ButtonLink variant="subtle" size="compact-sm" style={{ flexShrink: 0 }} to="/global" search={{ section: 'status' }}>Status ›</ButtonLink>,
   }
 }
 
