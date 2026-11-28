@@ -144,11 +144,13 @@ asks apt.postgresql.org whether it serves the new release and which of the
 PostgreSQL packages installed from it it has there. The ones it lacks are a
 blocker on the card, and go into the list below, where those nothing uses
 (an extension for a PostgreSQL version with no cluster, or one no database
-has) can be removed. The check also flags a `libpq5` that no source offers
+has) can be removed. The run also handles a `libpq5` that no source offers
 and that ranks above every sourced one (Percona's `2:15.8-1.jammy`, say):
 newer psql fails against it with `undefined symbol: PQsendPipelineSync`, and
-the card gives the `apt-get install --allow-downgrades` line that puts the
-sourced one back.
+the run puts the sourced one back first (`apt-get install --allow-downgrades`),
+after a simulation that must remove nothing. Argus's own packages
+(`argus-agent`, `argus-control`) come from no apt source on purpose and are not
+listed.
 
 To catch this before an upgrade starts, the **New release available** card
 lists the installed packages that no apt source offers. The agent works out
