@@ -12,7 +12,7 @@ function facts(over: Partial<PgPerfFacts> = {}): PgPerfFacts {
     overview: {
       versionNum: 160004, maxConnections: 100, reservedConnections: 3, blksHit: 99_000_000, blksRead: 100_000,
       commits: 1_000_000, rollbacks: 1000, deadlocks: 0, tempFiles: 0, tempBytes: 0, statsReset: '2026-11-01 00:00:00+00',
-      uptimeS: 30 * 86400, dbBytes: 20 * 1024 ** 3, statements: true, preload: 'pg_stat_statements', replica: false, xidAge: 1000,
+      uptimeS: 30 * 86400, dbBytes: 20 * 1024 ** 3, statements: true, preload: 'pg_stat_statements', preloadReadable: true, login: 'app', replica: false, xidAge: 1000,
     },
     activity: [{ state: 'active', waitType: '', count: 3, longestTxS: 1, longestActiveS: 1, here: true }],
     clients: [],
@@ -101,6 +101,24 @@ describe('statements', () => {
     const f = facts({ statements: null, overview: { ...facts().overview, statements: false, preload: 'auto_explain' } })
     const r = analyzePostgres(f, NOW).findings.find((x) => x.id === 'no-statements')
     expect(r?.sql).toContain("shared_preload_libraries = 'auto_explain,pg_stat_statements'")
+  })
+  it('says how to unlock shared_preload_libraries when the login may not read it', () => {
+    const f = facts({ statements: null, overview: { ...facts().overview, statements: false, preload: '', preloadReadable: false, login: 'Report User' } })
+    const r = analyzePostgres(f, NOW).findings.find((x) => x.id === 'no-statements')
+    expect(r?.evidence.join(' ')).toContain('cannot be seen')
+    expect(r?.evidence.join(' ')).toContain('GRANT pg_read_all_settings TO "Report User";')
+    expect(r?.sql).toContain('GRANT pg_read_all_settings TO "Report User";')
+    expect(r?.sql).not.toContain('ALTER SYSTEM')
+  })
+  it('knows pg_stat_statements was not preloaded from its own error, even when the setting is hidden', () => {
+    const f = facts({
+      statements: null,
+      statementsError: 'pg_stat_statements must be loaded via "shared_preload_libraries"',
+      overview: { ...facts().overview, statements: true, preload: '', preloadReadable: false },
+    })
+    const r = analyzePostgres(f, NOW).findings.find((x) => x.id === 'no-statements')
+    expect(r?.evidence).toContain('It is not in shared_preload_libraries.')
+    expect(r?.sql).toContain("'<current list>,pg_stat_statements'")
   })
 })
 
