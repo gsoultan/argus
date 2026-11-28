@@ -705,6 +705,8 @@ func runDaemon(args []string) int {
 	if rep.Enabled() {
 		uploads = agent.NewUploads(*stateDir, rep, log)
 		uploads.Keep = *keepShipped
+		uploads.Recordings = *dir
+		uploads.Recording = col.IsRecording
 		go agent.Supervise(ctx, log, "recording uploads", func(ctx context.Context) {
 			uploads.Run(ctx, time.Minute)
 		})
