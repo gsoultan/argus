@@ -7,7 +7,7 @@ import { useDisclosure } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate, useSearch } from '@tanstack/react-router'
 import {
-  IconActivityHeartbeat, IconAlertTriangle, IconBrandTelegram, IconBuilding, IconCrown, IconHome, IconChecklist, IconDeviceDesktop, IconDevices, IconDeviceFloppy, IconInfoCircle, IconLock, IconLockPassword,
+  IconActivityHeartbeat, IconAlertTriangle, IconBrandTelegram, IconBuilding, IconHome, IconUsers, IconChecklist, IconDeviceDesktop, IconDevices, IconDeviceFloppy, IconInfoCircle, IconLock, IconLockPassword,
   IconDatabase, IconDatabaseExport, IconFileText, IconLifebuoy, IconNetwork, IconPackage, IconRefresh, IconShieldLock, IconTerminal2, type IconProps,
 } from '@tabler/icons-react'
 import { PageBody, PageHeader, SectionCard } from '~/components/page'
@@ -181,7 +181,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
   const platformItems: NavItem[] = global && superAdmin && isConfigured()
     ? [
       { id: 'organizations', label: 'Organizations', icon: IconBuilding, changed: false },
-      { id: 'super-admins', label: 'Super admins', icon: IconCrown, changed: false },
+      { id: 'super-admins', label: 'Users', icon: IconUsers, changed: false },
     ]
     : []
   // Status: argus-control's own health. The same audience as Organizations,

@@ -4,7 +4,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { IconAlertTriangle, IconCrown, IconPlus, IconTrash } from '@tabler/icons-react'
+import { IconAlertTriangle, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { relTime } from '~/components/primitives'
 import { notifyError, notifyOk } from '~/lib/notify'
@@ -29,7 +29,7 @@ export function SuperAdmins({ me }: { me: string }) {
     mutationFn: (e: string) => addSuperAdmin(e),
     onSuccess: (s) => {
       void qc.invalidateQueries({ queryKey: key })
-      notifyOk('Super admin added', `${s.displayName || s.email} can open Global now.`)
+      notifyOk('User added', `${s.displayName || s.email} can open Global now.`)
       addModal.close()
       setEmail('')
     },
@@ -39,7 +39,7 @@ export function SuperAdmins({ me }: { me: string }) {
     mutationFn: (e: string) => removeSuperAdmin(e),
     onSuccess: (_, e) => {
       void qc.invalidateQueries({ queryKey: key })
-      notifyOk('Super admin removed', `${e} can no longer open Global. Their roles in organizations are unchanged.`)
+      notifyOk('User removed', `${e} can no longer open Global. Their roles in organizations are unchanged.`)
       setRemoving(null)
     },
     onError: (err) => notifyError('Could not remove them', err),
@@ -50,11 +50,11 @@ export function SuperAdmins({ me }: { me: string }) {
   return (
     <>
       <SectionCard
-        title="Super admins"
-        icon={IconCrown}
+        title="Users"
+        icon={IconUsers}
         iconColor="teal"
-        description="The people who can open Global. Being one gives no access to any organization's servers, databases or people; that comes from a role in the organization."
-        action={<Button size="xs" leftSection={<IconPlus size={14} />} onClick={addModal.open}>Add super admin</Button>}
+        description="The people who can open Global. Each is a super admin. Being one gives no access to any organization's servers, databases or people; that comes from a role in the organization."
+        action={<Button size="xs" leftSection={<IconPlus size={14} />} onClick={addModal.open}>Add user</Button>}
         flush
       >
         {error ? (
@@ -95,8 +95,8 @@ export function SuperAdmins({ me }: { me: string }) {
                       : <Badge size="sm" color="rose" variant="light">None</Badge>}
                   </Table.Td>
                   <Table.Td ta="right">
-                    <Tooltip label={last ? 'There must always be one super admin' : 'Remove super admin'} withArrow>
-                      <ActionIcon variant="subtle" color="rose" disabled={last} aria-label={`Remove ${s.email} as super admin`}
+                    <Tooltip label={last ? 'Global must always have one user' : 'Remove from Global'} withArrow>
+                      <ActionIcon variant="subtle" color="rose" disabled={last} aria-label={`Remove ${s.email} from Global`}
                         onClick={() => setRemoving(s)}>
                         <IconTrash size={15} />
                       </ActionIcon>
@@ -109,7 +109,7 @@ export function SuperAdmins({ me }: { me: string }) {
         )}
       </SectionCard>
 
-      <Modal opened={adding} onClose={addModal.close} title="Add a super admin" size="md">
+      <Modal opened={adding} onClose={addModal.close} title="Add a user to Global" size="md">
         <Stack gap="sm">
           <Text size={FS.body} lh={1.5}>
             They can open Global from any organization they belong to: Argus updates, backups,
@@ -125,7 +125,7 @@ export function SuperAdmins({ me }: { me: string }) {
         </Stack>
       </Modal>
 
-      <Modal opened={removing !== null} onClose={() => setRemoving(null)} title="Remove super admin" size="md">
+      <Modal opened={removing !== null} onClose={() => setRemoving(null)} title="Remove from Global" size="md">
         {removing && (
           <Stack gap="sm">
             <Text size={FS.body} lh={1.5}>

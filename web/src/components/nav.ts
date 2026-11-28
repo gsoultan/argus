@@ -4,7 +4,7 @@ import {
   type IconProps,
 } from '@tabler/icons-react'
 import {
-  IconActivityHeartbeat, IconBell, IconBuilding, IconCertificate, IconCloudUpload, IconCrown, IconDatabaseExport,
+  IconActivityHeartbeat, IconBell, IconBuilding, IconCertificate, IconCloudUpload, IconDatabaseExport,
   IconLifebuoy, IconNetwork, IconRefresh,
 } from '@tabler/icons-react'
 import type { ComponentType } from 'react'
@@ -315,7 +315,7 @@ export function globalGroups(): NavGroup[] {
     ] },
     { label: 'Organizations', items: [
       at('organizations', 'Organizations', IconBuilding, 'Add, rename or switch off organizations'),
-      at('super-admins', 'Super admins', IconCrown, 'Who can open Global'),
+      at('super-admins', 'Users', IconUsersGroup, 'The super admins: who can open Global'),
     ] },
   ]
 }
