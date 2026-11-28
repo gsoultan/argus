@@ -55,6 +55,12 @@ export interface PgOverview {
   /** pg_stat_statements is installed in this database. */
   statements: boolean
   preload: string
+  /** shared_preload_libraries could be read. pg_settings hides it from a
+   *  login without superuser or pg_read_all_settings, where current_setting
+   *  would fail the whole read instead. */
+  preloadReadable: boolean
+  /** The login the page reads as. */
+  login: string
   replica: boolean
   /** age(datfrozenxid) of this database. */
   xidAge: number
@@ -191,9 +197,11 @@ export const PG_PERF_SQL = {
   extract(epoch FROM now() - pg_postmaster_start_time())::bigint::text,
   pg_database_size(current_database())::text,
   (SELECT count(*) FROM pg_extension WHERE extname = 'pg_stat_statements')::text,
-  current_setting('shared_preload_libraries'),
+  coalesce((SELECT setting FROM pg_settings WHERE name = 'shared_preload_libraries'), ''),
   pg_is_in_recovery()::text,
-  (SELECT age(datfrozenxid) FROM pg_database WHERE datname = current_database())::text
+  (SELECT age(datfrozenxid) FROM pg_database WHERE datname = current_database())::text,
+  EXISTS (SELECT 1 FROM pg_settings WHERE name = 'shared_preload_libraries')::text,
+  current_user::text
 FROM pg_stat_database d WHERE d.datname = current_database()`,
 
   activity: `SELECT coalesce(state, ''), coalesce(wait_event_type, ''), count(*)::text,
@@ -271,6 +279,7 @@ export const parse = {
     versionNum: n(r[0]), maxConnections: n(r[1]), reservedConnections: n(r[2]), blksHit: n(r[3]), blksRead: n(r[4]),
     commits: n(r[5]), rollbacks: n(r[6]), deadlocks: n(r[7]), tempFiles: n(r[8]), tempBytes: n(r[9]), statsReset: s(r[10]),
     uptimeS: n(r[11]), dbBytes: n(r[12]), statements: n(r[13]) > 0, preload: s(r[14]), replica: b(r[15]), xidAge: n(r[16]),
+    preloadReadable: b(r[17]), login: s(r[18]),
   }),
   activity: (r: Row): PgActivityGroup => ({
     state: s(r[0]), waitType: s(r[1]), count: n(r[2]), longestTxS: n(r[3]), longestActiveS: n(r[4]), here: b(r[5]),
@@ -565,7 +574,12 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
 
   /* Statements */
   if (f.statements === null) {
-    const loaded = o.preload.split(',').map((x) => x.trim()).includes('pg_stat_statements')
+    // pg_stat_statements says so itself when it was not preloaded, so that
+    // error answers the question even where the setting cannot be read.
+    const notPreloaded = /shared_preload_libraries/i.test(f.statementsError ?? '')
+    const libs = o.preload.split(',').map((x) => x.trim()).filter(Boolean)
+    const loaded: boolean | null = notPreloaded ? false : o.preloadReadable ? libs.includes('pg_stat_statements') : null
+    const grant = `GRANT pg_read_all_settings TO ${o.login ? qi(o.login) : '<login>'};`
     add({
       id: 'no-statements', severity: 'medium', area: 'setup',
       title: 'Which queries are heavy cannot be seen yet',
@@ -573,13 +587,22 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
       evidence: [f.statementsError
         ? `Reading pg_stat_statements failed: ${f.statementsError}`
         : o.statements ? 'pg_stat_statements is installed but could not be read.' : 'pg_stat_statements is not installed in this database.',
-      loaded ? 'It is already in shared_preload_libraries.' : 'It is not in shared_preload_libraries.'],
-      fix: loaded
-        ? 'Install it in this database (Extensions, or the statement below), then come back after the application has run for a while.'
-        : 'Add it to shared_preload_libraries, restart Postgres, then install it in this database (Extensions, or the statements below).',
-      sql: loaded
-        ? 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;'
-        : `ALTER SYSTEM SET shared_preload_libraries = '${[...o.preload.split(',').map((x) => x.trim()).filter(Boolean), 'pg_stat_statements'].join(',')}';\n-- restart Postgres, then:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`,
+      loaded === null
+        ? `Whether it is in shared_preload_libraries cannot be seen: only a superuser or a member of pg_read_all_settings may read that setting, and ${o.login ? `the login ${o.login}` : 'this login'} is neither. A superuser can unlock it with ${grant}`
+        : loaded ? 'It is already in shared_preload_libraries.' : 'It is not in shared_preload_libraries.'],
+      fix: loaded === null
+        ? 'Ask a superuser to run SHOW shared_preload_libraries. If pg_stat_statements is listed, install it in this database (Extensions, or the statement below). If not, add it there, restart Postgres, then install it. Granting pg_read_all_settings to this login lets this page check by itself next time.'
+        : loaded
+          ? 'Install it in this database (Extensions, or the statement below), then come back after the application has run for a while.'
+          : 'Add it to shared_preload_libraries, restart Postgres, then install it in this database (Extensions, or the statements below).',
+      sql: loaded === null
+        ? `-- As a superuser: lets this login read the setting.\n${grant}\n-- If SHOW shared_preload_libraries lists pg_stat_statements:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
+        : loaded
+          ? 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;'
+          : o.preloadReadable
+            ? `ALTER SYSTEM SET shared_preload_libraries = '${[...libs, 'pg_stat_statements'].join(',')}';\n-- restart Postgres, then:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
+            // The current list is hidden, and ALTER SYSTEM would replace it.
+            : `-- As a superuser, add pg_stat_statements to what SHOW shared_preload_libraries lists:\nALTER SYSTEM SET shared_preload_libraries = '<current list>,pg_stat_statements';\n-- restart Postgres, then:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`,
     })
   } else {
     for (const q of f.statements.slice(0, 10)) {
