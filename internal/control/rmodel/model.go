@@ -1344,6 +1344,8 @@ type DatabaseCluster struct {
 	BusySince        *time.Time
 	CreatedBy        string
 	CreatedAt        time.Time
+	// The latest rolling upgrade (migration 122).
+	Upgrade storm.JSON
 }
 
 func (m *DatabaseCluster) Schema(t *storm.Table) {
@@ -1369,6 +1371,8 @@ func (m *DatabaseCluster) Schema(t *storm.Table) {
 	t.CheckNamed("database_clusters_failover_after_s_check", "(failover_after_s >= 10) AND (failover_after_s <= 240)")
 	t.CheckNamed("database_clusters_max_lag_bytes_check", "max_lag_bytes >= 0")
 	t.CheckNamed("database_clusters_term_check", "term >= 1")
+	t.Col(&m.Upgrade).Default("'{}'::jsonb")
+	t.CheckNamed("database_clusters_upgrade_check", "jsonb_typeof(upgrade) = 'object'::text")
 	t.CheckNamed("database_clusters_state_check",
 		"state = ANY (ARRAY['healthy'::text, 'degraded'::text, 'waiting'::text, 'refused'::text, 'failing_over'::text, 'switching'::text, 'rejoining'::text])")
 }

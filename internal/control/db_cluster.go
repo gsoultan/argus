@@ -57,6 +57,8 @@ type DatabaseCluster struct {
 	CreatedBy         string          `json:"createdBy"`
 	CreatedAt         time.Time       `json:"createdAt"`
 	Members           []ClusterMember `json:"members"`
+	// Upgrade is the latest rolling upgrade, running or finished.
+	Upgrade ClusterUpgrade `json:"upgrade"`
 	// Connect is a connection string that always reaches the primary,
 	// whichever member it is: every member, and target_session_attrs.
 	Connect string `json:"connect"`
@@ -100,13 +102,17 @@ func (c DatabaseCluster) primary() (ClusterMember, bool) { return c.member(c.Pri
 
 const clusterCols = `c.id::text, c.primary_database_id::text, c.auto_failover, c.failover_after_s, c.max_lag_bytes,
 	c.auto_failback, c.failback_window, c.term, c.lease_until, c.primary_lsn, c.witness_reachable, c.witness_down_since,
-	c.state, c.reason, c.decided_at, c.busy_since, c.created_by, c.created_at`
+	c.state, c.reason, c.decided_at, c.busy_since, c.created_by, c.created_at, c.upgrade`
 
 func scanCluster(row rowScanner) (DatabaseCluster, error) {
 	var c DatabaseCluster
+	var up []byte
 	err := row.Scan(&c.ID, &c.PrimaryDatabaseID, &c.AutoFailover, &c.FailoverAfterS, &c.MaxLagBytes,
 		&c.AutoFailback, &c.FailbackWindow, &c.Term, &c.LeaseUntil, &c.PrimaryLSN, &c.WitnessReachable, &c.WitnessDownSince,
-		&c.State, &c.Reason, &c.DecidedAt, &c.BusySince, &c.CreatedBy, &c.CreatedAt)
+		&c.State, &c.Reason, &c.DecidedAt, &c.BusySince, &c.CreatedBy, &c.CreatedAt, &up)
+	if err == nil && len(up) > 0 {
+		err = json.Unmarshal(up, &c.Upgrade)
+	}
 	return c, err
 }
 

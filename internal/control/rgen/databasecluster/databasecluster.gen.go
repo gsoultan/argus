@@ -40,9 +40,10 @@ type Row struct {
 	BusySince         runtime.Null[time.Time]
 	CreatedBy         string
 	CreatedAt         time.Time
+	Upgrade           runtime.JSON
 }
 
-const nCols = 18
+const nCols = 19
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -52,12 +53,13 @@ type Query struct {
 	nt   uint8
 	top  uint8 // top-level conjuncts, ANDed at compile time
 
-	strs                 [6]string
-	nums                 [6]int64
-	raws                 [4][16]byte
-	tims                 [4]time.Time
-	bools                [4]bool
-	ns, nn, nr, ntm, nbo uint8
+	strs                      [6]string
+	nums                      [6]int64
+	raws                      [4][16]byte
+	tims                      [4]time.Time
+	bools                     [4]bool
+	jsns                      [2]runtime.JSON
+	ns, nn, nr, ntm, nbo, njs uint8
 
 	anyRaw                 [3][][16]byte
 	anyStr                 [3][]string
@@ -285,6 +287,7 @@ type Pred struct {
 	raw    [16]byte
 	tim    time.Time
 	bol    bool
+	jsn    runtime.JSON
 	anyRaw [][16]byte
 	anyStr []string
 	anyI32 []int32
@@ -323,6 +326,7 @@ var (
 	BusySince         = NullTimeCol{15}
 	CreatedBy         = TextCol{16}
 	CreatedAt         = TimeCol{17}
+	Upgrade           = JSONCol{18}
 )
 
 // UUIDCol addresses a uuid column.
@@ -465,6 +469,36 @@ func (h TimeCol) Gte(v time.Time) Pred   { return Pred{col: h.c, op: runtime.OpG
 func (h TimeCol) Lt(v time.Time) Pred    { return Pred{col: h.c, op: runtime.OpLt, tim: v} }
 func (h TimeCol) Lte(v time.Time) Pred   { return Pred{col: h.c, op: runtime.OpLte, tim: v} }
 
+// JSONCol addresses a jsonb column.
+type JSONCol struct{ c uint8 }
+
+func (h JSONCol) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h JSONCol) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h JSONCol) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h JSONCol) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h JSONCol) Contains(v runtime.JSON) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONContains, jsn: v}
+}
+func (h JSONCol) ContainedBy(v runtime.JSON) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONContainedBy, jsn: v}
+}
+func (h JSONCol) HasAnyKey(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpHasAnyKey, anyStr: runtime.List(v)}
+}
+func (h JSONCol) HasAllKeys(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpHasAllKeys, anyStr: runtime.List(v)}
+}
+
+// TextLikeAny matches the document's text against each LIKE
+// pattern in v. A NULL document reads as the empty string.
+// The patterns are the caller's: escape % and _ in what they
+// quote.
+func (h JSONCol) TextLikeAny(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONTextLikeAny, anyStr: runtime.List(v)}
+}
+func (h JSONCol) IsEmpty() Pred { return Pred{col: h.c, op: runtime.OpJSONIsEmpty} }
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -589,7 +623,7 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		case 4, 7, 9:
 			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
-		case 6, 12, 13, 16:
+		case 6, 12, 13, 16, 18:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		}
 	default:
@@ -604,6 +638,8 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 8, 11, 14, 15, 17:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
+		case 18:
+			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
 		}
 	}
 	if !ok {
@@ -756,8 +792,14 @@ func (q Query) CreatedAtGt(v time.Time) Query           { return q.Where(Created
 func (q Query) CreatedAtGte(v time.Time) Query          { return q.Where(CreatedAt.Gte(v)) }
 func (q Query) CreatedAtLt(v time.Time) Query           { return q.Where(CreatedAt.Lt(v)) }
 func (q Query) CreatedAtLte(v time.Time) Query          { return q.Where(CreatedAt.Lte(v)) }
+func (q Query) UpgradeContains(v runtime.JSON) Query    { return q.Where(Upgrade.Contains(v)) }
+func (q Query) UpgradeContainedBy(v runtime.JSON) Query { return q.Where(Upgrade.ContainedBy(v)) }
+func (q Query) UpgradeHasAnyKey(v ...string) Query      { return q.Where(Upgrade.HasAnyKey(v...)) }
+func (q Query) UpgradeHasAllKeys(v ...string) Query     { return q.Where(Upgrade.HasAllKeys(v...)) }
+func (q Query) UpgradeTextLikeAny(v ...string) Query    { return q.Where(Upgrade.TextLikeAny(v...)) }
+func (q Query) UpgradeIsEmpty() Query                   { return q.Where(Upgrade.IsEmpty()) }
 
-const selectPrefix = `SELECT "id", "primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at" FROM "database_clusters"`
+const selectPrefix = `SELECT "id", "primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at", "upgrade" FROM "database_clusters"`
 const countPrefix = `SELECT count(*) FROM "database_clusters"`
 const existsPrefix = `SELECT 1 FROM "database_clusters"`
 const existsSuffix = ` LIMIT 1`
@@ -810,6 +852,7 @@ var orderTable = [nCols][4]string{
 	{"\"busy_since\"", "\"busy_since\" DESC", "\"busy_since\" ASC NULLS FIRST", "\"busy_since\" DESC NULLS LAST"},
 	{"\"created_by\"", "\"created_by\" DESC", "\"created_by\" ASC NULLS FIRST", "\"created_by\" DESC NULLS LAST"},
 	{"\"created_at\"", "\"created_at\" DESC", "\"created_at\" ASC NULLS FIRST", "\"created_at\" DESC NULLS LAST"},
+	{"\"upgrade\"", "\"upgrade\" DESC", "\"upgrade\" ASC NULLS FIRST", "\"upgrade\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -833,6 +876,7 @@ var identTable = [nCols]string{
 	"\"busy_since\"",
 	"\"created_by\"",
 	"\"created_at\"",
+	"\"upgrade\"",
 }
 
 var lowering = runtime.Lowering{
@@ -855,7 +899,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [18][34]runtime.Frag{
+var fragTable = [19][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1032,6 +1076,14 @@ var fragTable = [18][34]runtime.Frag{
 		runtime.OpLt:    {A: "\"created_at\" < $"},
 		runtime.OpLte:   {A: "\"created_at\" <= $"},
 	},
+	{ // upgrade
+		runtime.OpJSONContains:    {A: "\"upgrade\" @> $"},
+		runtime.OpJSONContainedBy: {A: "\"upgrade\" <@ $"},
+		runtime.OpHasAnyKey:       {A: "\"upgrade\" ?| $"},
+		runtime.OpHasAllKeys:      {A: "\"upgrade\" ?& $"},
+		runtime.OpJSONTextLikeAny: {A: "COALESCE(\"upgrade\"::text, '') LIKE ANY($", B: ")"},
+		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"upgrade\"::text, '') IN ('', 'null', '[]', '{}')"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1113,7 +1165,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"primary_database_id\", \"auto_failover\", \"failover_after_s\", \"max_lag_bytes\", \"auto_failback\", \"failback_window\", \"term\", \"lease_until\", \"primary_lsn\", \"witness_reachable\", \"witness_down_since\", \"state\", \"reason\", \"decided_at\", \"busy_since\", \"created_by\", \"created_at\" FROM \"database_clusters\""
+	distinctTail = ") \"id\", \"primary_database_id\", \"auto_failover\", \"failover_after_s\", \"max_lag_bytes\", \"auto_failback\", \"failback_window\", \"term\", \"lease_until\", \"primary_lsn\", \"witness_reachable\", \"witness_down_since\", \"state\", \"reason\", \"decided_at\", \"busy_since\", \"created_by\", \"created_at\", \"upgrade\" FROM \"database_clusters\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1330,6 +1382,7 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("created_at", "timestamptz", 8, rv[17])
 	}
 	r.CreatedAt = runtime.Timestamptz(rv[17])
+	r.Upgrade = runtime.JSON(runtime.JSONB(rv[18], sl))
 	return nil
 }
 
@@ -1340,6 +1393,7 @@ type binder struct {
 	raws   [4][16]byte
 	tims   [4]time.Time
 	bools  [4]bool
+	jsns   [2]runtime.JSON
 	anyRaw [3][][16]byte
 	anyStr [3][]string
 	anyI32 [3][]int32
@@ -1372,7 +1426,7 @@ func putBinder(b *binder) {
 // own copies. Count and Exists stop here: they have no LIMIT or OFFSET.
 func (q Query) bindPreds(b *binder) []any {
 	v := b.vals[:0]
-	var ns, nn, nr, ntm, nbo, nar, nas, nai32, nai64 uint8
+	var ns, nn, nr, ntm, nbo, njs, nar, nas, nai32, nai64 uint8
 	for i := uint8(0); i < q.nt; i++ {
 		t := q.toks[i]
 		// A predicate's value or a keyset cursor's: both use the arenas.
@@ -1390,7 +1444,7 @@ func (q Query) bindPreds(b *binder) []any {
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
 			case 4, 7, 9:
 				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
-			case 6, 12, 13, 16:
+			case 6, 12, 13, 16, 18:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			}
 			continue
@@ -1406,6 +1460,8 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 8, 11, 14, 15, 17:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
+		case 18:
+			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
 		}
 	}
 	b.vals = v
@@ -1613,7 +1669,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_clusters" ("id", "primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING "id", "primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at"`
+const insertSQL = `INSERT INTO "database_clusters" ("id", "primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at", "upgrade") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING "id", "primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at", "upgrade"`
 
 const updatePrefix = `UPDATE "database_clusters" SET `
 const deletePrefix = `DELETE FROM "database_clusters"`
@@ -1638,9 +1694,10 @@ const (
 	dBusySince         uint64 = 1 << 14
 	dCreatedBy         uint64 = 1 << 15
 	dCreatedAt         uint64 = 1 << 16
+	dUpgrade           uint64 = 1 << 17
 )
 
-const nUpdatable = 17
+const nUpdatable = 18
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1661,6 +1718,7 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"busy_since\" = $", B: ""},          // busy_since
 	{A: "\"created_by\" = $", B: ""},          // created_by
 	{A: "\"created_at\" = $", B: ""},          // created_at
+	{A: "\"upgrade\" = $", B: ""},             // upgrade
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1684,6 +1742,7 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"busy_since\" = now()", B: ""}, // busy_since = the database's clock
 	{},                                   // created_by has no server-side form
 	{A: "\"created_at\" = now()", B: ""}, // created_at = the database's clock
+	{},                                   // upgrade has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1709,6 +1768,7 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // busy_since cannot be added to
 	{}, // created_by cannot be added to
 	{}, // created_at cannot be added to
+	{}, // upgrade cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -1738,9 +1798,10 @@ const (
 	iBusySince         uint64 = 1 << 15
 	iCreatedBy         uint64 = 1 << 16
 	iCreatedAt         uint64 = 1 << 17
+	iUpgrade           uint64 = 1 << 18
 )
 
-const nInsertable = 18
+const nInsertable = 19
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1762,6 +1823,7 @@ var insCols = [nInsertable]string{
 	"\"busy_since\"",
 	"\"created_by\"",
 	"\"created_at\"",
+	"\"upgrade\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1770,7 +1832,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_clusters\""
-const insReturning = " RETURNING \"id\", \"primary_database_id\", \"auto_failover\", \"failover_after_s\", \"max_lag_bytes\", \"auto_failback\", \"failback_window\", \"term\", \"lease_until\", \"primary_lsn\", \"witness_reachable\", \"witness_down_since\", \"state\", \"reason\", \"decided_at\", \"busy_since\", \"created_by\", \"created_at\""
+const insReturning = " RETURNING \"id\", \"primary_database_id\", \"auto_failover\", \"failover_after_s\", \"max_lag_bytes\", \"auto_failback\", \"failback_window\", \"term\", \"lease_until\", \"primary_lsn\", \"witness_reachable\", \"witness_down_since\", \"state\", \"reason\", \"decided_at\", \"busy_since\", \"created_by\", \"created_at\", \"upgrade\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -1789,7 +1851,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"primary_database_id\", \"auto_failover\", \"failover_after_s\", \"max_lag_bytes\", \"auto_failback\", \"failback_window\", \"term\", \"lease_until\", \"primary_lsn\", \"witness_reachable\", \"witness_down_since\", \"state\", \"reason\", \"decided_at\", \"busy_since\", \"created_by\", \"created_at\""
+const updReturning = " RETURNING \"id\", \"primary_database_id\", \"auto_failover\", \"failover_after_s\", \"max_lag_bytes\", \"auto_failback\", \"failback_window\", \"term\", \"lease_until\", \"primary_lsn\", \"witness_reachable\", \"witness_down_since\", \"state\", \"reason\", \"decided_at\", \"busy_since\", \"created_by\", \"created_at\", \"upgrade\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2074,6 +2136,12 @@ func (m *Mut) SetCreatedAtNow() {
 	m.dirty &^= dCreatedAt
 }
 
+func (m *Mut) SetUpgrade(v runtime.JSON) {
+	m.row.Upgrade = v
+	m.dirty |= dUpgrade
+	m.expr &^= dUpgrade
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2141,6 +2209,8 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.CreatedBy)
 		case 17:
 			args = append(args, n.row.CreatedAt)
+		case 18:
+			args = append(args, n.row.Upgrade.OrNull())
 		}
 	}
 	return args
@@ -2304,6 +2374,11 @@ func (n *Ins) SetCreatedAt(v time.Time) {
 	n.set |= iCreatedAt
 }
 
+func (n *Ins) SetUpgrade(v runtime.JSON) {
+	n.row.Upgrade = v
+	n.set |= iUpgrade
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2340,7 +2415,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 17)
+	set := make([]string, 0, 18)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2353,13 +2428,13 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [2][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17},
-	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18},
+	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18},
 }
 
 var assignNames = [2][]string{
-	{"primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at"},
-	{"auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at"},
+	{"primary_database_id", "auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at", "upgrade"},
+	{"auto_failover", "failover_after_s", "max_lag_bytes", "auto_failback", "failback_window", "term", "lease_until", "primary_lsn", "witness_reachable", "witness_down_since", "state", "reason", "decided_at", "busy_since", "created_by", "created_at", "upgrade"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2441,6 +2516,7 @@ var assignFor = map[string]string{
 	"busy_since":          "\"busy_since\" = EXCLUDED.\"busy_since\"",
 	"created_by":          "\"created_by\" = EXCLUDED.\"created_by\"",
 	"created_at":          "\"created_at\" = EXCLUDED.\"created_at\"",
+	"upgrade":             "\"upgrade\" = EXCLUDED.\"upgrade\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2528,7 +2604,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3ffff}
+		n := Ins{row: *r, set: 0x7ffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2541,7 +2617,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 18)
+	args := make([]any, 0, 19)
 	args = append(args, r.ID)
 	args = append(args, r.PrimaryDatabaseID)
 	args = append(args, r.AutoFailover)
@@ -2560,6 +2636,7 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.BusySince.Arg())
 	args = append(args, r.CreatedBy)
 	args = append(args, r.CreatedAt)
+	args = append(args, r.Upgrade.OrNull())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2604,13 +2681,14 @@ var copyCols = []string{
 	"busy_since",
 	"created_by",
 	"created_at",
+	"upgrade",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [18]any
+	buf  [19]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2640,6 +2718,7 @@ func (s *rowSource) Values() []any {
 	s.buf[15] = r.BusySince.Ptr()
 	s.buf[16] = &r.CreatedBy
 	s.buf[17] = &r.CreatedAt
+	s.buf[18] = &r.Upgrade
 	return s.buf[:]
 }
 
@@ -2660,7 +2739,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 18)
+	args := make([]any, 0, 19)
 	args = append(args, r.ID)
 	args = append(args, r.PrimaryDatabaseID)
 	args = append(args, r.AutoFailover)
@@ -2679,6 +2758,7 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.BusySince.Arg())
 	args = append(args, r.CreatedBy)
 	args = append(args, r.CreatedAt)
+	args = append(args, r.Upgrade.OrNull())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -2952,6 +3032,8 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.CreatedBy)
 		case 16:
 			args = append(args, m.row.CreatedAt)
+		case 17:
+			args = append(args, m.row.Upgrade.OrNull())
 		}
 	}
 	return args

@@ -69,8 +69,35 @@ export interface DatabaseCluster {
   createdBy: string
   createdAt: string
   members: ClusterMember[]
+  upgrade: ClusterUpgrade
   connect: string
 }
+
+export type UpgradeAction = 'upgrade' | 'switchover' | 'switchback'
+export type UpgradeStepState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped'
+
+export interface UpgradeStep {
+  action: UpgradeAction
+  member: string
+  hostname: string
+  packages?: string[]
+  runId?: string
+  state: UpgradeStepState
+  detail?: string
+}
+
+/** A rolling upgrade of the members' Postgres packages (db_cluster_upgrade.go). */
+export interface ClusterUpgrade {
+  running: boolean
+  startedBy?: string
+  startedAt?: string
+  finishedAt?: string
+  error?: string
+  steps?: UpgradeStep[]
+}
+
+/** The latest upgrade, and what one would do now or why there is none. */
+export interface UpgradeView { upgrade: ClusterUpgrade; plan?: UpgradeStep[]; why?: string }
 
 export interface ClusterCandidate { eligible: boolean; why?: string; replicas: DatabaseReplica[] }
 export interface ClusterView { cluster: DatabaseCluster | null; candidate?: ClusterCandidate }
@@ -99,6 +126,14 @@ export const clusterQuery = (id: string, enabled = true) =>
     },
   })
 
+export const upgradeQuery = (id: string, enabled = true) =>
+  queryOptions({
+    queryKey: ['database', id, 'cluster', 'upgrade'] as const,
+    queryFn: () => get<UpgradeView>(`${path(id)}/upgrade`),
+    enabled: isConfigured() && enabled,
+    refetchInterval: (q) => ((q.state.data as UpgradeView | undefined)?.upgrade?.running ? 3_000 : 60_000),
+  })
+
 type Action =
   | { kind: 'create' }
   | { kind: 'settings'; settings: ClusterSettings }
@@ -107,6 +142,7 @@ type Action =
   | { kind: 'failover'; to: string }
   | { kind: 'rejoin'; member: string }
   | { kind: 'start' }
+  | { kind: 'upgrade' }
 
 function act(id: string, a: Action): Promise<unknown> {
   switch (a.kind) {
@@ -117,6 +153,7 @@ function act(id: string, a: Action): Promise<unknown> {
     case 'failover': return post(`${path(id)}/failover`, { to: a.to, confirm: true })
     case 'rejoin': return post(`${path(id)}/rejoin`, { member: a.member })
     case 'start': return post(`${path(id)}/start`, {})
+    case 'upgrade': return post(`${path(id)}/upgrade`, {})
   }
 }
 
@@ -186,4 +223,12 @@ export function validWindow(s: string): boolean {
   if (s === '') return true
   const m = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/.exec(s)
   return Boolean(m)
+}
+
+/** One step of an upgrade, in words. */
+export function upgradeStepWords(s: UpgradeStep): string {
+  if (s.action === 'upgrade') {
+    return `Install ${(s.packages ?? []).join(', ') || 'nothing'} on ${s.hostname}`
+  }
+  return s.action === 'switchback' ? `Switch back over to ${s.hostname}` : `Switch over to ${s.hostname}`
 }

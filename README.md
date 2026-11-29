@@ -173,6 +173,14 @@ Postgres's own local socket.
   (`02:00-04:00`). Applications should connect with the multi-host string the
   panel shows, which ends `target_session_attrs=read-write`, so they find the
   primary wherever it is. Automatic failover is off until you turn it on.
+  **Rolling upgrade** installs the Postgres updates the members have
+  waiting, one at a time, so the database keeps taking writes: the replicas
+  first, a switchover, the old primary as a replica, and back to the
+  preferred member. Each install is an ordinary package run on that server,
+  under the same approval policy as its Updates tab, and starting one needs
+  an organization admin as well as a DBA. A member must stream again before
+  the next starts. A new major version is refused on a server in a cluster,
+  since it would stop its replicas following.
 
 The grant that opens a session is the same single-use, signed, minute-long
 grant as a terminal's, bound to the person, the server, the database and the

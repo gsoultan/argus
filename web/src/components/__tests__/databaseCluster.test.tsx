@@ -45,6 +45,7 @@ const cluster = (over: Partial<DatabaseCluster> = {}): DatabaseCluster => ({
   id: 'c1', primaryDatabaseId: 'db1', autoFailover: false, failoverAfterS: 30, maxLagBytes: 16 << 20, autoFailback: false,
   failbackWindow: '', term: 3, primaryLsn: 9000, witnessReachable: true, state: 'healthy', reason: '', createdBy: 'ann@example.com',
   createdAt: '2026-11-29T00:00:00Z', members: [member({ preferred: true }), replica()],
+  upgrade: { running: false },
   connect: 'postgresql://10.0.1.10:5432,10.0.1.20:5432/orders?target_session_attrs=read-write', ...over,
 })
 
@@ -140,11 +141,47 @@ describe('the Cluster panel', () => {
       autoFailover: true, failoverAfterS: 30, maxLagBytes: 16 << 20 })))
   })
 
+  it('shows what a rolling upgrade would do, and starts it on a second click', async () => {
+    const plan = [
+      { action: 'upgrade', member: 'r1', hostname: 'orders-db-02', packages: ['libpq5', 'postgresql-16'], state: 'waiting' },
+      { action: 'switchover', member: 'r1', hostname: 'orders-db-02', state: 'waiting' },
+      { action: 'upgrade', member: 'orders_db_01', hostname: 'orders-db-01', packages: ['postgresql-16'], state: 'waiting' },
+      { action: 'switchback', member: 'orders_db_01', hostname: 'orders-db-01', state: 'waiting' },
+    ]
+    live.get.mockImplementation((p: string) => Promise.resolve(p.endsWith('/upgrade')
+      ? { upgrade: { running: false }, plan } : { cluster: cluster() }))
+    live.post.mockResolvedValue({})
+    panel()
+    const steps = await screen.findByTestId('cluster-upgrade-steps')
+    expect(steps).toHaveTextContent('Install libpq5, postgresql-16 on orders-db-02')
+    expect(steps).toHaveTextContent('Switch over to orders-db-02')
+    expect(steps).toHaveTextContent('Switch back over to orders-db-01')
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade the members' }))
+    expect(live.post).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm: start the upgrade' }))
+    await waitFor(() => expect(live.post).toHaveBeenCalledWith('/api/v1/databases/db1/cluster/upgrade', {}))
+  })
+
+  it('says where an upgrade stopped, and why there is nothing to do', async () => {
+    live.get.mockImplementation((p: string) => Promise.resolve(p.endsWith('/upgrade')
+      ? { upgrade: { running: false, error: 'orders-db-02: the install ended failed', startedBy: 'ann@example.com',
+        steps: [{ action: 'upgrade', member: 'r1', hostname: 'orders-db-02', packages: ['postgresql-16'], state: 'failed',
+          detail: 'dpkg was interrupted' }] },
+        why: "every member's Postgres packages are up to date" }
+      : { cluster: cluster() }))
+    panel()
+    expect(await screen.findByText('orders-db-02: the install ended failed')).toBeInTheDocument()
+    expect(screen.getByText('dpkg was interrupted')).toBeInTheDocument()
+    expect(screen.getByText(/up to date/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Upgrade the members' })).not.toBeInTheDocument()
+  })
+
   it('shows a reader the cluster without its changes', async () => {
     live.get.mockResolvedValue({ cluster: cluster() })
     panel('read')
     expect(await screen.findAllByTestId('cluster-member')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: /Make primary/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Upgrade the members' })).not.toBeInTheDocument()
   })
 })

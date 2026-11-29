@@ -77,6 +77,7 @@ func (a *API) watchCluster(ctx context.Context, id string, now time.Time) {
 	if err != nil {
 		return
 	}
+	a.abandonedUpgrade(ctx, c)
 	if c.BusySince != nil {
 		if now.Sub(*c.BusySince) > clusterBusyMax {
 			_ = a.store.releaseCluster(ctx, c.ID, "refused", "a change did not finish within an hour; look at the members before acting")

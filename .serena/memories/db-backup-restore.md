@@ -165,3 +165,18 @@ Argus made (`database_replicas`); tables `database_clusters`,
   `TestClusterRejoinAfterDivergenceCopiesAfresh` (ARGUS_TEST_PITR=1, root,
   real servers, pg_ctl as fake units), control
   `TestDatabaseClusterFailoverRejoinSwitchover` with fake agents.
+
+## Rolling upgrades (2026-11)
+
+`db_cluster_upgrade.go`, migration 122 (`database_clusters.upgrade` jsonb).
+Plan (`upgradePlan`, pure): replicas least preferred first, then switchover
+to the best replica, then the old primary, then switchback if it was
+preferred. Packages are the report's waiting updates matching
+`rePostgresPackage`, skipping `New`. Each install is a `selected` package
+run via `newManualRun` (approval policy applies; the upgrade waits for it).
+Never installs on the current primary. Not busy_since: the watch keeps
+watching (and may fail over) during an upgrade; each step re-reads the
+cluster and stops unless it is healthy. `a.upgrading` (sync.Map) marks the
+ones this process runs, so the watch ends one a restart left
+(`abandonedUpgrade`). `clusterAllows` refuses `postgres_upgrade` (major) on
+a cluster member. Starting one needs org admin/owner plus DBA.

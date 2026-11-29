@@ -207,6 +207,10 @@ type API struct {
 	// the id each was given, so a console can switch it on and off.
 	homeHub     homeHub
 	homeStreams sync.Map // string -> *homeControl
+	// upgrading holds the ids of the clusters whose rolling upgrade this
+	// process is running (db_cluster_upgrade.go), so the watch can tell one
+	// a restart left behind.
+	upgrading sync.Map
 	// usageLive shares one live usage stream per server among its viewers;
 	// see usage_live.go.
 	usageLive usageLiveHub
@@ -474,6 +478,8 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/failover", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterFailover))
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/rejoin", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterRejoin))
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/start", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterStart))
+	mux.HandleFunc("GET /api/v1/databases/{id}/cluster/upgrade", a.withPostgres("cluster", tunnel.LevelRead, a.getClusterUpgrade))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/upgrade", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterUpgrade))
 	// Its read endpoint, kept to the replicas that are not behind; see
 	// db_read_endpoint.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelRead, a.getReadEndpoint))

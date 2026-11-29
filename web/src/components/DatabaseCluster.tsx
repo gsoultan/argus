@@ -3,15 +3,15 @@ import {
   Alert, Badge, Box, Button, Checkbox, Code, CopyButton, Group, Loader, NumberInput, ScrollArea, Select, Stack, Table, Text, TextInput,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconArrowsShuffle, IconCopy, IconPlayerPlay, IconRefreshAlert } from '@tabler/icons-react'
+import { IconArrowsShuffle, IconCopy, IconPackage, IconPlayerPlay, IconRefreshAlert } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import { absTime, bytes, relTime } from '~/components/primitives'
 import { PanelFrame, type AdminPanelProps } from '~/components/DatabaseAdmin'
 import { ButtonLink } from '~/components/links'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  CLUSTER_STATE, canStart, clusterQuery, memberHealth, primaryDown, switchRefusal, useClusterAction, validWindow,
-  type ClusterMember, type ClusterSettings, type DatabaseCluster,
+  CLUSTER_STATE, canStart, clusterQuery, memberHealth, primaryDown, switchRefusal, upgradeQuery, upgradeStepWords, useClusterAction,
+  validWindow, type ClusterMember, type ClusterSettings, type DatabaseCluster, type UpgradeStep,
 } from '~/lib/clusterApi'
 import type { Database } from '~/types/domain'
 
@@ -63,6 +63,8 @@ export function ClusterPanel({ narrow, onBack, level, database }: ClusterPanelPr
                   onRejoin={(m) => void run('Rejoining', { kind: 'rejoin', member: m.name }, `${m.hostname} becomes a replica of the primary.`)}
                   onStart={() => void run('Started', { kind: 'start' }, 'The primary runs again.')} />
                 <Connect c={c} />
+                <Upgrade c={c} database={database} dba={dba} busy={act.isPending}
+                  onStart={() => void run('Upgrade started', { kind: 'upgrade' }, 'One member at a time; the steps show here as they go.')} />
                 {dba && <Settings c={c} busy={act.isPending}
                   onSave={(s) => void run('Settings saved', { kind: 'settings', settings: s }, 'The watch uses them from its next round.')} />}
                 {dba && <Remove c={c} busy={act.isPending}
@@ -264,5 +266,81 @@ function Remove({ c, busy, onRemove }: { c: DatabaseCluster; busy: boolean; onRe
       </Group>
       <Text size={FS.micro} c="dimmed">The servers keep running as they are; nothing is promoted or stopped by Argus after this.</Text>
     </Box>
+  )
+}
+
+const STEP_COLOR: Record<UpgradeStep['state'], string> = {
+  waiting: 'dimmed', running: 'azure', done: 'teal', failed: 'rose', skipped: 'dimmed',
+}
+
+function Steps({ steps }: { steps: UpgradeStep[] }) {
+  return (
+    <Stack gap={4} data-testid="cluster-upgrade-steps">
+      {steps.map((s, i) => (
+        <Group key={i} gap="xs" wrap="nowrap" align="flex-start">
+          <Badge size="xs" variant="light" color={STEP_COLOR[s.state]} w={64}
+            leftSection={s.state === 'running' ? <Loader size={8} color="azure" /> : undefined}>{s.state}</Badge>
+          <Stack gap={0}>
+            <Text size={FS.meta}>{upgradeStepWords(s)}</Text>
+            {s.detail && <Text size={FS.micro} c={s.state === 'failed' ? 'rose' : 'dimmed'}>{s.detail}</Text>}
+          </Stack>
+        </Group>
+      ))}
+    </Stack>
+  )
+}
+
+/**
+ * A rolling upgrade of the members' Postgres packages: the replicas, a
+ * switchover, the old primary as a replica, and back. Each install is a
+ * package run on the server, under the same approval policy as its Updates
+ * tab.
+ */
+function Upgrade({ c, database, dba, busy, onStart }: {
+  c: DatabaseCluster; database: Database; dba: boolean; busy: boolean; onStart: () => void
+}) {
+  const { data } = useQuery(upgradeQuery(database.id))
+  const [sure, setSure] = useState(false)
+  const u = data?.upgrade ?? c.upgrade
+  const last = u?.steps?.length ? u : undefined
+  const refusal = c.busySince ? 'Another change is running' : c.state !== 'healthy' ? 'Upgrade a healthy cluster' : undefined
+  return (
+    <Stack gap={SP.cozy} data-testid="cluster-upgrade">
+      <Group gap="xs"><IconPackage size={16} /><Text size={FS.body} fw={600}>Rolling upgrade</Text></Group>
+      <Text size={FS.micro} c="dimmed" maw={720}>
+        Installs the Postgres updates each server has waiting, one member at a time, so the database keeps taking writes: the replicas first,
+        then a switchover, then the old primary as a replica. A new major version is not this; it is refused on a server in a cluster.
+      </Text>
+      {last && (
+        <Stack gap={4}>
+          <Text size={FS.meta}>
+            {last.running ? 'Running' : last.error ? 'Stopped' : 'Finished'}
+            {last.startedBy ? `, started by ${last.startedBy}` : ''}{last.startedAt ? ` ${relTime(last.startedAt)}` : ''}.
+          </Text>
+          {last.error && <Text size={FS.meta} c="rose">{last.error}</Text>}
+          <Steps steps={last.steps ?? []} />
+        </Stack>
+      )}
+      {!u?.running && (data?.plan ? (
+        <Stack gap={4}>
+          <Text size={FS.meta}>What it would do now:</Text>
+          <Steps steps={data.plan} />
+          {dba && (
+            <Group gap="xs">
+              {sure ? (
+                <Button size="xs" loading={busy} disabled={Boolean(refusal)} onClick={() => { setSure(false); onStart() }}>
+                  Confirm: start the upgrade
+                </Button>
+              ) : (
+                <Button size="xs" variant="light" disabled={Boolean(refusal)} title={refusal} onClick={() => setSure(true)}>
+                  Upgrade the members
+                </Button>
+              )}
+              <Text size={FS.micro} c="dimmed">Needs an admin of the organization, since it installs packages.</Text>
+            </Group>
+          )}
+        </Stack>
+      ) : data?.why ? <Text size={FS.meta} c="dimmed">{data.why}.</Text> : null)}
+    </Stack>
   )
 }

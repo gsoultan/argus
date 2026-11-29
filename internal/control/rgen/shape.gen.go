@@ -820,6 +820,7 @@ func _assertDatabaseClusterShape(m m0.DatabaseCluster) {
 		m.BusySince,
 		m.CreatedBy,
 		m.CreatedAt,
+		m.Upgrade,
 	}
 }
 
