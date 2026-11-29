@@ -96,6 +96,17 @@ func (f *fakeRabbit) server(t *testing.T) *httptest.Server {
 			return
 		}
 		switch {
+		case r.URL.Path == "/api/nodes":
+			// The node list needs the monitoring tag, as on a real broker.
+			f.mu.Lock()
+			tag := f.tags[u]
+			f.mu.Unlock()
+			if !strings.Contains(tag, "monitoring") && !strings.Contains(tag, "administrator") {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"not_authorised","reason":"Not monitor user"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"name":"rabbit@mq-01","running":true},{"name":"rabbit@mq-02","running":false}]`))
 		case r.URL.Path == "/api/overview":
 			_, _ = w.Write([]byte(`{"rabbitmq_version":"3.13.7"}`))
 		case strings.HasPrefix(r.URL.EscapedPath(), "/api/queues/%2F") && r.Method == http.MethodGet &&

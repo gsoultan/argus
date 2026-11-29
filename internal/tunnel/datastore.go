@@ -552,6 +552,7 @@ var rabbitOps = map[string]string{
 	"stream_read":          LevelRead,
 	"stream_readers":       LevelRead,
 	"super_streams":        LevelRead,
+	RabbitOpReplication:    LevelRead,
 	"publish":              LevelWrite,
 	"purge":                LevelOwner,
 	"move":                 LevelOwner,
@@ -576,7 +577,7 @@ func RabbitOpAllowed(op, level string) bool {
 func RabbitOps(level string) []string {
 	var out []string
 	for _, op := range []string{"overview", "queues", "exchanges", "exchange", "bindings", "queue", "consumers",
-		"peek", "stream_read", "stream_readers", "super_streams", "publish", "purge", "move", "declare_queue",
+		"peek", "stream_read", "stream_readers", "super_streams", RabbitOpReplication, "publish", "purge", "move", "declare_queue",
 		"delete_queue", "declare_exchange", "bind", "declare_super_stream", "delete_super_stream", "connections", "channels", "close_connection"} {
 		if RabbitOpAllowed(op, level) {
 			out = append(out, op)

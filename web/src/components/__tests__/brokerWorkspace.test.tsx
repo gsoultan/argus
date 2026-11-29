@@ -190,4 +190,30 @@ describe('BrokerWorkspace', () => {
     await waitFor(() => expect(ws.sent.some((r) => r.op === 'declare_super_stream')).toBe(true))
     expect(ws.sent.find((r) => r.op === 'declare_super_stream')).toMatchObject({ name: 'payments', superStream: { partitions: 4, maxAgeS: 2592000 } })
   })
+  // A quorum queue running on two of its three members still works, so
+  // nothing else in the console mentions it; the replication tab must, as
+  // must a classic queue that lives on one node of a three-node cluster.
+  it('shows which queues are one node from stopping', async () => {
+    const ws = await open('replication', undefined, ['overview', 'queues', 'exchanges', 'bindings', 'replication'])()
+    await waitFor(() => expect(ws.sent.some((r) => r.op === 'replication')).toBe(true))
+    const A = 'rabbit@a', B = 'rabbit@b', C = 'rabbit@c'
+    ws.serve({ replication: { nodes: [{ name: A, running: true }, { name: B, running: true }, { name: C, running: false }], total: 3, queues: [
+      { name: 'orders.created', type: 'quorum', leader: A, members: [A, B, C], online: [A, B] },
+      { name: 'invoice.render', type: 'classic', node: B },
+      { name: 'orders.ok', type: 'quorum', leader: B, members: [A, B], online: [A, B] },
+    ] } })
+    const table = await screen.findByRole('table', { name: 'Queue replication' })
+    expect(table.textContent).toContain('orders.created')
+    expect(table.textContent).toContain('One more node down stops it')
+    expect(table.textContent).toContain('Lives only on rabbit@b')
+    expect(screen.getByText('Down')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: /All \(3\)/ }))
+    expect(screen.getByRole('table', { name: 'Queue replication' }).textContent).toContain('orders.ok')
+  })
+
+  it('offers no replication tab without the operation', async () => {
+    await open('overview')()
+    await screen.findByText('invoice.render has no consumers')
+    expect(screen.queryByRole('tab', { name: 'Replication' })).toBeNull()
+  })
 })

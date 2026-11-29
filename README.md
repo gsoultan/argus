@@ -185,6 +185,13 @@ Postgres's own local socket.
   an organization admin as well as a DBA. A member must stream again before
   the next starts. A new major version is refused on a server in a cluster,
   since it would stop its replicas following.
+- **Replication** on a RabbitMQ broker shows where each queue of the vhost
+  keeps its copies: the nodes, the quorum leaders and members each one holds,
+  and every queue with what it can lose. A quorum queue or stream running
+  short of a member, one without a majority, one with fewer copies than the
+  cluster could give it, and a classic queue that lives on one node are named
+  first. Kafka shows under-replicated partitions and NATS each stream's
+  replicas in their own workspaces.
 
 The grant that opens a session is the same single-use, signed, minute-long
 grant as a terminal's, bound to the person, the server, the database and the
