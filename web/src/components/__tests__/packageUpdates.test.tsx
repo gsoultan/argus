@@ -137,7 +137,7 @@ describe('UpdatesTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Turn off download.keydb.dev…' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/Turns off download.keydb.dev/)).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: "Fix apt's sources" }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off download.keydb.dev' }))
     await waitFor(() => expect(live.startPackageRun).toHaveBeenCalledWith('a1',
       { mode: 'apt_sources_fix', reboot: 'never', expect: 'f'.repeat(64) }))
   })

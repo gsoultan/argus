@@ -452,9 +452,13 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
   const { ask, pending } = useAsk(assetId, v, onClose)
   const movable = (src.leftovers ?? []).filter((l) => l.movable)
   const off = (src.unreachable ?? []).filter((u) => u.movable)
+  // Only turning off sources apt cannot reach: say that, not "fix".
+  const onlyOff = off.length > 0 && movable.length === 0 && !src.pgdg
+  const offWhat = off.length === 1 ? off[0]?.host ?? '' : `${off.length} sources`
+  const verb = onlyOff ? `Turn off ${offWhat}` : "Fix apt's sources"
   return (
     <Modal opened onClose={onClose} size="md"
-      title={<AssetDialogTitle text={`Fix apt's sources on ${name}?`} name={name} hostname={v.hostname} />}>
+      title={<AssetDialogTitle text={`${verb} on ${name}?`} name={name} hostname={v.hostname} />}>
       <Stack gap="sm">
         <List size="sm" spacing={4}>
           {off.map((u) => (
@@ -487,8 +491,9 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
           <Button variant="default" onClick={onClose}>Cancel</Button>
           <Button leftSection={<IconFolderOff size={16} />} loading={pending}
             onClick={() => ask({ mode: 'apt_sources_fix', reboot: 'never', expect: src.fingerprint },
-              "apt's sources not fixed", ["Fixing apt's sources", 'The server starts at its next check-in, within 30 seconds.'])}>
-            Fix apt&apos;s sources
+              onlyOff ? `${offWhat} not turned off` : "apt's sources not fixed",
+              [onlyOff ? `Turning off ${offWhat}` : "Fixing apt's sources", 'The server starts at its next check-in, within 30 seconds.'])}>
+            {verb}
           </Button>
         </Group>
       </Stack>
