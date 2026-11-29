@@ -340,6 +340,11 @@ func runUsersResetMFA(configPath string, args []string) error {
 		return err
 	}
 	defer done()
+	// Where the password and second factor are kept: Global for one of its
+	// users, whose rows in organizations only point there.
+	if ctx, err = store.CredentialsContext(ctx, email); err != nil {
+		return err
+	}
 	if err := store.ResetMFA(ctx, email); err != nil {
 		return err
 	}
@@ -358,6 +363,11 @@ func runUsersSetPassword(configPath string, args []string) error {
 		return err
 	}
 	defer done()
+	// Where the password and second factor are kept: Global for one of its
+	// users, whose rows in organizations only point there.
+	if ctx, err = store.CredentialsContext(ctx, email); err != nil {
+		return err
+	}
 	password, err := readPassword()
 	if err != nil {
 		return err

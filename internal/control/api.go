@@ -675,6 +675,12 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/name", a.postTenantName)
 	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/disable", a.postTenantDisabled(true))
 	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/enable", a.postTenantDisabled(false))
+	// Global's users, and joining or leaving an organization from Global.
+	mux.HandleFunc("GET /api/v1/platform/users", a.getGlobalUsers)
+	mux.HandleFunc("POST /api/v1/platform/users", a.postGlobalUser)
+	mux.HandleFunc("DELETE /api/v1/platform/users/{email}", a.deleteGlobalUser)
+	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/members", a.postGlobalJoin)
+	mux.HandleFunc("DELETE /api/v1/platform/organizations/{id}/members/{email}", a.deleteGlobalJoin)
 }
 
 // registerFleet adds the routes an agent reaches.

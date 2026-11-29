@@ -185,8 +185,10 @@ func TestSetupAdmitsOneOfManyConcurrentSubmissions(t *testing.T) {
 		}
 	}
 	var accounts int
+	// The winner's password may live in Global (global.go); their row here
+	// points there.
 	if err := h.store.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM users WHERE password_hash IS NOT NULL`).Scan(&accounts); err != nil {
+		`SELECT count(*) FROM users WHERE password_hash IS NOT NULL OR home_tenant IS NOT NULL`).Scan(&accounts); err != nil {
 		t.Fatal(err)
 	}
 	if created != 1 || accounts != 1 {

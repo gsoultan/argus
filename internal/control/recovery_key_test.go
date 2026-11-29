@@ -20,14 +20,15 @@ The fleet recovery key (recovery_key.go).
 // The key is made once, its private half is answered once and not kept,
 // it rides the heartbeat, and servers holding it are counted.
 func TestTheRecoveryKeyIsMadeOnceAndRidesTheHeartbeat(t *testing.T) {
-	_, s, h, _ := livenessAPI(t)
+	a, s, h, _ := livenessAPI(t)
+	tok, _ := globalToken(t, a, s)
 	asset, cred := enrolledAsset(t, s, h)
 
-	if w := do(t, h, http.MethodGet, "/api/v1/platform/recovery-key", "admin-token", ""); w.Code != http.StatusOK ||
+	if w := doGlobal(t, s, h, http.MethodGet, "/api/v1/platform/recovery-key", tok, ""); w.Code != http.StatusOK ||
 		!json.Valid(w.Body.Bytes()) {
 		t.Fatalf("view: %d %s", w.Code, w.Body)
 	}
-	w := do(t, h, http.MethodPost, "/api/v1/platform/recovery-key", "admin-token", "")
+	w := doGlobal(t, s, h, http.MethodPost, "/api/v1/platform/recovery-key", tok, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("make: %d %s", w.Code, w.Body)
 	}
@@ -37,10 +38,10 @@ func TestTheRecoveryKeyIsMadeOnceAndRidesTheHeartbeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := do(t, h, http.MethodPost, "/api/v1/platform/recovery-key", "admin-token", ""); w.Code != http.StatusConflict {
+	if w := doGlobal(t, s, h, http.MethodPost, "/api/v1/platform/recovery-key", tok, ""); w.Code != http.StatusConflict {
 		t.Errorf("a second key: %d", w.Code)
 	}
-	if e := lastAuditOn(t, s, "argus-control"); e.Action != "control.recovery_key_created" {
+	if e := lastGlobalAuditOn(t, s, "argus-control"); e.Action != "control.recovery_key_created" {
 		t.Errorf("audit: %+v", e)
 	}
 
@@ -59,7 +60,7 @@ func TestTheRecoveryKeyIsMadeOnceAndRidesTheHeartbeat(t *testing.T) {
 		t.Error("a rekey before any was made")
 	}
 	beat(made.Fingerprint)
-	w = do(t, h, http.MethodGet, "/api/v1/platform/recovery-key", "admin-token", "")
+	w = doGlobal(t, s, h, http.MethodGet, "/api/v1/platform/recovery-key", tok, "")
 	var v RecoveryKey
 	_ = json.Unmarshal(w.Body.Bytes(), &v)
 	if !v.Set || v.Fingerprint != made.Fingerprint || v.Holding != 1 || v.Total < 1 {

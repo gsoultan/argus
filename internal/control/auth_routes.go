@@ -41,8 +41,10 @@ func (a *API) authenticate(r *http.Request) (auth.Session, bool) {
 	// Setup finishing in this process counts too. The check that refuses to
 	// start with tokens alongside an account runs at start-up, and the account
 	// the setup page just made did not exist then.
-	// Static tokens are the platform's: the default organization only.
-	if a.StaticTokensDisabled || a.setup.done.Load() || tenantIDOf(r.Context()) != DefaultTenantID {
+	// Static tokens are the platform's: the default organization, or Global
+	// when the request names it. The account is the one there.
+	if a.StaticTokensDisabled || a.setup.done.Load() ||
+		(tenantIDOf(r.Context()) != DefaultTenantID && !platformScope(r.Context())) {
 		return auth.Session{}, false
 	}
 	email, ok := a.UserTokens[bearer(r)]
@@ -171,8 +173,10 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
 	// organization's own table; an organization the person is not in is not
 	// named, however many exist.
 	orgs := []map[string]any{}
+	superAdmin := t != nil && t.Global
 	if list, err := a.store.OrganizationsFor(r.Context(), sess.Email); err == nil {
 		for i := range list {
+			superAdmin = superAdmin || list[i].Global
 			m := tenantSummary(r.Context(), &list[i].Tenant)
 			m["role"] = list[i].Role
 			m["home"] = list[i].Home
@@ -203,10 +207,12 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
 		"orgs":           orgs,
 		"multiOrg":       multi,
 		"org":            tenantSummary(r.Context(), t),
-		// platformOwner is who may manage organizations: an owner of the
-		// default one. Said here so the console can draw the menu entry;
-		// the routes check it again.
-		"platformOwner": t.IsDefault() && managesPlatform(sess.Role),
+		// platformOwner: this session is in Global and may use the platform
+		// routes. superAdmin: this person is one of Global's users, signed
+		// in there or not, so the console offers Global in the menu. Said
+		// here to draw the menu; the routes check it again.
+		"platformOwner": platformScope(r.Context()) && managesPlatform(sess.Role),
+		"superAdmin":    superAdmin,
 		// seesChecks draws Monitoring in the menu: every check for the fleet
 		// roles, the ones they were given for anyone else.
 		"seesChecks": a.seesChecks(r, sess.Role, sess.Email),

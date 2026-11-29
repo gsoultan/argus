@@ -353,27 +353,29 @@ func (a *API) cloudPrepare(ctx context.Context, in cloudPrepareIn) (CloudPrepare
 	return out, http.StatusOK, nil
 }
 
-// cloudIdentityNextStep is who fixes an identity that does not answer:
-// only the default organization edits the identities.
+// cloudIdentityNextStep is who fixes an identity that does not answer: the
+// identities are edited in Global, by the users who manage Argus.
 func cloudIdentityNextStep(ctx context.Context, provider string) string {
+	const who = "One of the users who manage Argus "
 	if provider == "azure" {
 		if platformScope(ctx) {
 			return "Run argus-control on an Azure VM with a managed identity, " +
 				"or set cloud.azure in its config to an app registration: tenant_id, client_id and a credentials_file holding its client secret"
 		}
-		return "The platform's owner sets argus-control's Azure identity in its config"
+		return who + "gives argus-control an Azure identity in its config"
 	}
 	if provider == "gcp" {
 		if platformScope(ctx) {
 			return "Run argus-control on a Google Cloud VM with a service account and the cloud-platform access scope, " +
 				"or set cloud.gcp.credentials_file in its config to a service account key"
 		}
-		return "The platform's owner sets argus-control's Google Cloud identity in its config"
+		return who + "gives argus-control a Google Cloud identity in its config"
 	}
+	const fix = "run argus-control on EC2 with an instance profile, or give the identity an IAM user's access key"
 	if platformScope(ctx) {
-		return "Fix it under Settings › Cloud identities: run argus-control on EC2 with an instance profile, or give the identity an IAM user's access key"
+		return "Fix it under Global › Cloud identities: " + fix
 	}
-	return "The platform's owner fixes it under Settings › Cloud identities in the default organization"
+	return who + "fixes it under Global › Cloud identities: " + fix
 }
 
 func (a *API) postCloudPrepare(w http.ResponseWriter, r *http.Request) {

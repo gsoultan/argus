@@ -636,9 +636,9 @@ func (a *API) orgStorageAdmin(w http.ResponseWriter, r *http.Request) (string, b
 		writeErr(w, http.StatusForbidden, "only an admin or owner can see or change where recordings are kept")
 		return "", false
 	}
-	if platformScope(r.Context()) {
-		writeErr(w, http.StatusConflict, "the default organization's recordings are kept where the control "+
-			"plane's settings say: Settings › Storage")
+	if usesControlStorage(r.Context()) || platformScope(r.Context()) {
+		writeErr(w, http.StatusConflict, "this organization's recordings are kept where the control "+
+			"plane's settings say: Global › Recording storage")
 		return "", false
 	}
 	return sess.Email, true

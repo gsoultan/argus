@@ -261,13 +261,13 @@ func TestAnotherOrganizationCannotChangeTheControlPlanesStorage(t *testing.T) {
 	sent.Storage = StorageSettings{Enabled: true, Endpoint: "evil.example", Bucket: "theirs", AccessKey: "X"}
 	sent.AgentKeepRecordingsDays = -1
 	sent.Archive = &RecordingArchiveSettings{AfterDays: -1}
-	if code, text := call(c, "PUT", "/api/v1/settings", sent); code != http.StatusOK {
-		t.Fatalf("put settings = %d %s", code, text)
+	// The control plane's settings are changed in Global only.
+	before := len(spy.saved)
+	if code, text := call(c, "PUT", "/api/v1/settings", sent); code != http.StatusForbidden {
+		t.Fatalf("put settings from another organization = %d %s, want 403", code, text)
 	}
-	if got := spy.saved[len(spy.saved)-1]; got.Storage.Bucket != "platform-recordings" ||
-		got.Storage.Endpoint != "s3.platform.example" || got.AgentKeepRecordingsDays != 7 || got.Archive != nil {
-		t.Errorf("another organization changed the control plane's storage: %+v keep %d archive %v",
-			got.Storage, got.AgentKeepRecordingsDays, got.Archive)
+	if len(spy.saved) != before {
+		t.Errorf("another organization saved the control plane's settings: %+v", spy.saved[len(spy.saved)-1])
 	}
 	if code, _ := call(c, "POST", "/api/v1/settings/test-storage", StorageSettings{}); code != http.StatusForbidden {
 		t.Errorf("testing the control plane's storage from another organization = %d, want 403", code)

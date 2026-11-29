@@ -306,14 +306,14 @@ func TestSwitchingOrganizationsOverHTTP(t *testing.T) {
 
 func TestAnAdminCreatesAnOrganizationAndCanSwitchToIt(t *testing.T) {
 	h := newTenantHarness(t)
-	admin, pw := newAccount(t, h.store, "admin")
-	in := h.signIn(t, "", admin, pw)
+	g, admin, pw := globalUser(t, h.store)
+	in := h.signIn(t, g.Slug, admin, pw)
 
-	// An admin of the main organization, as first-run setup makes, manages
-	// organizations; nobody below admin does.
+	// One of Global's users manages organizations, signed in to Global;
+	// nobody in an organization does.
 	_, me := h.call(t, in, "", http.MethodGet, "/auth/me", "")
 	if !strings.Contains(me, `"platformOwner":true`) {
-		t.Fatalf("an admin of the main organization is not offered organizations: %s", me)
+		t.Fatalf("a Global user is not offered organizations: %s", me)
 	}
 	op, opPw := newAccount(t, h.store, "operator")
 	if code, _ := h.call(t, h.signIn(t, "", op, opPw), "", http.MethodGet,
@@ -360,8 +360,8 @@ func TestAnAdminCreatesAnOrganizationAndCanSwitchToIt(t *testing.T) {
 
 func TestAnAdminCreatesAnOrganizationWithoutASecondPassword(t *testing.T) {
 	h := newTenantHarness(t)
-	admin, pw := newAccount(t, h.store, "admin")
-	in := h.signIn(t, "", admin, pw)
+	g, admin, pw := globalUser(t, h.store)
+	in := h.signIn(t, g.Slug, admin, pw)
 
 	// No first owner named: the admin is the owner, and no account with a
 	// password of its own is made in the new organization.
@@ -402,8 +402,8 @@ func TestAnAdminCreatesAnOrganizationWithoutASecondPassword(t *testing.T) {
 func TestAnAdminRenamesAnOrganization(t *testing.T) {
 	h := newTenantHarness(t)
 	tn, owner, opw := newTenant(t, h.store)
-	admin, pw := newAccount(t, h.store, "admin")
-	in := h.signIn(t, "", admin, pw)
+	g, admin, pw := globalUser(t, h.store)
+	in := h.signIn(t, g.Slug, admin, pw)
 	inB := h.signIn(t, tn.Slug, owner, opw)
 
 	var before string
@@ -436,7 +436,8 @@ func TestAnAdminRenamesAnOrganization(t *testing.T) {
 		"/api/v1/platform/organizations/default/name", `{"name":"Head office"}`); code != http.StatusOK {
 		t.Fatalf("rename default = %d: %s", code, body)
 	}
-	_, me = h.call(t, in, "", http.MethodGet, "/auth/me", "")
+	defEmail, defPw := newAccount(t, h.store, "operator")
+	_, me = h.call(t, h.signIn(t, "", defEmail, defPw), "", http.MethodGet, "/auth/me", "")
 	if !strings.Contains(me, `"name":"Head office"`) {
 		t.Errorf("the default organization's console does not show its new name: %s", me)
 	}

@@ -333,6 +333,22 @@ func (a *API) admin(w http.ResponseWriter, r *http.Request, what string) (string
 	return sess.Email, true
 }
 
+// platformAdmin is admin for what changes the control plane itself: only in
+// Global. An organization's admin used to be able to change the database,
+// addresses and sign-in settings every organization runs on; now they are
+// told where that is done.
+func (a *API) platformAdmin(w http.ResponseWriter, r *http.Request, what string) (string, bool) {
+	actor, ok := a.admin(w, r, what)
+	if !ok {
+		return "", false
+	}
+	if !platformScope(r.Context()) {
+		writeErr(w, http.StatusForbidden, what+" is done in Global, by one of the users who manage Argus")
+		return "", false
+	}
+	return actor, true
+}
+
 func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.admin(w, r, "reading the control plane's settings"); !ok {
 		return
@@ -358,7 +374,7 @@ func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
-	actor, ok := a.admin(w, r, "changing the control plane's settings")
+	actor, ok := a.platformAdmin(w, r, "changing the control plane's settings")
 	if !ok {
 		return
 	}
@@ -366,21 +382,6 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if !platformScope(r.Context()) {
-		in.Cloud = nil // kept as configured
-		// The control plane's recording storage, archive and keep-days are
-		// the platform's to change, kept as configured whatever was sent:
-		// an organization's own are at /api/v1/recording-storage.
-		cur, err := a.Settings.Settings()
-		if err != nil {
-			a.fail(w, "settings", err)
-			return
-		}
-		in.Storage = cur.Storage
-		in.Storage.SecretKey = nil // kept as configured
-		in.Archive = nil
-		in.AgentKeepRecordingsDays = cur.AgentKeepRecordingsDays
 	}
 	var before *CloudSettings
 	if in.Cloud != nil && in.Cloud.AWS.Identities != nil {
@@ -423,7 +424,7 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) postTestDatabase(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.admin(w, r, "testing a database"); !ok {
+	if _, ok := a.platformAdmin(w, r, "testing a database"); !ok {
 		return
 	}
 	var in DatabaseSettings
@@ -448,7 +449,7 @@ func (a *API) postTestStorage(w http.ResponseWriter, r *http.Request) {
 	if !platformScope(r.Context()) {
 		// It would test the control plane's key; an organization tests its
 		// own destination at /api/v1/recording-storage/test.
-		writeErr(w, http.StatusForbidden, "only the default organization tests the control plane's storage")
+		writeErr(w, http.StatusForbidden, "the control plane's storage is tested in Global")
 		return
 	}
 	var in StorageSettings
@@ -466,7 +467,7 @@ func (a *API) postTestStorage(w http.ResponseWriter, r *http.Request) {
 // postTestEmail sends a test message with the email settings on the form, so
 // an administrator learns that mail arrives before relying on it for alerts.
 func (a *API) postTestEmail(w http.ResponseWriter, r *http.Request) {
-	actor, ok := a.admin(w, r, "sending a test email")
+	actor, ok := a.platformAdmin(w, r, "sending a test email")
 	if !ok {
 		return
 	}
@@ -515,6 +516,14 @@ func (a *API) postTestCloud(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, check)
 }
 
-// platformScope says the request is in the default organization, where the
-// platform-wide settings that every organization depends on are edited.
-func platformScope(ctx context.Context) bool { return tenantIDOf(ctx) == DefaultTenantID }
+// platformScope says the request is in Global, where the platform-wide
+// settings that every organization depends on are edited (global.go).
+func platformScope(ctx context.Context) bool {
+	t := TenantOf(ctx)
+	return t != nil && t.Global
+}
+
+// usesControlStorage says ctx's organization keeps its recordings where the
+// control plane's own settings say: the default organization, which had them
+// there before organizations had storage of their own, and still does.
+func usesControlStorage(ctx context.Context) bool { return tenantIDOf(ctx) == DefaultTenantID }

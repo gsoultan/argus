@@ -278,6 +278,8 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 	}
 	inB := h.signIn(t, tn.Slug, owner, pw)
 	inDef := h.signIn(t, "", defEmail, defPw)
+	g, platEmail, platPw := globalUser(t, h.store)
+	inPlat := h.signIn(t, g.Slug, platEmail, platPw)
 
 	// Who am I says where I am.
 	_, me := h.call(t, inB, "", http.MethodGet, "/auth/me", "")
@@ -291,7 +293,8 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 	}
 	_, me = h.call(t, inDef, "", http.MethodGet, "/auth/me", "")
 	_ = json.Unmarshal([]byte(me), &id)
-	if id.Org["slug"] != "default" || !id.PlatformOwner {
+	// The default organization's owner manages it, not Argus: that is Global's.
+	if id.Org["slug"] != "default" || id.PlatformOwner {
 		t.Errorf("/auth/me in the default organization = %s", me)
 	}
 
@@ -320,7 +323,10 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 	if code, _ := h.call(t, inB, "", http.MethodGet, "/api/v1/platform/organizations", ""); code != http.StatusNotFound {
 		t.Errorf("an organization's owner reached the platform routes: %d", code)
 	}
-	code, list := h.call(t, inDef, "", http.MethodGet, "/api/v1/platform/organizations", "")
+	if code, _ := h.call(t, inDef, "", http.MethodGet, "/api/v1/platform/organizations", ""); code != http.StatusNotFound {
+		t.Errorf("the default organization's owner reached the platform routes: %d", code)
+	}
+	code, list := h.call(t, inPlat, "", http.MethodGet, "/api/v1/platform/organizations", "")
 	if code != http.StatusOK || !strings.Contains(list, tn.Slug) {
 		t.Errorf("platform owner listing organizations = %d: %s", code, list)
 	}
@@ -331,7 +337,7 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 
 	// Disabled: the organization's cookie stops working at once, and sign-in
 	// is refused; the default is untouched. Then it comes back.
-	if code, body := h.call(t, inDef, "", http.MethodPost,
+	if code, body := h.call(t, inPlat, "", http.MethodPost,
 		"/api/v1/platform/organizations/"+tn.ID+"/disable", ""); code != http.StatusOK {
 		t.Fatalf("disable = %d: %s", code, body)
 	}
@@ -345,7 +351,7 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 	if code, _ := h.call(t, inDef, "", http.MethodGet, "/api/v1/assets", ""); code != http.StatusOK {
 		t.Errorf("disabling one organization broke the default: %d", code)
 	}
-	if code, _ := h.call(t, inDef, "", http.MethodPost,
+	if code, _ := h.call(t, inPlat, "", http.MethodPost,
 		"/api/v1/platform/organizations/"+tn.ID+"/enable", ""); code != http.StatusOK {
 		t.Fatalf("enable = %d", code)
 	}
@@ -353,7 +359,7 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 		t.Errorf("a re-enabled organization's session does not work: %d", code)
 	}
 	// The default organization cannot be disabled.
-	if code, _ := h.call(t, inDef, "", http.MethodPost,
+	if code, _ := h.call(t, inPlat, "", http.MethodPost,
 		"/api/v1/platform/organizations/default/disable", ""); code != http.StatusBadRequest {
 		t.Errorf("disabling the default organization = %d, want 400", code)
 	}

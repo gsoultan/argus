@@ -216,11 +216,12 @@ func TestCloudConnectAzureSubscription(t *testing.T) {
 // An identity that does not answer says how to give argus-control one, and
 // only to the people who can.
 func TestCloudAzureIdentityNextStep(t *testing.T) {
-	if got := cloudIdentityNextStep(context.Background(), "azure"); !strings.Contains(got, "cloud.azure") || !strings.Contains(got, "managed identity") {
-		t.Errorf("default organization: %q", got)
+	global := WithTenant(context.Background(), &Tenant{ID: "g1b2c3d4e5f6", Global: true})
+	if got := cloudIdentityNextStep(global, "azure"); !strings.Contains(got, "cloud.azure") || !strings.Contains(got, "managed identity") {
+		t.Errorf("Global: %q", got)
 	}
-	if got := cloudIdentityNextStep(WithTenant(context.Background(), &Tenant{ID: "a1b2c3d4e5f6"}), "azure"); !strings.Contains(got, "platform's owner") {
-		t.Errorf("another organization: %q", got)
+	if got := cloudIdentityNextStep(PlatformContext(context.Background()), "azure"); !strings.Contains(got, "users who manage Argus") {
+		t.Errorf("an organization: %q", got)
 	}
 	e, fake, sub := azureEnv(t)
 	fake.BaseErr = cloud.ErrNoBase

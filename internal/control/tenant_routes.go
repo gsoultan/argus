@@ -71,8 +71,48 @@ func (a *API) scope(next http.Handler) http.Handler {
 			writeErr(w, http.StatusForbidden, ErrTenantDisabled.Error())
 			return
 		}
+		if t.Global && !globalAllows(r) {
+			// Global holds no servers, agents, people or teams. Refused
+			// here, once, rather than by every handler that could add one.
+			writeErr(w, http.StatusNotFound, errNotInGlobal.Error())
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(WithTenant(r.Context(), t)))
 	})
+}
+
+// errNotInGlobal is what Global answers to anything that belongs in an
+// organization.
+var errNotInGlobal = errors.New("global holds no servers, people or teams; switch to an organization to do this")
+
+// globalAllows is what a request in Global may do: sign in and look after
+// its own account, everything under /api/v1/platform/, and the control
+// plane's settings. Reading the rest is allowed, and finds nothing, so the
+// console's shell can draw. Nothing carrying an agent's or a server's
+// credential is let in at all: no secret is ever minted in Global, so one
+// claiming it is forged or misrouted.
+func globalAllows(r *http.Request) bool {
+	if hasSecretPrefix(bearer(r)) {
+		return false
+	}
+	if scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " "); scheme == "Agent" || scheme == "App" {
+		return false
+	}
+	p := r.URL.Path
+	switch {
+	case strings.HasPrefix(p, "/auth/"),
+		strings.HasPrefix(p, "/api/v1/platform/"):
+		return true
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
+		return true
+	}
+	switch p {
+	case "/api/v1/settings", "/api/v1/settings/test-database", "/api/v1/settings/test-storage",
+		"/api/v1/settings/test-email", "/api/v1/settings/telegram-chats", "/api/v1/settings/test-telegram",
+		"/api/v1/me/preferences":
+		return true
+	}
+	return strings.HasPrefix(p, "/api/v1/settings/test-cloud/")
 }
 
 // claimedTenant reads which organization a request says it is about.
@@ -129,7 +169,7 @@ func (a *API) scopeSecret(ctx context.Context, secret string) (context.Context, 
 		return WithTenant(ctx, defaultTenant()), true
 	}
 	t, err := a.store.TenantByID(ctx, id)
-	if err != nil || t.Disabled() {
+	if err != nil || t.Disabled() || t.Global {
 		return ctx, false
 	}
 	return WithTenant(ctx, t), true
@@ -227,15 +267,15 @@ type tenantSigners struct {
 /* ── Platform routes ─────────────────────────────────────────────────────── */
 
 // platformOwner gates what only the platform's own administrators may do:
-// an owner signed in to the default organization. Nobody else, whatever their
-// role where they are, can see that other organizations exist.
+// one of Global's users, signed in to Global (global.go). Nobody else,
+// whatever their role where they are, can see that other organizations exist.
 func (a *API) platformOwner(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
 	sess, ok := a.authenticate(r)
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return sess, false
 	}
-	if tenantIDOf(r.Context()) != DefaultTenantID || !managesPlatform(sess.Role) {
+	if !platformScope(r.Context()) || !managesPlatform(sess.Role) {
 		// Not found, not forbidden: an organization's own admin learns nothing
 		// about whether a platform exists above them.
 		writeErr(w, http.StatusNotFound, "not found")
@@ -244,10 +284,9 @@ func (a *API) platformOwner(w http.ResponseWriter, r *http.Request) (auth.Sessio
 	return sess, true
 }
 
-// managesPlatform is the role check behind platformOwner. Admins too, not
-// owners only: first-run setup makes the install's first account an admin,
-// and a platform whose own administrator cannot see its organizations has
-// shipped a feature nobody can reach.
+// managesPlatform is the role check behind platformOwner. Every Global user
+// is an owner there; admin is accepted too, for an install whose store is
+// not there to say which organization is Global (handler tests).
 func managesPlatform(role string) bool { return role == "owner" || role == "admin" }
 
 type tenantView struct {
@@ -267,6 +306,10 @@ func (a *API) getTenants(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]tenantView, 0, len(list))
 	for i := range list {
+		if list[i].Global {
+			// Global is where this list is managed from, not one of them.
+			continue
+		}
 		v := tenantView{Tenant: list[i], Default: list[i].IsDefault()}
 		if !list[i].Disabled() {
 			if c, err := a.store.CountsFor(r.Context(), &list[i]); err == nil {
@@ -452,8 +495,8 @@ func (a *API) postTenantDisabled(disabled bool) http.HandlerFunc {
 	}
 }
 
-// joinCreatedTenant adds the creating administrator to t as an owner, shared
-// from the default organization.
+// joinCreatedTenant adds the creating administrator to t as an owner,
+// signing in with the Global account they used to create it.
 func (a *API) joinCreatedTenant(r *http.Request, sess auth.Session, t *Tenant) error {
 	ctx := r.Context()
 	// Allow this one organization for them, not every organization: the
@@ -463,7 +506,7 @@ func (a *API) joinCreatedTenant(r *http.Request, sess auth.Session, t *Tenant) e
 	}
 	tctx := WithTenant(ctx, t)
 	if _, _, err := a.store.AddSharedMember(tctx, SharedMember{
-		Email: sess.Email, DisplayName: sess.Name, Role: "owner", HomeSlug: DefaultTenantID,
+		Email: sess.Email, DisplayName: sess.Name, Role: "owner", HomeSlug: TenantOf(ctx).Slug,
 	}); err != nil && !errors.Is(err, ErrAccountExists) {
 		return err
 	}

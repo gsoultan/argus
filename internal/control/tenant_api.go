@@ -10,5 +10,6 @@ func tenantSummary(ctx context.Context, t *Tenant) map[string]any {
 	if t == nil {
 		t = defaultTenant()
 	}
-	return map[string]any{"id": t.ID, "slug": t.Slug, "name": t.Name, "default": t.IsDefault()}
+	return map[string]any{"id": t.ID, "slug": t.Slug, "name": t.Name, "default": t.IsDefault(),
+		"global": t.Global}
 }
