@@ -10,7 +10,7 @@ import {
   IconChevronDown, IconChevronRight, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
   IconArrowsExchange, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
-  IconAdjustmentsHorizontal, IconStack2, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
+  IconAdjustmentsHorizontal, IconStack2, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
@@ -35,6 +35,7 @@ import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
 import { TuningPanel } from '~/components/DatabaseTuning'
 import { PoolingPanel } from '~/components/DatabasePooling'
+import { PITRPanel } from '~/components/DatabasePITR'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
@@ -149,7 +150,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'tuning' | 'pooling' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -1523,6 +1524,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <PerformancePanel {...adminProps} database={database.dbname} viaPooler={ready?.via === 'pgbouncer'}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
+        {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
         {view === 'query' && panel === 'pooling' && dialect === 'postgres' && (
           <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port} />
         )}
@@ -1917,6 +1919,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
+  { key: 'pitr', label: 'Point-in-time', icon: IconClockHour4, hint: 'Restore this Postgres server as it was at any moment, as a copy beside the live one', dba: true, group: 'care', only: 'postgres' },
   { key: 'changes', label: 'Data changes', icon: IconHistory, hint: 'Who inserted, updated or deleted what, from the console', group: 'care' },
   { key: 'trash', label: 'Trash', icon: IconTrash, hint: 'Deleted rows, dropped tables and schemas, kept so they can be put back', group: 'care' },
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What memory, write-ahead log, planner and parallel settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'postgres' },

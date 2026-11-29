@@ -49,6 +49,8 @@ export interface AdminOp {
   kind: string
   /** pooling.setup and pooling.remove (DatabasePooling). The password is redacted from every record. */
   pool?: { port: number; role?: string; password?: string; maxConns?: number; maxClients?: number }
+  /** The point-in-time operations (DatabasePITR). */
+  pitr?: { keep?: number; restart?: boolean; target?: string; port?: number; copy?: string }
   preview?: boolean
   name?: string
   schema?: string

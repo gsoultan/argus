@@ -148,6 +148,15 @@ Postgres's own local socket.
   Setting up and removing are recorded like any change. A pool does not open
   the firewall; the Network panel does that.
 
+- **Point-in-time** (DBA, Linux servers) restores the Postgres server as it
+  was at any moment since its oldest base backup, to the minute. Postgres
+  archives its write-ahead log on its own server with a plain `cp`, so
+  archiving never depends on the agent. A restore starts a *copy* of the
+  whole server on its own port, on 127.0.0.1 only, beside the live server,
+  which is never written to. Copy a database out of it with **Backups**, or
+  inspect it on the server. Turning archiving on needs one restart of
+  Postgres. Argus does not replace an `archive_command` a server already has.
+
 The grant that opens a session is the same single-use, signed, minute-long
 grant as a terminal's, bound to the person, the server, the database and the
 level; the agent checks it before touching Postgres. If the server's

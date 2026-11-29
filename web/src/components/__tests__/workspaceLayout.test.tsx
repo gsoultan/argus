@@ -84,12 +84,12 @@ describe('Workspace layout', () => {
     await open('owner', db, 'backups')
     const names = within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
     expect(names).toEqual([
-      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Backups', 'Data changes', 'Trash',
+      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
       'Tuning', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Network',
     ])
     // Below DBA the DBA section says so once, and each of its items carries a lock.
     expect(within(rail()).getByText('Needs DBA')).toBeInTheDocument()
-    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(6)
+    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(7)
   })
 
   it('opens on the panel a link names', async () => {

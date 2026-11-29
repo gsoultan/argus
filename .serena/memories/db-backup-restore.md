@@ -105,3 +105,36 @@ probe table shows up as storm drift. Console screenshots were
 taken with a Playwright script that mocks `/api/` and `/auth/me` against a
 `VITE_CONTROL_URL=/` build served by `vite preview`; `chromium.launch` needs
 a proxy bypass for 127.0.0.1 in the cloud container.
+
+## Point-in-time recovery (2026-11)
+
+Databases > Point-in-time (Postgres, DBA, Linux). Works on the whole server,
+since WAL replay restores a cluster: a restore makes a *copy* of the server
+as of a moment on its own port, 127.0.0.1 only, beside the live one, which
+is never written. A database is copied out of the copy with the ordinary
+restore. Code: `tunnel/pgpitr.go` (ops `pitr.status|enable|base|restore|drop`,
+validation, recorded text), `agent/pgpitr_linux.go` (session; enable's
+restart via `cfg.restart()`), `agent/pgpitr_helper_linux.go`
+(`argus-agent pg-pitr`, as the postgres account, request on stdin).
+
+- Archive: `<postgres home>/argus-pitr/<port>/{wal,base,copies,keep}`, 0700.
+  `archive_command` is plain `test ! -f ... && cp ...`, so archiving never
+  depends on the agent; `archive_timeout=60s`. Enable refuses to replace an
+  archive_command of the server's own.
+- Pending restart is read from `pg_file_settings` (rows that need a restart
+  carry an error there, so errors are kept), not `pending_restart`, which
+  only shows once a backend has taken in the reload.
+- Base: `pg_basebackup -Ft -z -X none` (waits for its WAL to be archived);
+  the start WAL comes from `backup_manifest` "WAL-Ranges", not the verbose
+  output. Refused with tablespaces of its own. Keep N, then
+  `pg_archivecleanup` to the oldest kept base's start segment.
+- Restore: newest base finished at or before the target; minimal
+  postgresql.conf/pg_hba.conf when the package keeps them in /etc;
+  `recovery_target_time` must be written with `+00`, not `Z`;
+  `recovery_target_action=promote`; done when `pg_is_in_recovery()` is false.
+  A copy does not start again after a reboot.
+- `TestPITRRestoresTheServerAsItWasAtAMoment` (ARGUS_TEST_PITR=1, root):
+  initdb a throwaway cluster as postgres, archive, base, write before and
+  after a moment, restore: the copy has exactly the rows before it, the
+  live server all of them. Start pg_ctl with `-l` or the test hangs on the
+  inherited pipe.

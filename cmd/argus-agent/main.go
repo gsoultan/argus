@@ -77,6 +77,10 @@ func main() {
 		// Run by the postgres service as the postgres account: one request
 		// on stdin, one answer on stdout, over the local socket.
 		os.Exit(agent.PGAdminMain(context.Background(), os.Stdin, os.Stdout))
+	case "pg-pitr":
+		// Run by the postgres service as the postgres account: one
+		// point-in-time recovery operation, a request on stdin.
+		os.Exit(agent.PGPITRMain(context.Background(), os.Stdin, os.Stdout))
 	case "dbproxy":
 		// Run by an argus-dbproxy systemd unit: one Postgres connection
 		// pool, set up from Databases > Pooling (pgpooling_linux.go).
