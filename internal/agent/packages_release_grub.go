@@ -136,8 +136,9 @@ func wholeDisks(b []byte) []string {
 }
 
 // answerGrub makes sure grub-pc knows which disk to install to before an
-// upgrade: kept when a disk it has on record is still there, set to the boot
-// disk when not. An error means nothing was changed and the upgrade must not
+// upgrade: what it has on record is kept when every entry is a whole disk
+// still there, trimmed to those when some are gone or are partitions or
+// LVM volumes, and set to the boot disk when none is left. An error means nothing was changed and the upgrade must not
 // start.
 func (a *PackageApplier) answerGrub(ctx context.Context) error {
 	if _, err := a.Look("dpkg-query"); err != nil {
@@ -161,14 +162,31 @@ func answerGrub(ctx context.Context, run cmdRunner, dir string, w io.Writer) err
 	if err != nil {
 		return err
 	}
-	var have []string
-	for _, d := range parseGrubDevices(b) {
-		if deviceExists(d) {
+	onRecord := parseGrubDevices(b)
+	var have, dropped []string
+	for _, d := range onRecord {
+		switch {
+		case !deviceExists(d):
+			dropped = append(dropped, d+" (gone)")
+		case !wholeDisk(ctx, run, d):
+			// grub-install to a partition needs blocklists, and to an LVM
+			// volume or md set it fails outright ("embedding is not
+			// possible"), which leaves grub-pc half configured all the same.
+			dropped = append(dropped, d+" (not a whole disk)")
+		default:
 			have = append(have, d)
 		}
 	}
-	if len(have) > 0 {
+	if len(have) > 0 && len(dropped) == 0 {
 		fmt.Fprintf(w, "argus: GRUB installs to %s\n", strings.Join(have, ", "))
+		return nil
+	}
+	if len(have) > 0 {
+		if err := setGrubDevices(ctx, run, dir, have); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "argus: GRUB installs to %s; dropped %s from its list\n", strings.Join(have, ", "),
+			strings.Join(dropped, ", "))
 		return nil
 	}
 	disk, why := bootDisk(ctx, run)
@@ -178,11 +196,35 @@ func answerGrub(ctx context.Context, run cmdRunner, dir string, w io.Writer) err
 			"DEBIAN_FRONTEND=dialog dpkg --configure grub-pc` while it is half configured), tick the disk it boots "+
 			"from, and ask again", why)
 	}
+	if err := setGrubDevices(ctx, run, dir, []string{disk}); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "argus: GRUB had no whole disk on record that is still there; it installs to %s, the disk the "+
+		"server boots from\n", disk)
+	return nil
+}
+
+// wholeDisk says whether dev is a whole disk, as GRUB's BIOS boot loader
+// must be installed to. Only a definite answer otherwise counts: when lsblk
+// cannot say, the device is kept.
+func wholeDisk(ctx context.Context, run cmdRunner, dev string) bool {
+	b, code, err := output(ctx, run, nil, "lsblk", "-n", "-d", "-r", "-o", "TYPE", dev)
+	if err != nil || code != 0 {
+		return true
+	}
+	t := strings.TrimSpace(string(b))
+	return t == "" || t == "disk"
+}
+
+// setGrubDevices answers grub-pc/install_devices with devs, through a file
+// kept in dir while debconf reads it.
+func setGrubDevices(ctx context.Context, run cmdRunner, dir string, devs []string) error {
+	list := strings.Join(devs, ", ")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("cannot write GRUB's answer; nothing was changed: %w", err)
 	}
 	sel := filepath.Join(dir, "grub-pc.debconf")
-	if err := writeFileAtomic(sel, []byte("grub-pc "+grubDevicesQuestion+" multiselect "+disk+"\n"), 0o600); err != nil {
+	if err := writeFileAtomic(sel, []byte("grub-pc "+grubDevicesQuestion+" multiselect "+list+"\n"), 0o600); err != nil {
 		return fmt.Errorf("cannot write GRUB's answer; nothing was changed: %w", err)
 	}
 	defer os.Remove(sel)
@@ -192,8 +234,7 @@ func answerGrub(ctx context.Context, run cmdRunner, dir string, w io.Writer) err
 	}
 	if code != 0 {
 		return fmt.Errorf("could not tell GRUB to install to %s (debconf-set-selections exit %d), so nothing was "+
-			"changed: %s", disk, code, tail(out, 300))
+			"changed: %s", list, code, tail(out, 300))
 	}
-	fmt.Fprintf(w, "argus: GRUB had no disk on record that is still there; it installs to %s, the disk the server boots from\n", disk)
 	return nil
 }

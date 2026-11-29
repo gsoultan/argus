@@ -249,6 +249,12 @@ func (a *PackageApplier) Apply(ctx context.Context) PackageRunStatus {
 		return a.fail(err.Error())
 	}
 	a.answerGrubForApt(ctx, m)
+	finished, err := a.finishUnfinished(ctx, m)
+	if err != nil {
+		a.writeReport(ctx, m)
+		why := "finishing what an earlier run left half configured failed: " + err.Error()
+		return a.failWith(why, RunOutcome{Changed: ChangedUnknown, Why: why, Next: unfinishedNext})
+	}
 	ups, _, err := m.list(ctx, a.Run)
 	if err != nil {
 		return a.fail(err.Error())
@@ -274,6 +280,10 @@ func (a *PackageApplier) Apply(ctx context.Context) PackageRunStatus {
 	zypperSecurity = zypperSecurity && a.Plan.Mode == PackagesSecurity
 	if planned == 0 && !zypperSecurity {
 		a.writeReport(ctx, m)
+		if len(finished) > 0 {
+			return a.finish(RunDone, "finished configuring "+strings.Join(finished, ", ")+
+				"; nothing else to install", nil)
+		}
 		return a.finish(RunDone, "nothing to install: the server is up to date for what was asked", nil)
 	}
 
@@ -371,6 +381,33 @@ func (a *PackageApplier) answerGrubForApt(ctx context.Context, m pkgManager) {
 	if err := a.answerGrub(ctx); err != nil {
 		fmt.Fprintf(a.lw, "argus: %v\n", err)
 	}
+}
+
+// finishUnfinished configures what dpkg left half done before this run
+// installs anything: a grub-pc that stopped on a disk no longer there, a
+// kernel without its initramfs. Without it a server with nothing left to
+// install stays half configured, and Argus refuses to reboot it, until
+// someone runs dpkg by hand. It names what it finished; an error means
+// they are still half done.
+func (a *PackageApplier) finishUnfinished(ctx context.Context, m pkgManager) ([]string, error) {
+	if m.name() != "apt" {
+		return nil, nil
+	}
+	left := dpkgUnfinished(ctx, a.Run)
+	if len(left) == 0 {
+		return nil, nil
+	}
+	a.update(func(s *PackageRunStatus) {
+		s.Step, s.Message = "finish", "finishing "+strings.Join(left, ", ")+", left half configured"
+	})
+	fmt.Fprintf(a.lw, "argus: an earlier run left %s half configured; finishing them first\n", strings.Join(left, ", "))
+	if err := m.repair(ctx, a.Run, a.lw); err != nil {
+		return nil, err
+	}
+	if still := dpkgUnfinished(ctx, a.Run); len(still) > 0 {
+		return nil, fmt.Errorf("dpkg still lists %s as half configured", strings.Join(still, ", "))
+	}
+	return left, nil
 }
 
 // applyReboot reboots and installs nothing. The agent that comes back

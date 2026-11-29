@@ -269,3 +269,126 @@ func TestApplyAllAnswersGrubOnSplitBootLayout(t *testing.T) {
 		t.Errorf("GRUB answered at %d, install at %d: %v", set, install, g.calls)
 	}
 }
+
+// The list `dpkg-reconfigure grub-pc` left on the Nutanix server: the disk,
+// both its partitions and the LVM volume. grub-install fails for the last
+// two, so grub-pc stayed half configured although every entry was there.
+// GRUB keeps only the whole disk.
+func TestAnswerGrubDropsPartitionsAndVolumes(t *testing.T) {
+	g := newGrubDisk(t, nil)
+	deviceExists = func(string) bool { return true }
+	types := map[string]string{"/dev/sda": "disk", "/dev/sda2": "part", "/dev/sda3": "part", "/dev/dm-0": "lvm"}
+	run := func(ctx context.Context, out io.Writer, env []string, name string, args ...string) (int, error) {
+		switch cmd := strings.TrimSpace(name + " " + strings.Join(args, " ")); {
+		case cmd == "debconf-show grub-pc":
+			fmt.Fprintln(out, "* grub-pc/install_devices: /dev/sda, /dev/sda2, /dev/sda3, /dev/dm-0")
+			return 0, nil
+		case strings.HasPrefix(cmd, "lsblk -n -d -r -o TYPE "):
+			fmt.Fprintln(out, types[args[len(args)-1]])
+			return 0, nil
+		}
+		return g.run(ctx, out, env, name, args...)
+	}
+	var log bytes.Buffer
+	if err := answerGrub(context.Background(), run, t.TempDir(), &log); err != nil {
+		t.Fatal(err)
+	}
+	if g.answered != sdaAnswer {
+		t.Errorf("GRUB was told %q", g.answered)
+	}
+	if g.at("findmnt") >= 0 {
+		t.Error("looked for the boot disk although a whole disk was on record")
+	}
+	for _, want := range []string{"installs to /dev/sda;", "/dev/sda3 (not a whole disk)", "/dev/dm-0 (not a whole disk)"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log %q lacks %q", log.String(), want)
+		}
+	}
+}
+
+// A list of whole disks that are all there is left alone.
+func TestAnswerGrubKeepsWholeDisks(t *testing.T) {
+	g := newGrubDisk(t, nil)
+	deviceExists = func(string) bool { return true }
+	run := func(ctx context.Context, out io.Writer, env []string, name string, args ...string) (int, error) {
+		switch cmd := strings.TrimSpace(name + " " + strings.Join(args, " ")); {
+		case cmd == "debconf-show grub-pc":
+			fmt.Fprintln(out, "* grub-pc/install_devices: /dev/disk/by-id/scsi-here, /dev/sdb")
+			return 0, nil
+		case strings.HasPrefix(cmd, "lsblk -n -d -r -o TYPE "):
+			fmt.Fprintln(out, "disk")
+			return 0, nil
+		}
+		return g.run(ctx, out, env, name, args...)
+	}
+	if err := answerGrub(context.Background(), run, t.TempDir(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if g.answered != "" {
+		t.Errorf("GRUB was told %q", g.answered)
+	}
+}
+
+// grub-pc left half configured with nothing waiting to install: an update
+// run finishes it (GRUB answered, then dpkg --configure -a) instead of
+// saying there is nothing to do and leaving the server unable to reboot.
+func TestApplyAllFinishesHalfConfiguredGrub(t *testing.T) {
+	f := newFakeApt()
+	for n, c := range f.candidate {
+		f.installed[n] = c
+	}
+	a, _ := applier(t, f, PackageRunRequest{ID: "run-grub-0005", Mode: PackagesAll})
+	g := newGrubDisk(t, f.run)
+	configured := false
+	a.Run = func(ctx context.Context, out io.Writer, env []string, name string, args ...string) (int, error) {
+		cmd := strings.TrimSpace(name + " " + strings.Join(args, " "))
+		switch {
+		case cmd == "dpkg --audit":
+			g.mu.Lock()
+			g.calls = append(g.calls, cmd)
+			g.mu.Unlock()
+			if !configured {
+				fmt.Fprintln(out, "The following packages are only half configured:")
+				fmt.Fprintln(out, " grub-pc              GRand Unified Bootloader, version 2 (PC/BIOS version)")
+				fmt.Fprintln(out, " grub-gfxpayload-lists GRUB gfxpayload blacklist")
+			}
+			return 0, nil
+		case strings.Contains(cmd, "--configure -a"):
+			configured = g.answered == sdaAnswer
+		}
+		return g.run(ctx, out, env, name, args...)
+	}
+	st := a.Apply(context.Background())
+	if st.State != RunDone || !strings.Contains(st.Message, "finished configuring grub-gfxpayload-lists, grub-pc") {
+		t.Fatalf("state = %s (%s)", st.State, st.Message)
+	}
+	if !configured {
+		t.Errorf("dpkg configured before GRUB had its disk: %v", g.calls)
+	}
+}
+
+// When finishing them fails, the run says so and does not go on.
+func TestApplyAllStopsWhenHalfConfiguredCannotBeFinished(t *testing.T) {
+	f := newFakeApt()
+	a, _ := applier(t, f, PackageRunRequest{ID: "run-grub-0006", Mode: PackagesAll})
+	g := newGrubDisk(t, f.run)
+	a.Run = func(ctx context.Context, out io.Writer, env []string, name string, args ...string) (int, error) {
+		cmd := strings.TrimSpace(name + " " + strings.Join(args, " "))
+		switch {
+		case cmd == "dpkg --audit":
+			fmt.Fprintln(out, " grub-pc   GRand Unified Bootloader")
+			return 0, nil
+		case strings.Contains(cmd, "--configure -a"):
+			fmt.Fprintln(out, "dpkg: error processing package grub-pc (--configure):")
+			return 1, nil
+		}
+		return g.run(ctx, out, env, name, args...)
+	}
+	st := a.Apply(context.Background())
+	if st.State != RunFailed || !strings.Contains(st.Message, "half configured") {
+		t.Fatalf("state = %s (%s)", st.State, st.Message)
+	}
+	if g.at("install --only-upgrade") >= 0 {
+		t.Error("installed on top of half-configured packages")
+	}
+}
