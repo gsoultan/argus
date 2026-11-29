@@ -56,3 +56,16 @@ Code: `internal/tunnel/mysql.go` (names, quoting, grants),
   reusing `FindingsList`/`Stat` from DatabasePerformance.
 - **Testing.** `mysqlPerformance.fixture.json` is a real MariaDB 10.11 answer;
   `TestMySQLPerfOnARealServer` needs `ARGUS_TEST_MYSQL_SOCKET`.
+
+## Tuning (2026-11)
+
+Databases > Tuning for MySQL/MariaDB: `lib/mysqlTuning.ts` (pure, tested) and
+`DatabaseMySQLTuning.tsx`. Unlike Performance it reads as the person's own
+account (`SHOW GLOBAL VARIABLES`, `VERSION()`, MySQL 8's
+`performance_schema.variables_info` for what was persisted) and runs nothing:
+statements open in the editor. MySQL 8: `SET PERSIST` / `PERSIST_ONLY` for
+restart-only variables; undo is `RESET PERSIST IF EXISTS` + `SET GLOBAL old`,
+or `SET PERSIST old` when it was persisted before. MariaDB / 5.7: `SET GLOBAL`
+and config-file comments. `innodb_io_capacity_max` is ordered before
+`innodb_io_capacity` when rising, so neither statement is refused. Rail entry
+is a second `tuning` in MANAGE with `only: 'mysql'`.

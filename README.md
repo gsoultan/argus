@@ -136,6 +136,10 @@ Postgres's own local socket.
   alone anything already within a fifth. *Open in editor* puts `ALTER SYSTEM`
   and a reload in a query tab, so the usual checks, approvals and recording
   apply; *Open undo* gives the statements that put back what was read.
+  MySQL and MariaDB have their own Tuning: the InnoDB buffer pool, redo log
+  and I/O settings and the in-memory temporary table limits. On MySQL 8 the
+  statements are `SET PERSIST`; MariaDB and MySQL 5.7 have none, so they are
+  `SET GLOBAL` plus the lines to put in the server's config file.
 - **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
   database's server: argus-dbproxy, the pooler from
   [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd

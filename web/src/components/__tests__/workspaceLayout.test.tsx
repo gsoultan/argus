@@ -128,7 +128,7 @@ describe('MySQL workspace', () => {
   it('shows the Performance and Network panels it has on the rail', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Performance', 'Network'])
+    expect(names).toEqual(['Query', 'Performance', 'Tuning', 'Network'])
   })
 })
 
