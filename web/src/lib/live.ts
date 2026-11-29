@@ -2573,11 +2573,28 @@ export interface PostgresUpkeep {
   }[]
 }
 
-/** Files apt ignores, and apt.postgresql.org turned off or on another release. */
+/**
+ * Files apt ignores, apt.postgresql.org turned off or on another release, and
+ * sources apt could not reach on its last refresh.
+ */
 export interface AptSourcesFix {
   leftovers?: { name: string; noticed?: boolean; movable: boolean; why?: string }[]
   pgdg?: { file: string; disabled?: boolean; suites: string[]; want: string }
+  /** The check went on with the rest; a run can turn off the movable ones. */
+  unreachable?: AptUnreachable[]
   fingerprint: string
+}
+
+/** A source apt could not reach: a dead third-party repository, say. */
+export interface AptUnreachable {
+  url: string
+  host: string
+  /** apt's own words: "Could not connect to … connection timed out". */
+  why: string
+  /** The sources file under /etc/apt that lists it. */
+  file?: string
+  movable: boolean
+  why_not?: string
 }
 
 /** A server's operating system release, and the next one, as its agent works it out. */

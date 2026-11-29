@@ -4,6 +4,7 @@
  * queries do not run and the views say they need one.
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
+import { followRun } from '~/lib/afterChange'
 import {
   assetLogs, decideLogRun, logPolicy, logRun, logRunFinished, saveLogPolicy, scanLogs, startLogRun,
 } from '~/lib/logApi'
@@ -38,6 +39,13 @@ export const logRunQuery = (id: string, enabled = true) =>
 export const logPolicyQuery = () =>
   queryOptions({ queryKey: policyKey, queryFn: logPolicy, enabled: isConfigured() })
 
+/** Follows a run to its end, then every tab reads what it changed again. */
+function useFollow() {
+  const qc = useQueryClient()
+  return (run: { id: string; assetId?: string } | undefined, assetId?: string) =>
+    followRun(qc, run?.assetId ?? assetId, run?.id, () => qc.fetchQuery({ ...logRunQuery(run?.id ?? ''), staleTime: 0 }), logRunFinished)
+}
+
 function useInvalidate() {
   const qc = useQueryClient()
   return () => void qc.invalidateQueries({ queryKey: ['logs'] })
@@ -50,7 +58,9 @@ export function useScanLogs(assetId: string) {
 
 export function useStartLogRun(assetId: string) {
   const done = useInvalidate()
+  const follow = useFollow()
   return useMutation({
+    onSuccess: (run) => follow(run, assetId),
     mutationFn: (body: LogPick & { confirm: string }) => startLogRun(assetId, body),
     onSettled: done,
   })
@@ -58,7 +68,9 @@ export function useStartLogRun(assetId: string) {
 
 export function useDecideLogRun() {
   const done = useInvalidate()
+  const follow = useFollow()
   return useMutation({
+    onSuccess: (run, v) => { if (v.action === 'approve') follow(run) },
     mutationFn: (v: { id: string; action: 'approve' | 'deny' | 'cancel'; confirmSelf?: string }) => decideLogRun(v.id, v.action, v.confirmSelf),
     onSettled: done,
   })

@@ -6,6 +6,17 @@ import type { PackageRun, RunOutcome } from '~/lib/live'
 import { FS, SP } from '~/theme'
 
 /**
+ * One line of what a run changed: "nginx 1.24.0 → 1.26.0", and in words where
+ * a side is empty, "cloudflared 2022.12.1 removed" rather than a dangling
+ * arrow, "redis-tools 7.0.15 installed".
+ */
+export function changeLine(u: { name: string; from?: string; to: string }): string {
+  if (!u.to) return u.from ? `${u.name} ${u.from} removed` : `${u.name} removed`
+  if (!u.from) return `${u.name} ${u.to} installed`
+  return `${u.name} ${u.from} → ${u.to}`
+}
+
+/**
  * The parts every long run on a server shares: how long it has been going,
  * when the server was last heard from, and, once it ends, a result that
  * says plainly what happened, whether anything changed on the server and
@@ -287,7 +298,7 @@ export function RunResult({ run: r, onDismiss, log }: { run: PackageRun; onDismi
             <Stack gap={SP.cozy} px="md" pb="md">
               {r.message && (ok || r.outcome?.why) && <Text size={FS.meta} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.message}</Text>}
               {r.upgraded.length > 0 && (
-                <Box component="pre" fz={FS.micro} ff="monospace" m={0} p="xs" style={{ background: 'var(--mantine-color-default-hover)', borderRadius: 4, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.upgraded.map((u) => `${u.name} ${u.from ?? ''} → ${u.to}`).join('\n')}</Box>
+                <Box component="pre" fz={FS.micro} ff="monospace" m={0} p="xs" style={{ background: 'var(--mantine-color-default-hover)', borderRadius: 4, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.upgraded.map(changeLine).join('\n')}</Box>
               )}
               {log}
             </Stack>

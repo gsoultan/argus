@@ -48,7 +48,7 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 	if m == nil {
 		return a.unchanged(errNoManager.Error())
 	}
-	if err := m.refresh(ctx, a.Run, a.lw); err != nil {
+	if err := a.refreshed(ctx, m, a.lw); err != nil {
 		return a.unchanged(err.Error())
 	}
 	_, off := a.Now().Zone()

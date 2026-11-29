@@ -1091,12 +1091,27 @@ func runDaemon(args []string) int {
 	// A finished package run can change the OS itself (a point release
 	// updating os-release, or a release upgrade), so it asks for a facts pass
 	// rather than leaving the console on the old version for ten minutes.
+	// The same pass reads what runs here again, so an app a removal took
+	// leaves Apps now rather than at the next ten-minute look.
+	//
+	// Every run that changes files changes free space, and Disks and Logs
+	// each show it from a scan made every six hours: after any of them, both
+	// look again, so a cleanup's freed space or a removal's shows on every
+	// tab, not only on Metrics.
 	factsNow := make(chan struct{}, 1)
 	pkgs.RunEnded = func() {
 		select {
 		case factsNow <- struct{}{}:
 		default:
 		}
+		disks.ScanSoon("packages")
+		logs.ScanSoon("packages")
+	}
+	logs.RunEnded = func() {
+		disks.ScanSoon("logs")
+	}
+	disks.RunEnded = func() {
+		logs.ScanSoon("disks")
 	}
 	go agent.Supervise(ctx, log, "package updates", pkgs.Watch)
 	logs.Changed = func() {

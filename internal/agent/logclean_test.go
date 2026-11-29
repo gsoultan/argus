@@ -177,3 +177,31 @@ func TestLogsDaemonScansWhenAskedAndAnswersOnce(t *testing.T) {
 		t.Error("still scanning for a control plane that does not ask")
 	}
 }
+
+// A removal, an update or a grow changes free space: Logs looks again at
+// once rather than at its next six-hourly scan, and only when scans are on.
+func TestLogsScanSoonScansOnceOutOfTurn(t *testing.T) {
+	fp := &fakeLogPlatform{}
+	l := &Logs{StateDir: t.TempDir(), Log: slog.Default(), platform: fp, now: time.Now}
+	l.ScanSoon("packages")
+	l.maybeScan(context.Background())
+	if fp.scans != 0 {
+		t.Fatal("scanned for a control plane that does not ask for scans")
+	}
+	l.Handle(context.Background(), &LogOrders{Scan: true})
+	l.maybeScan(context.Background()) // the first, due scan
+	first := fp.scans
+	l.maybeScan(context.Background())
+	if fp.scans != first {
+		t.Fatal("scanned again with nothing asked")
+	}
+	l.ScanSoon("packages")
+	l.maybeScan(context.Background())
+	if fp.scans != first+1 {
+		t.Fatalf("scans = %d, want %d", fp.scans, first+1)
+	}
+	l.maybeScan(context.Background())
+	if fp.scans != first+1 {
+		t.Error("an out-of-turn scan ran twice")
+	}
+}

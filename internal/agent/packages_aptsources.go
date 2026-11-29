@@ -38,6 +38,9 @@ type AptSourcesFix struct {
 	Leftovers []AptLeftover `json:"leftovers,omitempty"`
 	// PGDG is apt.postgresql.org turned off or on another release.
 	PGDG *PGDGSource `json:"pgdg,omitempty"`
+	// Unreachable are sources apt could not reach on its last refresh
+	// (packages_unreachable.go); a run turns off the movable ones.
+	Unreachable []AptUnreachable `json:"unreachable,omitempty"`
 	// Fingerprint names what a run would change, so it changes nothing if
 	// the files moved on since the console showed them.
 	Fingerprint string `json:"fingerprint"`
@@ -79,13 +82,14 @@ var aptBackupDir = "/var/backups/argus-apt-sources"
 
 // aptSourcesFix reads sources.list.d. nil when there is nothing to fix.
 // pgdgUsed is whether anything installed came from apt.postgresql.org.
-func aptSourcesFix(osr map[string]string, pgdgUsed bool) *AptSourcesFix {
+// unreachable is what the last refresh could not reach.
+func aptSourcesFix(osr map[string]string, pgdgUsed bool, unreachable []AptUnreachable) *AptSourcesFix {
 	dir := filepath.Join(aptSourcesRoot, "sources.list.d")
 	ents, err := os.ReadDir(dir)
-	if err != nil {
+	if err != nil && len(unreachable) == 0 {
 		return nil
 	}
-	f := &AptSourcesFix{}
+	f := &AptSourcesFix{Unreachable: unreachable}
 	real := map[string]bool{}
 	for _, e := range ents {
 		if e.Type().IsRegular() && (strings.HasSuffix(e.Name(), ".list") || strings.HasSuffix(e.Name(), ".sources")) {
@@ -117,7 +121,7 @@ func aptSourcesFix(osr map[string]string, pgdgUsed bool) *AptSourcesFix {
 	if pgdgUsed {
 		f.PGDG = pgdgProblem(dir, osr["VERSION_CODENAME"])
 	}
-	if len(f.Leftovers) == 0 && f.PGDG == nil {
+	if len(f.Leftovers) == 0 && f.PGDG == nil && len(f.Unreachable) == 0 {
 		return nil
 	}
 	f.Fingerprint = f.fingerprint()
@@ -137,6 +141,7 @@ func (f *AptSourcesFix) fingerprint() string {
 		s := sha256.Sum256(b)
 		h.Write([]byte("pgdg " + f.PGDG.File + " " + f.PGDG.Want + " " + hex.EncodeToString(s[:]) + "\n"))
 	}
+	unreachableFingerprint(h, f.Unreachable)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

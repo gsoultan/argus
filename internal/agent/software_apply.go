@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -30,6 +31,11 @@ vanishes. What differs is the work:
     policy-rc.d for the run; RHEL and SUSE never start them, so "start"
     enables them.
  4. Say exactly what changed, from the package database before and after.
+ 5. For a removal, stop what still runs a program the removal deleted. A
+    package's own scripts stop the services it ships, but not one someone
+    made for it by hand (`cloudflared service install` writes its own unit),
+    so that service kept running the deleted program and What runs here,
+    rightly, still listed it. The preview said it would stop; now it does.
 */
 
 // policyRCD is Debian's hook for "may a package start its service now".
@@ -79,6 +85,13 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 		s.Message = fmt.Sprintf("%s %s", verb, strings.Join(itemNames(a.Plan.Items), ", "))
 	})
 
+	// What the removal deletes, read before it does: afterwards the package
+	// database no longer knows.
+	var files map[string]bool
+	if action == PackagesRemove {
+		files = ownedFiles(ctx, a.Run, m, targets)
+	}
+
 	var env []string
 	restore := func() {}
 	if action == PackagesInstall && !a.Plan.StartServices {
@@ -91,9 +104,19 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 	a.lw.Flush()
 	changed := a.softwareChanges(ctx, m, pv.Changes, before)
 	a.update(func(s *PackageRunStatus) { s.Upgraded = changed })
+	// Even when the package manager failed part way (a maintainer script
+	// that errs while purging), the programs it did delete are gone.
+	var stopped []string
+	if action == PackagesRemove {
+		stopped = a.stopLeftovers(ctx, files)
+	}
 	if err != nil {
 		a.writeReport(ctx, m)
-		return a.fail(err.Error())
+		msg := err.Error()
+		if len(stopped) > 0 {
+			msg += "; stopped " + strings.Join(stopped, ", ") + ", which still ran a removed program"
+		}
+		return a.fail(msg)
 	}
 
 	var started []string
@@ -137,6 +160,9 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 	if len(started) > 0 {
 		msg += ", started " + strings.Join(started, ", ")
 	}
+	if len(stopped) > 0 {
+		msg += ", stopped " + strings.Join(stopped, ", ")
+	}
 	return a.finish(RunDone, msg, func(s *PackageRunStatus) { s.Started = started })
 }
 
@@ -175,6 +201,77 @@ func (a *PackageApplier) softwareChanges(ctx context.Context, m swManager, plann
 		out = append(out, PackageChange{Name: c.Name, From: before[c.Name], To: now})
 	}
 	return out
+}
+
+// leftoverProc is a process still running a program a removal deleted.
+type leftoverProc struct {
+	PID  int
+	Path string
+	// Unit is the systemd service it runs under, "" for none.
+	Unit string
+}
+
+// runningFrom lists the processes whose program is one of files and is no
+// longer on disk. Linux reads /proc (software_linux.go); elsewhere nothing.
+var runningFrom = func(files map[string]bool) []leftoverProc { return nil }
+
+// ownedFiles is every file the packages own, as the package database
+// lists them, keyed by path. Best-effort: a package it cannot list adds
+// nothing, and then nothing of it is stopped.
+func ownedFiles(ctx context.Context, run cmdRunner, m swManager, names []string) map[string]bool {
+	if len(names) == 0 {
+		return nil
+	}
+	var b []byte
+	switch m.(type) {
+	case aptManager:
+		b, _, _ = output(ctx, run, nil, "dpkg", append([]string{"-L", "--"}, names...)...)
+	case dnfManager, zypperManager:
+		b, _, _ = output(ctx, run, nil, "rpm", append([]string{"-ql", "--"}, names...)...)
+	default:
+		return nil
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if p := strings.TrimSpace(line); strings.HasPrefix(p, "/") {
+			out[p] = true
+		}
+	}
+	return out
+}
+
+// stopLeftovers stops the services still running a program the removal
+// deleted, and says in the log what else still runs one. It returns the
+// services it stopped.
+func (a *PackageApplier) stopLeftovers(ctx context.Context, files map[string]bool) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	var stopped []string
+	seen := map[string]bool{}
+	for _, p := range runningFrom(files) {
+		if p.Unit == "" {
+			fmt.Fprintf(a.lw, "argus: %s (pid %d) still runs the removed %s; it stops when it exits or the server restarts\n",
+				filepath.Base(p.Path), p.PID, p.Path)
+			continue
+		}
+		if seen[p.Unit] {
+			continue
+		}
+		seen[p.Unit] = true
+		if protectedService(p.Unit) {
+			fmt.Fprintf(a.lw, "argus: %s still runs the removed %s; it is left running, as Argus never stops it\n", p.Unit, p.Path)
+			continue
+		}
+		code, err := a.Run(ctx, a.lw, nil, "systemctl", "disable", "--now", p.Unit)
+		if err != nil || code != 0 {
+			fmt.Fprintf(a.lw, "argus: %s still runs the removed %s and could not be stopped\n", p.Unit, p.Path)
+			continue
+		}
+		fmt.Fprintf(a.lw, "argus: stopped %s, which still ran the removed %s\n", p.Unit, p.Path)
+		stopped = append(stopped, p.Unit)
+	}
+	return stopped
 }
 
 func itemNames(items []tunnel.SoftwareItem) []string {

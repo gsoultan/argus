@@ -29,7 +29,8 @@ export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
   const [asking, setAsking] = useState<null | 'upgrade' | 'drop' | 'sources' | 'reindex'>(null)
   const [reindexing, setReindexing] = useState<NonNullable<PostgresUpkeep['collation']>[number] | null>(null)
   const pg = v.report?.postgres
-  const src = v.report?.apt_sources
+  // Unreachable sources are shown where updates are, not here.
+  const src = postgresSources(v.report?.apt_sources)
   if (!src && (!pg || (!pg.newer_client && !pg.upgrade && !pg.old_cluster && !pg.collation?.length))) return null
   const why = !canEdit ? 'An admin or owner can make these changes from here.'
     : busy ? 'These can be done once the run going now has ended.' : null
@@ -185,6 +186,11 @@ function OldCluster({ pg, canEdit, busy, onRemove }: {
       </Stack>
     </Alert>
   )
+}
+
+/** The part of apt's sources this card speaks for: the release upgrade's leftovers and PGDG. */
+function postgresSources(src: AptSourcesFix | undefined): AptSourcesFix | undefined {
+  return src && ((src.leftovers?.length ?? 0) > 0 || src.pgdg) ? src : undefined
 }
 
 function Sources({ src, canEdit, busy, onFix }: {
@@ -436,7 +442,7 @@ function ConfirmReindex({ assetId, name, view: v, c, onClose }: {
   )
 }
 
-function ConfirmSources({ assetId, name, view: v, src, onClose }: {
+export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
   assetId: string
   name: string
   view: PackagesView
@@ -445,11 +451,23 @@ function ConfirmSources({ assetId, name, view: v, src, onClose }: {
 }) {
   const { ask, pending } = useAsk(assetId, v, onClose)
   const movable = (src.leftovers ?? []).filter((l) => l.movable)
+  const off = (src.unreachable ?? []).filter((u) => u.movable)
+  // Only turning off sources apt cannot reach: say that, not "fix".
+  const onlyOff = off.length > 0 && movable.length === 0 && !src.pgdg
+  const offWhat = off.length === 1 ? off[0]?.host ?? '' : `${off.length} sources`
+  const verb = onlyOff ? `Turn off ${offWhat}` : "Fix apt's sources"
   return (
     <Modal opened onClose={onClose} size="md"
-      title={<AssetDialogTitle text={`Fix apt's sources on ${name}?`} name={name} hostname={v.hostname} />}>
+      title={<AssetDialogTitle text={`${verb} on ${name}?`} name={name} hostname={v.hostname} />}>
       <Stack gap="sm">
         <List size="sm" spacing={4}>
+          {off.map((u) => (
+            <List.Item key={u.host}>
+              Turns off {u.host} by moving <Code>/etc/apt/{u.file}</Code> aside, so apt stops trying it. Nothing
+              {' '}installed from it is removed, but it gets no updates from there until the file is put back.
+              {' '}Only if apt still cannot reach it; if it answers again, it is left on.
+            </List.Item>
+          ))}
           {movable.length > 0 && (
             <List.Item>
               Moves {movable.map((l, i) => <span key={l.name}>{i > 0 ? ', ' : ''}<Code>{l.name}</Code></span>)} out
@@ -473,8 +491,9 @@ function ConfirmSources({ assetId, name, view: v, src, onClose }: {
           <Button variant="default" onClick={onClose}>Cancel</Button>
           <Button leftSection={<IconFolderOff size={16} />} loading={pending}
             onClick={() => ask({ mode: 'apt_sources_fix', reboot: 'never', expect: src.fingerprint },
-              "apt's sources not fixed", ["Fixing apt's sources", 'The server starts at its next check-in, within 30 seconds.'])}>
-            Fix apt&apos;s sources
+              onlyOff ? `${offWhat} not turned off` : "apt's sources not fixed",
+              [onlyOff ? `Turning off ${offWhat}` : "Fixing apt's sources", 'The server starts at its next check-in, within 30 seconds.'])}>
+            {verb}
           </Button>
         </Group>
       </Stack>

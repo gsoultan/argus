@@ -3,15 +3,16 @@ import {
   Alert, Badge, Box, Button, Card, Checkbox, Code, Group, List, Loader, Modal, Radio, ScrollArea, SegmentedControl,
   SimpleGrid, Skeleton, Stack, Table, Text, TextInput, ThemeIcon,
 } from '@mantine/core'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { endedIds, refreshAfterChange, useOnRunsEnded } from '~/lib/afterChange'
 import {
-  IconArrowBigUpLines, IconCheck, IconCircleDashed, IconPackage, IconPower, IconRefresh, IconX,
+  IconAlertTriangle, IconArrowBigUpLines, IconCheck, IconCircleDashed, IconFolderOff, IconPackage, IconPower, IconRefresh, IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
-import { absTime, AssetDialogTitle, relTime, Stat } from '~/components/primitives'
+import { absTime, AssetDialogTitle, relTime, Stat, inSentence } from '~/components/primitives'
 import {
   isConfigured,
-  type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
+  type AptUnreachable, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
   type StrandedPackages,
 } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
@@ -28,8 +29,8 @@ import { assetName } from '~/lib/assetType'
 import { ConfirmPreview } from '~/components/server/InstalledSoftware'
 import type { SoftwarePreview } from '~/lib/softwareApi'
 import { usePreviewSoftware } from '~/lib/softwareQueries'
-import { clock, headline, LastHeard, resultToShow, RunResult, stepTimes, useTicker } from '~/components/server/RunPanel'
-import { PostgresCard } from '~/components/server/PostgresCard'
+import { changeLine, clock, headline, LastHeard, resultToShow, RunResult, stepTimes, useTicker } from '~/components/server/RunPanel'
+import { ConfirmSources, PostgresCard } from '~/components/server/PostgresCard'
 
 /**
  * A server's operating system updates: what its package manager says can be
@@ -45,6 +46,10 @@ export function UpdatesTab({ asset, canEdit }: { asset: Asset; canEdit: boolean 
   const linux = asset.protocol !== 'rdp'
   const q = assetPackagesQuery(asset.id)
   const { data: v, isLoading, error } = useQuery({ ...q, enabled: q.enabled !== false && linux })
+  // A change that ended moved free space, what runs and what is installed:
+  // every tab reads again, not only this one.
+  const qc = useQueryClient()
+  useOnRunsEnded(`packages:${asset.id}`, endedIds(v?.runs, runFinished), () => refreshAfterChange(qc, asset.id))
 
   if (!isConfigured()) {
     return (
@@ -592,6 +597,51 @@ export function heldBy(name: string, holds: string[]): string | undefined {
 
 type Filter = 'all' | 'security' | 'held'
 
+/**
+ * Sources apt could not reach on its last look. The look went on with the
+ * rest, so updates, installs and release upgrades still go ahead; what came
+ * from these sources is not updated until they answer again or are turned off.
+ */
+function Unreachable({ sources, canEdit, busy, onTurnOff }: {
+  sources: AptUnreachable[]
+  canEdit: boolean
+  busy: boolean
+  onTurnOff: () => void
+}) {
+  const movable = sources.filter((u) => u.movable)
+  const one = sources.length === 1
+  return (
+    <Box px="md" pt="sm">
+      <Alert color="amber" p="xs" icon={<IconAlertTriangle size={16} />}
+        title={one ? `apt could not reach ${sources[0]?.host}` : `apt could not reach ${sources.length} of its sources`}>
+        <Stack gap={SP.cozy}>
+          {sources.map((u) => (
+            <Text key={u.host} size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
+              {one ? null : <b>{u.host}: </b>}{inSentence(u.why) || 'no answer'}
+              {u.file ? <>, listed in <Code>/etc/apt/{u.file}</Code></> : null}.
+              {!u.movable && u.why_not ? <Text span size={FS.meta} c="dimmed"> Not offered here: {inSentence(u.why_not)}.</Text> : null}
+            </Text>
+          ))}
+          <Text size={FS.meta} lh={1.5}>
+            The other sources were read, so the list below, installs and release upgrades go ahead without
+            {one ? ' it' : ' them'}. What came from {one ? 'it' : 'them'} gets no updates until {one ? 'it answers' : 'they answer'} again
+            {movable.length > 0 ? ' or is turned off' : ''}.
+          </Text>
+          {canEdit && movable.length > 0 && (
+            <Group gap={SP.cozy} wrap="wrap">
+              <Button size="compact-sm" variant="default" leftSection={<IconFolderOff size={14} />} disabled={busy}
+                title={busy ? 'Once the run going now has ended' : undefined} onClick={onTurnOff}>
+                {movable.length === 1 ? `Turn off ${movable[0]?.host}…` : `Turn off ${movable.length} sources…`}
+              </Button>
+              <Text size={FS.meta} c="dimmed">A copy is kept, so it can be put back.</Text>
+            </Group>
+          )}
+        </Stack>
+      </Alert>
+    </Box>
+  )
+}
+
 function Packages({ view: v, assetId, name, canEdit, busy }: {
   view: PackagesView
   assetId: string
@@ -607,6 +657,8 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   const chosen = picked ?? new Set(updates.filter((u) => !held.get(u.name) && !u.new).map((u) => u.name))
   const [filter, setFilter] = useState<Filter>('all')
   const [confirm, setConfirm] = useState<null | { mode: 'all' | 'security' | 'selected'; names: string[] }>(null)
+  const unreachable = v.report?.apt_sources?.unreachable ?? []
+  const [turningOff, setTurningOff] = useState(false)
 
   const shown = updates.filter((u) =>
     filter === 'security' ? u.security : filter === 'held' ? Boolean(held.get(u.name)) : true)
@@ -656,12 +708,22 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   return (
     <SectionCard title="Waiting to install" icon={IconPackage} flush action={actions}
       description={v.report?.error
-        ? <Text span size={FS.meta} c="rose">The last look failed: {v.report.error}. This list is from the look before.</Text>
+        ? <Text span size={FS.meta} c="rose">The last look failed: {inSentence(v.report.error)}. This list is from the look before.</Text>
         : undefined}>
+      {unreachable.length > 0 && (
+        <Unreachable sources={unreachable} canEdit={canEdit} busy={busy} onTurnOff={() => setTurningOff(true)} />
+      )}
+      {turningOff && v.report?.apt_sources && (
+        <ConfirmSources assetId={assetId} name={name} view={v} src={v.report.apt_sources} onClose={() => setTurningOff(false)} />
+      )}
       {updates.length === 0 ? (
         <Box p="md">
           <Text size={FS.body} c="dimmed">
-            {v.report ? 'Nothing to install. This server is up to date.' : looking
+            {v.report?.error ? 'Nothing was waiting at the last look that worked.'
+              : v.report ? unreachable.length > 0
+                ? 'Nothing to install from the sources apt could reach.'
+                : 'Nothing to install. This server is up to date.'
+              : looking
               ? 'Looking for updates…'
               : 'The agent has not looked for updates yet. It does every six hours while updates are on for this server.'}
           </Text>
@@ -1061,7 +1123,7 @@ function RunRow({ run: r, open, onToggle }: { run: PackageRun; open: boolean; ca
               {r.message && <Text size={FS.body} c={r.state === 'done' ? undefined : 'rose'}>{r.message}</Text>}
               {r.upgraded.length > 0 && (
                 <Text size={FS.meta} ff="monospace" c="dimmed" style={{ whiteSpace: 'pre-line' }}>
-                  {r.upgraded.map((u) => `${u.name} ${u.from ?? ''} → ${u.to}`).join('\n')}
+                  {r.upgraded.map(changeLine).join('\n')}
                 </Text>
               )}
               {r.restarted.length > 0 && <Text size={FS.meta} c="dimmed">Restarted {r.restarted.join(', ')}</Text>}

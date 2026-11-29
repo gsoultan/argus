@@ -20,6 +20,12 @@ import { isConfigured } from '~/lib/live'
 /* ── Time ────────────────────────────────────────────────────────────────── */
 
 /**
+ * A message put into a sentence the page ends itself: without its own full
+ * stop, so "is no longer signed." does not read "signed..".
+ */
+export const inSentence = (s: string) => s.trim().replace(/[.\s]+$/, '')
+
+/**
  * "now" for relative timestamps.
  *
  * The fixture uses a frozen epoch so demo data reads consistently. Live data

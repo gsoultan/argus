@@ -146,7 +146,10 @@ func (aptManager) refresh(ctx context.Context, run cmdRunner, log io.Writer) err
 		if why := aptMissingRelease(b.Bytes(), osRelease()); why != "" {
 			return errors.New(why)
 		}
-		return fmt.Errorf("apt-get update failed (exit %d): %s", code, tail(b.Bytes(), 400))
+		if why := aptMirrorFailed(b.Bytes()); why != "" {
+			return errors.New(why)
+		}
+		return fmt.Errorf("apt-get update failed (exit %d): %s", code, aptError(b.Bytes()))
 	}
 	return aptFetchFailed(b.Bytes())
 }
@@ -282,6 +285,35 @@ func ubuntuMirrorFix(uri string) string {
 	return u.Scheme + "://" + u.Host + want
 }
 
+// reAptHTTPFail reads "Failed to fetch http://host/path  521  <none> [IP: 1.2.3.4 80]".
+var reAptHTTPFail = regexp.MustCompile(`Failed to fetch (\S+)\s+(\d{3})\b[^\[]*(?:\[IP: (\S+) \d+\])?`)
+
+// aptMirrorFailed says, in words, that a repository answered with an HTTP
+// error, which is the mirror's side or something between the server and
+// it, not the server's packages. "" when apt failed some other way.
+func aptMirrorFailed(out []byte) string {
+	m := reAptHTTPFail.FindSubmatch(out)
+	if m == nil {
+		return ""
+	}
+	host := string(m[1])
+	if u, err := url.Parse(host); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	code := string(m[2])
+	from := ""
+	if len(m[3]) > 0 {
+		from = " from " + string(m[3])
+	}
+	why := "the mirror, or something between the server and it such as a proxy, is failing"
+	if code[0] == '4' {
+		why = "the address is wrong or no longer served"
+	}
+	return fmt.Sprintf("apt could not refresh its lists: %s answered HTTP %s%s, so %s. "+
+		"If it keeps happening, check what the server resolves %s to: a DNS or proxy that sends it "+
+		"elsewhere answers like this", host, code, from, why, host)
+}
+
 // aptFetchFailed reads apt-get update's output for lists it could not
 // download. apt says so with a warning and exits 0, keeping the old lists:
 // taken at its word, a server that cannot reach its mirrors would look up to
@@ -296,6 +328,20 @@ func aptFetchFailed(out []byte) error {
 	}
 	if len(failed) == 0 {
 		return nil
+	}
+	// Some sources answered: the ones that did not are a warning that names
+	// them (packages_unreachable.go), not a failure of the whole check.
+	// The system's own archive failing is not: its updates are not known.
+	osFailed := false
+	for _, l := range failed {
+		if m := reAptFetchFail.FindStringSubmatch(l); m != nil && osArchive(m[1]) {
+			osFailed = true
+		}
+	}
+	if aptRefreshed(out) && !osFailed {
+		if us := aptUnreachable(out); len(us) > 0 {
+			return &unreachableError{sources: us}
+		}
 	}
 	return fmt.Errorf("could not download %d package list%s, so what is waiting is not known: %s",
 		len(failed), plural(len(failed)), tail([]byte(failed[0]), 300))

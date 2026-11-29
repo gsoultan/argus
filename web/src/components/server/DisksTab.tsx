@@ -3,12 +3,13 @@ import {
   Alert, Badge, Box, Button, Card, Code, Group, Loader, Modal, NumberInput, Progress, ScrollArea, Skeleton, Stack,
   Table, Text, ThemeIcon, useMatches,
 } from '@mantine/core'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { endedIds, refreshAfterChange, useOnRunsEnded } from '~/lib/afterChange'
 import {
   IconAlertTriangle, IconCheck, IconDatabase, IconHourglass, IconMinus, IconRefresh, IconSearch, IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
-import { absTime, relTime } from '~/components/primitives'
+import { absTime, relTime, inSentence } from '~/components/primitives'
 import { bytes } from '~/components/server/SystemCard'
 import { diskRunFinished, type DiskFS, type DiskLayer, type DiskRun, type DisksView, type GrowPath } from '~/lib/diskApi'
 import { assetDisksQuery, diskRunQuery, useDecideDiskRun, useScanDisks, useStartDiskGrow } from '~/lib/diskQueries'
@@ -35,6 +36,10 @@ import type { Asset } from '~/types/domain'
  */
 export function DisksTab({ asset, canEdit }: { asset: Asset; canEdit: boolean }) {
   const { data: v, isLoading, error } = useQuery(assetDisksQuery(asset.id))
+  // A change that ended moved free space, what runs and what is installed:
+  // every tab reads again, not only this one.
+  const qc = useQueryClient()
+  useOnRunsEnded(`disks:${asset.id}`, endedIds(v?.runs, diskRunFinished), () => refreshAfterChange(qc, asset.id))
 
   if (!isConfigured()) {
     return (
@@ -223,7 +228,7 @@ function Header({ view: v, assetId, canEdit, count }: { view: DisksView; assetId
         {buttons}
       </Group>
       {r.error && (
-        <Text size={FS.meta} c={INK.denied}>The last scan failed: {r.error}. What is shown is from the scan before.</Text>
+        <Text size={FS.meta} c={INK.denied}>The last scan failed: {inSentence(r.error)}. What is shown is from the scan before.</Text>
       )}
       <Legend />
     </Stack>

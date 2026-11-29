@@ -194,8 +194,11 @@ export function SectionCard({
       style={danger ? { borderColor: 'var(--color-denied)' } : undefined}
       h="100%"
     >
-      <Group justify="space-between" align="flex-start" wrap="nowrap" p="md" pb={SP.cozy}>
-        <Box style={{ minWidth: 0 }}>
+      {/* The title takes the line; the action sits beside it while there is
+          room and drops below it on a phone, instead of squeezing the title
+          and cutting its own buttons off. */}
+      <Group justify="space-between" align="flex-start" wrap="wrap" gap={SP.cozy} p="md" pb={SP.cozy}>
+        <Box style={{ minWidth: 0, flex: '1 1 12rem' }}>
           <Group gap={SP.snug} wrap="nowrap">
             {Icon && (
               <ThemeIcon variant="light" color={iconColor} size={22} radius="sm">
@@ -213,7 +216,7 @@ export function SectionCard({
             </Text>
           )}
         </Box>
-        {action && <Box style={{ flexShrink: 0 }}>{action}</Box>}
+        {action && <Box style={{ flex: '0 1 auto', maxWidth: '100%' }}>{action}</Box>}
       </Group>
       <Box px={flush ? 0 : 'md'} pb={flush ? 0 : 'md'} style={{ minWidth: 0 }}>
         {children}

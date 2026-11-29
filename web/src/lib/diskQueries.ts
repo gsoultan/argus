@@ -4,6 +4,7 @@
  * and the views say they need one.
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
+import { followRun } from '~/lib/afterChange'
 import {
   assetDisks, decideDiskRun, diskPolicy, diskRun, diskRunFinished, saveDiskPolicy, scanDisks, startDiskGrow,
   type DiskGrowPolicy,
@@ -39,6 +40,13 @@ export const diskRunQuery = (id: string, enabled = true) =>
 export const diskPolicyQuery = () =>
   queryOptions({ queryKey: policyKey, queryFn: diskPolicy, enabled: isConfigured() })
 
+/** Follows a run to its end, then every tab reads what it changed again. */
+function useFollow() {
+  const qc = useQueryClient()
+  return (run: { id: string; assetId?: string } | undefined, assetId?: string) =>
+    followRun(qc, run?.assetId ?? assetId, run?.id, () => qc.fetchQuery({ ...diskRunQuery(run?.id ?? ''), staleTime: 0 }), diskRunFinished)
+}
+
 function useInvalidate() {
   const qc = useQueryClient()
   return () => void qc.invalidateQueries({ queryKey: ['disks'] })
@@ -51,7 +59,9 @@ export function useScanDisks(assetId: string) {
 
 export function useStartDiskGrow(assetId: string) {
   const done = useInvalidate()
+  const follow = useFollow()
   return useMutation({
+    onSuccess: (run) => follow(run, assetId),
     mutationFn: (body: { key: string; bytes: number }) => startDiskGrow(assetId, body),
     onSettled: done,
   })
@@ -59,7 +69,9 @@ export function useStartDiskGrow(assetId: string) {
 
 export function useDecideDiskRun() {
   const done = useInvalidate()
+  const follow = useFollow()
   return useMutation({
+    onSuccess: (run, v) => { if (v.action === 'approve') follow(run) },
     mutationFn: (v: { id: string; action: 'approve' | 'deny' | 'cancel'; confirmSelf?: string }) => decideDiskRun(v.id, v.action, v.confirmSelf),
     onSettled: done,
   })

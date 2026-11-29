@@ -116,6 +116,43 @@ describe('UpdatesTab', () => {
     expect(screen.getByText('Will be needed')).toBeTruthy()
   })
 
+  it('names a source apt could not reach, still lists the rest, and offers to turn it off', async () => {
+    const v = view()
+    v.report!.apt_sources = {
+      fingerprint: 'f'.repeat(64),
+      unreachable: [{
+        url: 'https://download.keydb.dev/keydb-ppa/./InRelease', host: 'download.keydb.dev',
+        why: 'Could not connect to download.keydb.dev:443 (18.221.162.228), connection timed out.',
+        file: 'sources.list.d/keydb.list', movable: true,
+      }],
+    }
+    live.assetPackages.mockResolvedValue(v)
+    live.startPackageRun.mockResolvedValue(runOf({ mode: 'apt_sources_fix' as PackageRun['mode'] }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText('apt could not reach download.keydb.dev')).toBeTruthy()
+    expect(screen.getByText('openssl')).toBeTruthy()
+    expect(screen.queryByText(/The last look failed/)).toBeNull()
+    // Its own full stop is not doubled by the sentence around it.
+    expect(screen.queryByText(/timed out\.\./)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off download.keydb.dev…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Turns off download.keydb.dev/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off download.keydb.dev' }))
+    await waitFor(() => expect(live.startPackageRun).toHaveBeenCalledWith('a1',
+      { mode: 'apt_sources_fix', reboot: 'never', expect: 'f'.repeat(64) }))
+  })
+
+  it('does not call a server up to date when the last look failed', async () => {
+    const v = view()
+    v.report!.updates = []
+    v.report!.error = 'apt could not refresh its lists.'
+    live.assetPackages.mockResolvedValue(v)
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText('Nothing was waiting at the last look that worked.')).toBeTruthy()
+    expect(screen.queryByText(/up to date/)).toBeNull()
+    expect(screen.getByText(/The last look failed: apt could not refresh its lists\. This list/)).toBeTruthy()
+  })
+
   it('installs security updates only, rebooting if asked', async () => {
     live.assetPackages.mockResolvedValue(view())
     live.startPackageRun.mockResolvedValue(runOf({}))
