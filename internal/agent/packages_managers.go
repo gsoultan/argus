@@ -329,6 +329,20 @@ func aptFetchFailed(out []byte) error {
 	if len(failed) == 0 {
 		return nil
 	}
+	// Some sources answered: the ones that did not are a warning that names
+	// them (packages_unreachable.go), not a failure of the whole check.
+	// The system's own archive failing is not: its updates are not known.
+	osFailed := false
+	for _, l := range failed {
+		if m := reAptFetchFail.FindStringSubmatch(l); m != nil && osArchive(m[1]) {
+			osFailed = true
+		}
+	}
+	if aptRefreshed(out) && !osFailed {
+		if us := aptUnreachable(out); len(us) > 0 {
+			return &unreachableError{sources: us}
+		}
+	}
 	return fmt.Errorf("could not download %d package list%s, so what is waiting is not known: %s",
 		len(failed), plural(len(failed)), tail([]byte(failed[0]), 300))
 }

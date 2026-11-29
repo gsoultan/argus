@@ -161,9 +161,23 @@ func (o *PgOldCluster) expect() string { return o.Version + "/" + o.Cluster }
 
 // AptSourcesFix is what an apt_sources_fix run can put right.
 type AptSourcesFix struct {
-	Leftovers   []AptLeftover `json:"leftovers,omitempty"`
-	PGDG        *PGDGSource   `json:"pgdg,omitempty"`
-	Fingerprint string        `json:"fingerprint"`
+	Leftovers []AptLeftover `json:"leftovers,omitempty"`
+	PGDG      *PGDGSource   `json:"pgdg,omitempty"`
+	// Unreachable are sources apt could not reach on its last refresh; the
+	// check went on with the rest. Absent from an older agent.
+	Unreachable []AptUnreachable `json:"unreachable,omitempty"`
+	Fingerprint string           `json:"fingerprint"`
+}
+
+// AptUnreachable is a source apt could not reach, and whether a run can
+// turn it off (internal/agent/packages_unreachable.go).
+type AptUnreachable struct {
+	URL     string `json:"url"`
+	Host    string `json:"host"`
+	Why     string `json:"why"`
+	File    string `json:"file,omitempty"`
+	Movable bool   `json:"movable"`
+	WhyNot  string `json:"why_not,omitempty"`
 }
 
 // AptLeftover is a file apt ignores in sources.list.d.
@@ -343,6 +357,17 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 		for i := range a.Leftovers {
 			clip(&a.Leftovers[i].Name, 200)
 			clip(&a.Leftovers[i].Why, 300)
+		}
+		if len(a.Unreachable) > 20 {
+			a.Unreachable = a.Unreachable[:20]
+		}
+		for i := range a.Unreachable {
+			u := &a.Unreachable[i]
+			clip(&u.URL, 500)
+			clip(&u.Host, 255)
+			clip(&u.Why, 500)
+			clip(&u.File, 300)
+			clip(&u.WhyNot, 300)
 		}
 		if p := a.PGDG; p != nil {
 			clip(&p.File, 300)

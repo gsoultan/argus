@@ -337,7 +337,18 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	c := PackageChecker{Run: a.Run, Look: a.Look, Now: a.Now}
 	_, pgdg := c.pgInstalled(ctx)
 	osr := osRelease()
-	f := aptSourcesFix(osr, pgdg)
+	// What apt cannot reach now, not when it was shown: a source that came
+	// back is left on.
+	var unreachable []AptUnreachable
+	if m := detectManager(a.Look); m != nil {
+		if _, apt := m.(aptManager); apt {
+			a.update(func(s *PackageRunStatus) { s.Message = "asking apt which sources it can reach" })
+			if err := a.refreshed(ctx, m, a.lw); err == nil {
+				unreachable = a.unreachable
+			}
+		}
+	}
+	f := aptSourcesFix(osr, pgdg, unreachable)
 	if f == nil {
 		a.writeReportNow(ctx)
 		return a.finish(RunDone, "apt's sources need nothing any more; nothing was changed", nil)
@@ -362,6 +373,19 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 		}
 		fmt.Fprintf(a.lw, "argus: moved %s to %s\n", l.Name, keep)
 		done = append(done, "moved "+l.Name+" aside")
+	}
+	for _, u := range f.Unreachable {
+		if !u.Movable {
+			continue
+		}
+		name := filepath.Base(u.File)
+		if err := moveFile(filepath.Join(aptSourcesRoot, u.File), filepath.Join(keep, name)); err != nil {
+			fmt.Fprintf(a.lw, "argus: could not turn off %s: %v\n", u.File, err)
+			continue
+		}
+		fmt.Fprintf(a.lw, "argus: turned off %s (%s could not be reached) by moving it to %s\n", u.File, u.Host, keep)
+		done = append(done, "turned off "+u.Host+" by moving "+name+" aside")
+		a.unreachable = removeUnreachable(a.unreachable, u.Host)
 	}
 	if p := f.PGDG; p != nil {
 		a.update(func(s *PackageRunStatus) {
