@@ -77,6 +77,10 @@ func main() {
 		// Run by the postgres service as the postgres account: one request
 		// on stdin, one answer on stdout, over the local socket.
 		os.Exit(agent.PGAdminMain(context.Background(), os.Stdin, os.Stdout))
+	case "dbproxy":
+		// Run by an argus-dbproxy systemd unit: one Postgres connection
+		// pool, set up from Databases > Pooling (pgpooling_linux.go).
+		os.Exit(agent.RunDBProxy(os.Args[2:], os.Stderr))
 	case "pgbouncer-stats":
 		// Run by the postgres service as the account PgBouncer runs as, to
 		// read its admin console's SHOW commands over its unix socket.

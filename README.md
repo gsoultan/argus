@@ -93,7 +93,10 @@ Postgres's own local socket.
   with the session and locks the role again when it ends. The agent itself
   signs in as the `postgres` account over the socket (peer authentication),
   as a short-lived helper, never from the daemon's own process. Argus stores
-  no database password, in any table or file.
+  no database password, in any table or file. The one exception is a pool
+  (below), which you set up with an application role's password: that stays
+  on the database's own server, in a root-only file only the pool's service
+  reads, and is never sent to the control plane or recorded.
 - **Production is careful by default.** *Write* and above on a database
   labelled production asks for approval each time unless an admin turns that
   off for a row; approvals land on the same page as server requests. Every
@@ -127,6 +130,23 @@ Postgres's own local socket.
   made, so PgBouncer learns nothing about anyone else's password. If PgBouncer
   refuses a session, Argus goes straight to Postgres and says so in the
   workspace header.
+
+- **Tuning** (DBA) recommends memory, write-ahead log, planner and parallel
+  settings from the server's size, the disks and the workload, and leaves
+  alone anything already within a fifth. *Open in editor* puts `ALTER SYSTEM`
+  and a reload in a query tab, so the usual checks, approvals and recording
+  apply; *Open undo* gives the statements that put back what was read.
+- **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
+  database's server: argus-dbproxy, the pooler from
+  [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd
+  service of the agent's. A pool is one role on one port. Applications connect
+  to it as that role with its usual password, and the pool signs in to
+  Postgres as the same role, so Postgres's permissions and audit still see the
+  application. Hundreds of application connections run on a few real ones.
+  Argus checks the password before it installs anything, signs in through the
+  new pool before calling it done, and removes it again if that fails.
+  Setting up and removing are recorded like any change. A pool does not open
+  the firewall; the Network panel does that.
 
 The grant that opens a session is the same single-use, signed, minute-long
 grant as a terminal's, bound to the person, the server, the database and the

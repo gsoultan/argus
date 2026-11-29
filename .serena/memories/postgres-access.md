@@ -378,6 +378,32 @@ role and grant forms. Below DBA, `RolesPanel` is only the labelled gate.
   warning-only GRANT first), `TestPostgresRoleChangeWaits` (control),
   `databaseRoles.test.tsx`.
 
+## Pooling: argus-dbproxy (2026-11)
+
+DBA > Pooling (Postgres) runs connection pools on the database's own server:
+`github.com/gsoultan/nextar/pkg/pgproxy` inside `argus-agent dbproxy <config>`,
+one systemd unit per pool (`argus-dbproxy-<port>.service`). Linux + systemd +
+agent as root only (`pgpooling_other.go` says so elsewhere; pgproxy has no
+Windows poller, so the runtime is `//go:build linux`).
+
+- One pool = one database + one role + one port. The proxy logs in upstream
+  as that same role over 127.0.0.1 (a dynamic user cannot pass peer auth),
+  so Postgres permissions and audit see the application, never a shared
+  pooler account. pgproxy has a single upstream role by design.
+- Admin ops `pooling.list` (read), `pooling.setup`, `pooling.remove`
+  (tunnel/pgpool.go). `PGAdminOp.Pool.Password` is redacted by `Redacted()`
+  and never in `PGPoolText`, the recorded text. Recorded before running.
+- Files: /etc/argus/dbproxy/<port>.json (0644, no secret), .upstream and
+  .userlist (0600 root), handed to the unit as `LoadCredential`; the unit is
+  DynamicUser, ProtectSystem=strict. Stats: one JSON line from
+  /run/argus-dbproxy-<port>/stats.sock (0600).
+- Setup proves the password (pgSignIn) before writing anything, signs in
+  through the new port after starting, and removes everything on any
+  failure. Remove of a missing pool succeeds. It never opens the firewall;
+  the panel points at Network.
+- `TestDBProxyPoolsARealPostgres` (needs ARGUS_TEST_PG_SUPER_DSN) runs the
+  real loop: 5 clients on <= 2 backends, each as its own role.
+
 ## Tuning (2026-11)
 
 DBA › Tuning (Postgres, DBA) recommends memory, WAL, planner and parallel

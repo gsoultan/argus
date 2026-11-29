@@ -118,6 +118,8 @@ github.com/gsoultan/caduceus v0.2.0 h1:+atL+nRineoFlYoYwJA0yjrT/H66PkzG6jbWPT/WF
 github.com/gsoultan/caduceus v0.2.0/go.mod h1:joA4Xx9UohbKpWFMLg6f8+diy4r7vQj4SJTCVuFDJTw=
 github.com/gsoultan/gsmail v0.11.0 h1:q5UWTn4HHpdusv5lERwpiH8XwK7d/6BaWxC/ZoKSJh0=
 github.com/gsoultan/gsmail v0.11.0/go.mod h1:FXkwGTT1Qph1Qi7El+wwr7OXuC0/rW7+Jue3/ZIYeOk=
+github.com/gsoultan/nextar v1.1.2-0.20261129143227-50186c34335a h1:sNXDXYY0jntrGZi+hF6BUrIYl9oR4N41kubjnRn5H/A=
+github.com/gsoultan/nextar v1.1.2-0.20261129143227-50186c34335a/go.mod h1:mRYDFIH70JoZ3sUh34SOPEl776yhHjzXj5q79n486ug=
 github.com/gsoultan/panmail-sdk v0.1.1 h1:dpYmvHugluCkRxReKqiNv0K3jdBTQZamX465DoFv2Xo=
 github.com/gsoultan/panmail-sdk v0.1.1/go.mod h1:nyPtNdRsP3kg4Vlk+3LJ2r3fBzwj1cahRpHGlcNMEaQ=
 github.com/gsoultan/storm/v2 v2.0.0-20261128060413-3a670af7df24 h1:lkt4eZnhVcv+uOf1hBHfMVTm2bAbwls2V4/tOg8iqr4=

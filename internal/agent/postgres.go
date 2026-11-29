@@ -1158,6 +1158,9 @@ func (s *pgSession) adminOp(ctx context.Context, req tunnel.PGRequest) error {
 	if op.Kind == tunnel.AdminPoolerStats {
 		return s.poolerStats(ctx, req)
 	}
+	if tunnel.PoolingKind(op.Kind) {
+		return s.pooling(ctx, req)
+	}
 	// A role's password becomes a SCRAM verifier here, before it is
 	// recorded, built or sent anywhere; only the verifier reaches the helper.
 	verifier := ""
