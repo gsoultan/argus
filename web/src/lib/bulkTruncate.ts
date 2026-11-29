@@ -8,7 +8,14 @@ the console reads such a script as one set, shows what it would empty (and
 what CASCADE would reach), leaves out what Argus will not empty, and sends a
 single TRUNCATE whose phrase is the count: "<db>/<n> tables". The agent still
 decides: its guard compares the phrase, its trash keeps a copy of every table
-and refuses an extension's table or one too big to keep.
+and refuses an extension's table.
+
+When Trash cannot keep a copy (a table over 1 GB, all of it over 4 GB, or not
+enough room on the database server's disk), the person may go on without one
+or stop. Going on is its own phrase, "<phrase> without a copy", and the
+console takes a fresh backup first. Where changes wait for approval the
+control plane refuses it: an approver approves the text, which does not say
+that nothing is kept.
 
 Only plain statements qualify: TRUNCATE [TABLE] name[, name…] [CASCADE].
 Anything else in the script (ONLY, RESTART IDENTITY, a comment, another
@@ -138,13 +145,20 @@ export function readFacts(rows: Cell[][]): TruncateFacts {
   return f
 }
 
-/** Why Argus will not empty a table, or null. */
+/** Why Argus will not empty a table at all, or null. */
 export function cannotEmpty(t: TableFact): string | null {
   if (t.extension) return `the ${t.extension} extension owns it and needs what is in it`
   if (!t.mayTruncate) return 'your level may not empty it'
-  if (t.bytes > KEEP_TABLE_MAX) return 'it is too big for Argus to keep a copy of'
   return null
 }
+
+/** Whether Trash can keep a copy of a table this big. */
+export function tooBigToKeep(t: TableFact): boolean {
+  return t.bytes > KEEP_TABLE_MAX
+}
+
+/** Ends the phrase when the tables go without a copy (tunnel.NoCopy). */
+export const NO_COPY = ' without a copy'
 
 export interface TruncatePlan {
   /** Named tables that will be emptied, as typed. */
@@ -155,6 +169,12 @@ export interface TruncatePlan {
   leftOut: { name: string; why: string }[]
   /** Named tables Argus will not empty that wait for the person to leave them out. */
   settle: { name: string; why: string }[]
+  /**
+   * Why Trash cannot keep a copy of what would be emptied: tables over
+   * 1 GB, all of it over 4 GB. The person may empty them without a copy, or
+   * stop. Empty when a copy fits.
+   */
+  noRoom: string[]
   /** What stops it whatever the person chooses. */
   blocked: string[]
   rows: number
@@ -164,11 +184,16 @@ export interface TruncatePlan {
 /**
  * What would run. leaveOut is whether the person agreed to leave out the
  * tables Argus will not empty (other than an extension's, which always are).
+ *
+ * A table the script names but CASCADE reaches anyway is never "left out":
+ * Postgres empties it with the table it points at, so it is counted as
+ * reached, and if Argus will not empty it that blocks the statement.
  */
 export function planTruncate(set: TruncateSet, f: TruncateFacts, leaveOut: boolean): TruncatePlan {
   const byKey = new Map(f.tables.map((t) => [t.key, t]))
-  const p: TruncatePlan = { run: [], reached: [], leftOut: [], settle: [], blocked: [], rows: 0, bytes: 0 }
+  const p: TruncatePlan = { run: [], reached: [], leftOut: [], settle: [], noRoom: [], blocked: [], rows: 0, bytes: 0 }
   const kept = new Set<string>()
+  const outByKey = new Map<string, string>()
   for (const name of set.names) {
     const t = byKey.get(f.resolved[name] ?? '')
     if (t && kept.has(t.key)) continue
@@ -178,6 +203,7 @@ export function planTruncate(set: TruncateSet, f: TruncateFacts, leaveOut: boole
       continue
     }
     const why = cannotEmpty(t)
+    if (why) outByKey.set(t.key, name)
     if (why && t.extension) p.leftOut.push({ name, why })
     else if (why && leaveOut) p.leftOut.push({ name, why })
     else if (why) p.settle.push({ name, why })
@@ -191,22 +217,31 @@ export function planTruncate(set: TruncateSet, f: TruncateFacts, leaveOut: boole
     for (const e of f.edges) {
       if (!out.has(e.parent) || out.has(e.child)) continue
       const child = byKey.get(e.child)
+      const parent = byKey.get(e.parent)?.name ?? e.parent
       if (!set.cascade) {
-        p.blocked.push(`${child?.name ?? e.child} points at ${byKey.get(e.parent)?.name ?? e.parent}, so Postgres will not empty one without the other. Add CASCADE, or add it to the script.`)
+        p.blocked.push(`${child?.name ?? e.child} points at ${parent}, so Postgres will not empty one without the other. Add CASCADE, or add it to the script.`)
         out.add(e.child)
         continue
       }
       out.add(e.child)
       grew = true
       if (!child) continue
+      const named = outByKey.get(child.key)
+      if (named !== undefined) {
+        p.leftOut = p.leftOut.filter((o) => o.name !== named)
+        p.settle = p.settle.filter((o) => o.name !== named)
+      }
       const why = cannotEmpty(child)
-      if (why) p.blocked.push(`CASCADE reaches ${child.name}, which Argus will not empty: ${why}. Leave out ${byKey.get(e.parent)?.name ?? e.parent}, or the tables that lead to it.`)
-      else p.reached.push({ table: child, via: byKey.get(e.parent)?.name ?? e.parent })
+      if (why) p.blocked.push(`CASCADE reaches ${child.name}${named !== undefined ? ', so it cannot be left out,' : ''} and Argus will not empty it: ${why}. Leave out ${parent}, or the tables that lead to it.`)
+      else p.reached.push({ table: child, via: parent })
     }
   }
-  for (const k of kept) { const t = byKey.get(k)!; p.rows += t.rows; p.bytes += t.bytes }
-  for (const r of p.reached) { p.rows += r.table.rows; p.bytes += r.table.bytes }
-  if (p.bytes > KEEP_TOTAL_MAX) p.blocked.push('Together they are more than 4 GB, too much for Argus to keep a copy of. Empty them in smaller sets.')
+  const emptied = [...[...kept].map((k) => byKey.get(k)!), ...p.reached.map((r) => r.table)]
+  for (const t of emptied) { p.rows += t.rows; p.bytes += t.bytes }
+  const big = emptied.filter(tooBigToKeep).sort((a, b) => b.bytes - a.bytes)
+  if (big.length === 1) p.noRoom.push(`${big[0]!.name} is over 1 GB, too big for Trash to keep a copy of.`)
+  else if (big.length > 1) p.noRoom.push(`${big.length} tables are over 1 GB, too big for Trash to keep a copy of: ${big.slice(0, 3).map((t) => t.name).join(', ')}${big.length > 3 ? ', …' : ''}.`)
+  if (p.bytes > KEEP_TOTAL_MAX) p.noRoom.push('Together they are more than 4 GB, more than Trash keeps from one statement.')
   if (p.run.length === 0 && p.blocked.length === 0 && p.settle.length === 0) p.blocked.push('Nothing is left to empty.')
   return p
 }

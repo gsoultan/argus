@@ -6,6 +6,14 @@ import { renderWithProviders } from '~/test/render'
 import { setEditor } from '~/test/editor'
 import type { Database } from '~/types/domain'
 
+// The backup step, as a button: what it does is the backups' own test.
+vi.mock('~/components/WriteCheck', async (orig) => ({
+  ...(await orig<typeof import('~/components/WriteCheck')>()),
+  BackupFirst: ({ label, disabled, onGo }: { label: string; disabled: boolean; onGo: () => void }) => (
+    <button type="button" disabled={disabled} onClick={onGo}>{label}</button>
+  ),
+}))
+
 /**
  * A pasted script of TRUNCATE … CASCADE statements stops once, not once per
  * statement: one look at the tables, one phrase, and one TRUNCATE sent with
@@ -97,5 +105,54 @@ describe('A script that only empties tables', () => {
       trash: names.slice(0, 4).map((n, i) => ({ id: 50 + i, kind: 'empty', source: `public.${n}`, rows: 10, expires: '2026-12-06T06:00:00Z' })) })
     expect(await screen.findByText(/Emptied 4 tables in one transaction \(40 rows\)/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Put all back' })).toBeInTheDocument()
+  })
+
+  // Opens the session as level, sends the script, answers the look, and
+  // confirms the four tables; returns the socket and the TRUNCATE sent.
+  async function confirmed(level: 'write' | 'owner') {
+    renderWithProviders(
+      <DatabaseWorkspace database={db} access={{ level }} endpoint="/api/v1/postgres"
+        getTicket={async () => ({ ticket: 't', role: 'ana', level })} />,
+    )
+    await waitFor(() => expect(FakeSocket.last).not.toBeNull())
+    const ws = FakeSocket.last!
+    ws.push({ type: 'ready' })
+    ws.answer({ id: 0, type: 'ready', level, role: `ana@${level}`, version: '16.4' })
+    setEditor(script)
+    fireEvent.keyDown(screen.getByLabelText('SQL'), { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(ws.sent.some((r) => r.sql === TRUNCATE_FACTS_SQL)).toBe(true))
+    const look = ws.sent.find((r) => r.sql === TRUNCATE_FACTS_SQL)!
+    ws.answer({ id: look.id, type: 'cols', cols: Array.from({ length: 8 }, (_, i) => ({ name: `c${i}`, type: 'text' })) })
+    ws.push(batch(look.id as number, [
+      ...names.map((n) => ['table', n, `public.${n}`, '10', '8192', n === 'spatial_ref_sys' ? 'postgis' : null, 'true', null]),
+      ...names.map((n) => ['name', n, `public.${n}`, null, null, null, null, null]),
+    ]))
+    ws.answer({ id: look.id, type: 'done', tag: 'SELECT 10' })
+    fireEvent.change(await screen.findByLabelText(/to go ahead/), { target: { value: 'crm/4 tables' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Empty 4 tables' }))
+    const truncates = () => ws.sent.filter((r) => r.op === 'run' && /^TRUNCATE/.test(String(r.sql)))
+    await waitFor(() => expect(truncates()).toHaveLength(1))
+    return { ws, truncates }
+  }
+  const noRoom = { type: 'error', code: 'AR009', error: "A copy of these tables needs about 9 GB, and the database server's disk has 3 GB to spare, so nothing was emptied." }
+
+  it('asks to continue without a copy when the disk has no room, and sends its phrase', async () => {
+    const { ws, truncates } = await confirmed('owner')
+    ws.answer({ id: truncates()[0]!.id, ...noRoom })
+    expect(await screen.findByText('No room for a copy in Trash')).toBeInTheDocument()
+    expect(screen.getAllByText(/needs about 9 GB/).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue without a copy' }))
+    await waitFor(() => expect(truncates()).toHaveLength(2))
+    expect(truncates()[1]!.confirm).toBe('crm/4 tables without a copy')
+    ws.answer({ id: truncates()[1]!.id, type: 'done', tag: 'TRUNCATE TABLE' })
+    expect(await screen.findByText(/All 1 statements ran/)).toBeInTheDocument()
+  })
+
+  it('stops, emptying nothing, when the person says so', async () => {
+    const { ws, truncates } = await confirmed('owner')
+    ws.answer({ id: truncates()[0]!.id, ...noRoom })
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    expect(await screen.findByText(/Trash had no room for a copy, so nothing was emptied/)).toBeInTheDocument()
+    expect(truncates()).toHaveLength(1)
   })
 })

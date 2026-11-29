@@ -45,17 +45,37 @@ describe('planTruncate', () => {
 
   it('leaves an extension’s table out, names what CASCADE reaches, and waits on the rest', () => {
     const p = planTruncate(set, facts, false)
-    expect(p.run).toEqual(['public.users'])
+    expect(p.run).toEqual(['public.users', 'public.logs'])
     expect(p.leftOut).toEqual([{ name: 'public.spatial_ref_sys', why: expect.stringMatching(/postgis extension/) }])
-    expect(p.settle.map((s) => s.name)).toEqual(['public.logs', 'public.gone'])
+    expect(p.settle.map((s) => s.name)).toEqual(['public.gone'])
     expect(p.reached.map((r) => [r.table.name, r.via])).toEqual([['audit_trails', 'public.users']])
-    expect(p.rows).toBe(150)
+    expect(p.rows).toBe(4e6 + 150)
     expect(p.blocked).toEqual([])
+  })
+  it('says when Trash cannot keep a copy, without blocking', () => {
+    const p = planTruncate(set, facts, true)
+    expect(p.noRoom).toEqual(['public.logs is over 1 GB, too big for Trash to keep a copy of.'])
+    expect(p.blocked).toEqual([])
+    const f = readFacts([table('a', 'a', 1, 2.5 * 1024 ** 3), table('b', 'b', 1, 2.5 * 1024 ** 3), named('a', 'a'), named('b', 'b')])
+    expect(planTruncate(truncateSet(['TRUNCATE a', 'TRUNCATE b'])!, f, false).noRoom).toEqual([
+      '2 tables are over 1 GB, too big for Trash to keep a copy of: a, b.',
+      'Together they are more than 4 GB, more than Trash keeps from one statement.',
+    ])
   })
   it('leaves the rest out once the person agrees', () => {
     const p = planTruncate(set, facts, true)
     expect(p.settle).toEqual([])
-    expect(p.leftOut.map((o) => o.name)).toEqual(['public.spatial_ref_sys', 'public.logs', 'public.gone'])
+    expect(p.leftOut.map((o) => o.name)).toEqual(['public.spatial_ref_sys', 'public.gone'])
+  })
+  it('never calls a table left out that CASCADE empties anyway', () => {
+    // The script names locked, which this level may not empty, and users,
+    // which locked points at: CASCADE would reach it whatever is left out.
+    const f = readFacts([table('users', 'public.users'), table('locked', 'public.locked', 5, 8192, null, false),
+      named('public.users'), named('public.locked'), edge('locked', 'users')])
+    const p = planTruncate(truncateSet(['TRUNCATE public.users CASCADE', 'TRUNCATE public.locked CASCADE'])!, f, true)
+    expect(p.leftOut).toEqual([])
+    expect(p.settle).toEqual([])
+    expect(p.blocked).toEqual([expect.stringMatching(/CASCADE reaches public\.locked, so it cannot be left out, and Argus will not empty it: your level may not empty it\. Leave out public\.users/)])
   })
   it('stops when CASCADE reaches a table Argus will not empty', () => {
     const f = readFacts([table('users', 'public.users'), table('geo', null, 1, 1, 'postgis'), named('public.users'), edge('geo', 'users')])

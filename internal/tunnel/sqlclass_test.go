@@ -145,3 +145,45 @@ func TestPGOutsideTransaction(t *testing.T) {
 		}
 	}
 }
+
+// A TRUNCATE gives up its copy in Trash only for its own phrase, and nothing
+// else takes that suffix.
+func TestTruncateNoCopy(t *testing.T) {
+	cases := []struct {
+		sql, confirm string
+		runs, noCopy bool
+	}{
+		{"TRUNCATE a, b, c, d CASCADE", "orders/4 tables without a copy", true, true},
+		{"TRUNCATE a, b, c, d CASCADE", "orders/4 tables", true, false},
+		{"TRUNCATE a", "orders/a without a copy", true, true},
+		{"TRUNCATE a", "orders/b without a copy", false, false},
+		{"TRUNCATE a", "without a copy", false, false},
+		{"DROP TABLE a", "orders/a without a copy", false, false},
+		{"DELETE FROM a", "orders/a without a copy", false, false},
+	}
+	for _, tc := range cases {
+		c := ClassifySQL(tc.sql)
+		if runs := GuardSQL(c, "orders", tc.confirm) == nil; runs != tc.runs {
+			t.Errorf("%q with %q: runs %v, want %v", tc.sql, tc.confirm, runs, tc.runs)
+		}
+		if got := TruncateNoCopy(c, "orders", tc.confirm); got != tc.noCopy {
+			t.Errorf("%q with %q: no copy %v, want %v", tc.sql, tc.confirm, got, tc.noCopy)
+		}
+	}
+}
+
+func TestDiskRoom(t *testing.T) {
+	const g = int64(1) << 30
+	cases := []struct{ free, size, want int64 }{
+		{10 * g, 100 * g, 0},         // a tenth of the disk stays free
+		{30 * g, 100 * g, 20 * g},    //
+		{3 * g, 8 * g, 1 * g},        // at least 2 GiB stays free
+		{1 * g, 8 * g, 0},            // never below zero
+		{500 * g, 1000 * g, 400 * g}, //
+	}
+	for _, tc := range cases {
+		if got := DiskRoom(tc.free, tc.size); got != tc.want {
+			t.Errorf("DiskRoom(%d, %d) = %d, want %d", tc.free, tc.size, got, tc.want)
+		}
+	}
+}

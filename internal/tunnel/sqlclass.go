@@ -61,11 +61,31 @@ const (
 	GuardDrop      = "AR002" // DROP TABLE / SCHEMA / VIEW, TRUNCATE
 	GuardDropDB    = "AR003" // DROP DATABASE: never from a session
 	GuardCheckOnly = "AR004" // a check of something that is not DML
+	// GuardNoRoom is the trash's refusal to keep a copy it has no room
+	// for (a table over 1 GiB, a set over 4 GiB, a disk too full); the
+	// person may go ahead without the copy (NoCopy) or stop.
+	GuardNoRoom = "AR009"
+	GuardNoCopy = "AR010" // emptying without a copy, where changes wait for approval
 )
 
 // ManyTables is the most targets a TRUNCATE's phrase names one by one;
 // past it the phrase is the count: "<db>/<n> tables".
 const ManyTables = 3
+
+// NoCopy ends a TRUNCATE's phrase when the person empties the tables without
+// a copy in Trash: "<phrase> without a copy". It is its own phrase so that
+// nobody gives up the copy by typing what they type every day. The control
+// plane refuses it where a database's changes wait for approval.
+const NoCopy = " without a copy"
+
+// TruncateNoCopy is whether confirm lets a TRUNCATE run without a copy in
+// Trash: the guard's phrase with NoCopy after it.
+func TruncateNoCopy(c SQLClass, dbName, confirm string) bool {
+	if c.Verb != "truncate" || len(c.Targets) == 0 || !strings.HasSuffix(confirm, NoCopy) {
+		return false
+	}
+	return GuardSQL(c, dbName, strings.TrimSuffix(confirm, NoCopy)) == nil
+}
 
 // PGGuard is why a statement was stopped before it ran, and what would let
 // it run. Confirm is the phrase the console asks the person to type; the
@@ -127,7 +147,7 @@ func GuardSQL(c SQLClass, dbName, confirm string) *PGGuard {
 	default:
 		return nil
 	}
-	if confirm != "" && confirm == g.Confirm {
+	if confirm != "" && (confirm == g.Confirm || c.Verb == "truncate" && confirm == g.Confirm+NoCopy) {
 		return nil
 	}
 	return g

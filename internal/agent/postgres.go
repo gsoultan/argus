@@ -744,7 +744,14 @@ func (s *pgSession) run(ctx context.Context, req tunnel.PGRequest) error {
 	// What it would remove goes to the trash instead, where it can be put
 	// back: see postgres_trash.go.
 	if s.db.Level != tunnel.LevelRead {
-		if ran := trashRewrite(class, sql); ran != "" {
+		keep, room := true, int64(-1)
+		if class.Verb == "truncate" {
+			keep = !tunnel.TruncateNoCopy(class, s.db.Name, req.Confirm)
+			if keep {
+				room = s.trashRoom(ctx)
+			}
+		}
+		if ran := trashRewrite(class, sql, keep, room); ran != "" {
 			return s.runTrashed(ctx, req, sql, ran, class, args)
 		}
 	}

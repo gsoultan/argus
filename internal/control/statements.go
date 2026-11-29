@@ -367,6 +367,13 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 		return nil
 	}
 	c := tunnel.ClassifySQL(req.SQL)
+	// An approver approves a statement's text, which does not say that the
+	// tables go without a copy; where changes wait for approval, Trash
+	// always keeps one.
+	if tunnel.TruncateNoCopy(c, db.Name, req.Confirm) {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNoCopy,
+			Error: db.Name + approvalWhy(db) + ", so a TRUNCATE there always keeps a copy in Trash. Empty the tables in smaller sets."}
+	}
 	if db.Engine == tunnel.EngineMSSQL {
 		// A T-SQL batch is many statements with nothing between them; the
 		// first word alone would call "SELECT 1 DELETE FROM t" a read.

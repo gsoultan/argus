@@ -393,3 +393,32 @@ func TestMySQLNetworkChangeCanBeAsked(t *testing.T) {
 		t.Fatalf("the approved change was stopped: %+v", no)
 	}
 }
+
+// Where changes wait for approval, a TRUNCATE never goes without its copy in
+// Trash: the approver approves the text, which does not say so. Elsewhere
+// the relay lets it through and the agent decides.
+func TestNoCopyOnlyWhereChangesDoNotWait(t *testing.T) {
+	a, s, _, db, _ := dbFixture(t)
+	ctx := context.Background()
+	ana, _ := newAccount(t, s, "operator")
+	sql := "TRUNCATE a, b, c, d CASCADE"
+	run := func(d Database, confirm string) *tunnel.PGAnswer {
+		return a.statementGate(ctx, ana, d, tunnel.LevelWrite, &tunnel.PGRequest{ID: 1, Op: "run", SQL: sql, Confirm: confirm})
+	}
+	db.Label = "production"
+	if no := run(db, db.Name+"/4 tables without a copy"); no == nil || no.Code != tunnel.GuardNoCopy {
+		t.Fatalf("production let it go without a copy: %+v", no)
+	}
+	if no := run(db, db.Name+"/4 tables"); no == nil || no.Code != tunnel.GuardNeedsApproval {
+		t.Fatalf("production with a copy should ask for approval: %+v", no)
+	}
+	db.Label = "development"
+	if no := run(db, db.Name+"/4 tables without a copy"); no != nil {
+		t.Fatalf("development was stopped: %+v", no)
+	}
+	on := true
+	db.Policy.WriteApproval = &on
+	if no := run(db, db.Name+"/4 tables without a copy"); no == nil || no.Code != tunnel.GuardNoCopy {
+		t.Fatalf("approval switched on let it go without a copy: %+v", no)
+	}
+}

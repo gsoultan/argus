@@ -244,7 +244,7 @@ func (j *backupJob) msDump(ctx context.Context) tunnel.BackupResult {
 	defer os.Remove(tmp)
 	defer f.Close()
 	hasher := sha256.New()
-	counting := &countWriter{w: io.MultiWriter(f, hasher), job: j}
+	counting := &countWriter{w: io.MultiWriter(f, hasher), job: j, dir: j.cfg.Dir}
 	dw, hdr, err := tunnel.NewDumpWriter(counting, pub, tunnel.DumpHeader{
 		BackupID: j.b.BackupID, DatabaseID: j.b.DatabaseID, Organization: j.b.Organization,
 		DBName: j.b.Name, Host: j.g.Host, ServerVersion: a.version, DumpVersion: "SQL Server " + a.version,
