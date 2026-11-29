@@ -1,8 +1,11 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { RESTORE_SQL, TRASH_LIST_SQL, TrashNotice, TrashPanel } from '~/components/DatabaseTrash'
+import { DISCARD_ALL_SQL, DISCARD_SQL, RESTORE_SQL, TRASH_LIST_SQL, TrashNotice, TrashPanel } from '~/components/DatabaseTrash'
 import type { Collected } from '~/components/DatabaseAdmin'
 import { renderWithProviders } from '~/test/render'
+import { notifyOk } from '~/lib/notify'
+
+vi.mock('~/lib/notify', () => ({ notifyOk: vi.fn(), notifyError: vi.fn() }))
 
 /**
  * What a DELETE, DROP or TRUNCATE put in the trash is said under its result
@@ -72,5 +75,44 @@ describe('Trash, many tables at once', () => {
     expect(await screen.findByText('3 emptied tables')).toBeInTheDocument()
     expect(screen.getByText('public.t21, public.t22, public.t23')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /Put all back|Restore/ })).toHaveLength(2)
+  })
+})
+
+describe('Trash, deleted early', () => {
+  const row = (id: number, grp: number | null) => [String(id), 'empty', `public.t${id}`, '5', String(1024 ** 3), 'ana_sari', '2026-11-29T06:00:00Z', '2026-12-06T06:00:00Z', null, null, grp === null ? null : String(grp)]
+  const list = { cols: [], rows: [row(21, 21), row(22, 21), row(23, 21), row(30, null)] }
+
+  it('deletes one entry now, a set in one statement, after the typed word', async () => {
+    const collect = vi.fn(async (sql: string): Promise<Collected> => (sql === TRASH_LIST_SQL ? list : { cols: [], rows: [['21'], ['22'], ['23']] }))
+    renderWithProviders(<TrashPanel collect={collect} level="owner" narrow={false} onBack={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete public.t21, public.t22, public.t23 from Trash now' }))
+    expect(screen.getByText(/can be put back afterwards/)).toBeInTheDocument()
+    const go = screen.getByRole('button', { name: 'Delete now' })
+    expect(go).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/to go ahead/), { target: { value: 'delete' } })
+    fireEvent.click(go)
+    await waitFor(() => expect(collect).toHaveBeenCalledWith(DISCARD_SQL, 2001, ['{21,22,23}']))
+  })
+
+  it('empties the whole trash after its own phrase, and says what stayed', async () => {
+    const collect = vi.fn(async (sql: string): Promise<Collected> => (sql === TRASH_LIST_SQL ? list : { cols: [], rows: [['21'], ['22'], ['23']] }))
+    renderWithProviders(<TrashPanel collect={collect} level="owner" narrow={false} onBack={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Empty Trash' }))
+    expect(screen.getByText(/This deletes 4 copies in this database's Trash \(4\.0 GB\) for good/)).toBeInTheDocument()
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText(/to go ahead/), { target: { value: 'delete' } })
+    expect(dialog.getByRole('button', { name: 'Empty Trash' })).toBeDisabled()
+    fireEvent.change(dialog.getByLabelText(/to go ahead/), { target: { value: 'empty trash' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Empty Trash' }))
+    await waitFor(() => expect(collect).toHaveBeenCalledWith(DISCARD_ALL_SQL, 2001))
+    await waitFor(() => expect(notifyOk).toHaveBeenCalledWith('Deleted from Trash', expect.stringMatching(/3 copies are gone for good.* 1 stayed: only someone who could have removed them/)))
+  })
+
+  it('offers neither at read access', async () => {
+    const collect = vi.fn(async (): Promise<Collected> => list)
+    renderWithProviders(<TrashPanel collect={collect} level="read" narrow={false} onBack={vi.fn()} />)
+    expect(await screen.findByText('3 emptied tables')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Empty Trash' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /from Trash now/ })).toBeNull()
   })
 })

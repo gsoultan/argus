@@ -241,7 +241,7 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 		defer os.Remove(spool.Name())
 		defer spool.Close()
 	}
-	var received int64
+	var received, spoolChecked int64
 	storageKey := ""
 	res, err := backupFrames(st, func(p tunnel.BackupProgress) {
 		_ = a.store.BackupProgress(ctx, row.ID, p.Stage, p.Detail, p.Bytes)
@@ -260,6 +260,12 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 			}
 			storageKey = k
 			return nil
+		}
+		if received-spoolChecked >= spoolCheckEvery {
+			spoolChecked = received
+			if err := spoolRoom(os.TempDir(), int64(len(p))); err != nil {
+				return err
+			}
 		}
 		n, err := spool.Write(p)
 		received += int64(n)
@@ -287,6 +293,24 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 		}
 	}
 	return a.finishBackup(ctx, db, row, res, storageKey, res.ServerVersion)
+}
+
+// spoolCheckEvery is how often an upload looks at the free space it spools to.
+const spoolCheckEvery = 64 << 20
+
+// spoolRoom refuses the next n bytes of an upload when they would leave the
+// spool's disk with less than Argus's reserve (tunnel.DiskReserve) free.
+func spoolRoom(dir string, n int64) error {
+	size, free, ok := statfs(dir)
+	if !ok || size == 0 {
+		return nil
+	}
+	reserve := tunnel.DiskReserve(int64(size))
+	if int64(free)-n < reserve {
+		return fmt.Errorf("stopped before the control plane's disk under %s filled up: %s free, and Argus leaves %s free. Free some space there, then try again",
+			dir, humanSize(int64(free)), humanSize(reserve))
+	}
+	return nil
 }
 
 func reasonSuffix(reason string) string {

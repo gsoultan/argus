@@ -319,6 +319,22 @@ accidents in the agent's `run`, before Postgres sees the statement:
   all (`AR006`). Tables emptied together share `items.grp` (the first item's
   id); `restore_group(grp)` puts them back parents first. `list()` has `grp`
   last, and the console reads `SELECT *` so an older trash still lists.
+- **Trash v5 (2026-11)**: `empty_tables(names, regs, cascade, keep, room)`.
+  Size refusals (table > 1 GB, set > 4 GB, copy x1.5 > `room`) are `AR009`
+  (`tunnel.GuardNoRoom`), extension tables stay `AR006`. `room` is
+  `tunnel.DiskRoom(free, size)` of the data directory (helper op
+  `database-size`, statfs), NULL when Postgres is not local. The phrase plus
+  `tunnel.NoCopy` (" without a copy") sets keep=false: plain TRUNCATE, no
+  item. The relay refuses it (`AR010`, `GuardNoCopy`) where
+  `WritesNeedApproval()`. Console: the review offers "Continue without a
+  copy" (needs a backup from the last hour, `BackupFirst required`); an
+  AR009 at run time opens `NoRoomDialog` (continue or stop).
+  `discard(id)` / `discard_all()` throw items away early (Delete now /
+  Empty Trash, typed `delete` / `empty trash`), only for someone who could
+  have removed the thing (`may_discard`).
+- **Disk reserve**: `tunnel.DiskReserve` = max(2 GiB, 10 % of the disk).
+  Backups check it before starting and every 64 MiB while writing
+  (agent `countWriter`, control-plane upload spool `spoolRoom`).
 - Known gaps, by design (it says nothing when unsure): a DELETE inside a
   WITH, `WHERE true`, DROP of other object kinds, ALTER TABLE … DROP COLUMN.
 

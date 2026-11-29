@@ -264,12 +264,19 @@ const ageText = (ms: number) => {
  * The Drop or Empty button, which first takes a backup when the newest one
  * is more than a day old, and runs the statement once it is done.
  */
-export function BackupFirst({ databaseId, label, disabled, what, onGo }: {
+export function BackupFirst({ databaseId, label, disabled, what, onGo, freshMs = FRESH_MS, required = false }: {
   databaseId: string
   label: string
   disabled: boolean
   what: string
   onGo: () => void
+  /** How old the newest backup may be before one is taken first. */
+  freshMs?: number
+  /**
+   * Nothing else can undo it (no copy in Trash): it never goes ahead
+   * without the backup, when one fails or cannot be taken.
+   */
+  required?: boolean
 }) {
   const { data, isPending, isError, fetchStatus } = useQuery(databaseBackupsQuery(databaseId))
   const start = useStartBackup()
@@ -279,7 +286,7 @@ export function BackupFirst({ databaseId, label, disabled, what, onGo }: {
   const newest: DatabaseBackup | undefined = data?.backups.filter((b) => b.state === 'done')
     .sort((a, b) => (b.finishedAt ?? b.startedAt).localeCompare(a.finishedAt ?? a.startedAt))[0]
   const age = newest ? Date.now() - new Date(newest.finishedAt ?? newest.startedAt).getTime() : Infinity
-  const fresh = age < FRESH_MS
+  const fresh = age < freshMs
   // The backup this dialog started, as the polled list sees it.
   const mine = waiting ? (data?.running?.id === waiting ? data.running : data?.backups.find((b) => b.id === waiting)) : undefined
   useEffect(() => {
@@ -290,7 +297,13 @@ export function BackupFirst({ databaseId, label, disabled, what, onGo }: {
 
   if (isPending && fetchStatus !== 'idle') return <Button color="rose" disabled loading>{label}</Button>
   // No backups to look at (none set up, or no way to ask): the trash still keeps it.
-  if (isError || !data) return <Button color="rose" disabled={disabled} onClick={onGo}>{label}</Button>
+  if (isError || !data) {
+    if (required) return (
+      <Group gap="xs" wrap="nowrap"><Text size={FS.micro} c="dimmed" maw={230} ta="right">Argus cannot take a backup of this database, and this needs one first.</Text>
+        <Button color="rose" disabled>{label}</Button></Group>
+    )
+    return <Button color="rose" disabled={disabled} onClick={onGo}>{label}</Button>
+  }
   return (
     <Group gap="xs" wrap="nowrap" align="center">
       <Text size={FS.micro} c="dimmed" maw={230} ta="right">
@@ -299,12 +312,13 @@ export function BackupFirst({ databaseId, label, disabled, what, onGo }: {
             : fresh ? <><IconArchive size={11} /> Last backup {ageText(age)}.</>
               : newest ? `The last backup is from ${ageText(age)}, so one is taken first.` : 'There is no backup yet, so one is taken first.'}
       </Text>
-      {failed
+      {failed && !required
         ? <Button color="rose" variant="light" disabled={disabled} onClick={onGo}>{label} without it</Button>
         : <Button color="rose" disabled={disabled || Boolean(waiting) || Boolean(data.running && !waiting)} loading={Boolean(waiting)}
             title={data.running && !waiting ? 'A backup is already running' : undefined}
             onClick={async () => {
               if (fresh) { onGo(); return }
+              setFailed(null)
               try {
                 const b = await start.mutateAsync({ id: databaseId, reason: `Before: ${what.slice(0, 120)}` })
                 setWaiting(b.id)

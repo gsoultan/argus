@@ -43,7 +43,7 @@ could not give them back.
 
 // trashVersion is bumped when trashSQL changes, so an open sets the schema
 // up again only when it has to.
-const trashVersion = "argus trash v4"
+const trashVersion = "argus trash v5"
 
 // trashSchema is where kept things live.
 const trashSchema = "argus_trash"
@@ -259,7 +259,13 @@ $f$;
 -- cost too much. A table an extension owns (PostGIS's spatial_ref_sys) is
 -- never emptied: the extension needs what is in it. Tables emptied by one
 -- statement share a group, which restore_group puts back in one go.
-CREATE OR REPLACE FUNCTION argus_trash_fn.empty_tables(names text[], ts regclass[], cascade boolean,
+-- keep false empties them without a copy: the person typed the phrase that
+-- says so (tunnel.NoCopy), and nothing comes back. room is how many bytes
+-- the database server's disk can still take (tunnel.DiskRoom), or NULL when
+-- the agent could not measure it; a copy that needs more is refused with
+-- AR009, which the console answers with "continue without a copy" or stop.
+DROP FUNCTION IF EXISTS argus_trash_fn.empty_tables(text[], regclass[], boolean);
+CREATE OR REPLACE FUNCTION argus_trash_fn.empty_tables(names text[], ts regclass[], cascade boolean, keep boolean, room bigint,
   OUT id bigint, OUT kind text, OUT source text, OUT rows bigint, OUT expires text)
 RETURNS SETOF record
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
@@ -312,15 +318,25 @@ BEGIN
     IF NOT has_table_privilege(session_user, t, 'TRUNCATE') THEN
       RAISE EXCEPTION 'permission denied for table %', t USING ERRCODE = '42501';
     END IF;
-    IF pg_total_relation_size(t) > 1073741824 THEN
+    IF keep AND pg_total_relation_size(t) > 1073741824 THEN
       RAISE EXCEPTION '% is % on disk, too big for Argus to keep a copy, so nothing was emptied.', t, pg_size_pretty(pg_total_relation_size(t))
-        USING ERRCODE = 'AR006', HINT = 'Leave it out, or take a backup and empty it outside a session.';
+        USING ERRCODE = 'AR009', HINT = 'Continue without a copy, or stop.';
     END IF;
     total := total + pg_total_relation_size(t);
   END LOOP;
-  IF total > 4294967296 THEN
+  IF keep AND total > 4294967296 THEN
     RAISE EXCEPTION 'These tables are % on disk together, too much for Argus to keep a copy of, so nothing was emptied.', pg_size_pretty(total)
-      USING ERRCODE = 'AR006', HINT = 'Empty them in smaller sets.';
+      USING ERRCODE = 'AR009', HINT = 'Continue without a copy, or stop.';
+  END IF;
+  -- The copy, and the WAL that writing it makes, must fit with room to spare.
+  IF keep AND room IS NOT NULL AND total + total / 2 > room THEN
+    RAISE EXCEPTION 'A copy of these tables needs about %, and the database server''s disk has % to spare, so nothing was emptied.',
+      pg_size_pretty(total + total / 2), pg_size_pretty(room)
+      USING ERRCODE = 'AR009', HINT = 'Continue without a copy, or stop.';
+  END IF;
+  IF NOT keep THEN
+    EXECUTE 'TRUNCATE ' || (SELECT string_agg(x::text, ', ') FROM unnest(todo) x);
+    RETURN;
   END IF;
   FOREACH t IN ARRAY todo LOOP
     SELECT * INTO c FROM pg_class WHERE oid = t;
@@ -491,6 +507,72 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
     FROM argus_trash.items i WHERE i.expires > now() ORDER BY i.at DESC, i.id LIMIT 2000
 $f$;
 
+-- Whether the person may throw an item away for good: they could have done
+-- what made it (emptied or deleted from the table, owned what was dropped),
+-- or, when its table is gone, they made it.
+CREATE OR REPLACE FUNCTION argus_trash_fn.may_discard(it argus_trash.items) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
+BEGIN
+  CASE it.kind
+  WHEN 'rows', 'empty' THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = it.source_oid) THEN
+      RETURN it.by_role = session_user;
+    END IF;
+    RETURN has_table_privilege(session_user, it.source_oid, CASE it.kind WHEN 'rows' THEN 'DELETE' ELSE 'TRUNCATE' END);
+  WHEN 'table' THEN
+    RETURN to_regclass(it.kept) IS NULL
+      OR pg_has_role(session_user, (SELECT relowner FROM pg_class WHERE oid = to_regclass(it.kept)), 'USAGE');
+  WHEN 'schema' THEN
+    RETURN to_regnamespace(it.kept) IS NULL
+      OR pg_has_role(session_user, (SELECT nspowner FROM pg_namespace WHERE oid = to_regnamespace(it.kept)), 'USAGE');
+  END CASE;
+  RETURN false;
+END
+$f$;
+
+-- Throws one item away now, for good, instead of when it expires: its copy
+-- is dropped and the space is the database's again.
+CREATE OR REPLACE FUNCTION argus_trash_fn.discard(item bigint,
+  OUT id bigint, OUT kind text, OUT source text, OUT rows bigint, OUT expires text)
+RETURNS SETOF record
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
+DECLARE
+  it argus_trash.items;
+BEGIN
+  SELECT * INTO it FROM argus_trash.items WHERE argus_trash.items.id = item FOR UPDATE;
+  IF NOT FOUND OR it.expires <= now() OR it.restored IS NOT NULL THEN
+    RAISE EXCEPTION 'nothing in the trash has number %', item USING ERRCODE = '42704';
+  END IF;
+  IF NOT argus_trash_fn.may_discard(it) THEN
+    RAISE EXCEPTION 'permission denied: only someone who could have removed % may throw its copy away', it.source USING ERRCODE = '42501';
+  END IF;
+  IF it.kind IN ('table', 'empty') AND to_regclass(it.kept) IS NOT NULL THEN
+    EXECUTE format('DROP TABLE %s CASCADE', it.kept);
+  ELSIF it.kind = 'schema' AND to_regnamespace(it.kept) IS NOT NULL THEN
+    EXECUTE format('DROP SCHEMA %s CASCADE', it.kept);
+  END IF;
+  DELETE FROM argus_trash.items WHERE argus_trash.items.id = it.id;
+  RETURN QUERY SELECT * FROM argus_trash_fn.out(it);
+END
+$f$;
+
+-- Throws away everything in the trash the person may throw away; what they
+-- may not stays, and the answer lists only what went.
+CREATE OR REPLACE FUNCTION argus_trash_fn.discard_all(
+  OUT id bigint, OUT kind text, OUT source text, OUT rows bigint, OUT expires text)
+RETURNS SETOF record
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
+DECLARE
+  it argus_trash.items;
+BEGIN
+  FOR it IN SELECT * FROM argus_trash.items i WHERE i.expires > now() AND i.restored IS NULL ORDER BY i.id FOR UPDATE LOOP
+    IF argus_trash_fn.may_discard(it) THEN
+      RETURN QUERY SELECT * FROM argus_trash_fn.discard(it.id);
+    END IF;
+  END LOOP;
+END
+$f$;
+
 -- Removes what has expired, for good. Run by the helper, not by people.
 CREATE OR REPLACE FUNCTION argus_trash_fn.purge() RETURNS int
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
@@ -530,7 +612,8 @@ func pgEnsureTrash(ctx context.Context, conn *caduceus.Conn) error {
 		people := "PUBLIC"
 		grants := "GRANT USAGE ON SCHEMA argus_trash_fn TO " + people + ";\n"
 		for _, f := range []string{"keep_rows(regclass, jsonb)", "drop_tables(text[], regclass[], boolean, boolean)",
-			"drop_schemas(text[], boolean, boolean)", "empty_tables(text[], regclass[], boolean)", "restore(bigint)", "restore_group(bigint)", "list()"} {
+			"drop_schemas(text[], boolean, boolean)", "empty_tables(text[], regclass[], boolean, boolean, bigint)", "restore(bigint)", "restore_group(bigint)",
+			"discard(bigint)", "discard_all()", "list()"} {
 			grants += "GRANT EXECUTE ON FUNCTION argus_trash_fn." + f + " TO " + people + ";\n"
 		}
 		script := "BEGIN;\n" + trashSQL + grants +
@@ -546,8 +629,10 @@ func pgEnsureTrash(ctx context.Context, conn *caduceus.Conn) error {
 
 // trashRewrite is what a session runs in a statement's place so that what it
 // removes goes to the trash, or "" to run the statement as it is. It is
-// asked only once the guard has let the statement through.
-func trashRewrite(c tunnel.SQLClass, sql string) string {
+// asked only once the guard has let the statement through. For a TRUNCATE,
+// keep is whether a copy is kept (the person did not type tunnel.NoCopy) and
+// room what the database server's disk can still take, or -1 when unknown.
+func trashRewrite(c tunnel.SQLClass, sql string, keep bool, room int64) string {
 	body := strings.TrimSpace(sql)
 	for strings.HasSuffix(body, ";") {
 		body = strings.TrimSpace(strings.TrimSuffix(body, ";"))
@@ -597,7 +682,11 @@ func trashRewrite(c tunnel.SQLClass, sql string) string {
 		if len(c.Names) == 0 {
 			return ""
 		}
-		return cols + "argus_trash_fn.empty_tables(" + lits() + ", " + bools(c.Cascade) + ")"
+		r := "NULL"
+		if room >= 0 {
+			r = strconv.FormatInt(room, 10)
+		}
+		return cols + "argus_trash_fn.empty_tables(" + lits() + ", " + bools(c.Cascade, keep) + ", " + r + ")"
 	case "drop":
 		if len(c.Names) == 0 {
 			return ""
@@ -615,6 +704,27 @@ func trashRewrite(c tunnel.SQLClass, sql string) string {
 		}
 	}
 	return ""
+}
+
+// trashRoom is how many bytes a copy in the trash may take on the database
+// server's disk (tunnel.DiskRoom), or -1 when it cannot be measured: the
+// helper could not say where the data lives, or it is on another machine.
+func (s *pgSession) trashRoom(ctx context.Context) int64 {
+	if s.admin == nil || !strings.HasPrefix(s.db.Host, "/") && !tunnel.LocalPGHost(s.db.Host) {
+		return -1
+	}
+	actx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res := s.admin(actx, PGAdminRequest{Op: "database-size", Database: "postgres", Socket: socketDir(s.db),
+		Port: s.db.Port, AdminUser: s.cfg.AdminUser, Target: s.db.Name})
+	if !res.OK || res.DataDir == "" {
+		return -1
+	}
+	free, size := diskSpace(res.DataDir)
+	if size <= 0 {
+		return -1
+	}
+	return tunnel.DiskRoom(free, size)
 }
 
 // trashIdent quotes any identifier for Postgres.

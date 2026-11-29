@@ -39,8 +39,8 @@ import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { WriteCheckDialog, dropFactsSQL, type PGCheck, type WriteCheckState } from '~/components/WriteCheck'
 import { GUARD_DROP_DB, needsCheck, type PGGuard } from '~/lib/sqlClass'
 import { splitSQL } from '~/lib/sqlSplit'
-import { readFacts, textArray, truncateSet, TRUNCATE_FACTS_SQL, type TruncateSet } from '~/lib/bulkTruncate'
-import { BulkTruncateDialog, type BulkTruncateState } from '~/components/BulkTruncate'
+import { NO_COPY, readFacts, textArray, truncateSet, TRUNCATE_FACTS_SQL, type TruncateSet } from '~/lib/bulkTruncate'
+import { BulkTruncateDialog, NoRoomDialog, NO_ROOM, type BulkTruncateState, type NoRoomState } from '~/components/BulkTruncate'
 import { grantedLess, noticeShort, warningsIn, type PGNotice } from '~/lib/pgNotices'
 import { SaveQueryDialog, SavedQueriesList } from '~/components/SavedQueries'
 import { explainSQL, explainable, parsePlan } from '~/lib/explainPlan'
@@ -310,6 +310,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // A dialog that paused a script resolves this with the person's answer.
   const gate = useRef<((g: Gate) => void) | null>(null)
   const [bulk, setBulk] = useState<BulkTruncateState | null>(null)
+  // Trash had no room for a TRUNCATE's copy: continue without one, or stop.
+  const [noRoom, setNoRoom] = useState<NoRoomState | null>(null)
   const [gateStep, setGateStep] = useState<{ n: number; total: number } | undefined>(undefined)
   // Tabs whose script the person cancelled: it stops before the next statement.
   const scriptStop = useRef(new Set<string>())
@@ -632,6 +634,9 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         if (id) ({ a } = await runPart(job.tab, job.text, job.maxRows, job.at, job.confirm, undefined, id))
       }
       if (a.type === 'error' && a.guard) openGuard(job.text, job.tab, a.guard)
+      if (a.type === 'error' && a.code === NO_ROOM && job.confirm && !job.confirm.endsWith(NO_COPY)) {
+        setNoRoom({ tab: job.tab, sql: job.text, why: a.error ?? '', confirm: job.confirm, script: false })
+      }
       finished()
     })()
   }, [runPart, finished, openGuard, bindFor, askApproval])
@@ -739,6 +744,17 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           else {
             publish()
             sc.note = `Argus stopped statement ${n} of ${total} before it ran; it and the rest did not run.${open()}`
+            break
+          }
+        }
+        if (res.a.type === 'error' && res.a.code === NO_ROOM && confirm && !confirm.endsWith(NO_COPY)) {
+          const why = res.a.error ?? ''
+          const sure = confirm
+          const g = await ask(n, total, () => setNoRoom({ tab: key, sql: stmt, why, confirm: sure, script: true }))
+          if (g.go) { confirm = sure + NO_COPY; res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval) }
+          else {
+            publish()
+            sc.note = `Stopped at statement ${n} of ${total}, as you chose: Trash had no room for a copy, so nothing was emptied.${total > n ? ' The statements after it did not run.' : ''}${open()}`
             break
           }
         }
@@ -1600,7 +1616,16 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         onOpen={(text, name) => { setDesigner(null); if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
       {newSchema && ownerRole && <NewSchemaDialog ownerRole={ownerRole} onClose={() => setNewSchema(false)}
         onOpen={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
-      <BulkTruncateDialog state={bulk} db={database.dbname} label={database.label} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
+      <NoRoomDialog state={noRoom} label={database.label} needsApproval={writesNeedApproval(database)} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
+        onStop={() => { const s = noRoom; setNoRoom(null); if (s?.script) answerGate({ go: false }) }}
+        onContinue={() => {
+          const s = noRoom
+          setNoRoom(null)
+          if (!s) return
+          if (s.script) answerGate({ go: true })
+          else run(s.sql, s.tab, s.confirm + NO_COPY)
+        }} />
+      <BulkTruncateDialog state={bulk} db={database.dbname} label={database.label} needsApproval={writesNeedApproval(database)} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
         onClose={() => { setBulk(null); answerGate({ go: false }) }}
         onRun={(text, confirm) => { setBulk(null); answerGate({ go: true, confirm, sql: text }) }} />
       <WriteCheckDialog state={writeCheck} label={database.label} step={gateStep} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}

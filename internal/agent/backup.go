@@ -372,9 +372,11 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 		return j.fail("start", fmt.Errorf("could not make the backup directory: %w", err))
 	}
 	_ = os.Chmod(j.cfg.Dir, backupDirMode)
-	if free := freeBytes(j.cfg.Dir); j.b.MinFreeBytes > 0 && free > 0 && free < j.b.MinFreeBytes {
-		return j.fail("start", fmt.Errorf("not enough free space under %s: %s free, the last backup needed %s",
-			j.cfg.Dir, humanBytes(free), humanBytes(j.b.MinFreeBytes)))
+	// Room for what the last backup needed, with the disk's reserve still
+	// free after it (tunnel.DiskReserve): a full disk stops Postgres too.
+	if free, disk := diskSpace(j.cfg.Dir); disk > 0 && tunnel.DiskRoom(free, disk) < j.b.MinFreeBytes {
+		return j.fail("start", fmt.Errorf("not enough free space under %s: %s free, and a backup needs about %s while leaving %s free",
+			j.cfg.Dir, humanBytes(free), humanBytes(j.b.MinFreeBytes), humanBytes(tunnel.DiskReserve(disk))))
 	}
 	final := j.localPath(j.b.BackupID)
 	tmp := final + ".part"
@@ -387,7 +389,7 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 
 	j.progress("starting", "", 0)
 	hasher := sha256.New()
-	counting := &countWriter{w: io.MultiWriter(f, hasher), job: j}
+	counting := &countWriter{w: io.MultiWriter(f, hasher), job: j, dir: j.cfg.Dir}
 	dw, hdr, err := tunnel.NewDumpWriter(counting, pub, tunnel.DumpHeader{
 		BackupID: j.b.BackupID, DatabaseID: j.b.DatabaseID, Organization: j.b.Organization,
 		DBName: j.b.Name, Host: j.g.Host, Format: "custom", Compression: "gzip",
@@ -416,6 +418,10 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	if err := <-toolErr; err != nil || copyErr != nil {
 		if ctx.Err() != nil {
 			return j.fail(j.stageNow(), errors.New("cancelled"))
+		}
+		var full errDiskFull
+		if errors.As(copyErr, &full) {
+			return j.fail(j.stageNow(), full)
 		}
 		why := strings.TrimSpace(errLines.last)
 		if why == "" && err != nil {
@@ -718,9 +724,34 @@ type countWriter struct {
 	w   io.Writer
 	n   int64
 	job *backupJob
+	// dir, when set, is the disk the file is written to: every
+	// diskCheckEvery bytes the writer stops if the disk's reserve
+	// (tunnel.DiskReserve) is all that is left.
+	dir     string
+	checked int64
+}
+
+// diskSpace is diskSpaceOS; a test stands in a disk.
+var diskSpace = diskSpaceOS
+
+// diskCheckEvery is how often a backup looks at the free space it writes to.
+const diskCheckEvery = 64 << 20
+
+// errDiskFull stops a backup before it fills its disk.
+type errDiskFull struct{ dir, free, reserve string }
+
+func (e errDiskFull) Error() string {
+	return "stopped before the disk under " + e.dir + " filled up: " + e.free + " free, and Argus leaves " + e.reserve +
+		" free. Free some space, or keep backups elsewhere, then try again"
 }
 
 func (c *countWriter) Write(p []byte) (int, error) {
+	if c.dir != "" && c.n-c.checked >= diskCheckEvery {
+		c.checked = c.n
+		if free, disk := diskSpace(c.dir); disk > 0 && free-int64(len(p)) < tunnel.DiskReserve(disk) {
+			return 0, errDiskFull{c.dir, humanBytes(free), humanBytes(tunnel.DiskReserve(disk))}
+		}
+	}
 	n, err := c.w.Write(p)
 	c.n += int64(n)
 	c.job.progress("", "", c.n)
