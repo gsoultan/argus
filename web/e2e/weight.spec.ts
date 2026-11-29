@@ -175,8 +175,12 @@ const BUDGET_KB = {
    * whole, React, the JSX runtime, TanStack Query and the page module cost
    * 3.4 kB here, because a namespace keeps every export and wraps every
    * chunk that imports React.
+   * 330.5 kB with Global (327.7 before): the organization menu that lists
+   * Global first and switches into it, Global's sidebar, its route and
+   * guard in the route map. Its page is the settings chunk, kept out of the
+   * entry by living in components/SettingsPage rather than in a route file.
    */
-  overview: 328.5,
+  overview: 331.5,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
@@ -243,8 +247,9 @@ const BUDGET_KB = {
    * 425.8 kB with server firewalls, the same shared weight as the overview.
    * 428.7 kB with firewall policies, the same shared weight as the overview.
    * 430.0 kB with Secrets (429.4 before), the same shared weight as the overview.
+   * 432.9 kB with Global, the same shared weight as the overview.
    */
-  sessionDetail: 430.5,
+  sessionDetail: 433.5,
 }
 
 /**

@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test'
+import { signInToGlobal } from './helpers'
 
 /**
- * Setting up email and Telegram alerts from Settings, against e2e/authstub.mjs.
+ * Setting up email and Telegram alerts from Global, against e2e/authstub.mjs.
  *
  * The bug this exists for: "Set up Email" only picked the Email tab, which was
  * already the open one, and the mail server fields stayed hidden behind a
@@ -11,12 +12,9 @@ import { test, expect } from '@playwright/test'
 test.use({ baseURL: 'http://localhost:5511', serviceWorkers: 'block' })
 
 async function openAlerts(page: import('@playwright/test').Page) {
-  await page.goto('/')
-  await page.getByLabel(/^email$/i).fill('dev@northwind.id')
-  await page.getByLabel(/^password$/i).fill('stub-password')
-  await page.getByRole('button', { name: /^sign in$/i }).click()
-  await expect(page.getByText('Dev Admin')).toBeVisible()
-  await page.goto('/settings?section=alerts')
+  // Alert channels are Argus's own, set in Global.
+  await signInToGlobal(page)
+  await page.goto('/global?section=alerts')
   await expect(page.getByRole('heading', { name: 'Alert channels' })).toBeVisible()
 }
 

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { guardGlobal } from '~/lib/guard'
-import { SettingsPage } from '~/routes/settings'
+import { SettingsPage } from '~/components/SettingsPage'
 
 /**
  * Global: Argus itself, for every organization on it. Super admins only.

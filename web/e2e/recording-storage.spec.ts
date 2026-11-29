@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { signInToGlobal } from './helpers'
 
 /**
  * Where recordings are copied, in Settings › Storage, against
@@ -14,12 +15,9 @@ test.use({ baseURL: 'http://localhost:5511', serviceWorkers: 'block' })
 const shots = process.env.ARGUS_SHOTS
 
 test('object storage is chosen by service and tested before saving', async ({ page }) => {
-  await page.goto('/')
-  await page.getByLabel(/^email$/i).fill('dev@northwind.id')
-  await page.getByLabel(/^password$/i).fill('stub-password')
-  await page.getByRole('button', { name: /^sign in$/i }).click()
-  await expect(page.getByText('Dev Admin')).toBeVisible()
-  await page.goto('/settings?section=storage')
+  // The main organization's recordings are kept where Global says.
+  await signInToGlobal(page)
+  await page.goto('/global?section=storage')
 
   await page.getByRole('switch', { name: 'Copy recordings to object storage' }).check()
   const services = page.getByRole('radiogroup', { name: 'Storage service' })

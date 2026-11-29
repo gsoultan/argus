@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { signInToGlobal } from './helpers'
 
 /**
  * The sign-in screen, in a browser, on every engine.
@@ -425,7 +426,9 @@ test.describe('organizations', () => {
     await expect(menu).toBeVisible()
     await menu.click()
     await expect(page.getByRole('menuitem', { name: /Acme Logistics/ })).toBeVisible()
-    await expect(page.getByRole('menuitem', { name: /Manage organizations/ })).toBeVisible()
+    // Organizations are managed from Global, by its users; an organization's
+    // admin is not offered it.
+    await expect(page.getByRole('menuitem', { name: /Manage organizations/ })).toHaveCount(0)
     await page.getByRole('menuitem', { name: /Acme Logistics/ }).click()
 
     // The whole console starts over in the chosen organization.
@@ -436,10 +439,10 @@ test.describe('organizations', () => {
     await expect(page.getByText('open-absent-1')).toHaveCount(0)
   })
 
-  test('an admin of the main organization finds Organizations in settings', async ({ page }) => {
-    await page.goto('/')
-    await signIn(page)
-    await page.getByRole('button', { name: /^Organization: Northwind/ }).click()
+  test('one of Global\'s users lands in Global and finds Organizations there', async ({ page }) => {
+    await signInToGlobal(page)
+    await page.getByRole('button', { name: /^Global\. Open the organization menu/ }).click()
+    await expect(page.getByRole('menuitem', { name: /Northwind/ })).toBeVisible()
     await page.getByRole('menuitem', { name: /Manage organizations/ }).click()
     await expect(page).toHaveURL(/section=organizations/)
     await expect(page.getByRole('button', { name: /New organization/ })).toBeVisible()
@@ -447,8 +450,8 @@ test.describe('organizations', () => {
   })
 
   test('an organization can be renamed, and a new one asks for no second password', async ({ page }) => {
-    await page.goto('/settings?section=organizations')
-    await signIn(page)
+    await signInToGlobal(page)
+    await page.goto('/global?section=organizations')
     const table = page.getByRole('table')
     await expect(table.getByText('Acme Logistics')).toBeVisible()
 
