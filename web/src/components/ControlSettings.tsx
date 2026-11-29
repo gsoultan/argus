@@ -1417,11 +1417,11 @@ function SharedIdentities() {
   const count = (id: string) => accounts.data?.accounts.filter((a) => a.identity === id).length ?? 0
   return (
     <SectionCard title="Cloud identities" icon={IconCloud}
-      description="The identities this organization's accounts can trust. A super admin adds and changes them in Global; their keys never leave the control host.">
+      description="The identities this organization's accounts can trust. One of the users who manage Argus adds and changes them in Global; their keys never leave the control host.">
       <Stack gap="sm">
         {accounts.isPending ? <Text size={FS.meta} c="dimmed">Loading…</Text> : bases.length === 0 ? (
           <Text size={FS.body} c="dimmed">
-            No AWS identity is available to this organization yet. Ask a super admin to make one available in
+            No AWS identity is available to this organization yet. Ask one of the users who manage Argus to make one available in
             Global › Cloud identities.
           </Text>
         ) : (

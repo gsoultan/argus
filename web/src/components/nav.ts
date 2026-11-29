@@ -315,7 +315,7 @@ export function globalGroups(): NavGroup[] {
     ] },
     { label: 'Organizations', items: [
       at('organizations', 'Organizations', IconBuilding, 'Add, rename or switch off organizations'),
-      at('super-admins', 'Users', IconUsersGroup, 'The super admins: who can open Global'),
+      at('super-admins', 'Users', IconUsersGroup, 'The people who manage Argus itself'),
     ] },
   ]
 }

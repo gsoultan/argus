@@ -32,7 +32,8 @@ export function Sidebar({ role, counts, folded, onFold, phone }: {
   const icons = folded && !phone
   const { data: me } = useQuery({ ...meQuery(), enabled: role !== undefined })
   const section = useRouterState({ select: (s) => (s.location.search as { section?: unknown }).section })
-  const inGlobal = pathname === '/global'
+  // Signed in to Global, every page is Global's: it has no fleet to show.
+  const inGlobal = pathname === '/global' || me?.org?.global === true
   const groups = inGlobal ? globalGroups() : groupsFor(role, me?.seesChecks === true)
   // In Global every entry is the same page; the section says which is lit.
   const lit = (item: SideItem, siblings: SideItem[]) => inGlobal

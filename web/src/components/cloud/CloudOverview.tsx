@@ -435,7 +435,7 @@ function FirstAccount({ admin, platform, base }: { admin: boolean; platform: boo
             <Text size={FS.meta}>
               It needs one to assume roles in your accounts. {platform
                 ? "On EC2 it uses the instance profile; anywhere else, give it an IAM user's access key under Global › Cloud identities."
-                : "Ask a super admin: it is set in Global › Cloud identities."}
+                : "Ask one of the users who manage Argus: it is set in Global › Cloud identities."}
             </Text>
             <Text size={FS.micro} c="dimmed" mt={4}>{base.error}</Text>
             {admin && platform && (

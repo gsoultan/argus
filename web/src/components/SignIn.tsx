@@ -4,7 +4,7 @@ import {
 } from '@mantine/core'
 import { IconAlertTriangle, IconClock, IconKey } from '@tabler/icons-react'
 import {
-  passwordLogin, setSignInOrg, verifyMFA, type Identity,
+  passwordLogin, setSignInOrg, switchOrganization, verifyMFA, whoami, type Identity,
 } from '~/lib/live'
 import { FS } from '~/theme'
 import { Logo } from '~/components/Logo'
@@ -37,6 +37,25 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
+  // One of Global's users who named no organization lands in Global, the
+  // place that is theirs; anyone else, or a session that expired on a page,
+  // goes where the sign-in put them. Landing elsewhere is not worth failing
+  // a sign-in that worked, so any error here just continues.
+  const signedIn = async () => {
+    if (!expired && org.trim() === '') {
+      try {
+        const me = await whoami()
+        const global = me.orgs?.find((o) => o.global)
+        if (global && me.org?.global !== true) {
+          await switchOrganization(global.slug)
+          window.location.replace('/global')
+          return
+        }
+      } catch { /* continue as signed in */ }
+    }
+    onSignedIn()
+  }
+
   const submitPassword = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
@@ -53,7 +72,7 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
         setPassword('')
         return
       }
-      onSignedIn()
+      await signedIn()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.')
     } finally {
@@ -68,7 +87,7 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
     setError(undefined)
     try {
       await verifyMFA(challenge, code, useRecovery)
-      onSignedIn()
+      await signedIn()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'That code was not accepted.')
       setCode('')

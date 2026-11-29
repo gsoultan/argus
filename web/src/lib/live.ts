@@ -234,9 +234,10 @@ export interface Identity {
    */
   platformOwner?: boolean
   /**
-   * True for a super admin: they may open Global from any organization.
-   * Absent from a control plane older than Global, where platformOwner says
-   * the same thing for the default organization only.
+   * True for one of Global's users: the people who manage Argus itself. The
+   * menu offers Global to them from any organization; platformOwner is
+   * true once the session is in Global. Absent from a control plane older
+   * than Global, where platformOwner said the same for the default one.
    */
   superAdmin?: boolean
   /** Monitoring has something for them: every check for the fleet roles, the ones given to them for anyone else. */
@@ -256,6 +257,8 @@ export interface Organization {
   slug: string
   name: string
   default: boolean
+  /** Global: where Argus itself is managed. Never listed among the organizations. */
+  global?: boolean
   createdAt?: string
   createdBy?: string
   disabledAt?: string | null
@@ -2206,40 +2209,49 @@ export async function setOrganizationDisabled(id: string, disabled: boolean): Pr
     `/api/v1/platform/organizations/${encodeURIComponent(id)}/${disabled ? 'disable' : 'enable'}`, {})
 }
 
-/* ── Super admins ───────────────────────────────────────────────────────── */
+/* ── Global's users ─────────────────────────────────────────────────────── */
 
 /**
- * Someone who may open Global: Argus's own updates, backups, setup and
- * organizations. Install-wide, not a role in any organization, and it gives
- * no access to any organization's servers.
+ * One of the people who manage Argus itself: updates, backups, setup, the
+ * Argus-wide settings and the organizations. Their sign-in lives in Global;
+ * they are in an organization only where they joined it with a role.
  */
-export interface SuperAdmin {
+export interface GlobalUser {
   email: string
   displayName: string
-  /** The organization their password lives in. */
-  home: { id: string; name: string }
-  /** Their roles in organizations, for context only: none of it comes from Global. */
-  roles: { org: string; role: string }[]
-  grantedAt: string
-  /** Empty when it was given by the upgrade that introduced Global. */
-  grantedBy: string
-  /** The role they had in the default organization when the upgrade gave it. */
-  fromRole?: string
   mfaEnrolled: boolean
+  grantedAt: string
+  /** "upgrade" when the upgrade that introduced Global made them one. */
+  grantedBy: string
+  /** The role they had where their sign-in was before the upgrade. */
+  fromRole?: string
+  fromOrg?: { id: string; slug: string; name: string }
+  /** The organizations they are in, and as what. */
+  roles: { id: string; slug: string; name: string; role: string }[]
 }
 
-export async function superAdmins(): Promise<SuperAdmin[]> {
-  return get<SuperAdmin[]>('/api/v1/platform/super-admins')
+export async function globalUsers(): Promise<GlobalUser[]> {
+  return get<GlobalUser[]>('/api/v1/platform/users')
 }
 
-/** Makes someone a super admin, by the address they sign in with. */
-export async function addSuperAdmin(email: string): Promise<SuperAdmin> {
-  return post<SuperAdmin>('/api/v1/platform/super-admins', { email })
+/** A new user in Global, with a password of their own. They are in no organization yet. */
+export async function addGlobalUser(u: { email: string; displayName: string; password: string }): Promise<{ email: string }> {
+  return post('/api/v1/platform/users', u)
 }
 
-/** Takes it away. Refused for the last one. Their organization roles stay. */
-export async function removeSuperAdmin(email: string): Promise<void> {
-  await send('DELETE', `/api/v1/platform/super-admins/${encodeURIComponent(email)}`)
+/** Removes them from Global. Their sign-in lived there, so it stops working everywhere. */
+export async function removeGlobalUser(email: string): Promise<void> {
+  await send('DELETE', `/api/v1/platform/users/${encodeURIComponent(email)}`)
+}
+
+/** Adds a Global user (you, unless another is named) to an organization with a role. */
+export async function joinOrganization(orgId: string, role: string, email?: string): Promise<{ org: string; role: string }> {
+  return post(`/api/v1/platform/organizations/${encodeURIComponent(orgId)}/members`, { role, ...(email ? { email } : {}) })
+}
+
+/** Takes a Global user out of an organization. Its history of them stays. */
+export async function leaveOrganization(orgId: string, email: string): Promise<void> {
+  await send('DELETE', `/api/v1/platform/organizations/${encodeURIComponent(orgId)}/members/${encodeURIComponent(email)}`)
 }
 
 /* ── Control plane status ───────────────────────────────────────────────── */

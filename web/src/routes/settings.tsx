@@ -147,10 +147,12 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
   // file worth pretending to edit.
   const superAdmin = me?.superAdmin === true
   const showControl = global ? superAdmin && isConfigured() : false
-  // Outside the default organization, Storage and Cloud identities are the
-  // organization's own view: its own recording storage, and the identities
-  // Global lets it use.
-  const orgOwn = !global && canEdit && isConfigured() && me?.org !== undefined && !me.org.default
+  // In an organization, Cloud identities is its own view: the identities
+  // Global lets it use. Recording storage too, except in the organization
+  // that was the install's first, whose recordings stay where Global's
+  // Recording storage says.
+  const orgOwn = !global && canEdit && isConfigured() && me?.org !== undefined
+  const orgStorage = orgOwn && me?.org?.default !== true
   const ctl = useControlSettings(showControl || orgOwn)
 
   const toggled = useMemo(() => {
@@ -173,7 +175,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
   const controlItems: NavItem[] = showControl
     ? CONTROL_SECTIONS.map((c) => ({ id: c.id, label: c.label, icon: c.icon, changed: ctl.changedSections.includes(c) }))
     : orgOwn
-      ? CONTROL_SECTIONS.filter((c) => c.id === 'storage' || c.id === 'cloud')
+      ? CONTROL_SECTIONS.filter((c) => (c.id === 'storage' && orgStorage) || c.id === 'cloud')
         .map((c) => ({ id: c.id, label: c.id === 'storage' ? 'Recording storage' : c.label, icon: c.icon, changed: false }))
       : []
   // Organizations: platform owners only, and only against a real control
@@ -285,7 +287,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
       <PageHeader
         title={global ? 'Global' : 'Settings'}
         description={global
-          ? 'How Argus itself runs, for every organization on it. Only super admins can open this, and it holds no servers, databases or people of its own.'
+          ? 'How Argus itself runs, for every organization on it. Only the users who manage Argus can open this, and it holds no servers, databases or people of its own.'
           : `${me?.org ? `${me.org.name}'s` : 'The'} rules for sessions and its servers. The defaults are the safe choice.`}
         actions={
           !global && changeCount > 0 ? (
@@ -441,7 +443,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
             {active === 'control-readiness' && statusItems.length > 0 && <ControlReadinessSection onOpen={open} />}
 
             {/* Outside the default organization, Storage is the organization's own. */}
-            {orgOwn && active === 'storage' && <OrgStorage />}
+            {orgStorage && active === 'storage' && <OrgStorage />}
             {orgOwn && active === 'cloud' && (ctl.loading ? <Skeleton h={240} /> : <ControlSection id="cloud" ctl={ctl} />)}
 
             {showControl && controlItems.some((c) => c.id === active) && (

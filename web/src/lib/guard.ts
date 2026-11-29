@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { redirect } from '@tanstack/react-router'
 import { meQuery } from '~/lib/queries'
+import { isConfigured, switchOrganization } from '~/lib/live'
 import { canSee, type Audience } from '~/lib/roles'
 
 /**
@@ -28,10 +29,27 @@ export async function guard(queryClient: QueryClient, audience: Audience): Promi
 }
 
 /**
- * Global: super admins only. Anyone else lands on Home; the control plane
- * answers 404 to their requests there anyway.
+ * Global: its users only, and only signed in there. One of them arriving
+ * from an organization (the sidebar's Global entry, a bookmark) is switched
+ * to Global first, and the page loads again there; anyone else lands on
+ * Home, and the control plane answers 404 to their requests there anyway.
  */
 export async function guardGlobal(queryClient: QueryClient): Promise<void> {
   const me = await queryClient.ensureQueryData(meQuery()).catch(() => undefined)
-  if (me && me.superAdmin !== true) throw redirect({ to: '/', replace: true })
+  if (!me || me.org?.global === true) return
+  if (!isConfigured()) {
+    // The demo fixture has no Global to switch to.
+    if (me.superAdmin !== true) throw redirect({ to: '/', replace: true })
+    return
+  }
+  const global = me.orgs?.find((o) => o.global)
+  if (me.superAdmin !== true || !global) throw redirect({ to: '/', replace: true })
+  try {
+    await switchOrganization(global.slug)
+  } catch {
+    throw redirect({ to: '/', replace: true })
+  }
+  window.location.replace(window.location.pathname + window.location.search)
+  // The reload takes over; nothing from the organization is drawn meanwhile.
+  await new Promise(() => {})
 }

@@ -76,7 +76,7 @@ export function ChangeIdentity({ a, bases, onClose }: { a: CloudAccount; bases: 
             </Text>
             {others.length === 0 ? (
               <Alert color="amber" variant="light">
-                No other identity is available to this organization. A super admin adds them in Global › Cloud identities.
+                No other identity is available to this organization. One of the users who manage Argus adds them in Global › Cloud identities.
               </Alert>
             ) : (
               <Radio.Group value={to} onChange={setTo} label="Move to">
