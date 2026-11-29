@@ -66,10 +66,12 @@ func pgdgKept(from string) []pgdgEntry {
 }
 
 // ubuntuOverrideFor is argus.cfg for this server: ubuntuOverride, plus what
-// keeps apt.postgresql.org on through the upgrade when the server has it.
+// keeps apt.postgresql.org and the database vendors' sources on through the
+// upgrade when the server has them (packages_release_vendors.go).
 func ubuntuOverrideFor(from string) string {
 	kept := pgdgKept(from)
-	if len(kept) == 0 {
+	vendors := vendorMirrors(from)
+	if len(kept) == 0 && len(vendors) == 0 {
 		return ubuntuOverride
 	}
 	pockets := strings.Split(upgraderPockets, ",")
@@ -86,12 +88,22 @@ func ubuntuOverrideFor(from string) string {
 	}
 	var b strings.Builder
 	b.WriteString(ubuntuOverride)
-	b.WriteString("\n# apt.postgresql.org stays on: it is moved to the new release's -pgdg suite, as -updates is,\n" +
-		"# and turned off only if it does not serve that release.\n[Sources]\nPockets=")
-	b.WriteString(strings.Join(pockets, ","))
-	b.WriteString("\n\n[ThirdPartyMirrors]\n")
+	if len(kept) > 0 {
+		b.WriteString("\n# apt.postgresql.org stays on: it is moved to the new release's -pgdg suite, as -updates is,\n" +
+			"# and turned off only if it does not serve that release.\n[Sources]\nPockets=")
+		b.WriteString(strings.Join(pockets, ","))
+		b.WriteString("\n")
+	}
+	if len(vendors) > 0 {
+		b.WriteString("\n# Database vendors' sources stay on too, moved to the new release's suite, and turned off\n" +
+			"# only if the vendor does not serve it.\n")
+	}
+	b.WriteString("\n[ThirdPartyMirrors]\n")
 	for i, u := range uris {
 		fmt.Fprintf(&b, "argus-pgdg-%d=%s\n", i+1, u)
+	}
+	for i, u := range vendors {
+		fmt.Fprintf(&b, "argus-db-%d=%s\n", i+1, u)
 	}
 	return b.String()
 }

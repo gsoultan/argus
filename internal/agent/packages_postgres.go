@@ -45,6 +45,9 @@ type PostgresUpkeep struct {
 	Upgrade *PgUpgrade `json:"upgrade,omitempty"`
 	// OldCluster is the stopped cluster an upgrade left behind.
 	OldCluster *PgOldCluster `json:"old_cluster,omitempty"`
+	// Collation is the clusters whose databases were built with another
+	// collation version than the system has (packages_postgres_collation.go).
+	Collation []PgCollation `json:"collation,omitempty"`
 }
 
 // PgCluster is one line of pg_lsclusters.
@@ -95,6 +98,16 @@ type PgUpgrade struct {
 	Subscriptions []string `json:"subscriptions,omitempty"`
 	// Blockers are why the run would not start now, each something to fix.
 	Blockers []string `json:"blockers,omitempty"`
+	// Notes are what a person should know that does not stop the run: a
+	// newer version passed over, an unused extension package left behind.
+	Notes []string `json:"notes,omitempty"`
+
+	// exts and libs are what the cluster's databases use and its settings
+	// preload, when it could be asked; missingFor is what the new version
+	// has no package for.
+	exts       map[string]string
+	libs       map[string]bool
+	missingFor []string
 }
 
 // Expect is how a run names this upgrade: "17/main:19".
@@ -157,8 +170,30 @@ func (c PackageChecker) postgres(ctx context.Context, installed map[string]strin
 	if pu.OldCluster != nil {
 		pu.OldCluster.Backups = pgBackupsOf(pu.OldCluster.Version, pu.OldCluster.Cluster)
 	}
-	if to := c.newestPgServer(ctx); to != "" {
-		pu.Upgrade = c.pgUpgrade(ctx, pu.Clusters, installed, to)
+	pu.Collation = c.pgCollations(ctx, pu.Clusters)
+	// The newest version apt has, unless something the databases use has no
+	// build for it yet and an older one has everything.
+	var newest *PgUpgrade
+	for _, to := range c.pgServerVersions(ctx) {
+		u := c.pgUpgrade(ctx, pu.Clusters, installed, to)
+		if u == nil {
+			continue
+		}
+		if newest == nil {
+			newest = u
+		}
+		if len(u.missingFor) == 0 {
+			if u != newest {
+				u.Notes = append([]string{fmt.Sprintf("PostgreSQL %s is out, but it has no %s yet, so this moves to %s. "+
+					"%s can come later, once it does", newest.To, strings.Join(newest.missingFor, ", "), u.To,
+					newest.To)}, u.Notes...)
+			}
+			pu.Upgrade = u
+			break
+		}
+	}
+	if pu.Upgrade == nil {
+		pu.Upgrade = newest
 	}
 	return pu
 }
@@ -274,29 +309,30 @@ func pgBackupPath(ver, name, stamp string) string {
 	return filepath.Join(pgBackupDir, "argus-"+ver+"-"+name+"-"+stamp+".sql")
 }
 
-// newestPgServer is the newest postgresql-N apt can install, "" when apt
-// cannot say.
-func (c PackageChecker) newestPgServer(ctx context.Context) string {
+// pgServerVersions are the newest postgresql-N apt can install, newest
+// first: up to three are asked about.
+func (c PackageChecker) pgServerVersions(ctx context.Context) []string {
 	out, code, err := output(ctx, c.Run, aptEnv, "apt-cache", "pkgnames", "postgresql-")
 	if err != nil || code != 0 {
-		return ""
+		return nil
 	}
 	var vers []string
 	for _, n := range strings.Fields(string(out)) {
-		if m := rePgServerPkg.FindStringSubmatch(n); m != nil {
+		if m := rePgServerPkg.FindStringSubmatch(n); m != nil && !hasString(vers, m[1]) {
 			vers = append(vers, m[1])
 		}
 	}
 	sort.Slice(vers, func(i, j int) bool { return versionNewer(vers[i], vers[j]) })
+	var got []string
 	for i, v := range vers {
 		if i == 3 {
 			break
 		}
 		if c.aptCandidate(ctx, "postgresql-"+v) != "" {
-			return v
+			got = append(got, v)
 		}
 	}
-	return ""
+	return got
 }
 
 // aptCandidate is the version apt would install of name, "" for none.
@@ -338,19 +374,7 @@ func (c PackageChecker) pgUpgrade(ctx context.Context, clusters []PgCluster, ins
 	u := &PgUpgrade{From: src.Version, Cluster: src.Name, Port: src.Port, To: to, Method: "dump",
 		Packages: []string{"postgresql-" + to}}
 
-	for _, p := range pgVersionPackages(installed, src.Version) {
-		if p == "postgresql-"+src.Version {
-			continue
-		}
-		want := "postgresql-" + to + strings.TrimPrefix(p, "postgresql-"+src.Version)
-		if _, have := installed[want]; have || c.aptCandidate(ctx, want) != "" {
-			u.Packages = append(u.Packages, want)
-			continue
-		}
-		u.Blockers = append(u.Blockers, fmt.Sprintf("%s is installed, and apt has no %s for PostgreSQL %s: "+
-			"if no database uses it, remove it (`sudo apt remove %s`); otherwise wait until its maker ships it for %s",
-			p, want, to, p, to))
-	}
+	c.pgExtensionsFor(ctx, u, installed)
 
 	psql := func(port int, db, sql string) (string, error) {
 		b, code, err := output(ctx, c.Run, nil, "runuser", "-u", "postgres", "--", "psql", "-X", "-A", "-t", "-q",

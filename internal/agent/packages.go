@@ -169,6 +169,10 @@ const (
 	// apt.postgresql.org at this release; Expect is the fingerprint the
 	// console showed (packages_aptsources.go).
 	PackagesAptSourcesFix = "apt_sources_fix"
+	// PackagesPostgresReindex rebuilds a cluster's indexes after the
+	// system's collation version changed, then records the new version;
+	// Expect is "17/main" (packages_postgres_collation.go).
+	PackagesPostgresReindex = "postgres_reindex"
 )
 
 // PackageRunRequest is an install the console asked for.
@@ -538,7 +542,7 @@ func (p *Packages) startLocked(ctx context.Context, req PackageRunRequest) {
 	}
 	switch req.Mode {
 	case PackagesAll, PackagesSecurity, PackagesReboot, PackagesPrepareRabbitMQ:
-	case PackagesPostgresUpgrade, PackagesPostgresDropOld, PackagesAptSourcesFix:
+	case PackagesPostgresUpgrade, PackagesPostgresDropOld, PackagesAptSourcesFix, PackagesPostgresReindex:
 		if !validPostgresExpect(req.Mode, req.Expect) {
 			fail("the run does not say what it was approved for")
 			return

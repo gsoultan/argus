@@ -266,8 +266,11 @@ func (a *PackageApplier) upgradeUbuntu(ctx context.Context, info *ReleaseInfo) e
 		return fmt.Errorf("cannot write the upgrade's settings: %w", err)
 	}
 	override := ubuntuOverrideFor(osRelease()["VERSION_CODENAME"])
-	if override != ubuntuOverride {
+	if strings.Contains(override, "argus-pgdg-") {
 		fmt.Fprintln(a.lw, "argus: apt.postgresql.org stays on for the upgrade and moves to the new release's -pgdg suite")
+	}
+	if strings.Contains(override, "argus-db-") {
+		fmt.Fprintln(a.lw, "argus: database vendors' apt sources stay on for the upgrade where they serve the new release")
 	}
 	if err := writeFileAtomic(cfg, []byte(override), 0o644); err != nil {
 		return fmt.Errorf("cannot write the upgrade's settings: %w", err)

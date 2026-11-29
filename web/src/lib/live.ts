@@ -2496,6 +2496,8 @@ export interface PostgresUpkeep {
     /** Subscriptions this cluster itself has. */
     subscriptions?: string[]
     blockers?: string[]
+    /** What to know that does not stop the run: a newer version passed over, an unused extension package left behind. */
+    notes?: string[]
   }
   /** The stopped cluster an upgrade left, which a postgres_drop_old run removes. */
   old_cluster?: {
@@ -2506,6 +2508,15 @@ export interface PostgresUpkeep {
     packages?: string[]
     backups?: string[]
   }
+  /** Clusters whose databases need their indexes rebuilt after the system's collation version changed. */
+  collation?: {
+    version: string
+    cluster: string
+    port: number
+    databases: string[]
+    recorded?: string
+    actual?: string
+  }[]
 }
 
 /** Files apt ignores, and apt.postgresql.org turned off or on another release. */
@@ -2534,6 +2545,8 @@ export interface ReleaseInfo {
   stranded?: StrandedPackages
   /** RabbitMQ stands in the way, and a prepare_rabbitmq run can clear it. */
   prepare_rabbitmq?: boolean
+  /** What the upgrade does that does not stop it: a database vendor's apt source kept or turned off. */
+  notes?: string[]
 }
 
 /** Installed packages no apt source offers: the ones the agent showed nothing uses, and why it keeps the rest. */
@@ -2584,7 +2597,7 @@ export interface PackageRun {
   assetId?: string
   mode: 'all' | 'security' | 'selected' | 'reboot' | 'install' | 'remove' | 'script'
     | 'file_install' | 'app_install' | 'app_uninstall' | 'app_disable' | 'app_restore' | 'release_upgrade'
-    | 'prepare_rabbitmq' | 'postgres_upgrade' | 'postgres_drop_old' | 'apt_sources_fix'
+    | 'prepare_rabbitmq' | 'postgres_upgrade' | 'postgres_drop_old' | 'apt_sources_fix' | 'postgres_reindex'
   /** A release upgrade: the version it goes to, as it was approved. */
   release?: string
   /** A PostgreSQL run: "17/main:19" for an upgrade, "17/main" for removing the old cluster. */

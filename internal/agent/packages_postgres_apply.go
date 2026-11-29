@@ -23,7 +23,7 @@ func validPostgresExpect(mode, expect string) bool {
 	switch mode {
 	case PackagesPostgresUpgrade:
 		return rePgUpgradeExpect.MatchString(expect)
-	case PackagesPostgresDropOld:
+	case PackagesPostgresDropOld, PackagesPostgresReindex:
 		return rePgClusterExpect.MatchString(expect)
 	case PackagesAptSourcesFix:
 		return reHash.MatchString(expect)
@@ -113,12 +113,25 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 			"Press Check for updates, then try again."}})
 	}
 
-	// 3. The empty cluster of the new version, so pg_upgradecluster can use
-	// the name. Only when it is really empty.
 	back := func(extra ...string) []string {
 		return append(extra, "Its backup is "+backup+"; `sudo -u postgres psql -p "+port+" -f "+backup+
 			"` restores it into an empty cluster.")
 	}
+
+	// Everything the databases use must be there for the new version before
+	// the cluster is touched: pg_upgradecluster otherwise stops part way at
+	// the first CREATE EXTENSION it cannot run.
+	if miss := up.pgNotThere(); len(miss) > 0 {
+		msg := fmt.Sprintf("PostgreSQL %s was installed, but it still lacks %s; PostgreSQL %s %s was not touched", to,
+			strings.Join(miss, ", or "), from, name)
+		return a.failWith(msg, RunOutcome{Changed: ChangedYes, Why: msg, Next: []string{
+			"Install it for PostgreSQL " + to + ", or drop it from that database if it is no longer needed, then " +
+				"press Check for updates and upgrade again.",
+			"PostgreSQL " + from + " " + name + " still runs as before; its backup is " + backup + "."}})
+	}
+
+	// 3. The empty cluster of the new version, so pg_upgradecluster can use
+	// the name. Only when it is really empty.
 	if pu2 := c.postgres(ctx, installed); pu2 != nil {
 		for _, cl := range pu2.Clusters {
 			if cl.Version != to || cl.Name != name {

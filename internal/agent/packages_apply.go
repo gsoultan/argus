@@ -215,6 +215,8 @@ func (a *PackageApplier) Apply(ctx context.Context) PackageRunStatus {
 		return a.applyPostgresDropOld(ctx)
 	case PackagesAptSourcesFix:
 		return a.applyAptSourcesFix(ctx)
+	case PackagesPostgresReindex:
+		return a.applyPostgresReindex(ctx)
 	}
 
 	m := detectManager(a.Look)

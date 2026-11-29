@@ -26,10 +26,11 @@ export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
   canEdit: boolean
   busy: boolean
 }) {
-  const [asking, setAsking] = useState<null | 'upgrade' | 'drop' | 'sources'>(null)
+  const [asking, setAsking] = useState<null | 'upgrade' | 'drop' | 'sources' | 'reindex'>(null)
+  const [reindexing, setReindexing] = useState<NonNullable<PostgresUpkeep['collation']>[number] | null>(null)
   const pg = v.report?.postgres
   const src = v.report?.apt_sources
-  if (!src && (!pg || (!pg.newer_client && !pg.upgrade && !pg.old_cluster))) return null
+  if (!src && (!pg || (!pg.newer_client && !pg.upgrade && !pg.old_cluster && !pg.collation?.length))) return null
   const why = !canEdit ? 'An admin or owner can make these changes from here.'
     : busy ? 'These can be done once the run going now has ended.' : null
   const running = (pg?.clusters ?? []).filter((c) => c.online)
@@ -38,6 +39,10 @@ export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
       badge={running.length > 0 ? <Badge size="sm" variant="light" color="slate">{running.map((c) => `${c.version} ${c.name}`).join(', ')}</Badge> : undefined}
       description={clusterLine(pg)}>
       <Stack gap={SP.cozy}>
+        {(pg?.collation ?? []).map((c) => (
+          <Collation key={`${c.version}/${c.cluster}`} c={c} canEdit={canEdit} busy={busy}
+            onRebuild={() => { setReindexing(c); setAsking('reindex') }} />
+        ))}
         {pg?.old_cluster && (
           <OldCluster pg={pg} canEdit={canEdit} busy={busy} onRemove={() => setAsking('drop')} />
         )}
@@ -50,6 +55,7 @@ export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
       </Stack>
       {asking === 'upgrade' && pg?.upgrade && <ConfirmUpgrade assetId={assetId} name={name} view={v} pg={pg} onClose={() => setAsking(null)} />}
       {asking === 'drop' && pg?.old_cluster && <ConfirmDrop assetId={assetId} name={name} view={v} pg={pg} onClose={() => setAsking(null)} />}
+      {asking === 'reindex' && reindexing && <ConfirmReindex assetId={assetId} name={name} view={v} c={reindexing} onClose={() => setAsking(null)} />}
       {asking === 'sources' && src && <ConfirmSources assetId={assetId} name={name} view={v} src={src} onClose={() => setAsking(null)} />}
     </SectionCard>
   )
@@ -105,6 +111,7 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
           {' '}{gb(u.size_bytes)}; it is down while it is upgraded, {u.method === 'upgrade' ? 'usually minutes, since its files are copied' : 'for as long as a dump and restore takes'}.
         </Text>
         <LogicalReplication u={u} />
+        {(u.notes ?? []).map((n) => <Text key={n} size={FS.meta} c="dimmed" lh={1.5}>{cap(n)}.</Text>)}
         {blockers.length > 0 && (
           <List size="sm" spacing={4}>
             {blockers.map((b) => <List.Item key={b}>{cap(b)}.</List.Item>)}
@@ -353,6 +360,75 @@ function ConfirmDrop({ assetId, name, view: v, pg, onClose }: {
               'Old PostgreSQL not removed',
               ['Removing old PostgreSQL', 'The server starts at its next check-in, within 30 seconds.'])}>
             Remove {o.version} {o.cluster}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  )
+}
+
+type PgCollation = NonNullable<PostgresUpkeep['collation']>[number]
+
+/** Databases built with another collation version than the system has, after a release upgrade. */
+function Collation({ c, canEdit, busy, onRebuild }: {
+  c: PgCollation
+  canEdit: boolean
+  busy: boolean
+  onRebuild: () => void
+}) {
+  return (
+    <Alert color="amber" p="xs" title={`PostgreSQL ${c.version} ${c.cluster}: rebuild its indexes`}>
+      <Stack gap={SP.cozy}>
+        <Text size={FS.body} lh={1.5}>
+          {c.databases.join(', ')} {c.databases.length === 1 ? 'was' : 'were'} built with collation version
+          {' '}{c.recorded ?? 'an older one'}, and the system now has {c.actual ?? 'a newer one'}: a release upgrade brought a
+          new glibc, which can sort text differently. Indexes on text may be out of order, so lookups can miss rows, and
+          PostgreSQL warns of a collation version mismatch on every connection.
+        </Text>
+        {canEdit && (
+          <Group gap={SP.cozy} wrap="wrap">
+            <Button size="compact-sm" variant="white" color="amber" leftSection={<IconDatabase size={14} />}
+              disabled={busy} onClick={onRebuild}>
+              Rebuild indexes…
+            </Button>
+            <Text size={FS.meta} c="dimmed">The databases stay usable while it runs.</Text>
+          </Group>
+        )}
+      </Stack>
+    </Alert>
+  )
+}
+
+function ConfirmReindex({ assetId, name, view: v, c, onClose }: {
+  assetId: string
+  name: string
+  view: PackagesView
+  c: PgCollation
+  onClose: () => void
+}) {
+  const { ask, pending } = useAsk(assetId, v, onClose)
+  return (
+    <Modal opened onClose={onClose} size="md"
+      title={<AssetDialogTitle text={`Rebuild PostgreSQL ${c.version} ${c.cluster}'s indexes on ${name}?`} name={name} hostname={v.hostname} />}>
+      <Stack gap="sm">
+        <List size="sm" spacing={4} type="ordered">
+          <List.Item>
+            Rebuilds every index in every database with <Code>reindexdb --all --concurrently</Code>. Tables stay readable
+            and writable; it takes longer than a plain rebuild and needs free disk about the size of the indexes.
+          </List.Item>
+          <List.Item>
+            Only once that worked, records the system&apos;s collation version for {c.databases.join(', ')}
+            {' '}(<Code>ALTER DATABASE … REFRESH COLLATION VERSION</Code>), which ends the warning.
+          </List.Item>
+        </List>
+        <Approval v={v} what="this" />
+        <Group justify="flex-end" gap="sm">
+          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button leftSection={<IconDatabase size={16} />} loading={pending}
+            onClick={() => ask({ mode: 'postgres_reindex', reboot: 'never', expect: `${c.version}/${c.cluster}` },
+              "PostgreSQL's indexes not rebuilt",
+              ["Rebuilding PostgreSQL's indexes", 'The server starts at its next check-in, within 30 seconds.'])}>
+            Rebuild indexes
           </Button>
         </Group>
       </Stack>

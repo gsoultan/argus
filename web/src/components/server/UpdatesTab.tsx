@@ -343,6 +343,9 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
         </Button>
       ) : undefined}>
       <Stack gap={SP.cozy}>
+        {(rel.notes ?? []).map((n) => (
+          <Text key={n} size={FS.meta} c="dimmed" lh={1.5}>{n[0]?.toUpperCase() + n.slice(1)}.</Text>
+        ))}
         {blockers.length > 0 ? (
           <Alert color="amber" p="xs" title="Not ready yet">
             <Stack gap={SP.cozy}>
@@ -833,8 +836,15 @@ const SOURCES_STEPS: { key: string; label: string; detail: string }[] = [
   { key: 'pgdg', label: 'Point apt.postgresql.org at this release', detail: 'put back if apt cannot read it' },
 ]
 
+const REINDEX_STEPS: { key: string; label: string; detail: string }[] = [
+  { key: 'preflight', label: 'Find the databases', detail: 'whose collation version is not the system\'s' },
+  { key: 'reindex', label: 'Rebuild every index', detail: 'reindexdb --concurrently; the databases stay usable' },
+  { key: 'refresh', label: 'Record the new version', detail: 'only once every index is rebuilt' },
+]
+
 const OWN_STEPS: Partial<Record<PackageRun['mode'], typeof STEPS>> = {
   postgres_upgrade: POSTGRES_STEPS, postgres_drop_old: DROP_STEPS, apt_sources_fix: SOURCES_STEPS,
+  postgres_reindex: REINDEX_STEPS,
 }
 
 const REBOOT_STEPS: { key: string; label: string; detail: string }[] = [
@@ -862,6 +872,7 @@ export function runTitle(r: PackageRun): string {
   if (r.mode === 'postgres_upgrade') return `Upgrade PostgreSQL · ${pgTarget(r.target)}`
   if (r.mode === 'postgres_drop_old') return `Remove old PostgreSQL · ${pgTarget(r.target)}`
   if (r.mode === 'apt_sources_fix') return "Fix apt's sources"
+  if (r.mode === 'postgres_reindex') return `Rebuild PostgreSQL's indexes · ${pgTarget(r.target)}`
   if (r.mode === 'script') return `Script · ${r.scriptName ?? ''}`
   if (r.mode === 'install' || r.mode === 'remove') {
     const names = (r.items ?? []).map((i) => i.name)
