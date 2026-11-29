@@ -28,7 +28,11 @@ export interface TrashItem {
 type Collect = (sql: string, maxRows?: number, params?: (string | null)[]) => Promise<Collected>
 
 export const RESTORE_SQL = 'SELECT * FROM argus_trash_fn.restore($1::bigint)'
-export const TRASH_LIST_SQL = 'SELECT id, kind, source, rows, bytes, by_role, at, expires, restored, restored_by FROM argus_trash_fn.list()'
+export const RESTORE_GROUP_SQL = 'SELECT * FROM argus_trash_fn.restore_group($1::bigint)'
+// Every column: an agent from before groups has no grp, the last one.
+export const TRASH_LIST_SQL = 'SELECT * FROM argus_trash_fn.list()'
+/** Past this many, what one statement emptied is one line with Put all back. */
+const GROUP_MIN = 4
 
 const day = (iso: string) => {
   const d = new Date(iso)
@@ -60,6 +64,17 @@ async function restoreItem(collect: Collect, it: { id: number; kind: string; sou
   return true
 }
 
+/** Puts back everything one statement emptied, and says how it went. */
+async function restoreGroup(collect: Collect, grp: number, count: number): Promise<boolean> {
+  const r = await collect(RESTORE_GROUP_SQL, count + 1, [String(grp)])
+  if (r.error) {
+    notifyError('Not put back', new Error(r.error.error ?? 'Postgres refused it'))
+    return false
+  }
+  notifyOk('Restored', `${r.rows.length.toLocaleString()} ${r.rows.length === 1 ? 'table is' : 'tables are'} full again.`)
+  return true
+}
+
 /** Under a result: what its statement put in the trash, with Undo. */
 export function TrashNotice({ items, collect, canRestore, busy }: {
   items: TrashItem[]
@@ -70,6 +85,35 @@ export function TrashNotice({ items, collect, canRestore, busy }: {
 }) {
   const [done, setDone] = useState<Record<number, boolean>>({})
   const [working, setWorking] = useState<number | null>(null)
+  // Many tables emptied by one TRUNCATE: one line, and one Put all back.
+  // The trash numbers the group by its first table.
+  if (items.length >= GROUP_MIN && items.every((it) => it.kind === 'empty')) {
+    const grp = items[0]!.id
+    const rows = items.reduce((a, it) => a + (it.rows ?? 0), 0)
+    return (
+      <Group gap="sm" wrap="nowrap" px="md" py={6} style={{ borderBottom: '1px solid var(--color-line)', background: 'var(--color-raised)' }} aria-label="Kept in the trash">
+        <IconTrash size={14} color="var(--mantine-color-dimmed)" />
+        <Text size={FS.meta} style={{ flex: 1 }}>
+          {done[grp] ? `Put back: all ${items.length.toLocaleString()} tables.`
+            : `Emptied ${items.length.toLocaleString()} tables in one transaction (${rows.toLocaleString()} rows). A copy is kept in the trash until ${day(items[0]!.expires)}.`}
+        </Text>
+        {canRestore && !done[grp] && (
+          <Tooltip label="Waits for the running statement" disabled={!busy} withinPortal>
+            <Button size="compact-xs" variant="light" leftSection={<IconArrowBackUp size={12} />}
+              loading={working === grp} disabled={busy}
+              onClick={async () => {
+                setWorking(grp)
+                const ok = await restoreGroup(collect, grp, items.length)
+                setWorking(null)
+                if (ok) setDone((d) => ({ ...d, [grp]: true }))
+              }}>
+              Put all back
+            </Button>
+          </Tooltip>
+        )}
+      </Group>
+    )
+  }
   return (
     <Stack gap={4} px="md" py={6} style={{ borderBottom: '1px solid var(--color-line)', background: 'var(--color-raised)' }} aria-label="Kept in the trash">
       {items.map((it) => (
@@ -107,6 +151,35 @@ interface Listed {
   expires: string
   restored: string | null
   restoredBy: string | null
+  /** The statement that emptied many tables at once, by its first table. */
+  grp: number | null
+  /** For a group's line: how many tables, and how many are back. */
+  count?: number
+  back?: number
+}
+
+/** One line for each group of tables emptied together, where it was at the first. */
+function grouped(items: Listed[]): Listed[] {
+  const groups = new Map<number, Listed[]>()
+  for (const it of items) if (it.grp !== null) groups.set(it.grp, [...(groups.get(it.grp) ?? []), it])
+  const out: Listed[] = []
+  const seen = new Set<number>()
+  for (const it of items) {
+    const g = it.grp === null ? undefined : groups.get(it.grp)
+    if (!g || g.length < 2) { out.push(it); continue }
+    if (seen.has(it.grp!)) continue
+    seen.add(it.grp!)
+    const back = g.filter((x) => x.restored).length
+    const names = g.map((x) => x.source)
+    out.push({
+      ...it, id: it.grp!, source: `${names.slice(0, 3).join(', ')}${names.length > 3 ? `, and ${names.length - 3} more` : ''}`,
+      rows: g.reduce((a, x) => a + (x.rows ?? 0), 0), bytes: g.reduce((a, x) => a + (x.bytes ?? 0), 0),
+      restored: back === g.length ? it.restored ?? g.find((x) => x.restored)?.restored ?? null : null,
+      restoredBy: back === g.length ? g.find((x) => x.restoredBy)?.restoredBy ?? null : null,
+      count: g.length, back,
+    })
+  }
+  return out
 }
 
 const KIND: Record<string, string> = { rows: 'Deleted rows', table: 'Dropped table', schema: 'Dropped schema', empty: 'Emptied table' }
@@ -131,7 +204,7 @@ export function TrashPanel({ collect, level, narrow, onBack }: {
   const [working, setWorking] = useState<number | null>(null)
   const load = useCallback(async () => {
     setLoading(true)
-    const r = await collect(TRASH_LIST_SQL, 500)
+    const r = await collect(TRASH_LIST_SQL, 2000)
     setLoading(false)
     if (r.error) {
       setError(/argus_trash_fn/.test(r.error.error ?? '')
@@ -140,11 +213,11 @@ export function TrashPanel({ collect, level, narrow, onBack }: {
       return
     }
     setError(null)
-    setItems(r.rows.map((x) => ({
+    setItems(grouped(r.rows.map((x) => ({
       id: Number(x[0]), kind: x[1] ?? '', source: x[2] ?? '', rows: x[3] === null ? null : Number(x[3]),
       bytes: x[4] === null ? null : Number(x[4]), by: x[5] ?? '', at: x[6] ?? '', expires: x[7] ?? '',
-      restored: x[8] ?? null, restoredBy: x[9] ?? null,
-    })))
+      restored: x[8] ?? null, restoredBy: x[9] ?? null, grp: x[10] == null ? null : Number(x[10]),
+    }))))
   }, [collect])
   useEffect(() => { void load() }, [load])
   const canRestore = level !== '' && level !== 'read'
@@ -171,7 +244,7 @@ export function TrashPanel({ collect, level, narrow, onBack }: {
                 <Box key={it.id} p="sm" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
                   <Group justify="space-between" wrap="nowrap" gap="xs">
                     <Text size={FS.meta} fw={600} ff="var(--font-mono)" truncate>{it.source}</Text>
-                    <Badge size="xs" variant="light" color="slate" tt="none">{KIND[it.kind] ?? it.kind}</Badge>
+                    <Badge size="xs" variant="light" color="slate" tt="none">{it.count ? `${it.count.toLocaleString()} emptied tables` : KIND[it.kind] ?? it.kind}</Badge>
                   </Group>
                   <Text size={FS.micro} c="dimmed" mt={2}>
                     {it.rows !== null && `${it.rows.toLocaleString()} rows · `}by {it.by} · {day(it.at)} · until {day(it.expires)}
@@ -191,7 +264,7 @@ export function TrashPanel({ collect, level, narrow, onBack }: {
                   {items.map((it) => (
                     <Table.Tr key={it.id}>
                       <Table.Td ff="var(--font-mono)">{it.source}</Table.Td>
-                      <Table.Td>{KIND[it.kind] ?? it.kind}</Table.Td>
+                      <Table.Td>{it.count ? `${it.count.toLocaleString()} emptied tables` : KIND[it.kind] ?? it.kind}</Table.Td>
                       <Table.Td ta="right">{it.rows?.toLocaleString() ?? ''}</Table.Td>
                       <Table.Td ta="right">{it.bytes ? size(it.bytes) : ''}</Table.Td>
                       <Table.Td ff="var(--font-mono)">{it.by}</Table.Td>
@@ -219,11 +292,11 @@ export function TrashPanel({ collect, level, narrow, onBack }: {
       <Button size="compact-xs" variant="light" leftSection={<IconArrowBackUp size={12} />} loading={working === it.id}
         onClick={async () => {
           setWorking(it.id)
-          const ok = await restoreItem(collect, it)
+          const ok = it.count ? await restoreGroup(collect, it.id, it.count) : await restoreItem(collect, it)
           setWorking(null)
           if (ok) void load()
         }}>
-        {restoreLabel(it.kind)}
+        {it.count ? (it.back ? `Put the other ${(it.count - it.back).toLocaleString()} back` : 'Put all back') : restoreLabel(it.kind)}
       </Button>
     )
   }
