@@ -74,7 +74,7 @@ export function OrgServices() {
         ) : isPending ? (
           <Skeleton h={120} m="md" />
         ) : (
-          <Table verticalSpacing="xs" highlightOnHover data-testid="org-services">
+          <Table verticalSpacing="xs" highlightOnHover data-testid="org-services" aria-label="Services by organization">
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Organization</Table.Th>

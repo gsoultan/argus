@@ -91,7 +91,7 @@ export function Organizations() {
         ) : isPending ? (
           <Skeleton h={120} m="md" />
         ) : (
-          <Table verticalSpacing="xs" highlightOnHover>
+          <Table verticalSpacing="xs" highlightOnHover aria-label="Organizations">
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Organization</Table.Th>

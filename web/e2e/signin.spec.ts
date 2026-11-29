@@ -446,13 +446,13 @@ test.describe('organizations', () => {
     await page.getByRole('menuitem', { name: /Manage organizations/ }).click()
     await expect(page).toHaveURL(/section=organizations/)
     await expect(page.getByRole('button', { name: /New organization/ })).toBeVisible()
-    await expect(page.getByRole('table').getByText('Acme Logistics')).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Organizations' }).getByText('Acme Logistics')).toBeVisible()
   })
 
   test('an organization can be renamed, and a new one asks for no second password', async ({ page }) => {
     await signInToGlobal(page)
     await page.goto('/global?section=organizations')
-    const table = page.getByRole('table')
+    const table = page.getByRole('table', { name: 'Organizations' })
     await expect(table.getByText('Acme Logistics')).toBeVisible()
 
     // Rename keeps the short name people sign in with.
