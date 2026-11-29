@@ -57,6 +57,9 @@ type PGBackupRequest struct {
 	// Clone is what basebackup and basebackup-undo act on; the
 	// replication password comes on stdin.
 	Clone *PGCloneRequest `json:"clone,omitempty"`
+	// Standby is what standby writes into a stopped data directory; the
+	// replication password comes on stdin (pgcluster.go).
+	Standby *ClusterStandby `json:"standby,omitempty"`
 }
 
 // EncodePGBackupRequest and DecodePGBackupRequest carry it on the command line.
@@ -113,6 +116,9 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 	}
 	if req.Op == "basebackup" || req.Op == "basebackup-undo" {
 		return runBaseBackup(ctx, req, stdin, stdout, stderr)
+	}
+	if req.Op == "standby" {
+		return runStandby(req, stdin)
 	}
 	conn := []string{"--host=" + req.Socket, "--port=" + strconv.Itoa(req.Port), "--no-password", "--username=" + user}
 	switch req.Op {

@@ -10,7 +10,7 @@ import {
   IconChevronDown, IconChevronRight, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
   IconArrowsExchange, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
-  IconAdjustmentsHorizontal, IconStack2, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
+  IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
@@ -36,6 +36,7 @@ import { PerformancePanel } from '~/components/DatabasePerformance'
 import { TuningPanel } from '~/components/DatabaseTuning'
 import { PoolingPanel } from '~/components/DatabasePooling'
 import { PITRPanel } from '~/components/DatabasePITR'
+import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
@@ -150,7 +151,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -1525,6 +1526,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
+        {view === 'query' && panel === 'cluster' && dialect === 'postgres' && <ClusterPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'pooling' && dialect === 'postgres' && (
           <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port} />
         )}
@@ -1927,6 +1929,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba' },
   { key: 'extensions', label: 'Extensions', icon: IconPuzzle, hint: 'Installed and available extensions; install, update, remove', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba' },
+  { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: where it listens, pg_hba.conf on Postgres, and the server’s firewall', dba: true, group: 'dba' },
 ]
 

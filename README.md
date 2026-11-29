@@ -156,6 +156,23 @@ Postgres's own local socket.
   which is never written to. Copy a database out of it with **Backups**, or
   inspect it on the server. Turning archiving on needs one restart of
   Postgres. Argus does not replace an `archive_command` a server already has.
+- **Cluster** (DBA, Linux servers) makes a primary and the streaming
+  replicas Argus made of it fail over to one another. Each member's agent and
+  the control plane vote on whether the primary is reachable, and a replica is
+  promoted only with a majority and only once the old primary has stopped:
+  either the agent confirms it fenced the server, or the primary's lease ran
+  out. The agent keeps the lease: while Argus cannot renew it and no replica
+  streams from the server, the agent stops Postgres itself after three checks
+  in a row, so a cut-off primary cannot keep taking writes beside the new one.
+  A lost control plane alone never stops a primary that has replicas.
+  *Make primary* switches over to a caught-up replica with nothing lost;
+  *Fail over* without the vote asks a second time and says how much would be
+  lost. A former primary rejoins as a replica as it is when it can, and is
+  copied afresh otherwise, keeping its old data directory beside the new one.
+  Failback to a preferred member can run on its own inside a window
+  (`02:00-04:00`). Applications should connect with the multi-host string the
+  panel shows, which ends `target_session_attrs=read-write`, so they find the
+  primary wherever it is. Automatic failover is off until you turn it on.
 
 The grant that opens a session is the same single-use, signed, minute-long
 grant as a terminal's, bound to the person, the server, the database and the

@@ -466,6 +466,14 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	// Streaming replicas of a managed Postgres; see db_replica.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelRead, a.getReplicas))
 	mux.HandleFunc("POST /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelDBA, a.postReplica))
+	mux.HandleFunc("GET /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelRead, a.getCluster))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.postCluster))
+	mux.HandleFunc("PUT /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.putCluster))
+	mux.HandleFunc("DELETE /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.deleteCluster))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/switchover", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterSwitchover))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/failover", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterFailover))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/rejoin", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterRejoin))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/start", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterStart))
 	// Its read endpoint, kept to the replicas that are not behind; see
 	// db_read_endpoint.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelRead, a.getReadEndpoint))

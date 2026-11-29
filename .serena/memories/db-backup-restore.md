@@ -138,3 +138,30 @@ restart via `cfg.restart()`), `agent/pgpitr_helper_linux.go`
   after a moment, restore: the copy has exactly the rows before it, the
   live server all of them. Start pg_ctl with `-l` or the test hangs on the
   inherited pipe.
+
+## Clusters and failover (2026-11)
+
+Databases > Cluster (Postgres, DBA). A cluster is a primary plus the replicas
+Argus made (`database_replicas`); tables `database_clusters`,
+`database_cluster_members` (migration 121). Decisions are Nextar `pkg/ha`
+(`Decide` over ballots); Argus only gathers votes and acts.
+
+- Voters: `argus` (the control plane, the witness) and every member. Primary
+  votes reachable when running, not in recovery, not fenced; a replica when
+  its WAL receiver streams; the witness when its probe of the primary is OK.
+  Ballots carry `At`; stale ones are ignored (`BallotMaxAge`).
+- Lease: only with auto failover on, 2 x failover_after, renewed at half.
+  The agent keeps it in `<backup dir>/cluster/<port>.json` (0600) and its
+  guard (5s, 3 misses) stops the unit when the lease expired AND no replica
+  streams. It keeps a fenced server down. Never auto-promote a primary that
+  never held a lease unless the fence is confirmed for this term.
+- Claim the cluster (busy_since) synchronously before spawning failover or
+  switchover goroutines; the test raced otherwise.
+- Rejoin: lease file must say fenced; first standby.signal + primary_conninfo
+  as it is (60s to stream), else pg_basebackup keeping the old dir at
+  `.argus-before-rejoin-<unix>`. Replication password goes on stdin.
+  A primary restarted by hand after a fence has diverged: it copies afresh.
+- Tests: `TestClusterSwitchoverFollowAndRejoin`,
+  `TestClusterRejoinAfterDivergenceCopiesAfresh` (ARGUS_TEST_PITR=1, root,
+  real servers, pg_ctl as fake units), control
+  `TestDatabaseClusterFailoverRejoinSwitchover` with fake agents.

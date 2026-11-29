@@ -174,6 +174,9 @@ func (j *backupJob) local(ctx context.Context) (pgLocal, error) {
 // replicaClone turns this server's fresh Postgres into a replica.
 func (j *backupJob) replicaClone(ctx context.Context) tunnel.BackupResult {
 	r := *j.b.Replica
+	if r.Rejoin {
+		return j.rejoin(ctx)
+	}
 	j.progress("reading", "this server's Postgres", -1)
 	l, err := j.local(ctx)
 	if err != nil {
@@ -292,6 +295,9 @@ type PGCloneRequest struct {
 	Role    string `json:"role"`
 	Slot    string `json:"slot"`
 	Major   int    `json:"major"`
+	// Kept is where the data directory goes aside; empty is DataDir with
+	// keptSuffix. A rejoin keeps a populated one under its own name.
+	Kept string `json:"kept,omitempty"`
 }
 
 var cloneIdent = regexp.MustCompile(`^argus_(repl|replica)_[a-z][a-z0-9_]{0,39}$`)
@@ -310,7 +316,19 @@ func (c *PGCloneRequest) check() error {
 	if !cloneIdent.MatchString(c.Role) || !cloneIdent.MatchString(c.Slot) {
 		return errors.New("not a replication role or slot Argus made")
 	}
+	if c.Kept != "" && !rejoinKept.MatchString(strings.TrimPrefix(c.Kept, c.DataDir)) {
+		return errors.New("not a place Argus keeps a data directory: " + c.Kept)
+	}
 	return nil
+}
+
+var rejoinKept = regexp.MustCompile(`^\.argus-before-rejoin-[0-9]{8,12}$`)
+
+func (c *PGCloneRequest) kept() string {
+	if c.Kept != "" {
+		return c.Kept
+	}
+	return c.DataDir + keptSuffix
 }
 
 // runBaseBackup is the helper's half, as the postgres account.
@@ -319,7 +337,7 @@ func runBaseBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, st
 	if err := c.check(); err != nil {
 		return err
 	}
-	kept := c.DataDir + keptSuffix
+	kept := c.kept()
 	if req.Op == "basebackup-undo" {
 		if _, err := os.Stat(kept); err != nil {
 			return errors.New("there is no earlier data directory to put back")
