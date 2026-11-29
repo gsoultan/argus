@@ -17,7 +17,7 @@ import {
 } from '@tabler/icons-react'
 import { PageBody, PageHeader, SectionCard } from '~/components/page'
 import { Mono } from '~/components/primitives'
-import { meQuery, policyQuery, useSavePolicy } from '~/lib/queries'
+import { meQuery, policyQuery, servicesQuery, useSavePolicy } from '~/lib/queries'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { isConfigured } from '~/lib/live'
 import { FS, SP, INK } from '~/theme'
@@ -118,6 +118,10 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
   const global = scope === 'global'
   const { data: saved } = useQuery(policyQuery())
   const { data: me } = useQuery(meQuery())
+  // Secrets servers belongs to the Secrets service: hidden while it is off,
+  // as its sidebar entry is. Shown while the switches load, as the sidebar does.
+  const { data: services } = useQuery(servicesQuery())
+  const secretsOn = services?.has('secrets') ?? true
   const savePolicy = useSavePolicy()
   const [confirmOpen, confirm] = useDisclosure(false)
   const { section } = useSearch({ strict: false }) as { section?: string }
@@ -219,7 +223,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
       // The organization's own Telegram bots: admins and owners only.
       ...(canEdit ? [{ id: 'telegram' as const, label: 'Notifications', icon: IconBrandTelegram, changed: false }] : []),
       // The organization's argus-secret servers: admins and owners only.
-      ...(canEdit ? [{ id: 'secrets-servers' as const, label: 'Secrets servers', icon: IconLockPassword, changed: false }] : []),
+      ...(canEdit && secretsOn ? [{ id: 'secrets-servers' as const, label: 'Secrets servers', icon: IconLockPassword, changed: false }] : []),
     ]
     : []
   const shownPolicy = global ? [] : policyItems
@@ -420,7 +424,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
 
             {active === 'approval-policy' && orgItems.length > 0 && me && <ApprovalPolicySettings me={me.email} />}
             {active === 'telegram' && canEdit && <TelegramBots />}
-            {active === 'secrets-servers' && canEdit && <SecretsServers />}
+            {active === 'secrets-servers' && canEdit && secretsOn && <SecretsServers />}
 
             {active === 'organizations' && platformItems.length > 0 && (
               <>
