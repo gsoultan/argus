@@ -39,6 +39,8 @@ import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { WriteCheckDialog, dropFactsSQL, type PGCheck, type WriteCheckState } from '~/components/WriteCheck'
 import { GUARD_DROP_DB, needsCheck, type PGGuard } from '~/lib/sqlClass'
 import { splitSQL } from '~/lib/sqlSplit'
+import { readFacts, textArray, truncateSet, TRUNCATE_FACTS_SQL, type TruncateSet } from '~/lib/bulkTruncate'
+import { BulkTruncateDialog, type BulkTruncateState } from '~/components/BulkTruncate'
 import { grantedLess, noticeShort, warningsIn, type PGNotice } from '~/lib/pgNotices'
 import { SaveQueryDialog, SavedQueriesList } from '~/components/SavedQueries'
 import { explainSQL, explainable, parsePlan } from '~/lib/explainPlan'
@@ -175,7 +177,7 @@ interface Script {
 }
 
 /** What the person decided in a dialog that paused a script. */
-type Gate = { go: boolean; confirm?: string }
+type Gate = { go: boolean; confirm?: string; sql?: string }
 
 /**
  * Whether a checked write in a script touches only this session's temp
@@ -238,7 +240,7 @@ type Job =
   // with their values); at is where text begins in the editor.
   | { tab: string; kind: 'run'; text: string; maxRows: number; confirm?: string; bound: Bound; at: number }
   // Each statement with where it starts in the editor, for error marks.
-  | { tab: string; kind: 'script'; stmts: { sql: string; at: number }[]; maxRows: number }
+  | { tab: string; kind: 'script'; stmts: { sql: string; at: number }[]; maxRows: number; bulk?: TruncateSet }
   | { tab: string; kind: 'explain'; text: string; mode: PlanRun['mode']; bound: Bound }
 
 const DEFAULT_H = { wide: 170, narrow: 110 }
@@ -307,6 +309,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const [scripts, setScripts] = useState<Record<string, Script>>({})
   // A dialog that paused a script resolves this with the person's answer.
   const gate = useRef<((g: Gate) => void) | null>(null)
+  const [bulk, setBulk] = useState<BulkTruncateState | null>(null)
   const [gateStep, setGateStep] = useState<{ n: number; total: number } | undefined>(undefined)
   // Tabs whose script the person cancelled: it stops before the next statement.
   const scriptStop = useRef(new Set<string>())
@@ -640,14 +643,25 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     show()
   }), [])
 
+  // askBulk shows the one check for a script that only empties tables,
+  // with what they hold and what CASCADE reaches, read as the person's role.
+  const askBulk = useCallback((tab: string, set: TruncateSet) => new Promise<Gate>((resolve) => {
+    gate.current = resolve
+    setBulk({ tab, set })
+    void collect(TRUNCATE_FACTS_SQL, 20000, [textArray(set.names)]).then((r) => {
+      setBulk((b) => (b?.set === set ? { ...b, facts: r.error ? (r.error.error ?? 'the look failed') : readFacts(r.rows) } : b))
+    })
+  }), [collect])
+
   // startScript runs a script's statements in order on this session and
   // stops at the first that fails, is refused, or that the person declines,
   // so nothing after a failure runs (a COMMIT least of all). A write is
   // checked first, as a single one would be; one that only fills the
   // script's own temp tables goes on without asking.
-  const startScript = useCallback((job: Extract<Job, { kind: 'script' }>) => {
+  const startScript = useCallback((start: Extract<Job, { kind: 'script' }>) => {
+    let job = start
     const key = job.tab
-    const total = job.stmts.length
+    let total = job.stmts.length
     const sc: Script = { parts: [], stmts: job.stmts.map((x) => x.sql), state: 'running', at: 1 }
     const publish = () => setScripts((p) => ({ ...p, [key]: { ...sc, parts: [...sc.parts] } }))
     scriptStop.current.delete(key)
@@ -663,6 +677,22 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       // and the rest of the script at once, so the approver sees the whole
       // of what is left and the script waits once.
       let approval: string | undefined
+      // A script that only empties tables is checked and confirmed once,
+      // and runs as the one TRUNCATE the person confirmed.
+      let preConfirm: string | undefined
+      if (job.bulk) {
+        const g = await askBulk(key, job.bulk)
+        if (!g.go || !g.sql) {
+          sc.note = `Stopped before it ran, as you chose; none of the ${total} statements ran.${open()}`
+          total = 0
+        } else {
+          job = { ...job, stmts: [{ sql: g.sql, at: job.stmts[0]?.at ?? 0 }] }
+          total = 1
+          sc.stmts = [g.sql]
+          preConfirm = g.confirm
+          publish()
+        }
+      }
       for (let i = 0; i < total; i++) {
         const n = i + 1
         const { sql: stmt, at } = job.stmts[i]!
@@ -672,7 +702,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           sc.note = `Cancelled before statement ${n} of ${total}; it and the rest did not run.${open()}`
           break
         }
-        let confirm: string | undefined
+        let confirm: string | undefined = i === 0 ? preConfirm : undefined
         if (needsCheck(stmt)) {
           const c = await check(stmt, key)
           if (c.type === 'check' && c.check) {
@@ -730,8 +760,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         }
         ran++
       }
-      sc.state = ran === total ? 'done' : 'stopped'
-      if (ran === total) sc.note = `All ${total} statements ran.${warnedNote(sc.parts)}${open()}`
+      sc.state = ran === total && total > 0 ? 'done' : 'stopped'
+      if (ran === total && total > 0) sc.note = `All ${total} statements ran.${warnedNote(sc.parts)}${open()}`
       // Show the failure if there was one, otherwise the last answer with
       // columns: what a script usually ends by showing.
       const last = sc.state === 'stopped' ? sc.parts[sc.parts.length - 1] : [...sc.parts].reverse().find((p) => p.cols.length > 0) ?? sc.parts[sc.parts.length - 1]
@@ -742,7 +772,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       scriptStop.current.delete(key)
       finished()
     })()
-  }, [runPart, check, ask, openGuard, finished, bindFor, askApproval])
+  }, [runPart, check, ask, askBulk, openGuard, finished, bindFor, askApproval])
 
   const startExplain = useCallback((job: Extract<Job, { kind: 'explain' }>) => {
     const key = job.tab
@@ -928,7 +958,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (parts.length === 0) return
     if (parts.length > 1) {
       const t = tabs.find((x) => x.key === key)
-      enqueue({ tab: key, kind: 'script', stmts: parts.map((x) => ({ sql: x.sql, at: at + x.from })), maxRows: t?.maxRows ?? 1000 })
+      const bulk = notPg ? null : truncateSet(parts.map((x) => x.sql))
+      enqueue({ tab: key, kind: 'script', stmts: parts.map((x) => ({ sql: x.sql, at: at + x.from })), maxRows: t?.maxRows ?? 1000, bulk: bulk ?? undefined })
       return
     }
     const stmt = parts[0]!.sql
@@ -956,7 +987,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         setMarks((m) => ({ ...m, [key]: { from: pgErrorOffset(b.sql, a.position!, at, (o) => originalOffset(b, o)), message: a.error ?? 'Postgres refused this' } }))
       }
     })
-  }, [check, run, bindFor, enqueue, tabs])
+  }, [check, run, bindFor, enqueue, tabs, notPg])
 
   // admin sends one administrative operation to the agent's helper. The
   // agent records a mutation (redacted) before running it and refuses the
@@ -1569,6 +1600,9 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         onOpen={(text, name) => { setDesigner(null); if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
       {newSchema && ownerRole && <NewSchemaDialog ownerRole={ownerRole} onClose={() => setNewSchema(false)}
         onOpen={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
+      <BulkTruncateDialog state={bulk} db={database.dbname} label={database.label} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
+        onClose={() => { setBulk(null); answerGate({ go: false }) }}
+        onRun={(text, confirm) => { setBulk(null); answerGate({ go: true, confirm, sql: text }) }} />
       <WriteCheckDialog state={writeCheck} label={database.label} step={gateStep} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
         onClose={() => { setWriteCheck(null); answerGate({ go: false }) }}
         onBackups={() => { setWriteCheck(null); answerGate({ go: false }); setView('query'); setPanel('backups') }}

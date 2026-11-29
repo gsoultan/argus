@@ -43,7 +43,7 @@ could not give them back.
 
 // trashVersion is bumped when trashSQL changes, so an open sets the schema
 // up again only when it has to.
-const trashVersion = "argus trash v3"
+const trashVersion = "argus trash v4"
 
 // trashSchema is where kept things live.
 const trashSchema = "argus_trash"
@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS argus_trash.items (
   restored timestamptz,
   restored_by text
 );
+ALTER TABLE argus_trash.items ADD COLUMN IF NOT EXISTS grp bigint;
 CREATE TABLE IF NOT EXISTS argus_trash.kept_rows (
   item bigint NOT NULL REFERENCES argus_trash.items ON DELETE CASCADE,
   row jsonb NOT NULL
@@ -251,7 +252,13 @@ END
 $f$;
 
 -- TRUNCATE: a copy of the rows moves into argus_trash for 7 days, then the
--- table is emptied. Up to 1 GB; past that the copy would cost too much.
+-- tables are emptied by one TRUNCATE, so tables that point at each other
+-- empty together. With CASCADE, every table a foreign key reaches from them
+-- is kept and emptied too, named in the answer; without it Postgres refuses
+-- as it would. Up to 1 GB a table and 4 GB in all; past that the copy would
+-- cost too much. A table an extension owns (PostGIS's spatial_ref_sys) is
+-- never emptied: the extension needs what is in it. Tables emptied by one
+-- statement share a group, which restore_group puts back in one go.
 CREATE OR REPLACE FUNCTION argus_trash_fn.empty_tables(names text[], ts regclass[], cascade boolean,
   OUT id bigint, OUT kind text, OUT source text, OUT rows bigint, OUT expires text)
 RETURNS SETOF record
@@ -260,8 +267,13 @@ DECLARE
   n text;
   t regclass;
   c pg_class;
-  deps text;
+  ext text;
+  todo regclass[] := '{}';
+  more regclass[];
+  total bigint := 0;
+  g bigint;
   it argus_trash.items;
+  its argus_trash.items[] := '{}';
   copy text;
   cnt bigint;
   i int;
@@ -272,35 +284,95 @@ BEGIN
     IF t IS NULL THEN
       RAISE EXCEPTION 'table % does not exist', n USING ERRCODE = '42P01';
     END IF;
+    IF NOT t = ANY (todo) THEN
+      todo := todo || t;
+    END IF;
+  END LOOP;
+  -- What CASCADE would reach: every table whose foreign key points at one
+  -- being emptied, and so on from those.
+  IF cascade THEN
+    LOOP
+      SELECT array_agg(DISTINCT k.conrelid::regclass) INTO more FROM pg_constraint k
+       WHERE k.contype = 'f' AND k.confrelid = ANY (todo) AND NOT k.conrelid = ANY (todo);
+      EXIT WHEN more IS NULL;
+      todo := todo || more;
+    END LOOP;
+  END IF;
+  FOREACH t IN ARRAY todo LOOP
     SELECT * INTO c FROM pg_class WHERE oid = t;
     IF c.relkind NOT IN ('r', 'p') THEN
       RAISE EXCEPTION '% is not a table', t USING ERRCODE = '42809';
+    END IF;
+    SELECT e.extname INTO ext FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+     WHERE d.classid = 'pg_class'::regclass AND d.objid = t AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e';
+    IF ext IS NOT NULL THEN
+      RAISE EXCEPTION '% belongs to the % extension, which needs what is in it, so nothing was emptied.', t, ext
+        USING ERRCODE = 'AR006', HINT = 'Leave it out.';
     END IF;
     IF NOT has_table_privilege(session_user, t, 'TRUNCATE') THEN
       RAISE EXCEPTION 'permission denied for table %', t USING ERRCODE = '42501';
     END IF;
     IF pg_total_relation_size(t) > 1073741824 THEN
-      RAISE EXCEPTION '% is % on disk, too big for Argus to keep a copy, so it was not emptied.', t, pg_size_pretty(pg_total_relation_size(t))
-        USING ERRCODE = 'AR006', HINT = 'Take a backup first, then empty it outside a session.';
+      RAISE EXCEPTION '% is % on disk, too big for Argus to keep a copy, so nothing was emptied.', t, pg_size_pretty(pg_total_relation_size(t))
+        USING ERRCODE = 'AR006', HINT = 'Leave it out, or take a backup and empty it outside a session.';
     END IF;
-    IF cascade THEN
-      SELECT string_agg(DISTINCT c2.conrelid::regclass::text, ', ') INTO deps
-        FROM pg_constraint c2 WHERE c2.contype = 'f' AND c2.confrelid = t AND c2.conrelid <> t;
-      IF deps IS NOT NULL THEN
-        RAISE EXCEPTION 'TRUNCATE … CASCADE would also empty %, which Argus would not keep', deps
-          USING ERRCODE = 'AR006', HINT = 'Empty those tables first, then this one.';
-      END IF;
+    total := total + pg_total_relation_size(t);
+  END LOOP;
+  IF total > 4294967296 THEN
+    RAISE EXCEPTION 'These tables are % on disk together, too much for Argus to keep a copy of, so nothing was emptied.', pg_size_pretty(total)
+      USING ERRCODE = 'AR006', HINT = 'Empty them in smaller sets.';
+  END IF;
+  FOREACH t IN ARRAY todo LOOP
+    SELECT * INTO c FROM pg_class WHERE oid = t;
+    INSERT INTO argus_trash.items (kind, source, source_oid, bytes, expires, grp)
+      VALUES ('empty', t::text, t, pg_total_relation_size(t), now() + interval '7 days', g) RETURNING * INTO it;
+    IF g IS NULL AND array_length(todo, 1) > 1 THEN
+      g := it.id;
+      UPDATE argus_trash.items SET grp = it.id WHERE argus_trash.items.id = it.id;
     END IF;
-    INSERT INTO argus_trash.items (kind, source, source_oid, bytes, expires)
-      VALUES ('empty', t::text, t, pg_total_relation_size(t), now() + interval '7 days') RETURNING * INTO it;
     copy := left(c.relname, 40) || '__' || it.id;
     EXECUTE format('CREATE TABLE argus_trash.%I (LIKE %s)', copy, t);
     EXECUTE format('INSERT INTO argus_trash.%I SELECT * FROM %s', copy, t);
     GET DIAGNOSTICS cnt = ROW_COUNT;
-    EXECUTE format('TRUNCATE %s', t);
     UPDATE argus_trash.items SET kept = 'argus_trash.' || quote_ident(copy), rows = cnt
      WHERE argus_trash.items.id = it.id RETURNING * INTO it;
+    its := its || it;
+  END LOOP;
+  -- One TRUNCATE for all of them, without CASCADE: everything it would
+  -- reach is in the list and kept, so anything missed is refused, not lost.
+  EXECUTE 'TRUNCATE ' || (SELECT string_agg(x::text, ', ') FROM unnest(todo) x);
+  FOREACH it IN ARRAY its LOOP
     RETURN QUERY SELECT * FROM argus_trash_fn.out(it);
+  END LOOP;
+END
+$f$;
+
+-- Puts back everything one statement emptied, in one transaction, each
+-- table after the ones its foreign keys point at.
+CREATE OR REPLACE FUNCTION argus_trash_fn.restore_group(grp bigint,
+  OUT id bigint, OUT kind text, OUT source text, OUT rows bigint, OUT expires text)
+RETURNS SETOF record
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
+DECLARE
+  left_ bigint[];
+  pick bigint;
+BEGIN
+  SELECT array_agg(i.id) INTO left_ FROM argus_trash.items i
+   WHERE i.grp = restore_group.grp AND i.restored IS NULL AND i.expires > now();
+  IF left_ IS NULL THEN
+    RAISE EXCEPTION 'nothing in that group is left to put back' USING ERRCODE = '42704';
+  END IF;
+  WHILE array_length(left_, 1) > 0 LOOP
+    SELECT i.id INTO pick FROM argus_trash.items i WHERE i.id = ANY (left_) AND NOT EXISTS (
+      SELECT 1 FROM pg_constraint k JOIN argus_trash.items o ON o.source_oid = k.confrelid
+       WHERE k.contype = 'f' AND k.conrelid = i.source_oid AND k.confrelid <> i.source_oid AND o.id = ANY (left_))
+     ORDER BY i.id LIMIT 1;
+    IF pick IS NULL THEN
+      RAISE EXCEPTION 'these tables point at each other in a circle, so they cannot be put back one after another: %',
+        (SELECT string_agg(i.source, ', ') FROM argus_trash.items i WHERE i.id = ANY (left_)) USING ERRCODE = '23503';
+    END IF;
+    RETURN QUERY SELECT * FROM argus_trash_fn.restore(pick);
+    left_ := array_remove(left_, pick);
   END LOOP;
 END
 $f$;
@@ -405,16 +477,18 @@ END
 $f$;
 
 -- What is in the trash, newest first, for anyone who may open the database.
-CREATE OR REPLACE FUNCTION argus_trash_fn.list(
+-- grp is last, so a console reading the columns before it still works.
+DROP FUNCTION IF EXISTS argus_trash_fn.list();
+CREATE FUNCTION argus_trash_fn.list(
   OUT id bigint, OUT kind text, OUT source text, OUT rows bigint, OUT bytes bigint,
-  OUT by_role text, OUT at text, OUT expires text, OUT restored text, OUT restored_by text)
+  OUT by_role text, OUT at text, OUT expires text, OUT restored text, OUT restored_by text, OUT grp bigint)
 RETURNS SETOF record
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
   SELECT i.id, i.kind, i.source, i.rows, i.bytes, i.by_role,
          to_char(i.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
          to_char(i.expires AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-         to_char(i.restored AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), i.restored_by
-    FROM argus_trash.items i WHERE i.expires > now() ORDER BY i.at DESC LIMIT 500
+         to_char(i.restored AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), i.restored_by, i.grp
+    FROM argus_trash.items i WHERE i.expires > now() ORDER BY i.at DESC, i.id LIMIT 2000
 $f$;
 
 -- Removes what has expired, for good. Run by the helper, not by people.
@@ -456,7 +530,7 @@ func pgEnsureTrash(ctx context.Context, conn *caduceus.Conn) error {
 		people := "PUBLIC"
 		grants := "GRANT USAGE ON SCHEMA argus_trash_fn TO " + people + ";\n"
 		for _, f := range []string{"keep_rows(regclass, jsonb)", "drop_tables(text[], regclass[], boolean, boolean)",
-			"drop_schemas(text[], boolean, boolean)", "empty_tables(text[], regclass[], boolean)", "restore(bigint)", "list()"} {
+			"drop_schemas(text[], boolean, boolean)", "empty_tables(text[], regclass[], boolean)", "restore(bigint)", "restore_group(bigint)", "list()"} {
 			grants += "GRANT EXECUTE ON FUNCTION argus_trash_fn." + f + " TO " + people + ";\n"
 		}
 		script := "BEGIN;\n" + trashSQL + grants +

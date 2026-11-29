@@ -264,7 +264,7 @@ const ageText = (ms: number) => {
  * The Drop or Empty button, which first takes a backup when the newest one
  * is more than a day old, and runs the statement once it is done.
  */
-function BackupFirst({ databaseId, label, disabled, what, onGo }: {
+export function BackupFirst({ databaseId, label, disabled, what, onGo }: {
   databaseId: string
   label: string
   disabled: boolean

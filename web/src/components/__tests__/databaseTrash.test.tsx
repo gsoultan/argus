@@ -50,3 +50,27 @@ describe('Trash', () => {
     expect(await screen.findByText(/This database has no trash yet/)).toBeInTheDocument()
   })
 })
+
+describe('Trash, many tables at once', () => {
+  it('says one line for a set and puts them all back in one go', async () => {
+    const { RESTORE_GROUP_SQL } = await import('~/components/DatabaseTrash')
+    const collect = vi.fn(async (): Promise<Collected> => ({ cols: [], rows: [['1'], ['2'], ['3'], ['4']] }))
+    renderWithProviders(<TrashNotice collect={collect} canRestore busy={false}
+      items={[11, 12, 13, 14].map((id) => ({ id, kind: 'empty', source: `public.t${id}`, rows: 5, expires: '2026-12-06T06:00:00Z' }))} />)
+    expect(screen.getByText(/Emptied 4 tables in one transaction \(20 rows\)/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Put all back' }))
+    await waitFor(() => expect(collect).toHaveBeenCalledWith(RESTORE_GROUP_SQL, 5, ['11']))
+    expect(await screen.findByText('Put back: all 4 tables.')).toBeInTheDocument()
+  })
+
+  it('lists a set as one line in the panel', async () => {
+    const row = (id: number, grp: number | null) => [String(id), 'empty', `public.t${id}`, '5', '8192', 'ana_sari', '2026-11-29T06:00:00Z', '2026-12-06T06:00:00Z', null, null, grp === null ? null : String(grp)]
+    const collect = vi.fn(async (sql: string): Promise<Collected> => sql === TRASH_LIST_SQL
+      ? { cols: [], rows: [row(21, 21), row(22, 21), row(23, 21), row(30, null)] }
+      : { cols: [], rows: [] })
+    renderWithProviders(<TrashPanel collect={collect} level="owner" narrow={false} onBack={vi.fn()} />)
+    expect(await screen.findByText('3 emptied tables')).toBeInTheDocument()
+    expect(screen.getByText('public.t21, public.t22, public.t23')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Put all back|Restore/ })).toHaveLength(2)
+  })
+})

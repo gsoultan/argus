@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -62,6 +63,10 @@ const (
 	GuardCheckOnly = "AR004" // a check of something that is not DML
 )
 
+// ManyTables is the most targets a TRUNCATE's phrase names one by one;
+// past it the phrase is the count: "<db>/<n> tables".
+const ManyTables = 3
+
 // PGGuard is why a statement was stopped before it ran, and what would let
 // it run. Confirm is the phrase the console asks the person to type; the
 // agent compares it, which keeps a slip of the hand from confirming, not a
@@ -97,6 +102,11 @@ func GuardSQL(c SQLClass, dbName, confirm string) *PGGuard {
 		g.Code = GuardDrop
 		g.Confirm = dbName + "/" + strings.Join(c.Targets, ", ")
 		g.Reason = "TRUNCATE empties " + strings.Join(c.Targets, ", ") + " and cannot be rolled back once committed."
+		if len(c.Targets) > ManyTables {
+			// Nobody types two hundred names; the count is the pause.
+			g.Confirm = dbName + "/" + strconv.Itoa(len(c.Targets)) + " tables"
+			g.Reason = "TRUNCATE empties " + strconv.Itoa(len(c.Targets)) + " tables and cannot be rolled back once committed."
+		}
 	case "drop":
 		switch c.Object {
 		case "database":

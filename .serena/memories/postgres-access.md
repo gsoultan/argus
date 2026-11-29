@@ -302,6 +302,23 @@ accidents in the agent's `run`, before Postgres sees the statement:
   is a pause for the person, not a secret.
 - A refused statement is recorded as a `stmt` line plus an `error` line with
   the guard code, so the replay shows the attempt.
+- **A script that only empties tables (2026-11)**: two or more plain
+  `TRUNCATE [TABLE] a[, b] [CASCADE]` statements (all with or all without
+  CASCADE; nothing else, no comments or options) are one set
+  (`web/src/lib/bulkTruncate.ts`). The console reads `TRUNCATE_FACTS_SQL` as
+  the person's role (sizes, owning extension, FK closure), shows one review
+  (`BulkTruncate.tsx`), and sends one `TRUNCATE a, b, … [CASCADE]`. Past
+  `tunnel.ManyTables` (3) targets the phrase is `<db>/<n> tables`. Running
+  them one by one could never work: tables that point at each other must be
+  emptied by one TRUNCATE.
+- **Trash for TRUNCATE (v4)**: `argus_trash_fn.empty_tables` empties the
+  whole set with one TRUNCATE (no CASCADE: with CASCADE it first adds every
+  table a foreign key reaches, so each is copied and anything missed is
+  refused, not lost). It refuses an extension's table (`pg_depend` deptype
+  `e`, e.g. PostGIS `spatial_ref_sys`), a table over 1 GB, or over 4 GB in
+  all (`AR006`). Tables emptied together share `items.grp` (the first item's
+  id); `restore_group(grp)` puts them back parents first. `list()` has `grp`
+  last, and the console reads `SELECT *` so an older trash still lists.
 - Known gaps, by design (it says nothing when unsure): a DELETE inside a
   WITH, `WHERE true`, DROP of other object kinds, ALTER TABLE … DROP COLUMN.
 
