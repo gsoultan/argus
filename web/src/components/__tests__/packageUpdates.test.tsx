@@ -275,6 +275,26 @@ describe('Reboot', () => {
     expect(screen.queryByRole('button', { name: 'Reboot now…' })).toBeNull()
   })
 
+  it('finishes half-configured packages from the warning, without rebooting', async () => {
+    const v = needs()
+    live.assetPackages.mockResolvedValue({ ...v, report: { ...v.report!, unfinished: ['grub-gfxpayload-lists', 'grub-pc'] } })
+    live.startPackageRun.mockResolvedValue(runOf({ mode: 'all', reboot: 'never' }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish configuring…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/only that disk/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Finish configuring' }))
+    await waitFor(() => expect(live.startPackageRun).toHaveBeenCalledWith('a1', { mode: 'all', reboot: 'never' }))
+  })
+
+  it('offers no finishing button to someone who cannot change the server', async () => {
+    const v = needs()
+    live.assetPackages.mockResolvedValue({ ...v, report: { ...v.report!, unfinished: ['grub-pc'] } })
+    renderWith(<UpdatesTab asset={asset} canEdit={false} />)
+    expect(await screen.findByText('Do not reboot this server yet')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Finish configuring…' })).toBeNull()
+  })
+
   it('says a reboot is needed where it shows, and reboots after asking', async () => {
     live.assetPackages.mockResolvedValue(needs())
     live.startPackageRun.mockResolvedValue(runOf({ mode: 'reboot', reboot: 'if_needed' }))

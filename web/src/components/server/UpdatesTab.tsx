@@ -93,7 +93,9 @@ export function UpdatesTab({ asset, canEdit }: { asset: Asset; canEdit: boolean 
         <>
           {active && <ActiveRun run={active} canEdit={canEdit} heardAt={v.heardAt} />}
           <Summary view={v} />
-          {(v.report?.unfinished?.length ?? 0) > 0 && !active && <Unfinished packages={v.report!.unfinished!} />}
+          {(v.report?.unfinished?.length ?? 0) > 0 && !active && (
+            <Unfinished packages={v.report!.unfinished!} view={v} assetId={asset.id} name={assetName(asset)} canEdit={canEdit} />
+          )}
           {v.report?.reboot_required && !v.report.unfinished?.length && active?.mode !== 'reboot' &&
             active?.mode !== 'release_upgrade' && (
             <RebootNeeded view={v} assetId={asset.id} name={assetName(asset)} canEdit={canEdit} busy={Boolean(active)} />
@@ -194,8 +196,15 @@ function Summary({ view: v }: { view: PackagesView }) {
  * installed), so this takes the place of the reboot button until they are
  * finished, and the agent refuses a reboot meanwhile.
  */
-function Unfinished({ packages }: { packages: string[] }) {
+function Unfinished({ packages, view: v, assetId, name, canEdit }: {
+  packages: string[]
+  view: PackagesView
+  assetId: string
+  name: string
+  canEdit: boolean
+}) {
   const grub = packages.includes('grub-pc')
+  const [asking, setAsking] = useState(false)
   return (
     <Alert color="rose" p="sm" icon={<IconPower size={18} />} title="Do not reboot this server yet">
       <Stack gap="xs">
@@ -218,8 +227,65 @@ function Unfinished({ packages }: { packages: string[] }) {
           <List.Item>If a release upgrade stopped part way, run <Code>sudo apt full-upgrade</Code> to finish it.</List.Item>
           <List.Item>Press Check for updates. Once this goes away, the server can be rebooted.</List.Item>
         </List>
+        {canEdit && (
+          <Group gap={SP.cozy} wrap="wrap">
+            <Button size="compact-sm" color="rose" variant="white" onClick={() => setAsking(true)}>
+              Finish configuring…
+            </Button>
+            <Text size={FS.meta} c="dimmed">Or let Argus do the first two steps for you.</Text>
+          </Group>
+        )}
       </Stack>
+      {asking && <ConfirmFinish assetId={assetId} name={name} view={v} packages={packages} onClose={() => setAsking(false)} />}
     </Alert>
+  )
+}
+
+/**
+ * An update run on an agent that finishes half-configured packages first:
+ * GRUB is given the whole disk the server boots from, then dpkg configures
+ * what was left, then anything waiting is installed. It never reboots.
+ */
+function ConfirmFinish({ assetId, name, view: v, packages, onClose }: {
+  assetId: string
+  name: string
+  view: PackagesView
+  packages: string[]
+  onClose: () => void
+}) {
+  const start = useStartPackageRun(assetId)
+  const grub = packages.includes('grub-pc')
+  const waiting = v.report?.updates?.length ?? 0
+  return (
+    <Modal opened onClose={onClose} title={<AssetDialogTitle text={`Finish configuring ${name}?`} name={name} hostname={v.hostname} />} size="md">
+      <Stack gap="sm">
+        <Text size={FS.body} lh={1.5}>
+          The server runs <Code>dpkg --configure -a</Code> and <Code>apt-get -f install</Code> for{' '}
+          <Code>{packages.join(', ')}</Code>.{grub && ' GRUB is first told to install to the whole disk the server boots from, and only that disk.'}
+          {waiting > 0 && ` Then the ${waiting} waiting update${waiting === 1 ? ' is' : 's are'} installed.`} The server
+          is not rebooted.
+        </Text>
+        {v.rule.needsApproval && (
+          <Alert color="azure" p="xs">
+            <Text size={FS.body}><AloneOr kind="runs" what="this run">This server's rule asks for a second admin: the run waits until another admin approves it.</AloneOr></Text>
+          </Alert>
+        )}
+        <Group justify="flex-end" gap="sm">
+          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button loading={start.isPending} onClick={() => void notifyRun(
+            () => start.mutateAsync({ mode: 'all', reboot: 'never' }),
+            {
+              failure: 'Not started',
+              success: v.rule.needsApproval
+                ? ['Waiting for approval', 'Another admin approves the run before it starts.']
+                : ['Finishing asked for', 'The server starts at its next check-in, within 30 seconds.'],
+            },
+          ).then((ok) => ok && onClose())}>
+            Finish configuring
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
   )
 }
 
