@@ -561,3 +561,22 @@ func TestTheDaemonScansWhenAskedAndStartsAGrowOnce(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestDisksScanSoonScansOnceOutOfTurn(t *testing.T) {
+	fss, _ := ubuntuLVM(200 * gib).analyze()
+	p := &fakeDiskPlatform{report: DiskReport{OS: "linux", Supported: true, Filesystems: fss}}
+	d := &Disks{StateDir: t.TempDir(), platform: p, now: time.Now, Log: NewDisks(t.TempDir(), "", nil).Log}
+	d.Handle(context.Background(), &DiskOrders{Scan: true})
+	d.maybeScan(context.Background())
+	first := d.report.ScannedAt
+	d.maybeScan(context.Background())
+	if !d.report.ScannedAt.Equal(first) {
+		t.Fatal("scanned again with nothing asked")
+	}
+	time.Sleep(time.Millisecond)
+	d.ScanSoon("logs")
+	d.maybeScan(context.Background())
+	if !d.report.ScannedAt.After(first) || p.rescans != 0 {
+		t.Fatalf("no scan after ScanSoon (rescans %d)", p.rescans)
+	}
+}

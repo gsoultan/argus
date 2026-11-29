@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { endedIds, useOnRunsEnded } from '~/lib/afterChange'
 import {
   ActionIcon, Alert, Badge, Box, Button, Checkbox, Drawer, Group, Loader, Menu, Modal, ScrollArea, SegmentedControl, Select, Skeleton,
   Stack, Switch, Table, Text, TextInput, UnstyledButton,
@@ -178,7 +179,7 @@ export function InstalledSoftware({ asset, canEdit, apps, active }: {
         {header}
         {body}
       </Box>
-      <RecentChanges assetId={asset.id} runs={runs?.runs ?? []} canEdit={canEdit} onPreview={setPreview} />
+      <RecentChanges assetId={asset.id} runs={runs?.runs ?? []} loaded={runs !== undefined} canEdit={canEdit} onPreview={setPreview} />
       {installing && (
         <InstallDrawer asset={asset} manager={data?.manager} windows={windows} onClose={() => setInstalling(false)} />
       )}
@@ -462,39 +463,40 @@ export function ConfirmPreview({ asset, preview, apps, onClose }: {
 
 /* ── Recent changes ──────────────────────────────────────────────────────── */
 
-export function RecentChanges({ assetId, runs, canEdit, onPreview }: {
+export function RecentChanges({ assetId, runs, loaded = true, canEdit, onPreview }: {
   assetId: string
   runs: PackageRun[]
+  /** False while the runs are loading: nothing has ended yet, nor is known. */
+  loaded?: boolean
   canEdit: boolean
   onPreview: (p: SoftwarePreview) => void
 }) {
-  const refresh = useRefreshSoftware()
-  // A run that just ended changed what is installed: read it again.
-  const ended = runs.filter((r) => runFinished(r.state)).map((r) => r.id).join(',')
-  const last = useRef<string | null>(null)
-  useEffect(() => {
-    if (last.current !== null && last.current !== ended) refresh()
-    last.current = ended
-  }, [assetId, ended, refresh])
+  const refresh = useRefreshSoftware(assetId)
+  // A run that ended changed what is installed, what runs and the free
+  // space: every tab reads again. Remembered across tabs, so one that ended
+  // while another tab was open still counts when this one opens again.
+  useOnRunsEnded(`software:${assetId}`, loaded ? endedIds(runs, runFinished) : undefined, refresh)
   if (runs.length === 0) return null
   return (
     <Box>
       <Text size={FS.body} fw={600} mb={SP.cozy}>Recent changes <Text span size={FS.micro} c="dimmed" fw={400}>· all in Activity</Text></Text>
       <Table verticalSpacing={6} fz="sm">
         <Table.Tbody>
-          {runs.map((r) => <ChangeRow key={r.id} run={r} canEdit={canEdit} onPreview={onPreview} />)}
+          {runs.map((r) => <ChangeRow key={r.id} assetId={assetId} run={r} canEdit={canEdit} onPreview={onPreview} />)}
         </Table.Tbody>
       </Table>
     </Box>
   )
 }
 
-function ChangeRow({ run: r, canEdit, onPreview }: { run: PackageRun; canEdit: boolean; onPreview: (p: SoftwarePreview) => void }) {
+function ChangeRow({ assetId, run: r, canEdit, onPreview }: {
+  assetId: string; run: PackageRun; canEdit: boolean; onPreview: (p: SoftwarePreview) => void
+}) {
   const { data: me } = useQuery(meQuery())
   const decide = useDecidePackageRun()
   const alone = useDecidesAlone('runs')
   const undo = useUndoSoftwareRun()
-  const refresh = useRefreshSoftware()
+  const refresh = useRefreshSoftware(assetId)
   const mine = me?.email?.toLowerCase() === r.requestedBy.toLowerCase()
   const act = (action: 'approve' | 'deny' | 'cancel', ok: [string, string], failure: string) =>
     void notifyRun(() => decide.mutateAsync({ id: r.id, action }).then(refresh), { failure, success: ok })

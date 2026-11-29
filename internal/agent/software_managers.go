@@ -385,12 +385,28 @@ func (m aptManager) simulate(ctx context.Context, run cmdRunner, action string, 
 
 // aptError is the E: lines of apt's output, or its end.
 func aptError(b []byte) string {
-	var es []string
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "E: ") {
-			es = append(es, strings.TrimPrefix(line, "E: "))
+	var es, dpkg []string
+	lines := strings.Split(string(b), "\n")
+	for i, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "dpkg: error processing package "):
+			// The why is on the next, indented line: "old cloudflared
+			// package postrm maintainer script subprocess failed". It says
+			// more than apt's own "dpkg returned an error code (1)".
+			e := strings.TrimSuffix(strings.TrimPrefix(line, "dpkg: error processing package "), ":")
+			if i+1 < len(lines) && strings.HasPrefix(lines[i+1], " ") {
+				e += ": " + strings.TrimSpace(lines[i+1])
+			}
+			dpkg = append(dpkg, e)
+		case strings.HasPrefix(line, "E: "):
+			e := strings.TrimPrefix(line, "E: ")
+			if len(dpkg) > 0 && strings.HasPrefix(e, "Sub-process /usr/bin/dpkg returned an error code") {
+				continue // said better by dpkg's own lines
+			}
+			es = append(es, e)
 		}
 	}
+	es = append(dpkg, es...)
 	if len(es) > 0 {
 		return tail([]byte(strings.Join(es, "; ")), 400)
 	}

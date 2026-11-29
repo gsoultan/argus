@@ -1,7 +1,9 @@
 import { useCallback } from 'react'
-import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
-import { isConfigured } from '~/lib/live'
+import { queryOptions, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { followRun, refreshAfterChange } from '~/lib/afterChange'
+import { isConfigured, type PackageRun } from '~/lib/live'
 import { runFinished } from '~/lib/packageApi'
+import { packageRunQuery } from '~/lib/packageQueries'
 import {
   installedSoftware,
   previewSoftware,
@@ -59,6 +61,12 @@ export const softwareRunsQuery = (assetId: string, enabled = true) =>
     refetchInterval: (q) => (q.state.data?.runs.some((r) => !runFinished(r.state)) ? 3_000 : 60_000),
   })
 
+/** Follows a software run until it ends, then reads again what it changed. */
+export function followSoftwareRun(qc: QueryClient, assetId: string, run: PackageRun | undefined) {
+  const id = run?.id ?? ''
+  followRun(qc, assetId, id, () => qc.fetchQuery({ ...packageRunQuery(id), staleTime: 0 }), runFinished)
+}
+
 export function usePreviewSoftware(assetId: string) {
   return useMutation({
     mutationFn: (body: { action: 'install' | 'remove'; items: SoftwareItem[]; purge?: boolean; startServices?: boolean }) =>
@@ -74,6 +82,7 @@ export function useStartSoftwareRun(assetId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (previewId: string) => startSoftwareRun(assetId, previewId),
+    onSuccess: (run) => followSoftwareRun(qc, assetId, run),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['software'] })
       void qc.invalidateQueries({ queryKey: ['packages'] })
@@ -81,15 +90,14 @@ export function useStartSoftwareRun(assetId: string) {
   })
 }
 
-/** After a run ends, what is installed has changed. */
-export function useRefreshSoftware() {
+/**
+ * After a run ends, what is installed has changed, and so has what runs
+ * there, its free space and its updates: every tab reads again
+ * (lib/afterChange.ts), a device's apps among them.
+ */
+export function useRefreshSoftware(assetId: string) {
   const qc = useQueryClient()
-  return useCallback(() => {
-    void qc.invalidateQueries({ queryKey: ['software'] })
-    void qc.invalidateQueries({ queryKey: ['packages'] })
-    // A device's apps come with its facts, a little after a change ends.
-    void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'asset' && q.queryKey[2] === 'android-apps' })
-  }, [qc])
+  return useCallback(() => refreshAfterChange(qc, assetId), [qc, assetId])
 }
 
 /* ── Install scripts ─────────────────────────────────────────────────────── */
@@ -120,6 +128,7 @@ export const useRunScript = (assetId: string) => {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (v: { versionId: string; action: 'install' | 'uninstall'; params: Record<string, string> }) => runScript(assetId, v),
+    onSuccess: (run) => followSoftwareRun(qc, assetId, run),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['software'] })
       void qc.invalidateQueries({ queryKey: ['packages'] })
@@ -154,6 +163,7 @@ export const useFileInstall = (assetId: string) => {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (fileId: string) => runSoftwareFile(assetId, fileId),
+    onSuccess: (run) => followSoftwareRun(qc, assetId, run),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['software'] })
       void qc.invalidateQueries({ queryKey: ['packages'] })
@@ -165,6 +175,7 @@ export const useAndroidAppRun = (assetId: string) => {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (v: { action: AppAction; fileId?: string; package?: string }) => runAndroidApp(assetId, v),
+    onSuccess: (run) => followSoftwareRun(qc, assetId, run),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['software'] })
       void qc.invalidateQueries({ queryKey: ['asset', assetId] })

@@ -336,6 +336,9 @@ type Logs struct {
 	Log      *slog.Logger
 	// Changed is called when there is something new to report.
 	Changed func()
+	// RunEnded is called once a cleanup finishes, so what it changed (free
+	// space, above all) is read again elsewhere too.
+	RunEnded func()
 
 	platform logPlatform
 	now      func() time.Time
@@ -582,8 +585,27 @@ func (l *Logs) Watch(ctx context.Context) {
 func (l *Logs) tick(ctx context.Context) {
 	if l.followRun() {
 		l.changed()
+		l.mu.Lock()
+		ended := l.run.Finished()
+		l.mu.Unlock()
+		if ended && l.RunEnded != nil {
+			l.RunEnded()
+		}
 	}
 	l.maybeScan(ctx)
+}
+
+// ScanSoon asks for a scan at the next look, out of turn: something else
+// just changed the disks (a cleanup freed space, a removal or an update
+// added or took files), and the six-hour scan would show the old figures
+// until then. why names it in the scan's id. Nothing when scans are off or
+// one is already asked for.
+func (l *Logs) ScanSoon(why string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.enabled && l.scanID == "" {
+		l.scanID = "after-" + why
+	}
 }
 
 func (l *Logs) changed() {

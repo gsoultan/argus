@@ -3,12 +3,13 @@ import {
   Alert, Badge, Box, Button, Card, Checkbox, Code, Group, List, Loader, Modal, Radio, ScrollArea, SegmentedControl,
   SimpleGrid, Skeleton, Stack, Table, Text, TextInput, ThemeIcon,
 } from '@mantine/core'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { endedIds, refreshAfterChange, useOnRunsEnded } from '~/lib/afterChange'
 import {
   IconArrowBigUpLines, IconCheck, IconCircleDashed, IconPackage, IconPower, IconRefresh, IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
-import { absTime, AssetDialogTitle, relTime, Stat } from '~/components/primitives'
+import { absTime, AssetDialogTitle, relTime, Stat, inSentence } from '~/components/primitives'
 import {
   isConfigured,
   type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
@@ -28,7 +29,7 @@ import { assetName } from '~/lib/assetType'
 import { ConfirmPreview } from '~/components/server/InstalledSoftware'
 import type { SoftwarePreview } from '~/lib/softwareApi'
 import { usePreviewSoftware } from '~/lib/softwareQueries'
-import { clock, headline, LastHeard, resultToShow, RunResult, stepTimes, useTicker } from '~/components/server/RunPanel'
+import { changeLine, clock, headline, LastHeard, resultToShow, RunResult, stepTimes, useTicker } from '~/components/server/RunPanel'
 import { PostgresCard } from '~/components/server/PostgresCard'
 
 /**
@@ -45,6 +46,10 @@ export function UpdatesTab({ asset, canEdit }: { asset: Asset; canEdit: boolean 
   const linux = asset.protocol !== 'rdp'
   const q = assetPackagesQuery(asset.id)
   const { data: v, isLoading, error } = useQuery({ ...q, enabled: q.enabled !== false && linux })
+  // A change that ended moved free space, what runs and what is installed:
+  // every tab reads again, not only this one.
+  const qc = useQueryClient()
+  useOnRunsEnded(`packages:${asset.id}`, endedIds(v?.runs, runFinished), () => refreshAfterChange(qc, asset.id))
 
   if (!isConfigured()) {
     return (
@@ -656,7 +661,7 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   return (
     <SectionCard title="Waiting to install" icon={IconPackage} flush action={actions}
       description={v.report?.error
-        ? <Text span size={FS.meta} c="rose">The last look failed: {v.report.error}. This list is from the look before.</Text>
+        ? <Text span size={FS.meta} c="rose">The last look failed: {inSentence(v.report.error)}. This list is from the look before.</Text>
         : undefined}>
       {updates.length === 0 ? (
         <Box p="md">
@@ -1061,7 +1066,7 @@ function RunRow({ run: r, open, onToggle }: { run: PackageRun; open: boolean; ca
               {r.message && <Text size={FS.body} c={r.state === 'done' ? undefined : 'rose'}>{r.message}</Text>}
               {r.upgraded.length > 0 && (
                 <Text size={FS.meta} ff="monospace" c="dimmed" style={{ whiteSpace: 'pre-line' }}>
-                  {r.upgraded.map((u) => `${u.name} ${u.from ?? ''} → ${u.to}`).join('\n')}
+                  {r.upgraded.map(changeLine).join('\n')}
                 </Text>
               )}
               {r.restarted.length > 0 && <Text size={FS.meta} c="dimmed">Restarted {r.restarted.join(', ')}</Text>}

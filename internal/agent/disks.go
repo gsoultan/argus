@@ -315,6 +315,9 @@ type Disks struct {
 	Log      *slog.Logger
 	// Changed is called when there is something new to report.
 	Changed func()
+	// RunEnded is called once a grow finishes, so what it changed (free
+	// space, above all) is read again elsewhere too.
+	RunEnded func()
 
 	platform diskPlatform
 	now      func() time.Time
@@ -533,8 +536,27 @@ func (d *Disks) Watch(ctx context.Context) {
 func (d *Disks) tick(ctx context.Context) {
 	if d.followRun() {
 		d.changed()
+		d.mu.Lock()
+		ended := d.run.Finished()
+		d.mu.Unlock()
+		if ended && d.RunEnded != nil {
+			d.RunEnded()
+		}
 	}
 	d.maybeScan(ctx)
+}
+
+// ScanSoon asks for a scan at the next look, out of turn: something else
+// just changed the disks (a cleanup freed space, a removal or an update
+// added or took files), and the six-hour scan would show the old figures
+// until then. why names it in the scan's id. Nothing when scans are off or
+// one is already asked for.
+func (d *Disks) ScanSoon(why string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.enabled && d.scanID == "" {
+		d.scanID = "after-" + why
+	}
 }
 
 func (d *Disks) changed() {

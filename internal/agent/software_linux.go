@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -47,5 +50,39 @@ func hostSoftwareAsk(executable string) func(context.Context, tunnel.GrantSoftwa
 			return tunnel.SoftwareResult{Error: "the package manager's answer could not be read"}
 		}
 		return res
+	}
+}
+
+func init() { runningFrom = procRunningFrom("/proc") }
+
+// procRunningFrom reads every process's program from proc: one whose
+// program was deleted shows it as "<path> (deleted)".
+func procRunningFrom(proc string) func(map[string]bool) []leftoverProc {
+	return func(files map[string]bool) []leftoverProc {
+		entries, err := os.ReadDir(proc)
+		if err != nil {
+			return nil
+		}
+		var out []leftoverProc
+		for _, e := range entries {
+			pid, err := strconv.Atoi(e.Name())
+			if err != nil || pid <= 1 {
+				continue
+			}
+			exe, err := os.Readlink(filepath.Join(proc, e.Name(), "exe"))
+			if err != nil || !strings.HasSuffix(exe, " (deleted)") {
+				continue
+			}
+			path := strings.TrimSuffix(exe, " (deleted)")
+			if !files[path] {
+				continue
+			}
+			if _, err := os.Stat(path); err == nil {
+				continue // put back since, by a reinstall: not a leftover
+			}
+			out = append(out, leftoverProc{PID: pid, Path: path, Unit: processUnit(proc, pid)})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+		return out
 	}
 }

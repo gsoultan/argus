@@ -11,7 +11,8 @@ import {
   startPackageRun,
   startPackageRuns,
 } from '~/lib/packageApi'
-import { isConfigured, type PackagePolicy } from '~/lib/live'
+import { followRun } from '~/lib/afterChange'
+import { isConfigured, type PackagePolicy, type PackageRun } from '~/lib/live'
 
 const viewKey = (assetId: string) => ['packages', 'asset', assetId] as const
 const fleetKey = ['packages', 'fleet'] as const
@@ -60,6 +61,13 @@ function useInvalidate() {
   return () => void qc.invalidateQueries({ queryKey: ['packages'] })
 }
 
+/** Follows a run to its end, then every tab reads what it changed again. */
+function useFollow() {
+  const qc = useQueryClient()
+  return (run: PackageRun | undefined) =>
+    followRun(qc, run?.assetId, run?.id, () => qc.fetchQuery({ ...packageRunQuery(run?.id ?? ''), staleTime: 0 }), runFinished)
+}
+
 export function useCheckPackages(assetId: string) {
   const done = useInvalidate()
   return useMutation({ mutationFn: () => checkPackages(assetId), onSettled: done })
@@ -67,8 +75,10 @@ export function useCheckPackages(assetId: string) {
 
 export function useStartPackageRun(assetId: string) {
   const done = useInvalidate()
+  const follow = useFollow()
   return useMutation({
     mutationFn: (body: Parameters<typeof startPackageRun>[1]) => startPackageRun(assetId, body),
+    onSuccess: (run) => follow({ ...run, assetId: run.assetId ?? assetId }),
     onSettled: done,
   })
 }
@@ -80,8 +90,10 @@ export function useStartPackageRuns() {
 
 export function useDecidePackageRun() {
   const done = useInvalidate()
+  const follow = useFollow()
   return useMutation({
     mutationFn: (v: { id: string; action: 'approve' | 'deny' | 'cancel'; confirmSelf?: string }) => decidePackageRun(v.id, v.action, v.confirmSelf),
+    onSuccess: (run, v) => { if (v.action === 'approve') follow(run) },
     onSettled: done,
   })
 }
