@@ -71,6 +71,16 @@ func (a *API) getDatabases(w http.ResponseWriter, r *http.Request) {
 	}
 	// The newest backup of each, for the list's column; absent when the
 	// table is not there yet.
+	if kept := a.filterByService(r.Context(), list); len(kept) != len(list) {
+		list = kept
+		shown := make(map[string]DBAccess, len(list))
+		for _, d := range list {
+			if acc, ok := access[d.ID]; ok {
+				shown[d.ID] = acc
+			}
+		}
+		access = shown
+	}
 	last, _ := a.store.LastBackups(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"databases": list, "access": access, "lastBackups": last})
 }
@@ -109,6 +119,13 @@ func (a *API) postDatabase(w http.ResponseWriter, r *http.Request, actor string)
 	var in Database
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Engine == "" {
+		in.Engine = "postgres"
+	}
+	if !a.engineServiceOn(r.Context(), in.Engine) {
+		writeErr(w, http.StatusNotFound, errServiceOff)
 		return
 	}
 	db, err := a.store.CreateDatabase(r.Context(), in, actor)

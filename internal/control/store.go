@@ -109,6 +109,26 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return s, nil
 }
 
+// OpenWithoutMigrating connects and changes nothing: for commands that must
+// read a database before it is upgraded (`argus-control services plan`).
+func OpenWithoutMigrating(ctx context.Context, dsn string) (*Store, error) {
+	cfg, err := caduceus.ParsePoolConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	cfg.Options = caduceusdrv.Options()
+	noJIT(cfg)
+	pool, err := caduceus.NewPoolConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("ping: %w", err)
+	}
+	return newStore(pool), nil
+}
+
 // noJIT turns Postgres's JIT compiler off for this pool's connections, unless
 // the database URL sets jit itself.
 //
@@ -185,7 +205,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.backfillMemberships(ctx); err != nil {
 		return err
 	}
-	return s.ensureGlobal(ctx)
+	if err := s.ensureGlobal(ctx); err != nil {
+		return err
+	}
+	// After Global exists, so the upgrade knows which organization holds no
+	// services.
+	return s.backfillServices(ctx)
 }
 
 // migrationNames lists every embedded migration in the order it must run.

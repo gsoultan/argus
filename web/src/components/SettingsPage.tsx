@@ -24,6 +24,7 @@ import { FS, SP, INK } from '~/theme'
 import type { DirectSsh, GatewayPolicy, PolicyKey } from '~/types/domain'
 import { DIRECT_SSH_CHOICES, directSshLabel, directSshLoosens } from '~/lib/directSsh'
 import { EnrolledAgents } from '~/components/EnrolledAgents'
+import { OrgServices } from '~/components/OrgServices'
 import { Organizations } from '~/components/Organizations'
 import { SuperAdmins } from '~/components/SuperAdmins'
 import { GlobalHome } from '~/components/GlobalHome'
@@ -424,6 +425,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
             {active === 'organizations' && platformItems.length > 0 && (
               <>
                 <Organizations />
+                <OrgServices />
                 <ApprovalLocksCard />
               </>
             )}

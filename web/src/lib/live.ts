@@ -264,6 +264,51 @@ export interface Organization {
   disabledAt?: string | null
   disabledBy?: string | null
   counts?: { servers: number; people: number }
+  /** Each service's switch, and what each holds there (counts only). */
+  services?: OrganizationServices
+}
+
+/* ── Services ───────────────────────────────────────────────────────────── */
+
+/**
+ * What an organization has beyond Assets, which is always on. A platform
+ * administrator switches each one on per organization; when one is off its
+ * pages are hidden and its routes answer 404.
+ */
+export type ServiceName = 'databases' | 'brokers' | 'cloud' | 'secrets' | 'websites' | 'networks'
+
+export const SERVICE_NAMES: ServiceName[] = ['databases', 'brokers', 'cloud', 'secrets', 'websites', 'networks']
+
+export interface ServiceState {
+  service: ServiceName
+  title: string
+  on: boolean
+  enabledAt?: string
+  enabledBy?: string
+  /** "upgrade" when the upgrade kept it on, "platform" when a platform administrator switched it on. */
+  source?: 'upgrade' | 'platform'
+}
+
+export interface ServiceUsage {
+  service: ServiceName
+  items: { what: string; count: number }[]
+}
+
+export interface OrganizationServices {
+  services: ServiceState[]
+  usage?: Partial<Record<ServiceName, ServiceUsage>>
+  /** Set when the upgrade could not check what was in use and switched every service on. */
+  upgradeProblem?: { detail: string }
+}
+
+/** This organization's services, for the sidebar and Settings. */
+export async function services(): Promise<{ assets: true; services: ServiceState[]; usage?: Partial<Record<ServiceName, ServiceUsage>> }> {
+  return get('/api/v1/services')
+}
+
+/** Switches one service on or off for an organization. Platform administrators only. */
+export async function setOrganizationService(id: string, service: ServiceName, on: boolean): Promise<OrganizationServices> {
+  return post(`/api/v1/platform/organizations/${encodeURIComponent(id)}/services/${service}`, { on })
 }
 
 /**

@@ -10,6 +10,7 @@ import {
 import type { ComponentType } from 'react'
 import { canSee, seesWholeFleet, type Audience } from '~/lib/roles'
 import type { UserRole } from '~/types/domain'
+import type { ServiceName } from '~/lib/live'
 
 /**
  * The console's menu, in one place.
@@ -56,6 +57,11 @@ export interface NavItem {
   badge?: (s: NavCounts) => number
   /** Who it is shown to; see `Audience`. Omitted means everyone. */
   audience?: Audience
+  /**
+   * The service it belongs to. Omitted is Assets, which is always on; an
+   * entry of a service the organization does not have is not shown at all.
+   */
+  service?: ServiceName
 }
 
 /** One entry in the sidebar: a page, or a tab of one. */
@@ -99,24 +105,28 @@ export const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/databases',
+    service: 'databases',
     label: 'Databases',
     icon: IconDatabase,
     blurb: 'Open a database in the browser; every statement is recorded',
   },
   {
     to: '/brokers',
+    service: 'brokers',
     label: 'Brokers',
     icon: IconStack2,
     blurb: 'RabbitMQ: queues, routing and who is connected; every action is recorded',
   },
   {
     to: '/secrets',
+    service: 'secrets',
     label: 'Secrets',
     icon: IconLockPassword,
     blurb: 'Passwords, keys and tokens servers and apps read; every read is recorded',
   },
   {
     to: '/cloud',
+    service: 'cloud',
     label: 'Cloud',
     icon: IconCloud,
     blurb: 'AWS accounts: instances, disks and firewalls, and what has no Argus server',
@@ -124,6 +134,7 @@ export const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/websites',
+    service: 'websites',
     label: 'Websites',
     icon: IconWorld,
     blurb: 'Is each website up, and its uptime; confirmed before anyone is told it is down',
@@ -138,6 +149,7 @@ export const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/networks',
+    service: 'networks',
     label: 'Networks',
     icon: IconTopologyStar3,
     blurb: 'VPN links and Cloudflare Tunnels on your servers: up or down, and what each carries',
@@ -145,6 +157,7 @@ export const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/vpn',
+    service: 'networks',
     label: 'My VPN',
     icon: IconKey,
     blurb: 'Your laptop and phone on the company VPN: add a device, renew it',
@@ -201,8 +214,18 @@ export const ALL_PAGES: NavItem[] = [
 ]
 
 /** The palette's pages for this role, by the same rule as the menu. */
-export function pagesFor(role: UserRole | undefined): NavItem[] {
-  return ALL_PAGES.filter((p) => canSee(role, p.audience))
+export function pagesFor(role: UserRole | undefined, on?: ReadonlySet<ServiceName>): NavItem[] {
+  return ALL_PAGES.filter((p) => canSee(role, p.audience) && serviceOn(p, on))
+}
+
+/** Whether an entry's service is on. Assets, and an unknown set, count as on. */
+export function serviceOn(item: { service?: ServiceName }, on?: ReadonlySet<ServiceName>): boolean {
+  return !item.service || !on || on.has(item.service)
+}
+
+/** The service a page belongs to, by its path; undefined for Assets. */
+export function serviceForPath(pathname: string): ServiceName | undefined {
+  return NAV_ITEMS.find((i) => i.service && i.to !== '/' && (pathname === i.to || pathname.startsWith(i.to + '/')))?.service
 }
 
 /**
@@ -236,7 +259,7 @@ export function isActive(pathname: string, to: string): boolean {
  * - Records: what happened: sessions and the audit log.
  * Settings and About sit apart at the bottom (bottomFor).
  */
-export function groupsFor(role: UserRole | undefined, seesChecks = false): NavGroup[] {
+export function groupsFor(role: UserRole | undefined, seesChecks = false, on?: ReadonlySet<ServiceName>): NavGroup[] {
   const by = (to: string) => NAV_ITEMS.find((i) => i.to === to)!
   const cloud = by('/cloud')
   const teams = by('/teams')
@@ -272,7 +295,7 @@ export function groupsFor(role: UserRole | undefined, seesChecks = false): NavGr
     ] },
   ]
   return g
-    .map((x) => ({ ...x, items: x.items.filter((i) => canSee(role, i.audience)) }))
+    .map((x) => ({ ...x, items: x.items.filter((i) => canSee(role, i.audience) && serviceOn(i, on)) }))
     .filter((x) => x.items.length > 0)
 }
 

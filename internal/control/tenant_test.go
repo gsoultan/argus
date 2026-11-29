@@ -41,6 +41,15 @@ func newTenant(t *testing.T, s *Store) (*Tenant, string, string) {
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
+	// A new organization starts with Assets alone; the features these tests
+	// exercise are services, so it has them all, switched on quietly (its
+	// chain stays as creation left it).
+	for _, svc := range AllServices {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO argus_platform.tenant_services (tenant_id, service, enabled_by, source)
+			VALUES ($1, $2, 'test', 'platform')`, tn.ID, string(svc)); err != nil {
+			t.Fatalf("switch %s on: %v", svc, err)
+		}
+	}
 	t.Cleanup(func() {
 		s.closeTenants()
 		_, _ = s.pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS "`+tn.Schema+`" CASCADE`)

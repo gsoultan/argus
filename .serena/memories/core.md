@@ -62,6 +62,7 @@ enforces all of it and CI runs it by name.
 | [website-checks](website-checks.md) | Websites: uptime checks, the four confirmations before "down", canaries, agent second opinions |
 | [telegram-bots](telegram-bots.md) | Organizations' own Telegram bots, sealed tokens, and which bot each kind of alert uses |
 | [networks](networks.md) | Networks: VPN links and Cloudflare Tunnels the agents report, how a link is judged, what the agent may read |
+| [services](services.md) | Services per organization: Assets always on, the switches, the upgrade that kept what each used, the 404 gate |
 
 ## Standing rules for this repo
 

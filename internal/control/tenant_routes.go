@@ -293,6 +293,8 @@ type tenantView struct {
 	Tenant
 	Default bool          `json:"default"`
 	Counts  *TenantCounts `json:"counts,omitempty"`
+	// Services: each switch and what each service holds (services.go).
+	Services *organizationServices `json:"services,omitempty"`
 }
 
 func (a *API) getTenants(w http.ResponseWriter, r *http.Request) {
@@ -317,6 +319,15 @@ func (a *API) getTenants(w http.ResponseWriter, r *http.Request) {
 			} else {
 				a.log.Warn("organization counts unavailable", "tenant", list[i].ID, "error", err)
 			}
+		}
+		t := &list[i]
+		if t.IsDefault() {
+			t = defaultTenantFrom(t)
+		}
+		if sv, err := a.organizationServices(r.Context(), t); err == nil {
+			v.Services = &sv
+		} else {
+			a.log.Warn("organization services unavailable", "tenant", list[i].ID, "error", err)
 		}
 		out = append(out, v)
 	}

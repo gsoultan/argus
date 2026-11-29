@@ -1,7 +1,7 @@
 import { Badge, Box, Divider, Indicator, NavLink as MantineNavLink, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { meQuery } from '~/lib/queries'
+import { meQuery, servicesQuery } from '~/lib/queries'
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand } from '@tabler/icons-react'
 import { bottomFor, globalGroups, groupsFor, isItemActive, type NavCounts, type SideItem } from '~/components/nav'
 import type { UserRole } from '~/types/domain'
@@ -34,7 +34,8 @@ export function Sidebar({ role, counts, folded, onFold, phone }: {
   const section = useRouterState({ select: (s) => (s.location.search as { section?: unknown }).section })
   // Signed in to Global, every page is Global's: it has no fleet to show.
   const inGlobal = pathname === '/global' || me?.org?.global === true
-  const groups = inGlobal ? globalGroups() : groupsFor(role, me?.seesChecks === true)
+  const { data: on } = useQuery({ ...servicesQuery(), enabled: role !== undefined && !inGlobal })
+  const groups = inGlobal ? globalGroups() : groupsFor(role, me?.seesChecks === true, on)
   // In Global every entry is the same page; the section says which is lit.
   const lit = (item: SideItem, siblings: SideItem[]) => inGlobal
     ? (item.search?.section ?? '') === (typeof section === 'string' ? section : 'global-home')

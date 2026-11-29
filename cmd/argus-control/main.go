@@ -410,6 +410,12 @@ func runCommand(configPath string) error {
 		return runRecoveryCommand(configPath, flag.Args()[1:])
 	}
 
+	// `argus-control services plan`: what the upgrade will switch on for
+	// each organization, read before upgrading; see services.go.
+	if flag.NArg() >= 2 && flag.Arg(0) == "services" && flag.Arg(1) == "plan" {
+		return runServicesPlan(configPath)
+	}
+
 	// `argus-control backup run|verify`: see backup.go.
 	if flag.Arg(0) == "backup" {
 		return runBackup(configPath, flag.Args()[1:])
@@ -446,7 +452,7 @@ func runCommand(configPath string) error {
 				"reset-mfa, set-password, set-role, sign-out", flag.Arg(1))
 		}
 	}
-	return fmt.Errorf("unknown command %q: audit verify, backup run|verify, rekey, recovery-key replace, "+
+	return fmt.Errorf("unknown command %q: audit verify, backup run|verify, services plan, rekey, recovery-key replace, "+
 		"users add|list|disable|enable|reset-mfa|set-password|set-role|sign-out",
 		strings.Join(flag.Args(), " "))
 }

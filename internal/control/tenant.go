@@ -354,6 +354,27 @@ CREATE TABLE IF NOT EXISTS argus_platform.global_upgrade (
 	done_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 	moved   TEXT[] NOT NULL DEFAULT '{}'
 );
+-- Which services each organization has on (services.go). Assets is always
+-- on and has no row. A row per service that is on; switching off deletes it.
+CREATE TABLE IF NOT EXISTS argus_platform.tenant_services (
+	tenant_id  TEXT NOT NULL REFERENCES argus_platform.tenants(id) ON DELETE CASCADE,
+	service    TEXT NOT NULL CHECK (service IN ('databases', 'brokers', 'cloud', 'secrets', 'websites', 'networks')),
+	enabled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	enabled_by TEXT NOT NULL,
+	source     TEXT NOT NULL CHECK (source IN ('upgrade', 'platform')),
+	PRIMARY KEY (tenant_id, service)
+);
+-- Set once per organization by the start that switched on the services it
+-- already used, or when the organization was created after services existed,
+-- so that a later start never switches anything on again. failed: the check
+-- could not run and every service was switched on instead.
+CREATE TABLE IF NOT EXISTS argus_platform.services_upgrade (
+	tenant_id TEXT PRIMARY KEY REFERENCES argus_platform.tenants(id) ON DELETE CASCADE,
+	done_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+	enabled   TEXT[] NOT NULL DEFAULT '{}',
+	failed    BOOLEAN NOT NULL DEFAULT false,
+	detail    TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS argus_platform.rekey_orders (
 	tenant_id  TEXT PRIMARY KEY,
 	token      TEXT NOT NULL,
@@ -549,6 +570,9 @@ func createTenantTx(ctx context.Context, tx *caduceus.Tx, t *Tenant, by string) 
 		return ErrSlugTaken
 	}
 	if err != nil {
+		return err
+	}
+	if err := markServicesDone(ctx, tx, t.ID); err != nil {
 		return err
 	}
 	schema := caduceus.Identifier{t.Schema}.Sanitize()
