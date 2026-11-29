@@ -1504,6 +1504,11 @@ jobs:
             curl -fsS --cacert "$tmp/ca.crt" https://localhost:8080/healthz 2>/dev/null | grep -q '"ok"' && return; sleep 1; done
             sudo journalctl -u argus-control --no-pager | tail -40; return 1; }
           up
+          # Updating Argus is done in Global, where its audit is kept; the
+          # session signed in to the organization the agent enrolled into.
+          gslug=$(psql "$PGURL" -tAc "SELECT slug FROM argus_platform.tenants WHERE global")
+          gschema=$(psql "$PGURL" -tAc "SELECT schema_name FROM argus_platform.tenants WHERE global")
+          $c -X POST https://localhost:8080/auth/switch -d "{\"org\":\"$gslug\"}" >/dev/null
           view() { $c https://localhost:8080/api/v1/platform/update; }
           for i in $(seq 1 30); do
             [ "$(view | jq -r '.newest.version // ""')" = 9.9.0 ] && break; sleep 1; done
@@ -1530,7 +1535,7 @@ jobs:
           sudo journalctl -u argus-control-update --no-pager | grep -q 'backup taken' || {
             echo "::error::the update did not take a backup first"; exit 1; }
           for i in $(seq 1 30); do
-            n=$(psql "$PGURL" -tAc "SELECT count(*) FROM audit_events WHERE action = 'control.updated'")
+            n=$(psql "$PGURL" -tAc "SELECT count(*) FROM $gschema.audit_events WHERE action = 'control.updated'")
             [ "$n" = 1 ] && break; sleep 1; done
           [ "$n" = 1 ] || { sudo journalctl -u argus-control --no-pager | grep -i 'update\|refused' | tail -20
             echo "::error::the update was not recorded in the audit log"; exit 1; }
@@ -1545,7 +1550,7 @@ jobs:
           [ "$(argus-control -version)" = "argus-control 9.9.0" ]
           up
           for i in $(seq 1 30); do
-            n=$(psql "$PGURL" -tAc "SELECT count(*) FROM audit_events WHERE action = 'control.update_rolled_back'")
+            n=$(psql "$PGURL" -tAc "SELECT count(*) FROM $gschema.audit_events WHERE action = 'control.update_rolled_back'")
             [ "$n" = 1 ] && break; sleep 1; done
           [ "$n" = 1 ] || { sudo journalctl -u argus-control --no-pager | grep -i 'update\|refused' | tail -20
             echo "::error::the rollback was not recorded in the audit log"; exit 1; }
