@@ -708,7 +708,7 @@ func (s *Store) CountsFor(ctx context.Context, t *Tenant) (TenantCounts, error) 
 	var c TenantCounts
 	err := s.db(WithTenant(ctx, t)).QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM assets WHERE archived_at IS NULL),
-		       (SELECT count(*) FROM users WHERE NOT disabled)`).Scan(&c.Servers, &c.People)
+		       (SELECT count(*) FROM users WHERE disabled_at IS NULL)`).Scan(&c.Servers, &c.People)
 	return c, err
 }
 
