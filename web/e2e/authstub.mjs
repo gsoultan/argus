@@ -304,17 +304,28 @@ async function readBody(req) {
 
 /**
  * Two organizations, so the organization menu has something to switch
- * between. Which one a browser is in rides in a cookie of its own, as the real
- * control plane carries it inside the session cookie's claim.
+ * between, and Global, where Argus itself is managed. Which one a browser is
+ * in rides in a cookie of its own, as the real control plane carries it
+ * inside the session cookie's claim.
+ *
+ * Dev Admin is one of Global's users only in a browser carrying the
+ * stub_global cookie (the tests of Global's pages set it): signing in then
+ * lands in Global, as it does for them. Everywhere else they are Northwind's
+ * admin, and signing in lands on its servers.
  */
+const GLOBAL_ORG = { id: 'global00000g', slug: 'global', name: 'Global', default: false, global: true, role: 'owner', home: true }
 const ORGS = [
-  { id: 'default', slug: 'default', name: 'Northwind', default: true, role: 'admin', home: true },
-  { id: 'acme0000000a', slug: 'acme', name: 'Acme Logistics', default: false, role: 'owner', home: false },
+  { id: 'default', slug: 'default', name: 'Northwind', default: true, global: false, role: 'admin', home: true },
+  { id: 'acme0000000a', slug: 'acme', name: 'Acme Logistics', default: false, global: false, role: 'owner', home: false },
 ]
+/** @param {IncomingMessage} req */
+const globalUser = (req) => /(?:^|;\s*)stub_global=1/.test(req.headers.cookie ?? '')
+/** @param {IncomingMessage} req */
+const orgsFor = (req) => (globalUser(req) ? [GLOBAL_ORG, ...ORGS] : ORGS)
 /** @param {IncomingMessage} req */
 const orgOf = (req) => {
   const m = /(?:^|;\s*)argus_org=([a-z0-9-]+)/.exec(req.headers.cookie ?? '')
-  return ORGS.find((o) => o.slug === m?.[1]) ?? /** @type {typeof ORGS[number]} */ (ORGS[0])
+  return orgsFor(req).find((o) => o.slug === m?.[1]) ?? /** @type {typeof ORGS[number]} */ (ORGS[0])
 }
 /**
  * Acme's own recording storage: the control plane's until it chooses one.
@@ -436,8 +447,8 @@ const server = createServer(async (req, res) => {
       ? json(res, 200, {
           authenticated: true, email: 'dev@northwind.id',
           displayName: 'Dev Admin', role: org.role, mfaEnrolled: false,
-          org: { id: org.id, slug: org.slug, name: org.name, default: org.default },
-          orgs: ORGS, multiOrg: true, platformOwner: org.default,
+          org: { id: org.id, slug: org.slug, name: org.name, default: org.default, global: org.global },
+          orgs: orgsFor(req), multiOrg: true, platformOwner: org.global, superAdmin: globalUser(req),
         })
       : json(res, 401, {
           authenticated: false, passwordEnabled: true, accountsExist: true,
@@ -446,7 +457,7 @@ const server = createServer(async (req, res) => {
   if (path === '/auth/switch' && req.method === 'POST') {
     if (!signedIn(req)) return json(res, 401, { error: 'unauthorized' })
     const body = await readBody(req)
-    const to = ORGS.find((o) => o.slug === body.org)
+    const to = orgsFor(req).find((o) => o.slug === body.org)
     if (!to) return json(res, 404, { error: 'you are not a member of that organization' })
     return json(res, 200, { authenticated: true, email: 'dev@northwind.id', role: to.role },
       { 'set-cookie': `argus_org=${to.slug}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax` })
@@ -465,14 +476,15 @@ const server = createServer(async (req, res) => {
   }
   if (path.startsWith('/api/')) {
     if (!signedIn(req)) return json(res, 401, { error: 'unauthorized' })
-    if (orgOf(req).slug !== 'default') {
+    const here = orgOf(req)
+    // Argus itself is managed only from Global, and Global holds no fleet.
+    if (path.startsWith('/api/v1/platform/') && !here.global) return json(res, 404, { error: 'not found' })
+    if (here.slug === 'acme') {
       // Everything an organization holds is its own: one server, nothing else.
       if (path === '/api/v1/assets') return json(res, 200, ACME_ASSETS())
       if (path === '/api/v1/stats' || path === '/api/v1/coverage' || path.startsWith('/api/v1/recording-storage') ||
         path === '/api/v1/settings') {
         // Fall through to the shared shapes; the counts are not under test.
-      } else if (path.startsWith('/api/v1/platform/')) {
-        return json(res, 404, { error: 'not found' })
       } else {
         return json(res, 200, [])
       }
@@ -487,6 +499,14 @@ const server = createServer(async (req, res) => {
       const name = String(body.name ?? '').trim()
       if (!name) return json(res, 400, { error: 'the name must be between 1 and 120 characters' })
       return json(res, 200, { id: o.id, slug: o.slug, name, default: o.default })
+    }
+    if (path === '/api/v1/platform/users' && req.method === 'GET') {
+      return json(res, 200, [{
+        email: 'dev@northwind.id', displayName: 'Dev Admin', mfaEnrolled: false,
+        grantedAt: ago(60 * 24 * 30), grantedBy: 'upgrade', fromRole: 'admin',
+        fromOrg: { id: 'default', slug: 'default', name: 'Northwind' },
+        roles: ORGS.map((o) => ({ id: o.id, slug: o.slug, name: o.name, role: o.role })),
+      }])
     }
     if (path === '/api/v1/platform/organizations' && req.method === 'GET') {
       return json(res, 200, ORGS.map((o) => ({
@@ -564,7 +584,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { items: [], kept: [], accounts: [{ id: 'ca1', name: 'payments-prod', accountChecks: true }], monthly: 0, checkedAt: new Date().toISOString() })
     }
     if (path === '/api/v1/settings/cloud-identities/aws' && req.method === 'GET') {
-      if (!orgOf(req).default) return json(res, 404, { error: 'not found' })
+      if (!orgOf(req).global) return json(res, 404, { error: 'not found' })
       return json(res, 200, IDENTITY_STATUS)
     }
     if (path === '/api/v1/cloud/accounts' && req.method === 'GET') {

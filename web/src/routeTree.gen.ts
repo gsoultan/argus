@@ -16,6 +16,7 @@ import { Route as ApprovalsRouteImport } from './routes/approvals'
 import { Route as AuditRouteImport } from './routes/audit'
 import { Route as ConnectRouteImport } from './routes/connect'
 import { Route as CoverageRouteImport } from './routes/coverage'
+import { Route as GlobalRouteImport } from './routes/global'
 import { Route as MineRouteImport } from './routes/mine'
 import { Route as NetworkDevicesRouteImport } from './routes/network-devices'
 import { Route as NetworksRouteImport } from './routes/networks'
@@ -82,6 +83,11 @@ const ConnectRoute = ConnectRouteImport.update({
 const CoverageRoute = CoverageRouteImport.update({
   id: '/coverage',
   path: '/coverage',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GlobalRoute = GlobalRouteImport.update({
+  id: '/global',
+  path: '/global',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MineRoute = MineRouteImport.update({
@@ -255,6 +261,7 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AuditRoute
   '/connect': typeof ConnectRoute
   '/coverage': typeof CoverageRoute
+  '/global': typeof GlobalRoute
   '/mine': typeof MineRoute
   '/network-devices': typeof NetworkDevicesRoute
   '/networks': typeof NetworksRoute
@@ -296,6 +303,7 @@ export interface FileRoutesByTo {
   '/audit': typeof AuditRoute
   '/connect': typeof ConnectRoute
   '/coverage': typeof CoverageRoute
+  '/global': typeof GlobalRoute
   '/mine': typeof MineRoute
   '/network-devices': typeof NetworkDevicesRoute
   '/networks': typeof NetworksRoute
@@ -338,6 +346,7 @@ export interface FileRoutesById {
   '/audit': typeof AuditRoute
   '/connect': typeof ConnectRoute
   '/coverage': typeof CoverageRoute
+  '/global': typeof GlobalRoute
   '/mine': typeof MineRoute
   '/network-devices': typeof NetworkDevicesRoute
   '/networks': typeof NetworksRoute
@@ -381,6 +390,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/connect'
     | '/coverage'
+    | '/global'
     | '/mine'
     | '/network-devices'
     | '/networks'
@@ -422,6 +432,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/connect'
     | '/coverage'
+    | '/global'
     | '/mine'
     | '/network-devices'
     | '/networks'
@@ -463,6 +474,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/connect'
     | '/coverage'
+    | '/global'
     | '/mine'
     | '/network-devices'
     | '/networks'
@@ -505,6 +517,7 @@ export interface RootRouteChildren {
   AuditRoute: typeof AuditRoute
   ConnectRoute: typeof ConnectRoute
   CoverageRoute: typeof CoverageRoute
+  GlobalRoute: typeof GlobalRoute
   MineRoute: typeof MineRoute
   NetworkDevicesRoute: typeof NetworkDevicesRoute
   NetworksRoute: typeof NetworksRoute
@@ -588,6 +601,13 @@ declare module '@tanstack/react-router' {
       path: '/coverage'
       fullPath: '/coverage'
       preLoaderRoute: typeof CoverageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/global': {
+      id: '/global'
+      path: '/global'
+      fullPath: '/global'
+      preLoaderRoute: typeof GlobalRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/mine': {
@@ -825,6 +845,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuditRoute: AuditRoute,
   ConnectRoute: ConnectRoute,
   CoverageRoute: CoverageRoute,
+  GlobalRoute: GlobalRoute,
   MineRoute: MineRoute,
   NetworkDevicesRoute: NetworkDevicesRoute,
   NetworksRoute: NetworksRoute,

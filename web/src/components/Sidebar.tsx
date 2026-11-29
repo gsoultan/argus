@@ -3,7 +3,7 @@ import { Link, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { meQuery } from '~/lib/queries'
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand } from '@tabler/icons-react'
-import { bottomFor, groupsFor, isItemActive, type NavCounts, type SideItem } from '~/components/nav'
+import { bottomFor, globalGroups, groupsFor, isItemActive, type NavCounts, type SideItem } from '~/components/nav'
 import type { UserRole } from '~/types/domain'
 
 /** The sidebar's two widths: open with labels, and folded to icons. */
@@ -31,7 +31,14 @@ export function Sidebar({ role, counts, folded, onFold, phone }: {
   const tabStr = typeof tab === 'string' ? tab : undefined
   const icons = folded && !phone
   const { data: me } = useQuery({ ...meQuery(), enabled: role !== undefined })
-  const groups = groupsFor(role, me?.seesChecks === true)
+  const section = useRouterState({ select: (s) => (s.location.search as { section?: unknown }).section })
+  // Signed in to Global, every page is Global's: it has no fleet to show.
+  const inGlobal = pathname === '/global' || me?.org?.global === true
+  const groups = inGlobal ? globalGroups() : groupsFor(role, me?.seesChecks === true)
+  // In Global every entry is the same page; the section says which is lit.
+  const lit = (item: SideItem, siblings: SideItem[]) => inGlobal
+    ? (item.search?.section ?? '') === (typeof section === 'string' ? section : 'global-home')
+    : isItemActive(pathname, tabStr, item, siblings)
 
   return (
     <Stack gap={0} h="100%" data-testid="sidebar" data-folded={icons || undefined}>
@@ -47,15 +54,15 @@ export function Sidebar({ role, counts, folded, onFold, phone }: {
             ))}
             {g.items.map((item) => (
               <Entry key={item.label + item.to} item={item} icons={icons} counts={counts}
-                active={isItemActive(pathname, tabStr, item, g.items)} />
+                active={lit(item, g.items)} />
             ))}
           </Box>
         ))}
       </Box>
       <Box px={icons ? 8 : 10} py={8} style={{ borderTop: '1px solid var(--color-line)' }}>
-        {bottomFor(role).map((item) => (
+        {bottomFor(role, me?.superAdmin === true && !inGlobal).map((item) => (
           <Entry key={item.to} item={item} icons={icons} counts={counts}
-            active={isItemActive(pathname, tabStr, item, [])} />
+            active={!inGlobal && isItemActive(pathname, tabStr, item, [])} />
         ))}
         {!phone && (
           <Tooltip label={folded ? 'Open the menu' : 'Fold the menu to icons'} position="right" withArrow disabled={!folded}>

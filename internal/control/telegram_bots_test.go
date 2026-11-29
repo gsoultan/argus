@@ -359,7 +359,7 @@ func TestPlatformTelegramHelpers(t *testing.T) {
 	t.Cleanup(func() { h.api.SignInAlerts.Close(context.Background()) })
 
 	tn, orgOwner, orgPw := newTenant(t, h.store)
-	ownerEmail, ownerPw := newAccount(t, h.store, "owner")
+	g, ownerEmail, ownerPw := globalUser(t, h.store)
 	opEmail, opPw := newAccount(t, h.store, "operator")
 	post := func(c *http.Client, path, body string) (int, string) {
 		t.Helper()
@@ -381,7 +381,7 @@ func TestPlatformTelegramHelpers(t *testing.T) {
 		t.Fatalf("a refused request still posted %d messages", n)
 	}
 
-	in := h.signIn(t, "", ownerEmail, ownerPw)
+	in := h.signIn(t, g.Slug, ownerEmail, ownerPw)
 	code, body := post(in, "/api/v1/settings/telegram-chats", `{}`)
 	if code != http.StatusOK || !strings.Contains(body, `"-1001"`) {
 		t.Fatalf("chats with the saved token = %d %s", code, body)

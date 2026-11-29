@@ -44,6 +44,11 @@ type Tenant struct {
 	CreatedBy  string     `json:"createdBy"`
 	DisabledAt *time.Time `json:"disabledAt,omitempty"`
 	DisabledBy *string    `json:"disabledBy,omitempty"`
+	// Global is the one place that holds the people who run Argus itself
+	// (global.go). It is an organization in the registry so that sign-in,
+	// second factors and switching work for it unchanged, and it holds
+	// nothing else: no servers, no teams, no recordings.
+	Global bool `json:"global,omitempty"`
 }
 
 // IsDefault reports whether t is the organization the install started as.
@@ -243,6 +248,9 @@ CREATE TABLE IF NOT EXISTS argus_platform.tenants (
 	disabled_by TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug_key ON argus_platform.tenants (slug);
+-- Global (global.go): at most one row has it.
+ALTER TABLE argus_platform.tenants ADD COLUMN IF NOT EXISTS global BOOLEAN NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS tenants_one_global ON argus_platform.tenants (global) WHERE global;
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_schema_key ON argus_platform.tenants (schema_name);
 INSERT INTO argus_platform.tenants (id, slug, name, schema_name)
 VALUES ('default', 'default', 'Default organization', current_schema())
@@ -330,6 +338,22 @@ CREATE TABLE IF NOT EXISTS argus_platform.approval_locks (
 	set_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
 	PRIMARY KEY (kind, environment)
 );
+-- How each of Global's users came to be one (global.go), for its Users
+-- page: given at the upgrade that introduced Global, or added by whom.
+CREATE TABLE IF NOT EXISTS argus_platform.global_grants (
+	email       TEXT PRIMARY KEY,
+	granted_by  TEXT NOT NULL,
+	granted_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+	from_tenant TEXT NOT NULL DEFAULT '',
+	from_role   TEXT NOT NULL DEFAULT ''
+);
+-- Set once, by the start that moved the platform's administrators into
+-- Global, so a later start never moves anyone again.
+CREATE TABLE IF NOT EXISTS argus_platform.global_upgrade (
+	id      BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+	done_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	moved   TEXT[] NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS argus_platform.rekey_orders (
 	tenant_id  TEXT PRIMARY KEY,
 	token      TEXT NOT NULL,
@@ -371,19 +395,19 @@ func (s *Store) migrateTenants(ctx context.Context) error {
 	return nil
 }
 
-const tenantColumns = `id, slug, name, schema_name, created_at, created_by, disabled_at, disabled_by`
+const tenantColumns = `id, slug, name, schema_name, created_at, created_by, disabled_at, disabled_by, global`
 
 func scanTenant(row rowScanner) (Tenant, error) {
 	var t Tenant
 	err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Schema, &t.CreatedAt, &t.CreatedBy,
-		&t.DisabledAt, &t.DisabledBy)
+		&t.DisabledAt, &t.DisabledBy, &t.Global)
 	return t, err
 }
 
-// Tenants lists every organization, the default first.
+// Tenants lists every organization, Global first, then the default.
 func (s *Store) Tenants(ctx context.Context) ([]Tenant, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+tenantColumns+`
-		FROM argus_platform.tenants ORDER BY (id <> 'default'), lower(name), id`)
+		FROM argus_platform.tenants ORDER BY (NOT global), (id <> 'default'), lower(name), id`)
 	if err != nil {
 		return nil, err
 	}
@@ -437,10 +461,11 @@ func (s *Store) TenantBySlug(ctx context.Context, slug string) (*Tenant, error) 
 
 // MultiTenant reports whether more than the default organization exists.
 // Until one does, the console asks nobody which organization they are in.
+// Global is not one: nobody can be shared into it.
 func (s *Store) MultiTenant(ctx context.Context) (bool, error) {
 	var many bool
 	err := s.pool.QueryRow(ctx,
-		`SELECT count(*) > 1 FROM argus_platform.tenants`).Scan(&many)
+		`SELECT count(*) > 1 FROM argus_platform.tenants WHERE NOT global`).Scan(&many)
 	return many, err
 }
 
@@ -477,50 +502,13 @@ func (s *Store) CreateTenant(ctx context.Context, in NewTenant, by string) (*Ten
 	}
 	t := &Tenant{ID: id, Slug: in.Slug, Name: in.Name, Schema: "t_" + id, CreatedBy: by}
 
-	names, err := migrationNames()
-	if err != nil {
-		return nil, err
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	err = tx.QueryRow(ctx, `
-		INSERT INTO argus_platform.tenants (id, slug, name, schema_name, created_by)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT DO NOTHING
-		RETURNING created_at`, t.ID, t.Slug, t.Name, t.Schema, by).Scan(&t.CreatedAt)
-	if errors.Is(err, caduceus.ErrNoRows) {
-		return nil, ErrSlugTaken
-	}
-	if err != nil {
+	if err := createTenantTx(ctx, tx, t, by); err != nil {
 		return nil, err
-	}
-	schema := caduceus.Identifier{t.Schema}.Sanitize()
-	if _, err := tx.Exec(ctx, `CREATE SCHEMA `+schema); err != nil {
-		return nil, fmt.Errorf("create schema: %w", err)
-	}
-	// SET LOCAL ends with the transaction, so the default pool's connection
-	// goes back with its own search_path.
-	if _, err := tx.Exec(ctx, `SET LOCAL search_path TO `+schema); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, migrationsTableDDL); err != nil {
-		return nil, err
-	}
-	for _, name := range names {
-		body, err := migrationFS.ReadFile("migrations/" + name)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(ctx, string(body)); err != nil {
-			return nil, fmt.Errorf("migration %s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO schema_migrations (name) VALUES ($1)`, name); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -542,6 +530,53 @@ func (s *Store) CreateTenant(ctx context.Context, in NewTenant, by string) (*Ten
 		return t, err
 	}
 	return t, nil
+}
+
+// createTenantTx registers t and builds its schema with every migration,
+// inside tx: an organization exists whole or not at all. t.ID, Slug, Name,
+// Schema and Global are set by the caller; CreatedAt is filled in.
+func createTenantTx(ctx context.Context, tx *caduceus.Tx, t *Tenant, by string) error {
+	names, err := migrationNames()
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO argus_platform.tenants (id, slug, name, schema_name, created_by, global)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT DO NOTHING
+		RETURNING created_at`, t.ID, t.Slug, t.Name, t.Schema, by, t.Global).Scan(&t.CreatedAt)
+	if errors.Is(err, caduceus.ErrNoRows) {
+		return ErrSlugTaken
+	}
+	if err != nil {
+		return err
+	}
+	schema := caduceus.Identifier{t.Schema}.Sanitize()
+	if _, err := tx.Exec(ctx, `CREATE SCHEMA `+schema); err != nil {
+		return fmt.Errorf("create schema: %w", err)
+	}
+	// SET LOCAL ends with the transaction, so the default pool's connection
+	// goes back with its own search_path.
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path TO `+schema); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, migrationsTableDDL); err != nil {
+		return err
+	}
+	for _, name := range names {
+		body, err := migrationFS.ReadFile("migrations/" + name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, string(body)); err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO schema_migrations (name) VALUES ($1)`, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // maxTenantNameLen bounds an organization's display name.
@@ -615,6 +650,9 @@ func (s *Store) DefaultTenant(ctx context.Context) *Tenant {
 func (s *Store) SetTenantDisabled(ctx context.Context, id string, disabled bool, by string) (*Tenant, error) {
 	if id == DefaultTenantID {
 		return nil, errors.New("the default organization cannot be disabled")
+	}
+	if t, err := s.TenantByID(ctx, id); err == nil && t.Global {
+		return nil, errors.New("this cannot be disabled: Global is where Argus itself is managed")
 	}
 	var q string
 	if disabled {

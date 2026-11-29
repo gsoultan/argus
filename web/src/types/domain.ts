@@ -21,13 +21,15 @@ export interface User {
   mfaEnrolled: boolean
   lastSeenAt: ISOTime | null
   /** The organization the session is in; absent on the fixture. */
-  org?: { id: string; slug: string; name: string; default: boolean }
+  org?: { id: string; slug: string; name: string; default: boolean; global?: boolean }
   /** Whether this account may manage organizations; see Identity.platformOwner. */
   platformOwner?: boolean
+  /** Whether this account may open Global; see Identity.superAdmin. */
+  superAdmin?: boolean
   /** Whether Monitoring has checks for them; see Identity.seesChecks. */
   seesChecks?: boolean
   /** Organizations the signed-in person can switch to; see Identity.orgs. */
-  orgs?: Array<{ id: string; slug: string; name: string; default: boolean; role: string; home: boolean }>
+  orgs?: Array<{ id: string; slug: string; name: string; default: boolean; global?: boolean; role: string; home: boolean }>
   /** True when more than one organization shares this control plane. */
   multiOrg?: boolean
   /** They sign in through another organization; their password is not held here. */

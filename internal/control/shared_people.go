@@ -409,7 +409,7 @@ func (s *Store) OrganizationsFor(ctx context.Context, email string) ([]Membershi
 		   AND (m.tenant_id = m.home_tenant OR EXISTS (
 		        SELECT 1 FROM argus_platform.share_allowances a
 		         WHERE a.email = m.email AND a.home_tenant = m.home_tenant AND a.tenant_id = m.tenant_id))
-		 ORDER BY (t.id <> 'default'), lower(t.name), t.id`, normaliseEmail(email), homeID)
+		 ORDER BY (NOT t.global), (t.id <> 'default'), lower(t.name), t.id`, normaliseEmail(email), homeID)
 	if err != nil {
 		return nil, err
 	}
@@ -618,7 +618,7 @@ func (s *Store) ShareAllowances(ctx context.Context, email string) ([]ShareAllow
 	for rows.Next() {
 		var r row
 		if err := rows.Scan(&r.t.ID, &r.t.Slug, &r.t.Name, &r.t.Schema, &r.t.CreatedAt, &r.t.CreatedBy,
-			&r.t.DisabledAt, &r.t.DisabledBy, &r.by, &r.when); err != nil {
+			&r.t.DisabledAt, &r.t.DisabledBy, &r.t.Global, &r.by, &r.when); err != nil {
 			rows.Close()
 			return nil, err
 		}

@@ -3,6 +3,10 @@ import {
   IconInfoCircle, IconKey, IconLockPassword, IconRouter, IconTopologyStar3, IconServer2, IconSettings, IconShieldLock, IconStack2, IconUser, IconUsersGroup, IconWorld,
   type IconProps,
 } from '@tabler/icons-react'
+import {
+  IconActivityHeartbeat, IconBell, IconBuilding, IconCertificate, IconCloudUpload, IconDatabaseExport,
+  IconLifebuoy, IconNetwork, IconRefresh,
+} from '@tabler/icons-react'
 import type { ComponentType } from 'react'
 import { canSee, seesWholeFleet, type Audience } from '~/lib/roles'
 import type { UserRole } from '~/types/domain'
@@ -272,12 +276,57 @@ export function groupsFor(role: UserRole | undefined, seesChecks = false): NavGr
     .filter((x) => x.items.length > 0)
 }
 
-/** Settings and About, kept apart at the foot of the sidebar. */
-export function bottomFor(role: UserRole | undefined): SideItem[] {
+/**
+ * Global: Argus itself, for every organization. Not a page of any one
+ * organization, so it is not in NAV_ITEMS; only super admins are given it.
+ */
+export const GLOBAL_ITEM: SideItem = {
+  to: '/global',
+  label: 'Global',
+  icon: IconWorld,
+  blurb: 'Argus updates, backups, setup and organizations',
+}
+
+/**
+ * The sidebar while Global is open: Argus's own sections in place of an
+ * organization's pages, because Global holds no servers, databases or
+ * people. Each opens /global?section=…; the page draws no second menu.
+ */
+export function globalGroups(): NavGroup[] {
+  const at = (section: string, label: string, icon: ComponentType<IconProps>, blurb: string): SideItem =>
+    ({ to: '/global', label, icon, blurb, search: { section } })
+  return [
+    { label: '', items: [at('global-home', 'Home', IconHome, 'Argus itself at a glance')] },
+    { label: 'Argus itself', items: [
+      at('status', 'Status', IconActivityHeartbeat, "argus-control's own health"),
+      at('control-updates', 'Updates', IconRefresh, 'Update argus-control and the agents'),
+      at('control-backups', 'Backups', IconDatabaseExport, "argus-control's backups"),
+      at('control-readiness', 'If Argus goes down', IconLifebuoy, 'Reaching servers while argus-control is down'),
+    ] },
+    { label: 'Argus-wide settings', items: [
+      at('addresses', 'Addresses', IconNetwork, 'Where the console and agents reach argus-control'),
+      at('certificate', 'Certificate', IconCertificate, "The console's TLS certificate"),
+      at('database', 'Database', IconDatabase, "argus-control's Postgres"),
+      at('storage', 'Recording storage', IconCloudUpload, 'Where recordings are kept'),
+      at('signin', 'Sign-in and limits', IconKey, 'Session lengths and rate limits'),
+      at('security', 'Account security', IconShieldLock, 'Passwords, second factors and the recovery key'),
+      at('alerts', 'Alert channels', IconBell, 'Email, Telegram and push'),
+      at('cloud', 'Cloud identities', IconCloud, 'The identities cloud accounts trust'),
+    ] },
+    { label: 'Organizations', items: [
+      at('organizations', 'Organizations', IconBuilding, 'Add, rename or switch off organizations'),
+      at('super-admins', 'Users', IconUsersGroup, 'The people who manage Argus itself'),
+    ] },
+  ]
+}
+
+/** Settings, Global for a super admin, and About, kept apart at the foot of the sidebar. */
+export function bottomFor(role: UserRole | undefined, superAdmin = false): SideItem[] {
   return [
     NAV_ITEMS.find((i) => i.to === '/settings')!,
+    ...(superAdmin ? [GLOBAL_ITEM] : []),
     ALL_PAGES.find((i) => i.to === '/about')!,
-  ].filter((i) => canSee(role, i.audience))
+  ].filter((i) => i === GLOBAL_ITEM || canSee(role, i.audience))
 }
 
 /**

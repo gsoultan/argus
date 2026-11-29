@@ -148,7 +148,7 @@ func TestRecordingUploadFailureClearsOnTheNextSuccess(t *testing.T) {
 func TestControlStatusIsForThePlatformOwnerOnly(t *testing.T) {
 	h := newTenantHarness(t)
 	tn, orgOwner, orgPw := newTenant(t, h.store)
-	ownerEmail, ownerPw := newAccount(t, h.store, "owner")
+	gt, ownerEmail, ownerPw := globalUser(t, h.store)
 	opEmail, opPw := newAccount(t, h.store, "operator")
 
 	if code, _ := h.call(t, &http.Client{}, "", http.MethodGet, "/api/v1/platform/status", ""); code != http.StatusUnauthorized {
@@ -163,7 +163,14 @@ func TestControlStatusIsForThePlatformOwnerOnly(t *testing.T) {
 		t.Errorf("an operator = %d, want 404", code)
 	}
 
-	in := h.signIn(t, "", ownerEmail, ownerPw)
+	// The default organization's own owner is an organization's owner like
+	// any other: Argus itself is managed from Global.
+	defOwner, defPw := newAccount(t, h.store, "owner")
+	if code, _ := h.call(t, h.signIn(t, "", defOwner, defPw), "", http.MethodGet, "/api/v1/platform/status", ""); code != http.StatusNotFound {
+		t.Errorf("the default organization's owner = %d, want 404", code)
+	}
+
+	in := h.signIn(t, gt.Slug, ownerEmail, ownerPw)
 	code, body := h.call(t, in, "", http.MethodGet, "/api/v1/platform/status", "")
 	if code != http.StatusOK {
 		t.Fatalf("platform owner = %d: %s", code, body)

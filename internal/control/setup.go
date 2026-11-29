@@ -231,7 +231,7 @@ func (a *API) handleSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Store) SetupComplete(ctx context.Context) (bool, error) {
 	var exists bool
 	err := s.db(ctx).QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM users WHERE password_hash IS NOT NULL)`).Scan(&exists)
+		`SELECT EXISTS(SELECT 1 FROM users WHERE password_hash IS NOT NULL OR home_tenant IS NOT NULL)`).Scan(&exists)
 	return exists, err
 }
 
@@ -247,7 +247,16 @@ func (s *Store) CreateFirstAccount(ctx context.Context, email, displayName, role
 	if err != nil {
 		return "", err
 	}
-	return s.createFirstAccountHashed(ctx, email, displayName, role, hash)
+	id, err := s.createFirstAccountHashed(ctx, email, displayName, role, hash)
+	if err != nil {
+		return id, err
+	}
+	// The first account also runs Argus itself: it becomes Global's first
+	// user, keeping its role here.
+	if err := s.adoptFirstAccount(ctx, email); err != nil && !errors.Is(err, ErrUnknownTenant) {
+		return id, fmt.Errorf("the account was created but could not be given Global: %w", err)
+	}
+	return id, nil
 }
 
 // createFirstAccountHashed is CreateFirstAccount after the slow part, so a test
@@ -268,7 +277,7 @@ func (s *Store) createFirstAccountHashed(ctx context.Context, email, displayName
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM users WHERE password_hash IS NOT NULL)`).Scan(&exists); err != nil {
+		`SELECT EXISTS(SELECT 1 FROM users WHERE password_hash IS NOT NULL OR home_tenant IS NOT NULL)`).Scan(&exists); err != nil {
 		return "", err
 	}
 	if exists {

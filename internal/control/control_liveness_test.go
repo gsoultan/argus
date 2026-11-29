@@ -131,7 +131,8 @@ func TestAnOutageIsAuditedAndRaised(t *testing.T) {
 	a.livenessTick(context.Background(), time.Now())
 
 	var action, detail string
-	if err := s.pool.QueryRow(context.Background(), `SELECT action, detail FROM audit_events
+	// In Global's chain, where what happens to Argus itself is recorded.
+	if err := s.db(s.GlobalContext(context.Background())).QueryRow(context.Background(), `SELECT action, detail FROM audit_events
 		WHERE action = 'control.outage' ORDER BY seq DESC LIMIT 1`).Scan(&action, &detail); err != nil {
 		t.Fatalf("no audit entry for the outage: %v", err)
 	}
@@ -186,12 +187,13 @@ func TestTheOutsideCheckInIsCalledAndItsSecretKept(t *testing.T) {
 // The page is the platform owner's, confirmations are audited and lapse,
 // and only known items can be confirmed.
 func TestReadinessIsForPlatformOwnersAndConfirmationsAreAudited(t *testing.T) {
-	a, s, h, admin := livenessAPI(t)
+	a, s, h, _ := livenessAPI(t)
+	tok, admin := globalToken(t, a, s)
 	resetLiveness(t, s)
 	a.InstanceName = "ctl-ready"
 	a.livenessTick(context.Background(), time.Now())
 
-	w := do(t, h, http.MethodGet, "/api/v1/platform/readiness", "admin-token", "")
+	w := doGlobal(t, s, h, http.MethodGet, "/api/v1/platform/readiness", tok, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("readiness: %d %s", w.Code, w.Body)
 	}
@@ -208,13 +210,13 @@ func TestReadinessIsForPlatformOwnersAndConfirmationsAreAudited(t *testing.T) {
 		}
 	}
 
-	if w := do(t, h, http.MethodPost, "/api/v1/platform/readiness/nonsense/confirm", "admin-token", ""); w.Code != http.StatusNotFound {
+	if w := doGlobal(t, s, h, http.MethodPost, "/api/v1/platform/readiness/nonsense/confirm", tok, ""); w.Code != http.StatusNotFound {
 		t.Errorf("unknown item: %d", w.Code)
 	}
-	if w := do(t, h, http.MethodPost, "/api/v1/platform/readiness/backups_off_host/confirm", "admin-token", ""); w.Code != http.StatusOK {
+	if w := doGlobal(t, s, h, http.MethodPost, "/api/v1/platform/readiness/backups_off_host/confirm", tok, ""); w.Code != http.StatusOK {
 		t.Fatalf("confirm: %d %s", w.Code, w.Body)
 	}
-	if e := lastAuditOn(t, s, "argus-control"); e.Action != "control.readiness_confirmed" || e.ActorEmail != admin {
+	if e := lastGlobalAuditOn(t, s, "argus-control"); e.Action != "control.readiness_confirmed" || e.ActorEmail != admin {
 		t.Errorf("audit: %+v", e)
 	}
 
@@ -223,7 +225,7 @@ func TestReadinessIsForPlatformOwnersAndConfirmationsAreAudited(t *testing.T) {
 		SET confirmed_at = now() - interval '91 days'`); err != nil {
 		t.Fatal(err)
 	}
-	w = do(t, h, http.MethodGet, "/api/v1/platform/readiness", "admin-token", "")
+	w = doGlobal(t, s, h, http.MethodGet, "/api/v1/platform/readiness", tok, "")
 	_ = json.Unmarshal(w.Body.Bytes(), &v)
 	if c := v.Confirmations[ReadyBackupsOffHost]; c == nil || !c.Lapsed {
 		t.Errorf("a 91-day-old confirmation should have lapsed: %+v", c)

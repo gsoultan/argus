@@ -267,6 +267,9 @@ export const api = {
           shared: id.shared === true,
           multiOrg: id.multiOrg === true,
           platformOwner: id.platformOwner === true,
+          // A control plane from before Global has no such field; its
+          // platform owner is who opens Global there.
+          superAdmin: (id.superAdmin ?? id.platformOwner) === true,
           seesChecks: id.seesChecks === true,
           canEmailPeople: id.canEmailPeople === true,
         }

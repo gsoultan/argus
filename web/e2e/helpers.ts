@@ -134,3 +134,23 @@ export function makeCast(bytes: number): string {
   }
   return lines.join('\n')
 }
+
+/**
+ * Makes Dev Admin one of Global's users in this browser, for the stub
+ * (e2e/authstub.mjs): signing in then lands in Global, where Argus itself
+ * is managed, as it does for the people who manage it.
+ */
+export async function asGlobalUser(page: Page) {
+  await page.context().addCookies([{ name: 'stub_global', value: '1', url: 'http://localhost:5511' }])
+}
+
+/** Signs in to the stub as one of Global's users and waits to land in Global. */
+export async function signInToGlobal(page: Page) {
+  await asGlobalUser(page)
+  await page.goto('/')
+  await page.getByLabel(/^email$/i).fill('dev@northwind.id')
+  await page.getByLabel(/^password$/i).fill('stub-password')
+  await page.getByRole('button', { name: /^sign in$/i }).click()
+  await expect(page).toHaveURL(/\/global/)
+  await expect(page.getByText('Dev Admin')).toBeVisible()
+}

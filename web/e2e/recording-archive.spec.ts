@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { signInToGlobal } from './helpers'
 
 /**
  * The recording archive in Settings › Recordings, against e2e/authstub.mjs.
@@ -10,13 +11,10 @@ import { test, expect } from '@playwright/test'
  */
 test.use({ baseURL: 'http://localhost:5511', serviceWorkers: 'block' })
 
-test('the archive age and storage class are set from Settings', async ({ page }) => {
-  await page.goto('/')
-  await page.getByLabel(/^email$/i).fill('dev@northwind.id')
-  await page.getByLabel(/^password$/i).fill('stub-password')
-  await page.getByRole('button', { name: /^sign in$/i }).click()
-  await expect(page.getByText('Dev Admin')).toBeVisible()
-  await page.goto('/settings?section=storage')
+test('the archive age and storage class are set from Global', async ({ page }) => {
+  // The main organization's recordings are kept where Global says.
+  await signInToGlobal(page)
+  await page.goto('/global?section=storage')
 
   const after = page.getByRole('combobox', { name: 'Archive recordings older than' })
   await expect(after).toHaveValue('30 days (default)')

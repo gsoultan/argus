@@ -378,8 +378,8 @@ func (a *API) reportOutage(ctx context.Context, o ControlOutage) {
 
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	// The audit chain of the default organization, where platform events go.
-	if _, err := a.store.AppendAudit(WithTenant(actx, &Tenant{ID: DefaultTenantID}), AuditEvent{
+	// Global's audit chain, where platform events go.
+	if _, err := a.store.AppendAudit(a.store.GlobalContext(actx), AuditEvent{
 		Action: "control.outage", Severity: "warn", ActorEmail: "argus-control",
 		Target: "argus-control", Detail: title + ". " + detail,
 	}); err != nil {

@@ -155,7 +155,7 @@ func (a *API) cloudIdentity(ctx context.Context, kind, id string) (CloudIdentity
 	switch len(list) {
 	case 0:
 		return CloudIdentity{}, &errCloudIdentity{http.StatusConflict,
-			"no " + kind + " identity is available to this organization yet. The platform's owner makes one available from the default organization's Settings › Cloud identities"}
+			"no " + kind + " identity is available to this organization yet. One of the users who manage Argus makes one available under Global › Cloud identities"}
 	case 1:
 		return list[0], nil
 	}

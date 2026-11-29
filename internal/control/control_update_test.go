@@ -148,7 +148,7 @@ func TestControlUpdateRoutes(t *testing.T) {
 	h := newTenantHarness(t)
 	updatesAPI(t, h.api, manifestServer(t).URL)
 	tn, orgOwner, orgPw := newTenant(t, h.store)
-	ownerEmail, ownerPw := newAccount(t, h.store, "owner")
+	gt, ownerEmail, ownerPw := globalUser(t, h.store)
 	opEmail, opPw := newAccount(t, h.store, "operator")
 
 	inOrg := h.signIn(t, tn.Slug, orgOwner, orgPw)
@@ -161,7 +161,7 @@ func TestControlUpdateRoutes(t *testing.T) {
 		t.Errorf("an operator asking = %d, want 404", code)
 	}
 
-	in := h.signIn(t, "", ownerEmail, ownerPw)
+	in := h.signIn(t, gt.Slug, ownerEmail, ownerPw)
 	code, body := h.call(t, in, "", http.MethodGet, "/api/v1/platform/update", "")
 	if code != http.StatusOK {
 		t.Fatalf("view = %d: %s", code, body)
@@ -228,13 +228,14 @@ func TestControlUpdateRoutes(t *testing.T) {
 	if r, ok := controlupdate.ReadReady(h.api.Updates.Dir); !ok || r.Version != "0.8.2" || !r.Listening {
 		t.Errorf("ready %+v", r)
 	}
-	events, err := h.store.AuditEvents(PlatformContext(context.Background()), 100, 0)
+	events, err := h.store.AuditEvents(h.store.GlobalContext(context.Background()), 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var actions []string
+	// The two newest: Global's chain is shared by every test that ran before.
 	for _, e := range events {
-		if strings.HasPrefix(e.Action, "control.") {
+		if strings.HasPrefix(e.Action, "control.") && len(actions) < 2 {
 			actions = append(actions, e.Action)
 		}
 	}
@@ -315,7 +316,7 @@ func TestControlUpdateCheckRoute(t *testing.T) {
 	var asked atomic.Int32
 	h.api.Releases.API = controlReleases(t, "0.9.0", &asked).URL
 	h.api.Releases.control = nil
-	ownerEmail, ownerPw := newAccount(t, h.store, "owner")
+	gt, ownerEmail, ownerPw := globalUser(t, h.store)
 	opEmail, opPw := newAccount(t, h.store, "operator")
 
 	inOp := h.signIn(t, "", opEmail, opPw)
@@ -326,7 +327,7 @@ func TestControlUpdateCheckRoute(t *testing.T) {
 		t.Fatal("an operator's check reached the releases")
 	}
 
-	in := h.signIn(t, "", ownerEmail, ownerPw)
+	in := h.signIn(t, gt.Slug, ownerEmail, ownerPw)
 	code, body := h.call(t, in, "", http.MethodPost, "/api/v1/platform/update/check", "")
 	if code != http.StatusOK {
 		t.Fatalf("check = %d: %s", code, body)

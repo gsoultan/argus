@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test'
+import { signInToGlobal } from './helpers'
 
 /**
- * Settings › Cloud identities, against e2e/authstub.mjs: a list of
+ * Global › Cloud identities, against e2e/authstub.mjs: a list of
  * identities, one of them the default; a new one is tested before anything
  * is saved; one an account uses cannot be removed.
  */
@@ -9,7 +10,13 @@ test.use({ baseURL: 'http://localhost:5511', serviceWorkers: 'block' })
 
 const SHOTS = process.env.ARGUS_SHOTS
 
+/** Cloud identities are Argus's own, changed only in Global. */
 async function signIn(page: Page) {
+  await signInToGlobal(page)
+}
+
+/** Northwind's admin, who connects the organization's accounts. */
+async function signInToNorthwind(page: Page) {
   await page.goto('/')
   await page.getByLabel(/^email$/i).fill('dev@northwind.id')
   await page.getByLabel(/^password$/i).fill('stub-password')
@@ -19,9 +26,9 @@ async function signIn(page: Page) {
 
 const rowOf = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByText(name, { exact: true }) })
 
-test('identities are listed, added and tested from Settings', async ({ page }) => {
+test('identities are listed, added and tested from Global', async ({ page }) => {
   await signIn(page)
-  await page.goto('/settings?section=cloud')
+  await page.goto('/global?section=cloud')
 
   const iam = rowOf(page, 'Northwind IAM user')
   await expect(iam.getByText('Default')).toBeVisible()
@@ -52,7 +59,7 @@ test('identities are listed, added and tested from Settings', async ({ page }) =
 
 test('an identity an account uses cannot be removed', async ({ page }) => {
   await signIn(page)
-  await page.goto('/settings?section=cloud')
+  await page.goto('/global?section=cloud')
   await expect(rowOf(page, 'Northwind IAM user').getByText('1 account · Northwind')).toBeVisible()
   await rowOf(page, 'Northwind IAM user').getByRole('button', { name: 'Remove' }).click()
   const dialog = page.getByRole('dialog')
@@ -62,7 +69,7 @@ test('an identity an account uses cannot be removed', async ({ page }) => {
 })
 
 test('a new account picks which identity it connects as', async ({ page }) => {
-  await signIn(page)
+  await signInToNorthwind(page)
   await page.goto('/cloud/connect')
   await expect(page.getByText('Argus connects as')).toBeVisible()
   await expect(page.getByRole('radio', { name: /Main/ })).toBeDisabled()

@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { notifyError } from '~/lib/notify'
 import {
   IconAlertTriangle, IconBuilding, IconCheck, IconSettings, IconChevronDown, IconInfoCircle, IconKey, IconLogout,
-  IconSearch, IconShieldLock,
+  IconSearch, IconShieldLock, IconWorld,
 } from '@tabler/icons-react'
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { SessionsProvider, useSessions } from '~/lib/sessions'
@@ -263,6 +263,14 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   // over the page it just took you to.
   useEffect(close, [pathname, close])
 
+  // Signed in to Global there is no fleet: a page about servers, people or
+  // sessions would be empty, so Global's Home is shown instead. The audit
+  // log and About are Global's too.
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (me?.org?.global === true && !GLOBAL_PAGES.has(pathname)) void navigate({ to: '/global', replace: true })
+  }, [me?.org?.global, pathname, navigate])
+
   return (
     <AppShell
       header={{ height: HEADER_H }}
@@ -305,7 +313,6 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               <OrgSwitcher
                 current={me.org}
                 orgs={me.orgs?.length ? me.orgs : [{ ...me.org, role: me.role, home: true }]}
-                canManage={me.platformOwner === true}
               />
             )}
 
@@ -663,14 +670,39 @@ function DataSourceBadge({ source }: { source: DataSource }) {
  * reloads, so every query on screen starts over there: nothing from the
  * organization being left survives the switch, which is the point of it.
  */
-function OrgSwitcher({ current, orgs, canManage }: {
+/** The pages a session signed in to Global can open. */
+const GLOBAL_PAGES = new Set(['/global', '/audit', '/about'])
+
+function OrgSwitcher({ current, orgs }: {
   current: NonNullable<Identity['org']>
   orgs: NonNullable<Identity['orgs']>
-  canManage: boolean
 }) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [switching, setSwitching] = useState<string | null>(null)
+  const inGlobal = current.global === true
+  const global = orgs.find((o) => o.global)
+  const others = orgs.filter((o) => !o.global)
+  // Switching replaces the cookie and reloads, so nothing from where the
+  // session was survives. Global lands on its Home, an organization on its own.
+  const go = async (o: (typeof orgs)[number], to: '/' | '/global', section?: string) => {
+    if (o.id === current.id) {
+      void navigate(to === '/global' ? { to, search: section ? { section } : {} } : { to })
+      return
+    }
+    setSwitching(o.slug)
+    try {
+      await switchOrganization(o.slug)
+      window.location.replace(section ? `${to}?section=${section}` : to)
+    } catch (err) {
+      // Said, not swallowed: the usual reason is that the organization no
+      // longer has them, and the menu is stale.
+      setSwitching(null)
+      notifyError(`Could not switch to ${o.name}`, err)
+      void queryClient.invalidateQueries({ queryKey: meQuery().queryKey })
+    }
+  }
+  const mark = (on: boolean, color: string) => on ? <IconCheck size={14} color={`var(--mantine-color-${color}-6)`} /> : <Box w={14} />
   return (
     <Menu position="bottom-end" withinPortal width={280}>
       <Menu.Target>
@@ -678,48 +710,51 @@ function OrgSwitcher({ current, orgs, canManage }: {
           variant="default"
           size="xs"
           radius="md"
-          aria-label={`Organization: ${current.name}. Open the organization menu`}
-          leftSection={<IconBuilding size={14} color="var(--mantine-color-violet-6)" />}
+          aria-label={inGlobal ? 'Global. Open the organization menu' : `Organization: ${current.name}. Open the organization menu`}
+          leftSection={inGlobal
+            ? <IconWorld size={14} color="var(--mantine-color-teal-6)" />
+            : <IconBuilding size={14} color="var(--mantine-color-violet-6)" />}
           rightSection={<IconChevronDown size={13} opacity={0.6} />}
           styles={{ label: { maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis' } }}
         >
-          {current.name}
+          {inGlobal ? 'Global' : current.name}
         </Button>
       </Menu.Target>
       <Menu.Dropdown>
-        <Menu.Label>{orgs.length > 1 ? 'Switch organization' : 'Organization'}</Menu.Label>
-        {orgs.map((o) => (
+        {global && (
+          <>
+            <Menu.Item
+              disabled={switching !== null && switching !== global.slug}
+              fw={inGlobal ? 600 : undefined}
+              leftSection={inGlobal ? mark(true, 'teal') : <IconWorld size={14} color="var(--mantine-color-teal-6)" />}
+              rightSection={<Text size={FS.micro} c="dimmed">Manage Argus</Text>}
+              onClick={() => void go(global, '/global')}
+            >
+              Global
+            </Menu.Item>
+            <Menu.Divider />
+          </>
+        )}
+        <Menu.Label>{others.length === 0 ? 'No organization yet' : others.length > 1 || global ? 'Organizations' : 'Organization'}</Menu.Label>
+        {others.map((o) => (
           <Menu.Item
             key={o.id}
             disabled={switching !== null && o.slug !== switching}
             fw={o.id === current.id ? 600 : undefined}
-            leftSection={o.id === current.id ? <IconCheck size={14} color="var(--mantine-color-violet-6)" /> : <Box w={14} />}
+            leftSection={mark(o.id === current.id, 'violet')}
             rightSection={<Text size={FS.micro} c="dimmed">{roleLabel(o.role as UserRole)}</Text>}
-            onClick={async () => {
-              if (o.id === current.id) return
-              setSwitching(o.slug)
-              try {
-                await switchOrganization(o.slug)
-                window.location.replace('/')
-              } catch (err) {
-                // Said, not swallowed: the usual reason is that the
-                // organization no longer has them, and the menu is stale.
-                setSwitching(null)
-                notifyError(`Could not switch to ${o.name}`, err)
-                void queryClient.invalidateQueries({ queryKey: meQuery().queryKey })
-              }
-            }}
+            onClick={() => void go(o, '/')}
           >
             {o.name}
-            {o.home && orgs.length > 1 && <Text span size={FS.micro} c="dimmed"> · home</Text>}
+            {o.home && others.length > 1 && !global && <Text span size={FS.micro} c="dimmed"> · home</Text>}
           </Menu.Item>
         ))}
-        {canManage && (
+        {global && (
           <>
             <Menu.Divider />
             <Menu.Item
               leftSection={<IconSettings size={14} />}
-              onClick={() => void navigate({ to: '/settings', search: { section: 'organizations' } })}
+              onClick={() => void go(global, '/global', 'organizations')}
             >
               Manage organizations
             </Menu.Item>

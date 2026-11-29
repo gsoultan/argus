@@ -1,30 +1,35 @@
 import { useState } from 'react'
 import {
-  Alert, Badge, Button, Checkbox, Group, Menu, Modal, PasswordInput, Skeleton, Stack, Table, Text,
+  Alert, Badge, Button, Checkbox, Group, Menu, Modal, PasswordInput, SegmentedControl, Skeleton, Stack, Table, Text,
   TextInput, ActionIcon,
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  IconAlertTriangle, IconBuilding, IconDots, IconPencil, IconPlus, IconPower, IconRefresh,
+  IconAlertTriangle, IconBuilding, IconDoorExit, IconDots, IconLogin2, IconPencil, IconPlus, IconPower, IconRefresh,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { Mono, relTime } from '~/components/primitives'
 import { generatePassword } from '~/lib/password'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  createOrganization, organizations, renameOrganization, setOrganizationDisabled, type Organization,
+  createOrganization, joinOrganization, leaveOrganization, organizations, renameOrganization, setOrganizationDisabled,
+  type Organization,
 } from '~/lib/live'
+import { meQuery } from '~/lib/queries'
+import { roleLabel } from '~/lib/roles'
+import type { UserRole } from '~/types/domain'
+import { globalUsersKey } from '~/components/SuperAdmins'
 import { FS } from '~/theme'
 
 /**
  * Organizations sharing this control plane.
  *
- * Shown to an owner of the default organization only. It lists each
- * organization by name with two counts, and offers to add one, rename one or
- * switch one off. It deliberately shows nothing from inside an organization: no servers,
- * no people, no sessions. A platform owner who needs to see inside one is
- * given an account there by its owner, like anyone else.
+ * Shown in Global only. It lists each organization by name with two counts,
+ * and offers to add one, rename one or switch one off. It deliberately shows
+ * nothing from inside an organization: no servers, no people, no sessions.
+ * A Global user who needs to work inside one joins it with a role, which its
+ * audit log records, and can leave it again.
  */
 const orgsKey = ['platform', 'organizations'] as const
 
@@ -34,6 +39,24 @@ export function Organizations() {
   const [adding, addModal] = useDisclosure(false)
   const [confirm, setConfirm] = useState<Organization | null>(null)
   const [renaming, setRenaming] = useState<Organization | null>(null)
+  const [joining, setJoining] = useState<Organization | null>(null)
+  const [leaving, setLeaving] = useState<Organization | null>(null)
+  const { data: me } = useQuery(meQuery())
+  const mine = new Map((me?.orgs ?? []).filter((o) => !o.global).map((o) => [o.id, o.role]))
+  const changedMembership = () => {
+    void qc.invalidateQueries({ queryKey: meQuery().queryKey })
+    void qc.invalidateQueries({ queryKey: globalUsersKey })
+    void qc.invalidateQueries({ queryKey: orgsKey })
+  }
+  const leave = useMutation({
+    mutationFn: (o: Organization) => leaveOrganization(o.id, me?.email ?? ''),
+    onSuccess: (_, o) => {
+      changedMembership()
+      notifyOk(`You left ${o.name}`, 'It keeps its history of you. You can join again from here.')
+      setLeaving(null)
+    },
+    onError: (err) => notifyError('Could not leave', err),
+  })
 
   const toggle = useMutation({
     mutationFn: ({ id, disabled }: { id: string; disabled: boolean }) => setOrganizationDisabled(id, disabled),
@@ -73,6 +96,7 @@ export function Organizations() {
               <Table.Tr>
                 <Table.Th>Organization</Table.Th>
                 <Table.Th>Signs in as</Table.Th>
+                <Table.Th>You</Table.Th>
                 <Table.Th ta="right">Servers</Table.Th>
                 <Table.Th ta="right">People</Table.Th>
                 <Table.Th>Created</Table.Th>
@@ -85,11 +109,21 @@ export function Organizations() {
                   <Table.Td>
                     <Group gap={6} wrap="nowrap">
                       <Text size={FS.body} fw={600}>{o.name}</Text>
-                      {o.default && <Badge size="xs" variant="light" color="slate">default</Badge>}
                       {o.disabledAt && <Badge size="xs" variant="light" color="rose">disabled</Badge>}
                     </Group>
                   </Table.Td>
                   <Table.Td><Mono>{o.default ? '(blank)' : o.slug}</Mono></Table.Td>
+                  <Table.Td>
+                    {mine.has(o.id) ? (
+                      <Badge variant="light" color="violet" tt="none" fw={500}>{roleLabel(mine.get(o.id) as UserRole)}</Badge>
+                    ) : o.disabledAt ? (
+                      <Text size={FS.meta} c="dimmed">—</Text>
+                    ) : (
+                      <Button size="compact-xs" variant="light" leftSection={<IconLogin2 size={13} />} onClick={() => setJoining(o)}>
+                        Join
+                      </Button>
+                    )}
+                  </Table.Td>
                   <Table.Td ta="right">{o.counts ? o.counts.servers : '—'}</Table.Td>
                   <Table.Td ta="right">{o.counts ? o.counts.people : '—'}</Table.Td>
                   <Table.Td>
@@ -109,6 +143,11 @@ export function Organizations() {
                         <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => setRenaming(o)}>
                           Rename
                         </Menu.Item>
+                        {mine.has(o.id) && (
+                          <Menu.Item leftSection={<IconDoorExit size={14} />} onClick={() => setLeaving(o)}>
+                            Leave
+                          </Menu.Item>
+                        )}
                         {o.default ? null : o.disabledAt ? (
                           <Menu.Item
                             leftSection={<IconRefresh size={14} />}
@@ -167,6 +206,21 @@ export function Organizations() {
               >
                 Disable
               </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
+      <JoinModal org={joining} onClose={() => setJoining(null)} onJoined={changedMembership} />
+      <Modal opened={leaving !== null} onClose={() => setLeaving(null)} title={leaving ? `Leave ${leaving.name}` : ''} size="md">
+        {leaving && (
+          <Stack gap="sm">
+            <Text size={FS.body} lh={1.5}>
+              You will no longer be in {leaving.name}. Its audit log records that you left, and keeps its
+              history of you. Global is not affected.
+            </Text>
+            <Group justify="flex-end">
+              <Button variant="subtle" color="slate" onClick={() => setLeaving(null)}>Cancel</Button>
+              <Button color="rose" loading={leave.isPending} onClick={() => leave.mutate(leaving)}>Leave</Button>
             </Group>
           </Stack>
         )}
@@ -355,6 +409,45 @@ function RenameOrganizationModal({ org, onClose, onRenamed }: {
             </Group>
           </Stack>
         </form>
+      )}
+    </Modal>
+  )
+}
+
+const JOIN_ROLES: { value: UserRole; label: string }[] = [
+  { value: 'owner', label: 'Owner' },
+  { value: 'admin', label: 'Admin' },
+  { value: 'approver', label: 'Approver' },
+  { value: 'operator', label: 'Operator' },
+  { value: 'auditor', label: 'Auditor' },
+]
+
+/** Joining an organization from Global, as one of the users who manage Argus. */
+function JoinModal({ org, onClose, onJoined }: { org: Organization | null; onClose: () => void; onJoined: () => void }) {
+  const [role, setRole] = useState<UserRole>('admin')
+  const join = useMutation({
+    mutationFn: () => joinOrganization(org!.id, role),
+    onSuccess: () => {
+      onJoined()
+      notifyOk(`You joined ${org!.name}`, `As ${roleLabel(role).toLowerCase()}. Switch to it from the organization menu.`)
+      onClose()
+    },
+    onError: (err) => notifyError('Could not join', err),
+  })
+  return (
+    <Modal opened={org !== null} onClose={onClose} title={org ? `Join ${org.name}` : ''} size="md">
+      {org && (
+        <Stack gap="sm">
+          <Text size={FS.body} lh={1.5}>
+            You sign in to {org.name} with your Global account, with the role you choose. Its audit log
+            records that you joined, and its owners see you in People.
+          </Text>
+          <SegmentedControl fullWidth value={role} onChange={(v) => setRole(v as UserRole)} data={JOIN_ROLES} />
+          <Group justify="flex-end">
+            <Button variant="subtle" color="slate" onClick={onClose}>Cancel</Button>
+            <Button loading={join.isPending} onClick={() => join.mutate()}>Join as {roleLabel(role).toLowerCase()}</Button>
+          </Group>
+        </Stack>
       )}
     </Modal>
   )

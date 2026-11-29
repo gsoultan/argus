@@ -32,7 +32,7 @@ export function CloudOverview({ accounts, bases, instances, firewalls, findings,
   volumes?: CloudItem[]
   addresses?: CloudItem[]
   admin: boolean
-  /** The session is in the default organization, where the cloud identity is set. */
+  /** The signed-in person is a super admin, who sets the cloud identity in Global. */
   platform?: boolean
   onTab: (t: CloudTab) => void
 }) {
@@ -434,12 +434,12 @@ function FirstAccount({ admin, platform, base }: { admin: boolean; platform: boo
           <Alert color="amber" variant="light" w="100%" title={`argus-control's AWS identity ${base.name} does not answer`}>
             <Text size={FS.meta}>
               It needs one to assume roles in your accounts. {platform
-                ? "On EC2 it uses the instance profile; anywhere else, give it an IAM user's access key under Settings › Cloud identities."
-                : "Ask the platform's owner: it is set from the default organization."}
+                ? "On EC2 it uses the instance profile; anywhere else, give it an IAM user's access key under Global › Cloud identities."
+                : "Ask one of the users who manage Argus: it is set in Global › Cloud identities."}
             </Text>
             <Text size={FS.micro} c="dimmed" mt={4}>{base.error}</Text>
             {admin && platform && (
-              <ButtonLink to="/settings" search={{ section: 'cloud' }} size="compact-sm" variant="light" mt="xs">
+              <ButtonLink to="/global" search={{ section: 'cloud' }} size="compact-sm" variant="light" mt="xs">
                 Set the AWS identity
               </ButtonLink>
             )}
