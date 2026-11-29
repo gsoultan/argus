@@ -378,6 +378,22 @@ role and grant forms. Below DBA, `RolesPanel` is only the labelled gate.
   warning-only GRANT first), `TestPostgresRoleChangeWaits` (control),
   `databaseRoles.test.tsx`.
 
+## Tuning (2026-11)
+
+DBA › Tuning (Postgres, DBA) recommends memory, WAL, planner and parallel
+settings from the size the asset's agent reports (`live.system`), editable
+because Postgres may run elsewhere, plus a disk (SSD/spinning) and workload
+choice. `web/src/lib/pgTuning.ts` is pure and tested: `TUNING_SQL` reads
+pg_settings (with `sourcefile`), `recommend` gives only what is more than a
+fifth off (no churn), `applySql` is ALTER SYSTEM + `pg_reload_conf()` and
+names the settings that wait for a restart, `undoSql` restores what was
+read: RESET when the value came from postgresql.conf or the default, the old
+value again when it came from postgresql.auto.conf or the file is hidden.
+Values go back bare, in pg_settings' own unit, which ALTER SYSTEM accepts.
+Nothing runs from the panel: both open in an editor tab (guard, approval,
+recording). It says which settings this role may not change (superuser, or
+`has_parameter_privilege(..., 'ALTER SYSTEM')` on 15+).
+
 ## Performance analysis (2026-11)
 
 Manage › Performance (Postgres only; `postgresOnly` in `MANAGE`) says why a
