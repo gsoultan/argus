@@ -115,7 +115,7 @@ export const NAV_ITEMS: NavItem[] = [
     service: 'brokers',
     label: 'Brokers',
     icon: IconStack2,
-    blurb: 'RabbitMQ: queues, routing and who is connected; every action is recorded',
+    blurb: 'RabbitMQ, Kafka and NATS: queues, topics and streams, and who is connected; every action is recorded',
   },
   {
     to: '/secrets',
@@ -216,6 +216,14 @@ export const ALL_PAGES: NavItem[] = [
 /** The palette's pages for this role, by the same rule as the menu. */
 export function pagesFor(role: UserRole | undefined, on?: ReadonlySet<ServiceName>): NavItem[] {
   return ALL_PAGES.filter((p) => canSee(role, p.audience) && serviceOn(p, on))
+}
+
+/**
+ * Whether a page answers what was typed into the command palette. Its blurb
+ * counts as well as its label, so "kafka" or "stream" finds Brokers.
+ */
+export function pageMatches(p: Pick<NavItem, 'label' | 'blurb'>, needle: string): boolean {
+  return !needle || `${p.label} ${p.blurb}`.toLowerCase().includes(needle)
 }
 
 /** Whether an entry's service is on. Assets, and an unknown set, count as on. */
