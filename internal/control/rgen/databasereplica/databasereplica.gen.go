@@ -49,9 +49,10 @@ type Row struct {
 	BehindAlerted     bool
 	EndpointInstance  string
 	EndpointNote      string
+	Rejoin            bool
 }
 
-const nCols = 27
+const nCols = 28
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -175,6 +176,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.strs[:], &q.ns, r.EndpointInstance)
 	case 26:
 		ok = runtime.Stash(q.strs[:], &q.ns, r.EndpointNote)
+	case 27:
+		ok = runtime.Stash(q.bools[:], &q.nbo, r.Rejoin)
 	}
 	q.over = q.over || !ok
 }
@@ -359,6 +362,7 @@ var (
 	BehindAlerted     = BoolCol{24}
 	EndpointInstance  = TextCol{25}
 	EndpointNote      = TextCol{26}
+	Rejoin            = BoolCol{27}
 )
 
 // UUIDCol addresses a uuid column.
@@ -657,7 +661,7 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 14, 15, 16, 21, 23:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
-		case 17, 24:
+		case 17, 24, 27:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		case 18:
 			ok = runtime.Stash(q.f64s[:], &q.nf, p.f64)
@@ -941,8 +945,10 @@ func (q Query) EndpointNoteNotIn(v ...string) Query     { return q.Where(Endpoin
 func (q Query) EndpointNoteHasPrefix(v string) Query    { return q.Where(EndpointNote.HasPrefix(v)) }
 func (q Query) EndpointNoteHasSuffix(v string) Query    { return q.Where(EndpointNote.HasSuffix(v)) }
 func (q Query) EndpointNoteContains(v string) Query     { return q.Where(EndpointNote.Contains(v)) }
+func (q Query) RejoinEq(v bool) Query                   { return q.Where(Rejoin.Eq(v)) }
+func (q Query) RejoinNotEq(v bool) Query                { return q.Where(Rejoin.NotEq(v)) }
 
-const selectPrefix = `SELECT "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note" FROM "database_replicas"`
+const selectPrefix = `SELECT "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin" FROM "database_replicas"`
 const countPrefix = `SELECT count(*) FROM "database_replicas"`
 const existsPrefix = `SELECT 1 FROM "database_replicas"`
 const existsSuffix = ` LIMIT 1`
@@ -1004,6 +1010,7 @@ var orderTable = [nCols][4]string{
 	{"\"behind_alerted\"", "\"behind_alerted\" DESC", "\"behind_alerted\" ASC NULLS FIRST", "\"behind_alerted\" DESC NULLS LAST"},
 	{"\"endpoint_instance\"", "\"endpoint_instance\" DESC", "\"endpoint_instance\" ASC NULLS FIRST", "\"endpoint_instance\" DESC NULLS LAST"},
 	{"\"endpoint_note\"", "\"endpoint_note\" DESC", "\"endpoint_note\" ASC NULLS FIRST", "\"endpoint_note\" DESC NULLS LAST"},
+	{"\"rejoin\"", "\"rejoin\" DESC", "\"rejoin\" ASC NULLS FIRST", "\"rejoin\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1036,6 +1043,7 @@ var identTable = [nCols]string{
 	"\"behind_alerted\"",
 	"\"endpoint_instance\"",
 	"\"endpoint_note\"",
+	"\"rejoin\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1058,7 +1066,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [27][34]runtime.Frag{
+var fragTable = [28][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1375,6 +1383,10 @@ var fragTable = [27][34]runtime.Frag{
 		runtime.OpTextHasSuffix: {A: "\"endpoint_note\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
 		runtime.OpTextContains:  {A: "\"endpoint_note\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
 	},
+	{ // rejoin
+		runtime.OpEq:    {A: "\"rejoin\" = $"},
+		runtime.OpNotEq: {A: "\"rejoin\" <> $"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1456,7 +1468,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\" FROM \"database_replicas\""
+	distinctTail = ") \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\" FROM \"database_replicas\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1685,6 +1697,10 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	r.BehindAlerted = runtime.Bool(rv[24])
 	r.EndpointInstance = sl.Str(rv[25])
 	r.EndpointNote = sl.Str(rv[26])
+	if len(rv[27]) != 1 {
+		return runtime.ShapeErr("rejoin", "bool", 1, rv[27])
+	}
+	r.Rejoin = runtime.Bool(rv[27])
 	return nil
 }
 
@@ -1754,7 +1770,7 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 14, 15, 16, 21, 23:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
-		case 17, 24:
+		case 17, 24, 27:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		case 18:
 			v = runtime.Bind(v, b.f64s[:], q.f64s[:], &nf)
@@ -1967,7 +1983,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_replicas" ("id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27) RETURNING "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note"`
+const insertSQL = `INSERT INTO "database_replicas" ("id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) RETURNING "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin"`
 
 const updatePrefix = `UPDATE "database_replicas" SET `
 const deletePrefix = `DELETE FROM "database_replicas"`
@@ -2001,9 +2017,10 @@ const (
 	dBehindAlerted     uint64 = 1 << 23
 	dEndpointInstance  uint64 = 1 << 24
 	dEndpointNote      uint64 = 1 << 25
+	dRejoin            uint64 = 1 << 26
 )
 
-const nUpdatable = 26
+const nUpdatable = 27
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2033,6 +2050,7 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"behind_alerted\" = $", B: ""},      // behind_alerted
 	{A: "\"endpoint_instance\" = $", B: ""},   // endpoint_instance
 	{A: "\"endpoint_note\" = $", B: ""},       // endpoint_note
+	{A: "\"rejoin\" = $", B: ""},              // rejoin
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2065,6 +2083,7 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                                        // behind_alerted has no server-side form
 	{},                                                        // endpoint_instance has no server-side form
 	{},                                                        // endpoint_note has no server-side form
+	{},                                                        // rejoin has no server-side form
 }
 
 // pkFrags addresses one row.
@@ -2103,9 +2122,10 @@ const (
 	iBehindAlerted     uint64 = 1 << 24
 	iEndpointInstance  uint64 = 1 << 25
 	iEndpointNote      uint64 = 1 << 26
+	iRejoin            uint64 = 1 << 27
 )
 
-const nInsertable = 27
+const nInsertable = 28
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2136,6 +2156,7 @@ var insCols = [nInsertable]string{
 	"\"behind_alerted\"",
 	"\"endpoint_instance\"",
 	"\"endpoint_note\"",
+	"\"rejoin\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2144,7 +2165,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_replicas\""
-const insReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\""
+const insReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2163,7 +2184,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\""
+const updReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2486,6 +2507,12 @@ func (m *Mut) SetEndpointNote(v string) {
 	m.expr &^= dEndpointNote
 }
 
+func (m *Mut) SetRejoin(v bool) {
+	m.row.Rejoin = v
+	m.dirty |= dRejoin
+	m.expr &^= dRejoin
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2567,6 +2594,8 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.EndpointInstance)
 		case 26:
 			args = append(args, n.row.EndpointNote)
+		case 27:
+			args = append(args, n.row.Rejoin)
 		}
 	}
 	return args
@@ -2770,6 +2799,11 @@ func (n *Ins) SetEndpointNote(v string) {
 	n.set |= iEndpointNote
 }
 
+func (n *Ins) SetRejoin(v bool) {
+	n.row.Rejoin = v
+	n.set |= iRejoin
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2802,7 +2836,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 26)
+	set := make([]string, 0, 27)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2815,13 +2849,13 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [2][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26},
-	{2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27},
+	{2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27},
 }
 
 var assignNames = [2][]string{
-	{"database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note"},
-	{"asset_id", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note"},
+	{"database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin"},
+	{"asset_id", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2890,6 +2924,7 @@ var assignFor = map[string]string{
 	"behind_alerted":      "\"behind_alerted\" = EXCLUDED.\"behind_alerted\"",
 	"endpoint_instance":   "\"endpoint_instance\" = EXCLUDED.\"endpoint_instance\"",
 	"endpoint_note":       "\"endpoint_note\" = EXCLUDED.\"endpoint_note\"",
+	"rejoin":              "\"rejoin\" = EXCLUDED.\"rejoin\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2970,7 +3005,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x7ffffff}
+		n := Ins{row: *r, set: 0xfffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2983,7 +3018,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 27)
+	args := make([]any, 0, 28)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.AssetID)
@@ -3011,6 +3046,7 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.BehindAlerted)
 	args = append(args, r.EndpointInstance)
 	args = append(args, r.EndpointNote)
+	args = append(args, r.Rejoin)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3064,13 +3100,14 @@ var copyCols = []string{
 	"behind_alerted",
 	"endpoint_instance",
 	"endpoint_note",
+	"rejoin",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [27]any
+	buf  [28]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3109,6 +3146,7 @@ func (s *rowSource) Values() []any {
 	s.buf[24] = &r.BehindAlerted
 	s.buf[25] = &r.EndpointInstance
 	s.buf[26] = &r.EndpointNote
+	s.buf[27] = &r.Rejoin
 	return s.buf[:]
 }
 
@@ -3129,7 +3167,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0)
-	args := make([]any, 0, 27)
+	args := make([]any, 0, 28)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.AssetID)
@@ -3157,6 +3195,7 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.BehindAlerted)
 	args = append(args, r.EndpointInstance)
 	args = append(args, r.EndpointNote)
+	args = append(args, r.Rejoin)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3437,6 +3476,8 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.EndpointInstance)
 		case 25:
 			args = append(args, m.row.EndpointNote)
+		case 26:
+			args = append(args, m.row.Rejoin)
 		}
 	}
 	return args

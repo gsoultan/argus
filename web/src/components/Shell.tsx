@@ -13,7 +13,9 @@ import {
 } from '@tabler/icons-react'
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { SessionsProvider, useSessions } from '~/lib/sessions'
-import { coverageQuery, directLoginsQuery, meQuery, myServerAccountQuery, statsQuery } from '~/lib/queries'
+import { coverageQuery, directLoginsQuery, meQuery, myServerAccountQuery, servicesQuery, statsQuery } from '~/lib/queries'
+import { ServiceOff } from '~/components/ServiceOff'
+import { serviceForPath } from '~/components/nav'
 import { SignIn } from '~/components/SignIn'
 // Eager on purpose: lazy, it pulled seven shared Mantine pieces out into chunks
 // of their own and cost the first visit 3.4 kB instead of 1.0. See weight.spec.ts.
@@ -480,7 +482,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             and a workspace runs edge to edge. A centred 1200px column left a
             third of a wide screen empty while tables truncated. */}
         <Box className="argus-main">
-          {children}
+          <ServiceGate>{children}</ServiceGate>
         </Box>
       </AppShell.Main>
 
@@ -763,4 +765,17 @@ function OrgSwitcher({ current, orgs }: {
       </Menu.Dropdown>
     </Menu>
   )
+}
+
+/**
+ * A page of a service the organization does not have is replaced by a page
+ * that says so. Until the answer is in, the page is drawn as usual: its own
+ * reads get the control plane's 404 if the service is off.
+ */
+function ServiceGate({ children }: { children: React.ReactNode }) {
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const service = serviceForPath(pathname)
+  const { data: on } = useQuery({ ...servicesQuery(), enabled: service !== undefined })
+  if (service && on && !on.has(service)) return <ServiceOff service={service} />
+  return <>{children}</>
 }

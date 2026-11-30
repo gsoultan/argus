@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 /*
@@ -222,6 +223,8 @@ type GrantBackup struct {
 	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
 	// Replica is what a replica job acts on.
 	Replica *GrantReplica `json:"replica,omitempty"`
+	// Cluster is what a cluster job acts on (pgcluster.go).
+	Cluster *GrantCluster `json:"cluster,omitempty"`
 	// Reason is why, shown in the agent's log and the archive header.
 	Reason string `json:"reason,omitempty"`
 }
@@ -293,6 +296,8 @@ type BackupResult struct {
 	// Replica is a replica job's answer: a PGReplicaCheck, or what was
 	// prepared, allowed, dropped or cloned.
 	Replica json.RawMessage `json:"replica,omitempty"`
+	// Cluster is a cluster job's answer: the server after the step.
+	Cluster *PGClusterProbe `json:"cluster,omitempty"`
 }
 
 // BackupCatalog is what a server can do.
@@ -335,7 +340,7 @@ func (b *GrantBackup) Validate() error {
 	}
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,
-		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone:
+		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster:
 	default:
 		return fmt.Errorf("unknown backup job %q", b.Job)
 	}
@@ -372,6 +377,10 @@ func (b *GrantBackup) Validate() error {
 	switch b.Job {
 	case BackupJobReplicaPrimary, BackupJobReplicaClone:
 		if err := b.Replica.Validate(b.Job); err != nil {
+			return err
+		}
+	case BackupJobCluster:
+		if err := b.Cluster.Validate(time.Now()); err != nil {
 			return err
 		}
 	case BackupJobDump:

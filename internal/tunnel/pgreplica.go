@@ -113,6 +113,12 @@ type GrantReplica struct {
 	PrimaryHost    string `json:"primaryHost,omitempty"`
 	PrimaryPort    int    `json:"primaryPort,omitempty"`
 	PrimaryVersion int    `json:"primaryVersion,omitempty"`
+	// Rejoin makes a fenced former primary of a cluster a replica of the
+	// new one: its Postgres is stopped and has databases of its own, which
+	// a fresh replica may not. It first tries to start it as a standby as
+	// it is (which works after a clean switchover) and copies it afresh
+	// only if that does not stream, keeping the old data directory aside.
+	Rejoin bool `json:"rejoin,omitempty"`
 }
 
 var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$`)

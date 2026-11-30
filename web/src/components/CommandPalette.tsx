@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { IconCornerDownLeft, IconPlug, IconPlugConnected, IconSearch } from '@tabler/icons-react'
 import type { IconProps } from '@tabler/icons-react'
 import type { ComponentType } from 'react'
-import { assetsQuery, databasesQuery, meQuery, sessionsQuery, usersQuery } from '~/lib/queries'
+import { assetsQuery, databasesQuery, meQuery, servicesQuery, sessionsQuery, usersQuery } from '~/lib/queries'
 import { seesWholeFleet } from '~/lib/roles'
 import { useSessions } from '~/lib/sessions'
 import { FS, SP } from '~/theme'
@@ -53,6 +53,7 @@ export function CommandPalette({ opened, onClose }: { opened: boolean; onClose: 
   const { data: sessions } = useQuery({ ...sessionsQuery(), enabled: opened })
   const { data: dbs } = useQuery({ ...databasesQuery(), enabled: opened })
   const { data: me } = useQuery(meQuery())
+  const { data: on } = useQuery(servicesQuery())
   const whole = seesWholeFleet(me?.role)
   // People are an administrator's page; nobody else is offered it in the menu.
   const { data: users } = useQuery({ ...usersQuery(), enabled: opened && whole })
@@ -108,7 +109,7 @@ export function CommandPalette({ opened, onClose }: { opened: boolean; onClose: 
       }
     }
 
-    for (const p of pagesFor(me?.role)) {
+    for (const p of pagesFor(me?.role, on)) {
       if (needle && !p.label.toLowerCase().includes(needle)) continue
       out.push({
         id: `page:${p.to}`,
@@ -181,7 +182,7 @@ export function CommandPalette({ opened, onClose }: { opened: boolean; onClose: 
     }
 
     return out
-  }, [q, assets, dbs, sessions, users, navigate, me?.role, whole, open, focus, ask])
+  }, [q, assets, dbs, sessions, users, navigate, me?.role, on, whole, open, focus, ask])
 
   // The highlighted row must never point past the end of a list that just got
   // shorter because another character was typed.

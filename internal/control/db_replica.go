@@ -75,6 +75,9 @@ type DatabaseReplica struct {
 	WatchError    string     `json:"watchError,omitempty"`
 	BehindSince   *time.Time `json:"behindSince,omitempty"`
 	BehindAlerted bool       `json:"-"`
+	// Rejoin is a former primary of a cluster made a replica of the new
+	// one (db_cluster_run.go): its own database row is kept.
+	Rejoin bool `json:"rejoin,omitempty"`
 	// The instance Argus put in the database's read endpoint for this
 	// replica, or ""; and why it is not in, when it should be
 	// (db_read_endpoint.go).
@@ -89,7 +92,7 @@ const replicaCols = `r.id::text, r.database_id::text, d.dbname, pa.hostname, r.a
 	r.replica_address, r.primary_address, r.requested_by, r.reason, r.request_id::text, r.state, r.stage, r.detail,
 	r.error, r.replica_database_id::text, r.created_at, r.started_at, r.finished_at,
 	r.streaming, r.lag_s, r.lag_bytes, r.retained_bytes, r.watched_at, r.watch_error, r.behind_since, r.behind_alerted,
-	r.endpoint_instance, r.endpoint_note`
+	r.endpoint_instance, r.endpoint_note, r.rejoin`
 
 const replicaFrom = ` FROM database_replicas r JOIN databases d ON d.id = r.database_id
 	JOIN assets pa ON pa.id = d.asset_id JOIN assets ra ON ra.id = r.asset_id `
@@ -100,7 +103,7 @@ func scanReplica(row rowScanner) (DatabaseReplica, error) {
 		&r.ReplicaAddress, &r.PrimaryAddress, &r.RequestedBy, &r.Reason, &r.RequestID, &r.State, &r.Stage, &r.Detail,
 		&r.Error, &r.ReplicaDatabaseID, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&r.Streaming, &r.LagS, &r.LagBytes, &r.RetainedBytes, &r.WatchedAt, &r.WatchError, &r.BehindSince, &r.BehindAlerted,
-		&r.EndpointInstance, &r.EndpointNote)
+		&r.EndpointInstance, &r.EndpointNote, &r.Rejoin)
 	return r, err
 }
 
@@ -448,7 +451,7 @@ func (a *API) RunReplica(ctx context.Context, rep DatabaseReplica) {
 	_ = a.store.setReplica(ctx, rep.ID, "running", "copying", "", "")
 	res, err := a.replicaJob(ctx, rep.RequestedBy, there, tunnel.GrantBackup{Job: tunnel.BackupJobReplicaClone,
 		Replica: &tunnel.GrantReplica{PGReplica: tunnel.PGReplica{Name: rep.Name}, PrimaryHost: rep.PrimaryAddress,
-			PrimaryPort: primary.Port, PrimaryVersion: check.VersionNum / 10000}, Reason: "replica " + rep.Name},
+			PrimaryPort: primary.Port, PrimaryVersion: check.VersionNum / 10000, Rejoin: rep.Rejoin}, Reason: "replica " + rep.Name},
 		func(p tunnel.BackupProgress, send func(tunnel.BackupRequest) error) {
 			if p.Stage != tunnel.ReplicaStageVerifier {
 				// pg_basebackup's own lines come without a stage.
@@ -494,6 +497,17 @@ func (a *API) RunReplica(ctx context.Context, rep DatabaseReplica) {
 	}
 	var cloned tunnel.PGReplicaCloned
 	_ = json.Unmarshal(res.Replica, &cloned)
+	if rep.Rejoin {
+		detail := fmt.Sprintf("Postgres %d, streaming from %s again as it was", cloned.Version/10000, rep.PrimaryHostname)
+		if cloned.Kept != "" {
+			detail = fmt.Sprintf("Postgres %d, copied afresh from %s; its old data directory is kept at %s", cloned.Version/10000,
+				rep.PrimaryHostname, cloned.Kept)
+		}
+		_ = a.store.setReplica(ctx, rep.ID, "done", "done", detail, "")
+		a.auditDB(ctx, "db.cluster_rejoined", "notice", rep.RequestedBy, rep.Hostname,
+			fmt.Sprintf("%s's Postgres rejoined as a streaming replica of %s (%s). %s.", rep.Hostname, rep.PrimaryHostname, rep.Name, detail))
+		return
+	}
 
 	// 5. Into Argus, with the primary's access capped at read.
 	added, err := a.store.CreateDatabase(ctx, Database{AssetID: rep.AssetID, Engine: "postgres", Host: primary.Host,

@@ -250,6 +250,12 @@ func (a *API) copyReplicaAccess(ctx context.Context, db Database, actor string) 
 // and owner made read, leaving alone whoever db names already. It returns
 // what it gave, in words.
 func (a *API) copyAccess(ctx context.Context, fromID string, db Database, actor string) []string {
+	return a.copyAccessAs(ctx, fromID, db, actor, replicaLevel)
+}
+
+// copyAccessAs is copyAccess with each level as level makes it: capped at
+// read for a replica, as it was for a new primary.
+func (a *API) copyAccessAs(ctx context.Context, fromID string, db Database, actor string, level func(string) string) []string {
 	from, err := a.store.DBAssignments(ctx, fromID)
 	if err != nil {
 		a.log.Error("replica access not copied", "database", db.ID, "error", err)
@@ -265,7 +271,7 @@ func (a *API) copyAccess(ctx context.Context, fromID string, db Database, actor 
 		if taken[assignKey(g)] {
 			continue
 		}
-		g.ID, g.DatabaseID, g.Level = "", db.ID, replicaLevel(g.Level)
+		g.ID, g.DatabaseID, g.Level = "", db.ID, level(g.Level)
 		if err := a.store.SetDBAssignment(ctx, g, actor); err != nil {
 			a.log.Error("replica access not copied", "database", db.ID, "error", err)
 			continue

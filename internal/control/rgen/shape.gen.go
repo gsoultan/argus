@@ -797,6 +797,53 @@ func _assertDatabaseChangeShape(m m0.DatabaseChange) {
 	}
 }
 
+// _assertDatabaseClusterShape fails to compile if m0.DatabaseCluster gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDatabaseClusterShape(m m0.DatabaseCluster) {
+	type shape m0.DatabaseCluster
+	_ = shape{
+		m.ID,
+		m.PrimaryDatabase,
+		m.AutoFailover,
+		m.FailoverAfterS,
+		m.MaxLagBytes,
+		m.AutoFailback,
+		m.FailbackWindow,
+		m.Term,
+		m.LeaseUntil,
+		m.PrimaryLsn,
+		m.WitnessReachable,
+		m.WitnessDownSince,
+		m.State,
+		m.Reason,
+		m.DecidedAt,
+		m.BusySince,
+		m.CreatedBy,
+		m.CreatedAt,
+		m.Upgrade,
+	}
+}
+
+// _assertDatabaseClusterMemberShape fails to compile if m0.DatabaseClusterMember gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDatabaseClusterMemberShape(m m0.DatabaseClusterMember) {
+	type shape m0.DatabaseClusterMember
+	_ = shape{
+		m.Cluster,
+		m.Database,
+		m.Name,
+		m.Address,
+		m.Priority,
+		m.Preferred,
+		m.Role,
+		m.ProbedAt,
+		m.ProbeError,
+		m.Probe,
+		m.Reachable,
+		m.DownSince,
+	}
+}
+
 // _assertDatabaseReadEndpointShape fails to compile if m0.DatabaseReadEndpoint gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertDatabaseReadEndpointShape(m m0.DatabaseReadEndpoint) {
@@ -847,6 +894,7 @@ func _assertDatabaseReplicaShape(m m0.DatabaseReplica) {
 		m.BehindAlerted,
 		m.EndpointInstance,
 		m.EndpointNote,
+		m.Rejoin,
 	}
 }
 

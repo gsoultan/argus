@@ -34,6 +34,10 @@ type API struct {
 	store *Store
 	log   *slog.Logger
 
+	// serviceSwitches caches which services each organization has on, for
+	// serviceGate; see services_routes.go.
+	serviceSwitches serviceCache
+
 	// UserTokens maps a console token to a user email. A development stand-in
 	// for a real sign-in, and never a substitute for one.
 	UserTokens map[string]string
@@ -203,6 +207,10 @@ type API struct {
 	// the id each was given, so a console can switch it on and off.
 	homeHub     homeHub
 	homeStreams sync.Map // string -> *homeControl
+	// upgrading holds the ids of the clusters whose rolling upgrade this
+	// process is running (db_cluster_upgrade.go), so the watch can tell one
+	// a restart left behind.
+	upgrading sync.Map
 	// usageLive shares one live usage stream per server among its viewers;
 	// see usage_live.go.
 	usageLive usageLiveHub
@@ -311,7 +319,7 @@ func (a *API) Handler() http.Handler {
 	a.registerFleet(mux)
 	// scope first: the gate checks the cookie against the organization's
 	// own table, so it needs to know which one.
-	return a.recoverPanics(compress(a.securityHeaders(a.cors(a.scope(a.sessionGate(mux))))))
+	return a.recoverPanics(compress(a.securityHeaders(a.cors(a.scope(a.sessionGate(a.serviceGate(mux)))))))
 }
 
 // ConsoleHandler serves the surface a person reaches: sign-in, the console's
@@ -328,7 +336,7 @@ func (a *API) ConsoleHandler() http.Handler {
 	a.registerConsole(mux)
 	// scope first: the gate checks the cookie against the organization's
 	// own table, so it needs to know which one.
-	return a.recoverPanics(compress(a.securityHeaders(a.cors(a.scope(a.sessionGate(mux))))))
+	return a.recoverPanics(compress(a.securityHeaders(a.cors(a.scope(a.sessionGate(a.serviceGate(mux)))))))
 }
 
 // FleetHandler serves the surface gateways and agents reach.
@@ -462,6 +470,16 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	// Streaming replicas of a managed Postgres; see db_replica.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelRead, a.getReplicas))
 	mux.HandleFunc("POST /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelDBA, a.postReplica))
+	mux.HandleFunc("GET /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelRead, a.getCluster))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.postCluster))
+	mux.HandleFunc("PUT /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.putCluster))
+	mux.HandleFunc("DELETE /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.deleteCluster))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/switchover", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterSwitchover))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/failover", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterFailover))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/rejoin", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterRejoin))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/start", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterStart))
+	mux.HandleFunc("GET /api/v1/databases/{id}/cluster/upgrade", a.withPostgres("cluster", tunnel.LevelRead, a.getClusterUpgrade))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/upgrade", a.withPostgres("cluster", tunnel.LevelDBA, a.postClusterUpgrade))
 	// Its read endpoint, kept to the replicas that are not behind; see
 	// db_read_endpoint.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelRead, a.getReadEndpoint))
@@ -675,6 +693,10 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/name", a.postTenantName)
 	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/disable", a.postTenantDisabled(true))
 	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/enable", a.postTenantDisabled(false))
+	// Services per organization; see services.go.
+	mux.HandleFunc("GET /api/v1/platform/organizations/{id}/services", a.getTenantServices)
+	mux.HandleFunc("POST /api/v1/platform/organizations/{id}/services/{service}", a.postTenantService)
+	mux.HandleFunc("GET /api/v1/services", a.getServices)
 	// Global's users, and joining or leaving an organization from Global.
 	mux.HandleFunc("GET /api/v1/platform/users", a.getGlobalUsers)
 	mux.HandleFunc("POST /api/v1/platform/users", a.postGlobalUser)

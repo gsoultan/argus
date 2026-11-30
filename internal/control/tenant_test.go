@@ -41,6 +41,15 @@ func newTenant(t *testing.T, s *Store) (*Tenant, string, string) {
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
+	// A new organization starts with Assets alone; the features these tests
+	// exercise are services, so it has them all, switched on quietly (its
+	// chain stays as creation left it).
+	for _, svc := range AllServices {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO argus_platform.tenant_services (tenant_id, service, enabled_by, source)
+			VALUES ($1, $2, 'test', 'platform')`, tn.ID, string(svc)); err != nil {
+			t.Fatalf("switch %s on: %v", svc, err)
+		}
+	}
 	t.Cleanup(func() {
 		s.closeTenants()
 		_, _ = s.pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS "`+tn.Schema+`" CASCADE`)
@@ -568,4 +577,34 @@ func schemaIn(t *testing.T, s *Store, schema string) string {
 		fmt.Fprintf(&b, "%s: %s\n", tbl, def)
 	}
 	return b.String()
+}
+
+// The Organizations table shows each organization's servers and people. The
+// query read a users.disabled column that never existed (the column is
+// disabled_at), so every count failed, the route dropped the error, and the
+// table showed a dash for every organization.
+func TestCountsForCountsPeopleWhoCanSignIn(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	before, err := s.CountsFor(ctx, defaultTenant())
+	if err != nil {
+		t.Fatalf("counts: %v", err)
+	}
+	on, off := unique("counted")+"@northwind.id", unique("disabled")+"@northwind.id"
+	for _, e := range []string{on, off} {
+		dropAccount(t, s, e)
+		if _, err := s.pool.Exec(ctx, `INSERT INTO users (email, display_name, role) VALUES ($1,'Counted','operator')`, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE users SET disabled_at = now() WHERE lower(email) = lower($1)`, off); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.CountsFor(ctx, defaultTenant())
+	if err != nil {
+		t.Fatalf("counts: %v", err)
+	}
+	if after.People != before.People+1 {
+		t.Errorf("people went from %d to %d, want one more: a disabled person is not counted", before.People, after.People)
+	}
 }

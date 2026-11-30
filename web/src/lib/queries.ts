@@ -1,5 +1,6 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, type AssetQuery } from '~/lib/api'
+import { SERVICE_NAMES, services as liveServices, type ServiceName } from '~/lib/live'
 import {
   coverage as fetchCoverage,
   createEnrollToken,
@@ -74,6 +75,23 @@ export const qk = {
 }
 
 export const meQuery = () => queryOptions({ queryKey: qk.me, queryFn: api.me })
+
+/**
+ * The services this organization has on, as a set. Every service while no
+ * control plane is configured (the fixture has them all), and while the
+ * answer is not in yet, so a menu does not flicker away and back.
+ */
+export const servicesQuery = () =>
+  queryOptions({
+    queryKey: ['services'] as const,
+    queryFn: async (): Promise<ReadonlySet<ServiceName>> => {
+      if (!isConfigured()) return new Set(SERVICE_NAMES)
+      const r = await liveServices()
+      return new Set(r.services.filter((x) => x.on).map((x) => x.service))
+    },
+    staleTime: 30_000,
+  })
+
 export const usersQuery = () => queryOptions({ queryKey: qk.users, queryFn: api.users })
 export const groupsQuery = () => queryOptions({ queryKey: qk.groups, queryFn: api.groups })
 

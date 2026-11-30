@@ -1284,6 +1284,8 @@ type DatabaseReplica struct {
 	// In the database's read endpoint (migration 095).
 	EndpointInstance string
 	EndpointNote     string
+	// A replica made of a former primary of a cluster (migration 121).
+	Rejoin bool
 }
 
 func (m *DatabaseReplica) Schema(t *storm.Table) {
@@ -1314,9 +1316,105 @@ func (m *DatabaseReplica) Schema(t *storm.Table) {
 	t.UniqueNamed("database_replicas_database_id_name_key", &m.Database, &m.Name)
 	t.CheckNamed("database_replicas_name_check", "name ~ '^[a-z][a-z0-9_]{0,39}$'::text")
 	t.CheckNamed("database_replicas_state_check",
-		"state = ANY (ARRAY['pending'::text, 'denied'::text, 'cancelled'::text, 'running'::text, 'done'::text, 'failed'::text])")
+		"state = ANY (ARRAY['pending'::text, 'denied'::text, 'cancelled'::text, 'running'::text, 'done'::text, 'failed'::text, 'promoted'::text])")
+	t.Col(&m.Rejoin).Default("false")
 	t.Index(&m.Asset).Named("database_replicas_asset_idx")
 	t.Index(&m.Request).Named("database_replicas_request_idx")
+}
+
+// DatabaseCluster is table database_clusters: a Postgres primary and the
+// streaming replicas Argus made of it, failing over to one another
+// (migration 121).
+type DatabaseCluster struct {
+	ID               [16]byte
+	PrimaryDatabase  Database
+	AutoFailover     bool
+	FailoverAfterS   int32
+	MaxLagBytes      int64
+	AutoFailback     bool
+	FailbackWindow   string
+	Term             int64
+	LeaseUntil       *time.Time
+	PrimaryLsn       int64
+	WitnessReachable bool
+	WitnessDownSince *time.Time
+	State            string
+	Reason           string
+	DecidedAt        *time.Time
+	BusySince        *time.Time
+	CreatedBy        string
+	CreatedAt        time.Time
+	// The latest rolling upgrade (migration 122).
+	Upgrade storm.JSON
+}
+
+func (m *DatabaseCluster) Schema(t *storm.Table) {
+	t.Col(&m.ID).Default("gen_random_uuid()")
+	t.Col(&m.PrimaryDatabase).ConstraintName("database_clusters_primary_database_id_fkey")
+	t.Col(&m.PrimaryDatabase).OnDelete(storm.Cascade)
+	t.Col(&m.PrimaryDatabase).NoIndex()
+	t.UniqueNamed("database_clusters_primary_database_id_key", &m.PrimaryDatabase)
+	t.Col(&m.AutoFailover).Default("false")
+	t.Col(&m.FailoverAfterS).Default("30")
+	t.Col(&m.MaxLagBytes).Default("16777216")
+	t.Col(&m.AutoFailback).Default("false")
+	t.Col(&m.FailbackWindow).Default("''::text")
+	t.Col(&m.Term).Default("1")
+	t.Col(&m.PrimaryLsn).Default("0")
+	t.Col(&m.WitnessReachable).Default("true")
+	t.Col(&m.State).Default("'healthy'::text")
+	t.Col(&m.Reason).Default("''::text")
+	t.Col(&m.CreatedBy).Default("''::text")
+	t.Col(&m.CreatedAt).Default("now()")
+	t.CheckNamed("database_clusters_failback_window_check",
+		"(failback_window = ''::text) OR (failback_window ~ '^[0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]$'::text)")
+	t.CheckNamed("database_clusters_failover_after_s_check", "(failover_after_s >= 10) AND (failover_after_s <= 240)")
+	t.CheckNamed("database_clusters_max_lag_bytes_check", "max_lag_bytes >= 0")
+	t.CheckNamed("database_clusters_term_check", "term >= 1")
+	t.Col(&m.Upgrade).Default("'{}'::jsonb")
+	t.CheckNamed("database_clusters_upgrade_check", "jsonb_typeof(upgrade) = 'object'::text")
+	t.CheckNamed("database_clusters_state_check",
+		"state = ANY (ARRAY['healthy'::text, 'degraded'::text, 'waiting'::text, 'refused'::text, 'failing_over'::text, 'switching'::text, 'rejoining'::text])")
+}
+
+// DatabaseClusterMember is table database_cluster_members: one database in
+// a cluster, its role and its latest probe (migration 121).
+type DatabaseClusterMember struct {
+	Cluster    DatabaseCluster
+	Database   Database
+	Name       string
+	Address    string
+	Priority   int32
+	Preferred  bool
+	Role       string
+	ProbedAt   *time.Time
+	ProbeError string
+	Probe      storm.JSON
+	Reachable  bool
+	DownSince  *time.Time
+}
+
+func (m *DatabaseClusterMember) Schema(t *storm.Table) {
+	t.PrimaryKey(&m.Cluster, &m.Database)
+	t.Col(&m.Cluster).ConstraintName("database_cluster_members_cluster_id_fkey")
+	t.Col(&m.Cluster).OnDelete(storm.Cascade)
+	t.Col(&m.Cluster).NoIndex()
+	t.Col(&m.Database).ConstraintName("database_cluster_members_database_id_fkey")
+	t.Col(&m.Database).OnDelete(storm.Cascade)
+	t.Col(&m.Database).NoIndex()
+	t.UniqueNamed("database_cluster_members_database_id_key", &m.Database)
+	t.UniqueNamed("database_cluster_members_cluster_id_name_key", &m.Cluster, &m.Name)
+	t.Col(&m.Priority).Default("0")
+	t.Col(&m.Preferred).Default("false")
+	t.Col(&m.Role).Default("'replica'::text")
+	t.Col(&m.ProbeError).Default("''::text")
+	t.Col(&m.Probe).Default("'{}'::jsonb")
+	t.Col(&m.Reachable).Default("true")
+	t.CheckNamed("database_cluster_members_name_check", "name ~ '^[a-z][a-z0-9_]{0,39}$'::text")
+	t.CheckNamed("database_cluster_members_priority_check", "(priority >= '-1'::integer) AND (priority <= 100)")
+	t.CheckNamed("database_cluster_members_role_check",
+		"role = ANY (ARRAY['primary'::text, 'replica'::text, 'fenced'::text, 'rejoining'::text])")
+	t.Index(&m.Cluster).Unique().Where("preferred").Named("database_cluster_one_preferred")
 }
 
 // DatabaseRestore is table database_restores: one restore, into a new
@@ -1463,6 +1561,8 @@ func All() []any {
 		&DatabaseChange{},
 		&DatabaseReplica{},
 		&DatabaseReadEndpoint{},
+		&DatabaseCluster{},
+		&DatabaseClusterMember{},
 		&ApprovalPolicyRule{},
 		&ApprovalPolicySetting{},
 		&ApprovalPolicyChange{},

@@ -19,6 +19,7 @@ import { Overview } from './Overview'
 import { PublishDrawer, type PublishPreset } from './Publish'
 import { QueueDetail } from './QueueDetail'
 import { Queues } from './Queues'
+import { Replication } from './Replication'
 import { Routing } from './Routing'
 
 const RabbitUsers = lazy(() => import('./RabbitUsers').then((m) => ({ default: m.RabbitUsers })))
@@ -35,7 +36,7 @@ five seconds while the page is visible. Peeking, publishing, moving and
 anything that changes the broker is recorded by the agent before it is sent.
 */
 
-export type BrokerTab = 'overview' | 'queues' | 'routing' | 'connections' | 'users' | 'network'
+export type BrokerTab = 'overview' | 'queues' | 'routing' | 'replication' | 'connections' | 'users' | 'network'
 
 export type Ask = (req: Record<string, unknown> & { op: string }) => Promise<StoreAnswer>
 
@@ -245,6 +246,7 @@ export function BrokerWorkspace(props: BrokerWorkspaceProps) {
               <Tabs.Tab value="routing" rightSection={<Badge size="xs" variant="light" color="slate">{exchanges.filter((x) => x.name).length}</Badge>}>
                 {narrow ? 'Routing' : 'Exchanges & routing'}
               </Tabs.Tab>
+              {can('replication') && <Tabs.Tab value="replication">Replication</Tabs.Tab>}
               {can('connections') && <Tabs.Tab value="connections">Connections</Tabs.Tab>}
               {can('users') && <Tabs.Tab value="users">Users</Tabs.Tab>}
               {can('network') && <Tabs.Tab value="network">Network</Tabs.Tab>}
@@ -257,6 +259,7 @@ export function BrokerWorkspace(props: BrokerWorkspaceProps) {
           {tab === 'overview' && <Overview needs={needs} />}
           {tab === 'queues' && (queue ? <QueueDetail key={queue} name={queue} /> : <Queues />)}
           {tab === 'routing' && <Routing selected={exchange} onSelect={(x) => onNavigate({ tab: 'routing', exchange: x })} />}
+          {tab === 'replication' && can('replication') && <Replication />}
           {tab === 'connections' && can('connections') && <Connections />}
           {tab === 'users' && can('users') && (
             <Suspense fallback={null}>

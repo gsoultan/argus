@@ -390,7 +390,7 @@ func esc(name string) string { return url.PathEscape(name) }
 // the Postgres object tree is not: names, counts and rates.
 var rabbitBrowse = map[string]bool{"overview": true, "queues": true, "exchanges": true, "exchange": true,
 	"bindings": true, "queue": true, "consumers": true, "connections": true, "channels": true,
-	"stream_readers": true, "super_streams": true}
+	"stream_readers": true, "super_streams": true, tunnel.RabbitOpReplication: true}
 
 // rabbitNamed are the operations that act on one named thing.
 var rabbitNamed = map[string]bool{"exchange": true, "queue": true, "peek": true, "purge": true, "move": true,
@@ -679,6 +679,8 @@ func (s *rabbitSession) browse(ctx context.Context, req tunnel.StoreRequest, cou
 		return get("/api/vhosts/" + s.v() + "/connections")
 	case "channels":
 		return get("/api/vhosts/" + s.v() + "/channels")
+	case tunnel.RabbitOpReplication:
+		return s.replication(ctx)
 	case tunnel.RabbitOpStreamReaders:
 		return s.streamReaders(ctx, req.Name)
 	case tunnel.RabbitOpSuperStreams:

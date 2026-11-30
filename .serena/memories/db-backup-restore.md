@@ -105,3 +105,78 @@ probe table shows up as storm drift. Console screenshots were
 taken with a Playwright script that mocks `/api/` and `/auth/me` against a
 `VITE_CONTROL_URL=/` build served by `vite preview`; `chromium.launch` needs
 a proxy bypass for 127.0.0.1 in the cloud container.
+
+## Point-in-time recovery (2026-11)
+
+Databases > Point-in-time (Postgres, DBA, Linux). Works on the whole server,
+since WAL replay restores a cluster: a restore makes a *copy* of the server
+as of a moment on its own port, 127.0.0.1 only, beside the live one, which
+is never written. A database is copied out of the copy with the ordinary
+restore. Code: `tunnel/pgpitr.go` (ops `pitr.status|enable|base|restore|drop`,
+validation, recorded text), `agent/pgpitr_linux.go` (session; enable's
+restart via `cfg.restart()`), `agent/pgpitr_helper_linux.go`
+(`argus-agent pg-pitr`, as the postgres account, request on stdin).
+
+- Archive: `<postgres home>/argus-pitr/<port>/{wal,base,copies,keep}`, 0700.
+  `archive_command` is plain `test ! -f ... && cp ...`, so archiving never
+  depends on the agent; `archive_timeout=60s`. Enable refuses to replace an
+  archive_command of the server's own.
+- Pending restart is read from `pg_file_settings` (rows that need a restart
+  carry an error there, so errors are kept), not `pending_restart`, which
+  only shows once a backend has taken in the reload.
+- Base: `pg_basebackup -Ft -z -X none` (waits for its WAL to be archived);
+  the start WAL comes from `backup_manifest` "WAL-Ranges", not the verbose
+  output. Refused with tablespaces of its own. Keep N, then
+  `pg_archivecleanup` to the oldest kept base's start segment.
+- Restore: newest base finished at or before the target; minimal
+  postgresql.conf/pg_hba.conf when the package keeps them in /etc;
+  `recovery_target_time` must be written with `+00`, not `Z`;
+  `recovery_target_action=promote`; done when `pg_is_in_recovery()` is false.
+  A copy does not start again after a reboot.
+- `TestPITRRestoresTheServerAsItWasAtAMoment` (ARGUS_TEST_PITR=1, root):
+  initdb a throwaway cluster as postgres, archive, base, write before and
+  after a moment, restore: the copy has exactly the rows before it, the
+  live server all of them. Start pg_ctl with `-l` or the test hangs on the
+  inherited pipe.
+
+## Clusters and failover (2026-11)
+
+Databases > Cluster (Postgres, DBA). A cluster is a primary plus the replicas
+Argus made (`database_replicas`); tables `database_clusters`,
+`database_cluster_members` (migration 121). Decisions are Nextar `pkg/ha`
+(`Decide` over ballots); Argus only gathers votes and acts.
+
+- Voters: `argus` (the control plane, the witness) and every member. Primary
+  votes reachable when running, not in recovery, not fenced; a replica when
+  its WAL receiver streams; the witness when its probe of the primary is OK.
+  Ballots carry `At`; stale ones are ignored (`BallotMaxAge`).
+- Lease: only with auto failover on, 2 x failover_after, renewed at half.
+  The agent keeps it in `<backup dir>/cluster/<port>.json` (0600) and its
+  guard (5s, 3 misses) stops the unit when the lease expired AND no replica
+  streams. It keeps a fenced server down. Never auto-promote a primary that
+  never held a lease unless the fence is confirmed for this term.
+- Claim the cluster (busy_since) synchronously before spawning failover or
+  switchover goroutines; the test raced otherwise.
+- Rejoin: lease file must say fenced; first standby.signal + primary_conninfo
+  as it is (60s to stream), else pg_basebackup keeping the old dir at
+  `.argus-before-rejoin-<unix>`. Replication password goes on stdin.
+  A primary restarted by hand after a fence has diverged: it copies afresh.
+- Tests: `TestClusterSwitchoverFollowAndRejoin`,
+  `TestClusterRejoinAfterDivergenceCopiesAfresh` (ARGUS_TEST_PITR=1, root,
+  real servers, pg_ctl as fake units), control
+  `TestDatabaseClusterFailoverRejoinSwitchover` with fake agents.
+
+## Rolling upgrades (2026-11)
+
+`db_cluster_upgrade.go`, migration 122 (`database_clusters.upgrade` jsonb).
+Plan (`upgradePlan`, pure): replicas least preferred first, then switchover
+to the best replica, then the old primary, then switchback if it was
+preferred. Packages are the report's waiting updates matching
+`rePostgresPackage`, skipping `New`. Each install is a `selected` package
+run via `newManualRun` (approval policy applies; the upgrade waits for it).
+Never installs on the current primary. Not busy_since: the watch keeps
+watching (and may fail over) during an upgrade; each step re-reads the
+cluster and stops unless it is healthy. `a.upgrading` (sync.Map) marks the
+ones this process runs, so the watch ends one a restart left
+(`abandonedUpgrade`). `clusterAllows` refuses `postgres_upgrade` (major) on
+a cluster member. Starting one needs org admin/owner plus DBA.

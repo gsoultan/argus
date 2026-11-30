@@ -179,6 +179,8 @@ const BUDGET_KB = {
    * Global first and switches into it, Global's sidebar, its route and
    * guard in the route map. Its page is the settings chunk, kept out of the
    * entry by living in components/SettingsPage rather than in a route file.
+   * 331.2 kB with Services (330.5 before): which services the organization
+   * has, read once, hiding the sidebar entries and routes of the rest.
    */
   overview: 331.5,
   /**
@@ -248,8 +250,11 @@ const BUDGET_KB = {
    * 428.7 kB with firewall policies, the same shared weight as the overview.
    * 430.0 kB with Secrets (429.4 before), the same shared weight as the overview.
    * 432.9 kB with Global, the same shared weight as the overview.
+   * 433.6 kB with Services, the same shared weight as the overview: the
+   * per-organization service list that hides a service's sidebar entries
+   * and routes. Its settings card is in the settings chunk.
    */
-  sessionDetail: 433.5,
+  sessionDetail: 434.0,
 }
 
 /**

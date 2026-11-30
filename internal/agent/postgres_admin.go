@@ -81,6 +81,9 @@ type PGAdminRequest struct {
 	// Replica is what replica-check, replica-prepare and replica-drop act
 	// on; see pgreplica.go.
 	Replica *tunnel.PGReplica `json:"replica,omitempty"`
+	// Cluster is what cluster-follow and cluster-slot act on; see
+	// pgcluster.go.
+	Cluster *tunnel.GrantCluster `json:"cluster,omitempty"`
 }
 
 // PGAdminResult is the answer.
@@ -167,6 +170,8 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgReplicaOp(ctx, conn, req)
 	case "replica-local":
 		return pgReplicaLocal(ctx, conn)
+	case "cluster-probe", "cluster-promote", "cluster-follow", "cluster-slot":
+		return pgClusterOp(ctx, conn, req)
 	}
 	if !tunnel.ValidPersonalRole(req.Role) {
 		return PGAdminResult{Error: "not a role name Argus will manage: " + req.Role}

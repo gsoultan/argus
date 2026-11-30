@@ -10,7 +10,7 @@ import {
   IconChevronDown, IconChevronRight, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
   IconArrowsExchange, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
-  IconAdjustmentsHorizontal, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
+  IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
@@ -33,6 +33,11 @@ import { NetworkPanel } from '~/components/DatabaseNetwork'
 import { ReplicationPanel } from '~/components/DatabaseReplication'
 import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
+import { TuningPanel } from '~/components/DatabaseTuning'
+import { MySQLTuningPanel } from '~/components/DatabaseMySQLTuning'
+import { PoolingPanel } from '~/components/DatabasePooling'
+import { PITRPanel } from '~/components/DatabasePITR'
+import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
@@ -147,7 +152,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -277,7 +282,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // Statements the administration panels run: collected whole, by request
   // id, without touching the editor's result.
   const collectors = useRef(new Map<number, Collected>())
-  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'mssql') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && initialPanel === 'performance') ? initialPanel as Panel : 'query')
+  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'mssql') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && m.only === 'mysql')) ? initialPanel as Panel : 'query')
   const [view, setView] = useState<'query' | 'diagram'>('query')
 
   // Tabs: each its own editor text, row limit, result and plan. Text is
@@ -1537,6 +1542,18 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <PerformancePanel {...adminProps} database={database.dbname} viaPooler={ready?.via === 'pgbouncer'}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
+        {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
+        {view === 'query' && panel === 'cluster' && dialect === 'postgres' && <ClusterPanel {...adminProps} database={database} />}
+        {view === 'query' && panel === 'pooling' && dialect === 'postgres' && (
+          <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port} />
+        )}
+        {view === 'query' && panel === 'tuning' && dialect === 'mysql' && (
+          <MySQLTuningPanel {...adminProps} assetId={database.assetId}
+            onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
+        )}
+        {view === 'query' && panel === 'tuning' && dialect === 'postgres' && (
+          <TuningPanel {...adminProps} assetId={database.assetId} />
+        )}
         {view === 'query' && panel === 'performance' && dialect === 'mysql' && (
           <MySQLPerformancePanel {...adminProps} database={database.dbname}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
@@ -1934,11 +1951,16 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
+  { key: 'pitr', label: 'Point-in-time', icon: IconClockHour4, hint: 'Restore this Postgres server as it was at any moment, as a copy beside the live one', dba: true, group: 'care', only: 'postgres' },
   { key: 'changes', label: 'Data changes', icon: IconHistory, hint: 'Who inserted, updated or deleted what, from the console', group: 'care' },
   { key: 'trash', label: 'Trash', icon: IconTrash, hint: 'Deleted rows, dropped tables and schemas, kept so they can be put back', group: 'care' },
+  { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What memory, write-ahead log, planner and parallel settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'postgres' },
+  { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What InnoDB buffer pool, redo log, I/O and temporary table settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'mysql' },
+  { key: 'pooling', label: 'Pooling', icon: IconStack2, hint: 'Connection pools in front of this database, run by the agent on its server: set one up, watch it, remove it', dba: true, group: 'dba', only: 'postgres' },
   { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba' },
   { key: 'extensions', label: 'Extensions', icon: IconPuzzle, hint: 'Installed and available extensions; install, update, remove', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba' },
+  { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: where it listens, pg_hba.conf on Postgres, and the server’s firewall', dba: true, group: 'dba' },
 ]
 
@@ -2042,7 +2064,7 @@ export function railFor(dialect: Dialect): RailItem[] {
   const manage = dialect === 'mssql'
     ? MSSQL_MANAGE
     : dialect === 'mysql'
-      ? MANAGE.filter((m) => (m.key === 'performance' && m.only === 'mysql') || m.key === 'network')
+      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network')
       : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,

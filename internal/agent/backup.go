@@ -61,6 +61,9 @@ type BackupConfig struct {
 	// Units stops and starts the Postgres service for a replica clone; nil
 	// is systemctl and /proc.
 	Units *pgUnits
+
+	// leases keeps the cluster lease files and their guards (pgcluster_job.go).
+	leases *clusterLeases
 }
 
 const (
@@ -89,6 +92,8 @@ func Backup(cfg BackupConfig) TunnelService {
 	if cfg.Units == nil {
 		cfg.Units = systemUnits()
 	}
+	cfg.leases = newClusterLeases(filepath.Join(cfg.Dir, "cluster"), cfg.Admin, cfg.Units, log)
+	cfg.leases.resume()
 	busy := &serverJobs{}
 	return func(ctx context.Context, call *Call) {
 		if call.GrantKeyErr != nil {
@@ -297,6 +302,8 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.replicaPrimary(ctx)
 	case tunnel.BackupJobReplicaClone:
 		return j.replicaClone(ctx)
+	case tunnel.BackupJobCluster:
+		return j.cluster(ctx)
 	}
 	return j.fail("start", errors.New("unknown job"))
 }

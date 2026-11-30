@@ -821,8 +821,8 @@ func (a *API) postAssetPackageRun(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "package updates", err)
 		return
 	}
-	if !packagesReady(w, t) || !rebootReady(w, t, in) || !releaseReady(w, t, in) || !rabbitMQReady(w, t, in) ||
-		!postgresReady(w, t, in) {
+	if !packagesReady(w, t) || !a.clusterAllows(w, r, asset, in) || !rebootReady(w, t, in) || !releaseReady(w, t, in) ||
+		!rabbitMQReady(w, t, in) || !postgresReady(w, t, in) {
 		return
 	}
 	dr := directRuns{}

@@ -84,12 +84,12 @@ describe('Workspace layout', () => {
     await open('owner', db, 'backups')
     const names = within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
     expect(names).toEqual([
-      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Backups', 'Data changes', 'Trash',
-      'Roles & access', 'Extensions', 'Replication', 'Network',
+      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
+      'Tuning', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Cluster', 'Network',
     ])
     // Below DBA the DBA section says so once, and each of its items carries a lock.
     expect(within(rail()).getByText('Needs DBA')).toBeInTheDocument()
-    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(4)
+    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(8)
   })
 
   it('opens on the panel a link names', async () => {
@@ -128,7 +128,7 @@ describe('MySQL workspace', () => {
   it('shows the Performance and Network panels it has on the rail', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Performance', 'Network'])
+    expect(names).toEqual(['Query', 'Performance', 'Tuning', 'Network'])
   })
 })
 

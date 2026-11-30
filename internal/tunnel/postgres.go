@@ -254,6 +254,10 @@ type PGAdminOp struct {
 	// ViaRoot is publish_via_partition_root, for publication.options; nil
 	// leaves it.
 	ViaRoot *bool `json:"viaRoot,omitempty"`
+	// Pool is for pooling.setup and pooling.remove (pgpool.go).
+	Pool *PGPoolSpec `json:"pool,omitempty"`
+	// PITR is for the point-in-time operations (pgpitr.go).
+	PITR *PGPITRSpec `json:"pitr,omitempty"`
 	// Subscription: the publisher and its publications.
 	Conn         *PGConnInfo `json:"conn,omitempty"`
 	Publications []string    `json:"publications,omitempty"`
@@ -315,7 +319,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminNetwork, AdminPoolerStats, AdminMySQLPerf,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,
@@ -334,6 +338,11 @@ func (o *PGAdminOp) Redacted() PGAdminOp {
 			cc.Password = "[redacted]"
 		}
 		c.Conn = &cc
+	}
+	if c.Pool != nil && c.Pool.Password != "" {
+		p := *c.Pool
+		p.Password = "[redacted]"
+		c.Pool = &p
 	}
 	if c.RoleSpec != nil && c.RoleSpec.Password != "" {
 		r := *c.RoleSpec

@@ -93,7 +93,10 @@ Postgres's own local socket.
   with the session and locks the role again when it ends. The agent itself
   signs in as the `postgres` account over the socket (peer authentication),
   as a short-lived helper, never from the daemon's own process. Argus stores
-  no database password, in any table or file.
+  no database password, in any table or file. The one exception is a pool
+  (below), which you set up with an application role's password: that stays
+  on the database's own server, in a root-only file only the pool's service
+  reads, and is never sent to the control plane or recorded.
 - **Production is careful by default.** *Write* and above on a database
   labelled production asks for approval each time unless an admin turns that
   off for a row; approvals land on the same page as server requests. Every
@@ -127,6 +130,68 @@ Postgres's own local socket.
   made, so PgBouncer learns nothing about anyone else's password. If PgBouncer
   refuses a session, Argus goes straight to Postgres and says so in the
   workspace header.
+
+- **Tuning** (DBA) recommends memory, write-ahead log, planner and parallel
+  settings from the server's size, the disks and the workload, and leaves
+  alone anything already within a fifth. *Open in editor* puts `ALTER SYSTEM`
+  and a reload in a query tab, so the usual checks, approvals and recording
+  apply; *Open undo* gives the statements that put back what was read.
+  MySQL and MariaDB have their own Tuning: the InnoDB buffer pool, redo log
+  and I/O settings and the in-memory temporary table limits. On MySQL 8 the
+  statements are `SET PERSIST`; MariaDB and MySQL 5.7 have none, so they are
+  `SET GLOBAL` plus the lines to put in the server's config file.
+- **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
+  database's server: argus-dbproxy, the pooler from
+  [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd
+  service of the agent's. A pool is one role on one port. Applications connect
+  to it as that role with its usual password, and the pool signs in to
+  Postgres as the same role, so Postgres's permissions and audit still see the
+  application. Hundreds of application connections run on a few real ones.
+  Argus checks the password before it installs anything, signs in through the
+  new pool before calling it done, and removes it again if that fails.
+  Setting up and removing are recorded like any change. A pool does not open
+  the firewall; the Network panel does that.
+
+- **Point-in-time** (DBA, Linux servers) restores the Postgres server as it
+  was at any moment since its oldest base backup, to the minute. Postgres
+  archives its write-ahead log on its own server with a plain `cp`, so
+  archiving never depends on the agent. A restore starts a *copy* of the
+  whole server on its own port, on 127.0.0.1 only, beside the live server,
+  which is never written to. Copy a database out of it with **Backups**, or
+  inspect it on the server. Turning archiving on needs one restart of
+  Postgres. Argus does not replace an `archive_command` a server already has.
+- **Cluster** (DBA, Linux servers) makes a primary and the streaming
+  replicas Argus made of it fail over to one another. Each member's agent and
+  the control plane vote on whether the primary is reachable, and a replica is
+  promoted only with a majority and only once the old primary has stopped:
+  either the agent confirms it fenced the server, or the primary's lease ran
+  out. The agent keeps the lease: while Argus cannot renew it and no replica
+  streams from the server, the agent stops Postgres itself after three checks
+  in a row, so a cut-off primary cannot keep taking writes beside the new one.
+  A lost control plane alone never stops a primary that has replicas.
+  *Make primary* switches over to a caught-up replica with nothing lost;
+  *Fail over* without the vote asks a second time and says how much would be
+  lost. A former primary rejoins as a replica as it is when it can, and is
+  copied afresh otherwise, keeping its old data directory beside the new one.
+  Failback to a preferred member can run on its own inside a window
+  (`02:00-04:00`). Applications should connect with the multi-host string the
+  panel shows, which ends `target_session_attrs=read-write`, so they find the
+  primary wherever it is. Automatic failover is off until you turn it on.
+  **Rolling upgrade** installs the Postgres updates the members have
+  waiting, one at a time, so the database keeps taking writes: the replicas
+  first, a switchover, the old primary as a replica, and back to the
+  preferred member. Each install is an ordinary package run on that server,
+  under the same approval policy as its Updates tab, and starting one needs
+  an organization admin as well as a DBA. A member must stream again before
+  the next starts. A new major version is refused on a server in a cluster,
+  since it would stop its replicas following.
+- **Replication** on a RabbitMQ broker shows where each queue of the vhost
+  keeps its copies: the nodes, the quorum leaders and members each one holds,
+  and every queue with what it can lose. A quorum queue or stream running
+  short of a member, one without a majority, one with fewer copies than the
+  cluster could give it, and a classic queue that lives on one node are named
+  first. Kafka shows under-replicated partitions and NATS each stream's
+  replicas in their own workspaces.
 
 The grant that opens a session is the same single-use, signed, minute-long
 grant as a terminal's, bound to the person, the server, the database and the
