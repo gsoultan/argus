@@ -9,7 +9,7 @@ import { assetsQuery, databasesQuery, meQuery, servicesQuery, sessionsQuery, use
 import { seesWholeFleet } from '~/lib/roles'
 import { useSessions } from '~/lib/sessions'
 import { FS, SP } from '~/theme'
-import { pagesFor } from '~/components/nav'
+import { pageMatches, pagesFor } from '~/components/nav'
 import { isBroker } from '~/lib/engines'
 import { assetName, assetShortName } from '~/lib/assetType'
 
@@ -110,11 +110,11 @@ export function CommandPalette({ opened, onClose }: { opened: boolean; onClose: 
     }
 
     for (const p of pagesFor(me?.role, on)) {
-      if (needle && !p.label.toLowerCase().includes(needle)) continue
+      if (!pageMatches(p, needle)) continue
       out.push({
         id: `page:${p.to}`,
         label: p.label,
-        hint: p.to,
+        hint: p.blurb,
         kind: 'Page',
         icon: p.icon,
         go: () => navigate({ to: p.to as never }),
