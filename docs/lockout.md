@@ -181,3 +181,8 @@ server is not, or a lost server takes its backups with it. `--key` takes a
 backup's own data key instead (base64), which a restore grant carries; it
 opens that one file only. Every frame is authenticated as it is read, so a
 corrupt or altered file is reported and no partial output is left behind.
+
+A backup taken where the server's `pg_dump` and `pg_restore` are 16 or later
+is compressed with zstd, so the `pg_restore` that reads `plain.dump` must be
+16 or later too, built with zstd (the PGDG and distribution packages are).
+`argus-verify backup.argusdump` prints which compression it was written with.

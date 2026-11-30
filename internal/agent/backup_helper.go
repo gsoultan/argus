@@ -46,8 +46,12 @@ type PGBackupRequest struct {
 	// User is the Postgres role to sign in as over peer auth; empty is
 	// postgres.
 	User string `json:"user,omitempty"`
-	// Compression is pg_dump's -Z: 0..9 with gzip.
+	// Compression is pg_dump's level: 1..9 with gzip, 1..22 with zstd; 0
+	// is the method's default (gzip 6, zstd 1).
 	Compression int `json:"compression,omitempty"`
+	// Method is pg_dump's compression method: zstd (pg_dump 16+, built with
+	// it; the catalog says which) or gzip, the default.
+	Method string `json:"method,omitempty"`
 	// Existing restores into a database already made (a test copy, which
 	// create-test made with no connections allowed) instead of creating it.
 	Existing bool `json:"existing,omitempty"`
@@ -132,15 +136,11 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 		if !tunnel.ValidDBName.MatchString(req.Database) {
 			return errors.New("not a database name Argus will dump")
 		}
-		z := req.Compression
-		if z <= 0 || z > 9 {
-			z = 6
-		}
 		bin, err := pgTool("pg_dump")
 		if err != nil {
 			return err
 		}
-		args := append([]string{"--format=custom", "--compress=" + strconv.Itoa(z), "--verbose",
+		args := append([]string{"--format=custom", "--compress=" + dumpCompress(req.Method, req.Compression), "--verbose",
 			"--dbname=" + req.Database}, conn...)
 		return runTool(ctx, bin, args, nil, stdout, stderr)
 	case "toc":
@@ -179,6 +179,23 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 		return runTool(ctx, bin, args, stdin, stdout, stderr)
 	}
 	return errors.New("unknown operation " + req.Op)
+}
+
+// dumpCompress is pg_dump's --compress for a method and level. zstd at
+// level 1 compresses about as well as gzip 6 at several times its speed:
+// gzip is pg_dump's one busy core on a small server, and with zstd the
+// dump goes as fast as Postgres can read the tables out.
+func dumpCompress(method string, level int) string {
+	if method == tunnel.CompressionZstd {
+		if level <= 0 || level > 22 {
+			level = 1
+		}
+		return "zstd:" + strconv.Itoa(level)
+	}
+	if level <= 0 || level > 9 {
+		level = 6
+	}
+	return strconv.Itoa(level)
 }
 
 func runTool(ctx context.Context, bin string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -251,11 +268,40 @@ func pgToolCatalog() (tunnel.BackupCatalog, error) {
 	}
 	c.DumpVersion = ver("pg_dump")
 	c.RestoreVersion = ver("pg_restore")
-	c.Compression = "gzip"
 	if c.DumpVersion == "" {
 		return c, errors.New("pg_dump is not installed on this server (install the postgresql client package)")
 	}
+	c.Compression = tunnel.CompressionGzip
+	if bin, err := pgTool("pg_dump"); err == nil && zstdUsable(c.DumpVersion, c.RestoreVersion, bin) {
+		c.Compression = tunnel.CompressionZstd
+	}
 	return c, nil
+}
+
+// zstdUsable is whether this server's tools can write and read a zstd
+// archive: pg_dump and pg_restore 16 or later, and a pg_dump built with zstd.
+func zstdUsable(dump, restore, pgDump string) bool {
+	if toolMajor(dump) < 16 || toolMajor(restore) < 16 {
+		return false
+	}
+	return pgDumpHasZstd(pgDump)
+}
+
+// pgDumpHasZstd asks pg_dump itself. It checks --compress before it
+// connects, so pointed at a socket directory that does not exist it fails
+// either way, and only a build without zstd fails about compression.
+func pgDumpHasZstd(bin string) bool {
+	cmd := exec.Command(bin, "--format=custom", "--compress=zstd:1", "--schema-only", "--no-password",
+		"--host=/nonexistent/argus-zstd-probe", "--dbname=postgres")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "LC_MESSAGES=C", "PGCONNECT_TIMEOUT=2")
+	out, _ := cmd.CombinedOutput()
+	return !strings.Contains(strings.ToLower(string(out)), "compress")
+}
+
+// toolMajor is the major version of "16.4" or "9.6.24", 0 when unreadable.
+func toolMajor(v string) int {
+	n, _ := strconv.Atoi(strings.SplitN(v, ".", 2)[0])
+	return n
 }
 
 // toolVersion turns "pg_dump (PostgreSQL) 16.4 (Debian 16.4-1)" into "16.4".
