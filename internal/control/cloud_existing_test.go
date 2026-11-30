@@ -45,7 +45,7 @@ func (e changeEnv) noCall(t *testing.T, prefixes ...string) {
 func TestCloudFirstSyncInventoriesEverythingAlreadyThere(t *testing.T) {
 	e := cloudAPI(t)
 	p := e.prepare(t)
-	e.fake.Roles[e.roleARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
 	want := map[string]bool{}
 	for i, region := range []string{"ap-southeast-3", "ap-southeast-1"} {
 		var rs []cloud.Resource

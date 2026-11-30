@@ -100,7 +100,7 @@ func TestBoundedTop(t *testing.T) {
 // changes Argus made to it and the updates it ran.
 func TestMetricsCarryCloudContextAndEvents(t *testing.T) {
 	e := cloudAPI(t)
-	e.fake.Roles[e.roleARN()] = e.prepare(t).ExternalID
+	e.fake.Grant(e.roleARN(), e.prepare(t).ExternalID)
 	id := "i-0" + e.account
 	e.fake.Resources["ap-southeast-3"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: id, Name: "web-01", Region: "ap-southeast-3", State: "running", Size: "m6i.large"},

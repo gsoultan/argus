@@ -95,7 +95,7 @@ func TestCloudIdentityAvailability(t *testing.T) {
 func TestCloudConnectRefusesAnotherOrganizationsIdentity(t *testing.T) {
 	e := cloudAPI(t)
 	second := e.withSecond(false, otherOrg)
-	second.Roles[e.roleARN()] = e.prepare(t).ExternalID
+	second.Grant(e.roleARN(), e.prepare(t).ExternalID)
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts", "admin-token",
 		`{"provider":"aws","name":"payments-prod","accountId":"`+e.account+`","environment":"production","identity":"second"}`)
 	if w.Code != http.StatusForbidden {
@@ -123,7 +123,7 @@ func TestCloudConnectRefusesAnotherOrganizationsIdentity(t *testing.T) {
 // read with another one.
 func TestCloudAccountKeepsItsIdentity(t *testing.T) {
 	e := cloudAPI(t)
-	e.fake.Roles[e.roleARN()] = e.prepare(t).ExternalID
+	e.fake.Grant(e.roleARN(), e.prepare(t).ExternalID)
 	c := e.connect(t, http.StatusCreated)
 	if c.Identity != "main" {
 		t.Fatalf("connected on %q, want main", c.Identity)
@@ -170,7 +170,7 @@ func TestCloudAccountKeepsItsIdentity(t *testing.T) {
 func TestCloudMoveOnlyOnceTheRolesTrustIt(t *testing.T) {
 	e := cloudAPI(t)
 	ext := e.prepare(t).ExternalID
-	e.fake.Roles[e.roleARN()] = ext
+	e.fake.Grant(e.roleARN(), ext)
 	c := e.connect(t, http.StatusCreated)
 	second := e.withSecond(false)
 
@@ -206,7 +206,7 @@ func TestCloudMoveOnlyOnceTheRolesTrustIt(t *testing.T) {
 		t.Errorf("an operator moved an account: %d", w.Code)
 	}
 
-	second.Roles[e.roleARN()] = ext
+	second.Grant(e.roleARN(), ext)
 	w = do(t, e.h, http.MethodPost, path+"/check", "admin-token", body)
 	_ = json.Unmarshal(w.Body.Bytes(), &chk)
 	if !chk.Ready {
@@ -233,7 +233,7 @@ func TestCloudMoveOnlyOnceTheRolesTrustIt(t *testing.T) {
 // organization whose accounts use it.
 func TestCloudIdentityInUseCannotGo(t *testing.T) {
 	e := cloudAPI(t)
-	e.fake.Roles[e.roleARN()] = e.prepare(t).ExternalID
+	e.fake.Grant(e.roleARN(), e.prepare(t).ExternalID)
 	e.connect(t, http.StatusCreated)
 	ctx := PlatformContext(context.Background())
 	main := AWSIdentitySettings{ID: "main", Name: "Main", Source: IdentityDefault, Organizations: []string{}}

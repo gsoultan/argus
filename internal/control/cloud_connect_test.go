@@ -43,11 +43,11 @@ func TestCloudConnectFindsTheRolesByName(t *testing.T) {
 	if c := e.check(t, false); c.Ready || c.Detail == "" {
 		t.Fatalf("no role yet must be not ready, with why: %+v", c)
 	}
-	e.fake.Roles[e.roleARN()] = "argus-someone-elses-id"
+	e.fake.Grant(e.roleARN(), "argus-someone-elses-id")
 	if c := e.check(t, false); c.Ready {
 		t.Fatal("a role without this Argus's external id must not count as ready")
 	}
-	e.fake.Roles[e.roleARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
 	if c := e.check(t, false); !c.Ready {
 		t.Fatalf("the role is there: %+v", c)
 	}
@@ -75,12 +75,12 @@ func TestCloudConnectFindsTheRolesByName(t *testing.T) {
 func TestCloudConnectManageDefaultsToTheTemplatesRole(t *testing.T) {
 	e := cloudAPI(t)
 	p := e.prepare(t)
-	e.fake.Roles[e.roleARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
 	body := `{"provider":"aws","name":"payments-prod","accountId":"` + e.account + `","manage":true,"environment":"production"}`
 	if w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts", "admin-token", body); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("a missing manage role must be refused: %d %s", w.Code, w.Body)
 	}
-	e.fake.Roles["arn:aws:iam::"+e.account+":role/ArgusManage"] = p.ExternalID
+	e.fake.Grant("arn:aws:iam::"+e.account+":role/ArgusManage", p.ExternalID)
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts", "admin-token", body)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("connect: %d %s", w.Code, w.Body)
@@ -138,7 +138,7 @@ func TestCloudDeployOnlyInTheHomeAccountAndAudited(t *testing.T) {
 		t.Fatalf("check must follow the stack while it is made: %+v", c)
 	}
 	e.fake.Stack.State.Status, e.fake.Stack.State.Done = "CREATE_COMPLETE", true
-	e.fake.Roles[e.roleARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
 	if c := e.check(t, false); !c.Ready || c.Stack == nil || !c.Stack.Done {
 		t.Fatalf("done: %+v", c)
 	}

@@ -50,8 +50,8 @@ func changeAPI(t *testing.T) changeEnv {
 	t.Helper()
 	e := cloudAPI(t)
 	p := e.prepare(t)
-	e.fake.Roles[e.roleARN()] = p.ExternalID
-	e.fake.Roles[e.manageARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
+	e.fake.Grant(e.manageARN(), p.ExternalID)
 	region := "ap-southeast-3"
 	e.fake.Resources[region] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: e.account + "-i-1", Name: "pay-api-01", Region: region, State: "running",
@@ -104,7 +104,7 @@ func (e changeEnv) body(action, extra string) string {
 func TestCloudChangesNeedAManageRole(t *testing.T) {
 	e := cloudAPI(t)
 	p := e.prepare(t)
-	e.fake.Roles[e.roleARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
 	c := e.connect(t, http.StatusCreated)
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/changes", "admin-token",
 		`{"accountId":"`+c.ID+`","region":"ap-southeast-3","action":"stop","resourceId":"x"}`)
