@@ -87,7 +87,7 @@ func TestSuggestionRules(t *testing.T) {
 // its target group, to the asset's suggestion, the list and the bell.
 func TestSuggestionsFromHistory(t *testing.T) {
 	e := cloudAPI(t)
-	e.fake.Roles[e.roleARN()] = e.prepare(t).ExternalID
+	e.fake.Grant(e.roleARN(), e.prepare(t).ExternalID)
 	id := "i-0" + e.account
 	region := "ap-southeast-3"
 	e.fake.Resources[region] = []cloud.Resource{

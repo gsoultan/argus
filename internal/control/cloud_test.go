@@ -281,7 +281,7 @@ func (e cloudEnv) items(t *testing.T, kind string) []CloudItem {
 // id is not connected, and the attempt is in the audit chain.
 func TestCloudConnectRefusesARoleWithoutOurExternalID(t *testing.T) {
 	e := cloudAPI(t)
-	e.fake.Roles[e.roleARN()] = "argus-someone-elses-id"
+	e.fake.Grant(e.roleARN(), "argus-someone-elses-id")
 	e.connect(t, http.StatusUnprocessableEntity)
 	target := cloudTarget("aws", e.account, "payments-prod")
 	if n := auditCount(t, e.s, "cloud.account.refused", target); n != 1 {
@@ -329,7 +329,7 @@ func TestCloudConnectSyncAndDisconnect(t *testing.T) {
 	if !strings.Contains(p.Template, p.ExternalID) || !strings.Contains(p.Template, "arn:aws:iam::603914770215:role/argus-control") {
 		t.Fatalf("the template must trust this host and require the external id:\n%s", p.Template)
 	}
-	e.fake.Roles[e.roleARN()] = p.ExternalID
+	e.fake.Grant(e.roleARN(), p.ExternalID)
 	inst := cloud.Resource{Kind: cloud.KindInstance, ID: e.account + "-i-1", Name: "pay-api-01", Region: "ap-southeast-3",
 		State: "running", Size: "m6i.xlarge", Addresses: []string{"198.51.100.33"}}
 	sg := cloud.Resource{Kind: cloud.KindFirewall, ID: e.account + "-sg-1", Name: "sg-web-public", Region: "ap-southeast-3",
@@ -435,7 +435,7 @@ func waitCloudSync(t *testing.T, e cloudEnv, c CloudAccount) {
 // only fleet roles see it.
 func TestAssetCloudFollowsTheAgentsReport(t *testing.T) {
 	e := cloudAPI(t)
-	e.fake.Roles[e.roleARN()] = e.prepare(t).ExternalID
+	e.fake.Grant(e.roleARN(), e.prepare(t).ExternalID)
 	id := "i-0" + e.account
 	e.fake.Resources["ap-southeast-3"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: id, Name: "web-01", Region: "ap-southeast-3", State: "running", Size: "m6i.large",

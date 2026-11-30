@@ -120,11 +120,11 @@ func TestCloudConnectGoogleProject(t *testing.T) {
 	if c := check(); c.Ready || !strings.Contains(c.Detail, sa) {
 		t.Fatalf("no argus-read yet must be not ready, naming it: %+v", c)
 	}
-	fake.Roles[sa] = "argus-someone-elses-id"
+	fake.Grant(sa, "argus-someone-elses-id")
 	if c := check(); c.Ready {
 		t.Fatal("argus-read made for another organization must not count")
 	}
-	fake.Roles[sa] = p.ExternalID
+	fake.Grant(sa, p.ExternalID)
 	if c := check(); !c.Ready {
 		t.Fatalf("argus-read is there: %+v", c)
 	}
@@ -154,7 +154,7 @@ func TestCloudConnectGoogleProject(t *testing.T) {
 	if w := do(t, e.h, http.MethodPut, "/api/v1/cloud/accounts/"+c.ID+"/manage", "admin-token", `{"roleArn":"`+sa+`"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("argus-read cannot be the manage account: %d %s", w.Code, w.Body)
 	}
-	fake.Roles[manageSA] = p.ExternalID
+	fake.Grant(manageSA, p.ExternalID)
 	w = do(t, e.h, http.MethodPut, "/api/v1/cloud/accounts/"+c.ID+"/manage", "admin-token", `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("allow changes: %d %s", w.Code, w.Body)
@@ -191,8 +191,8 @@ func TestCloudGoogleProjectGrowsADisk(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small"},
 		{Kind: cloud.KindVolume, ID: "201", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "in-use", Size: "10 GiB",
@@ -248,8 +248,8 @@ func TestCloudGoogleProjectChangesMachineTypeLabelsAndProtection(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small"},
 		{Kind: cloud.KindVolume, ID: "201", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "in-use", Size: "10 GiB"},
@@ -335,8 +335,8 @@ func TestCloudGoogleProjectMakesAttachesAndDeletesDisksAndSnapshots(t *testing.T
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small",
 			Details: map[string]string{"rootDeviceName": "persistent-disk-0"},
@@ -441,8 +441,8 @@ func TestCloudGoogleProjectReservesAssignsAndReleasesAddresses(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", PublicIP: "34.1.2.3"},
 		{Kind: cloud.KindInstance, ID: "102", Name: "web-2", Region: "us-central1", Zone: "us-central1-a", State: "running"},
@@ -508,8 +508,8 @@ func TestCloudGoogleProjectRemovesAVMByItsTypedName(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small",
 			Links: []cloud.Ref{{Kind: cloud.KindVolume, ID: "200", Name: "persistent-disk-0"}}},
@@ -557,8 +557,8 @@ func TestCloudGoogleProjectLaunchesVMsInAZone(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small"},
 		{Kind: cloud.KindSubnet, ID: "801", Name: "default", Region: "us-central1", Network: "default"},
@@ -621,8 +621,8 @@ func TestCloudGoogleProjectMakesAndDeletesImages(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small"},
 	}
@@ -673,8 +673,8 @@ func TestCloudGoogleProjectChangesFirewallRulesByNetworkTag(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"gcp","accountId":"`+project+`","manage":true}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	web := []cloud.Rule{{Inbound: true, Protocol: "tcp", FromPort: 443, ToPort: 443, Source: "10.0.0.0/8"}}
 	fake.Resources["us-central1"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: "101", Name: "web-1", Region: "us-central1", Zone: "us-central1-a", State: "running", Size: "e2-small", Network: "700",

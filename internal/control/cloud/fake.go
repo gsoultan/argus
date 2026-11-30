@@ -104,6 +104,19 @@ func (f *Fake) admit(a Account) error {
 	return nil
 }
 
+// Grant lets roleARN in for externalID, as a trust policy naming it would.
+// Tests use it rather than writing Roles directly: connecting an account
+// starts a background sync that reads Roles under f.mu, so an unlocked write
+// after any request that connects races with it.
+func (f *Fake) Grant(roleARN, externalID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Roles == nil {
+		f.Roles = map[string]string{}
+	}
+	f.Roles[roleARN] = externalID
+}
+
 func (f *Fake) Verify(_ context.Context, a Account, actor Actor) (Identity, error) {
 	f.record("verify " + string(actor))
 	if err := f.admit(a); err != nil {

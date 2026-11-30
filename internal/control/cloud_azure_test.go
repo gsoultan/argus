@@ -94,7 +94,7 @@ func TestCloudConnectAzureSubscription(t *testing.T) {
 	if c := check(); c.Ready || !strings.Contains(c.Detail, "The subscription does not let Argus in yet") {
 		t.Fatalf("no role yet must be not ready, in words: %+v", c)
 	}
-	fake.Roles[reader] = "argus-someone-elses-id"
+	fake.Grant(reader, "argus-someone-elses-id")
 	if c := check(); c.Ready {
 		t.Fatal("a role given for another organization must not count")
 	}
@@ -108,7 +108,7 @@ func TestCloudConnectAzureSubscription(t *testing.T) {
 	if n := auditCount(t, e.s, "cloud.account.refused", cloudTarget("azure", sub, "payments-azure")); n != 1 {
 		t.Fatalf("a refused connection must be audited once, got %d", n)
 	}
-	fake.Roles[reader] = p.ExternalID
+	fake.Grant(reader, p.ExternalID)
 	if c := check(); !c.Ready {
 		t.Fatalf("the role is there: %+v", c)
 	}
@@ -155,7 +155,7 @@ func TestCloudConnectAzureSubscription(t *testing.T) {
 	if w := do(t, e.h, http.MethodPut, "/api/v1/cloud/accounts/"+c.ID+"/manage", "admin-token", `{}`); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("allowing changes with no manage role must be refused: %d %s", w.Code, w.Body)
 	}
-	fake.Roles[manage] = "argus-someone-elses-id"
+	fake.Grant(manage, "argus-someone-elses-id")
 	if w := do(t, e.h, http.MethodPut, "/api/v1/cloud/accounts/"+c.ID+"/manage", "admin-token", `{}`); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("a manage role given for another organization must not count: %d %s", w.Code, w.Body)
 	}
@@ -166,7 +166,7 @@ func TestCloudConnectAzureSubscription(t *testing.T) {
 	if w := do(t, e.h, http.MethodPut, "/api/v1/cloud/accounts/"+c.ID+"/manage", "operator-token", `{}`); w.Code == http.StatusOK {
 		t.Fatalf("only an administrator allows changes: %d", w.Code)
 	}
-	fake.Roles[manage] = p.ExternalID
+	fake.Grant(manage, p.ExternalID)
 	w = do(t, e.h, http.MethodPut, "/api/v1/cloud/accounts/"+c.ID+"/manage", "admin-token", `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("allow changes: %d %s", w.Code, w.Body)
@@ -239,7 +239,7 @@ func TestCloudAzureInventoryAndServerMatch(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"azure","accountId":"`+sub+`"}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[reader] = p.ExternalID
+	fake.Grant(reader, p.ExternalID)
 	const vm = "aaaaaaaa-0000-4000-8000-000000000001"
 	fake.Resources["eastus"] = []cloud.Resource{{Kind: cloud.KindInstance, ID: vm, Name: "web-1", Region: "eastus", Zone: "eastus-2",
 		State: "running", Size: "Standard_B2s", Addresses: []string{"10.0.1.5"}}}
@@ -307,8 +307,8 @@ func TestCloudAzureSubscriptionStopsResizesAndTags(t *testing.T) {
 			t.Fatalf("the manage role must hold no right to grant access and no wildcard: %s", act)
 		}
 	}
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	const vm = "aaaaaaaa-0000-4000-8000-000000000001"
 	fake.Resources["eastus"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: vm, Name: "web-1", Region: "eastus", Zone: "eastus-2", State: "running", Size: "Standard_B2s"},
@@ -383,8 +383,8 @@ func TestCloudAzureSubscriptionDisksAndSnapshots(t *testing.T) {
 			t.Fatalf("the command lacks %q:\n%s", want, p.Command)
 		}
 	}
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	const (
 		vm      = "aaaaaaaa-0000-4000-8000-000000000001"
 		osDisk  = "bbbbbbbb-0000-4000-8000-000000000001"
@@ -515,8 +515,8 @@ func TestCloudAzureSubscriptionPublicAddresses(t *testing.T) {
 			t.Fatalf("the command lacks %q:\n%s", want, p.Command)
 		}
 	}
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	const (
 		web  = "aaaaaaaa-0000-4000-8000-000000000001"
 		api  = "aaaaaaaa-0000-4000-8000-000000000002"
@@ -593,8 +593,8 @@ func TestCloudAzureSubscriptionRemovesAVM(t *testing.T) {
 			t.Fatalf("the command lacks %q:\n%s", want, p.Command)
 		}
 	}
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	const (
 		web  = "aaaaaaaa-0000-4000-8000-000000000001"
 		api  = "aaaaaaaa-0000-4000-8000-000000000002"
@@ -663,8 +663,8 @@ func TestCloudAzureSubscriptionLaunchesAVM(t *testing.T) {
 			t.Fatalf("the command lacks %q:\n%s", want, p.Command)
 		}
 	}
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	const (
 		web  = "aaaaaaaa-0000-4000-8000-000000000001"
 		nsg  = "ffffffff-0000-4000-8000-000000000001"
@@ -749,8 +749,8 @@ func TestCloudAzureSubscriptionChangesSecurityGroups(t *testing.T) {
 			t.Fatalf("the command lacks %q:\n%s", want, p.Command)
 		}
 	}
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
-	fake.Roles[p.ManageRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
+	fake.Grant(p.ManageRoleARN, p.ExternalID)
 	const (
 		web    = "aaaaaaaa-0000-4000-8000-000000000001"
 		nsg    = "ffffffff-0000-4000-8000-000000000001"
@@ -866,7 +866,7 @@ func TestCloudAzureSubscriptionCostsAreRead(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"azure","accountId":"`+sub+`"}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
 	today := time.Now().UTC().Format(time.DateOnly)
 	fake.CostRows = []cloud.CostRow{{Date: today, Service: "Virtual Machines", Amount: 12.5}, {Date: today, Service: "Storage", Amount: 2}}
 	w = do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts", "admin-token",
@@ -899,7 +899,7 @@ func TestCloudAzureSubscriptionWasteIsAzures(t *testing.T) {
 	w := do(t, e.h, http.MethodPost, "/api/v1/cloud/accounts/prepare", "admin-token", `{"provider":"azure","accountId":"`+sub+`"}`)
 	var p CloudPrepared
 	_ = json.Unmarshal(w.Body.Bytes(), &p)
-	fake.Roles[p.ReadRoleARN] = p.ExternalID
+	fake.Grant(p.ReadRoleARN, p.ExternalID)
 	const vm = "aaaaaaaa-0000-4000-8000-000000000001"
 	fake.Resources["eastus"] = []cloud.Resource{
 		{Kind: cloud.KindInstance, ID: vm, Name: "web-1", Region: "eastus", State: "stopped", Size: "Standard_D2s_v5", Details: map[string]string{"allocated": "yes"}},
