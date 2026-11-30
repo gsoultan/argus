@@ -136,6 +136,13 @@ Postgres's own local socket.
   alone anything already within a fifth. *Open in editor* puts `ALTER SYSTEM`
   and a reload in a query tab, so the usual checks, approvals and recording
   apply; *Open undo* gives the statements that put back what was read.
+  `ALTER SYSTEM` needs a superuser, which the DBA role is not, so at DBA
+  *Apply as postgres* makes the same change through the agent as the
+  server's postgres account (and reloads; a restart is still yours to do),
+  recorded and, on production, approved first. The Performance panel's
+  settings fixes, and a refused `ALTER SYSTEM` in the editor, offer the same.
+  Only memory, WAL, planner, parallel, autovacuum, statistics and timeout
+  settings: never one that runs a program, loads code or names a file.
   MySQL and MariaDB have their own Tuning: the InnoDB buffer pool, redo log
   and I/O settings and the in-memory temporary table limits. On MySQL 8 the
   statements are `SET PERSIST`; MariaDB and MySQL 5.7 have none, so they are

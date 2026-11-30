@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ResultsGrid, type GridResult } from '~/components/ResultsGrid'
-import type { Collected } from '~/components/DatabaseAdmin'
+import type { Admin, AdminOp, Collected } from '~/components/DatabaseAdmin'
 import { renderWithProviders } from '~/test/render'
 
 /**
@@ -118,5 +118,28 @@ describe('Results grid', () => {
     unmount()
     renderWithProviders(<ResultsGrid result={refused} narrow={false} level="read" canAsk />)
     expect(screen.getByText(/Use Ask for write access above/)).toBeInTheDocument()
+  })
+  // A DBA ran the Performance panel's fix for track_io_timing in the editor and
+  // Postgres refused it (42501): ALTER SYSTEM needs a superuser. The refusal
+  // said Argus would not help; at DBA it now offers to apply it as postgres.
+  it('offers to apply a refused ALTER SYSTEM as the postgres account at DBA', async () => {
+    const refused: GridResult = { id: 3, sql: "ALTER SYSTEM SET track_io_timing = on;\nSELECT pg_reload_conf();", cols: [], rows: [],
+      error: { error: 'permission denied to set parameter "track_io_timing"', code: '42501' } }
+    const ops: AdminOp[] = []
+    const admin = (async (op: AdminOp) => { ops.push(op); return { data: { sql: '' } } }) as Admin
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} />)
+    expect(screen.queryByText(/does not lend out/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Apply as postgres/ }))
+    await waitFor(() => expect(ops).toEqual([{ kind: 'settings.set', settings: [{ name: 'track_io_timing', value: 'on' }] }]))
+    expect(await screen.findByText(/Postgres reloaded and is using it now/)).toBeInTheDocument()
+  })
+
+  it('does not offer it for anything but settings Argus may change', () => {
+    const refused: GridResult = { id: 4, sql: "ALTER SYSTEM SET archive_command = 'x'", cols: [], rows: [],
+      error: { error: 'permission denied to set parameter "archive_command"', code: '42501' } }
+    const admin = (async () => ({})) as Admin
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} />)
+    expect(screen.queryByRole('button', { name: /Apply as postgres/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/You already have DBA access/)).toBeInTheDocument()
   })
 })

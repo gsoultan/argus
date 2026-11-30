@@ -289,6 +289,8 @@ type PGAdminOp struct {
 	Sources   []string `json:"sources,omitempty"`
 	Confirm   string   `json:"confirm,omitempty"`
 	Restart   bool     `json:"restart,omitempty"`
+	// Settings are for settings.set (see pgsettings.go).
+	Settings []PGSettingChange `json:"settings,omitempty"`
 	// Roles and privileges (see pgroles.go): the role to create, change,
 	// drop or describe; a membership; a grant or revoke.
 	RoleSpec  *PGRoleSpec   `json:"role,omitempty"`

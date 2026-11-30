@@ -81,6 +81,8 @@ export interface AdminOp {
   sources?: string[]
   confirm?: string
   restart?: boolean
+  /** settings.set: server settings changed as the postgres account (lib/pgSettings). */
+  settings?: { name: string; value?: string; reset?: boolean }[]
   /** Roles and privileges (see DatabaseRoles and internal/tunnel/pgroles.go). */
   role?: {
     name: string; rename?: string; login?: boolean; superuser?: boolean; createdb?: boolean; createrole?: boolean

@@ -5,7 +5,9 @@ import {
 } from '@mantine/core'
 import { IconCode, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
 import { FS, INK } from '~/theme'
-import { PanelFrame, type AdminPanelProps, type Collected } from '~/components/DatabaseAdmin'
+import { PanelFrame, type Admin, type AdminPanelProps, type Collected } from '~/components/DatabaseAdmin'
+import { ApplySettingsButton } from '~/components/ApplySettings'
+import { systemSettings } from '~/lib/pgSettings'
 import {
   PG_PERF_SQL, analyzePostgres, bytes, count, diagnoseStatement, duration, explainFor, ms, oneLine, parse, poolSummaries,
   type Area, type Finding, type PerfReport, type PgPerfFacts, type PoolerStats, type Severity,
@@ -18,8 +20,11 @@ the session recording shows each one, and Postgres decides what a level may
 see: below DBA other people's query text is hidden), plus, at DBA, what the
 agent reads of the PgBouncer in front (pooler.stats). The findings come from
 lib/pgPerformance, which is pure and tested; this file only gathers and
-shows. A fix is never run from here: "Open in editor" puts it in a query tab,
-where it is checked, approved and recorded like anything typed.
+shows. "Open in editor" puts a fix in a query tab, where it is checked,
+approved and recorded like anything typed. A fix that only changes server
+settings (ALTER SYSTEM) needs a superuser, which the DBA level role is not, so
+at DBA "Apply as postgres" runs it through the agent's helper instead
+(ApplySettings), recorded and approved the same way.
 */
 
 export interface PerformancePanelProps extends AdminPanelProps {
@@ -133,6 +138,7 @@ export function PerformancePanel(props: PerformancePanelProps) {
           <Stack gap="md" p="md" maw={1100}>
             <Summary loaded={loaded} level={level} />
             <FindingsList findings={loaded.report.findings} narrow={narrow} onOpenSql={onOpenSql} countingS={loaded.report.countingS}
+              admin={level === 'dba' ? props.admin : undefined} onApplied={() => void refresh()}
               engine="Postgres" connLabel="Connections & PgBouncer" partial={loaded.facts.statements === null} />
             {loaded.facts.statements && loaded.facts.statements.length > 0 && (
               <CostliestQueries facts={loaded.facts} narrow={narrow} onOpenSql={onOpenSql} />
@@ -146,9 +152,11 @@ export function PerformancePanel(props: PerformancePanelProps) {
 }
 
 /** The findings, filtered by area: shared by every engine's panel. */
-export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, connLabel, partial, openLabel = 'Open in editor', statement = 'statement' }: {
+export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, connLabel, partial, openLabel = 'Open in editor', statement = 'statement', admin, onApplied }: {
   findings: Finding[]; narrow: boolean; onOpenSql: (sql: string, name: string) => void; countingS: number
   engine: string; connLabel: string; partial?: boolean
+  /** At DBA on Postgres: a settings-only fix can be applied as the postgres account. */
+  admin?: Admin; onApplied?: () => void
   /** Where a fix goes, on its button; and what a fix is called. */
   openLabel?: string; statement?: string
 }) {
@@ -172,7 +180,8 @@ export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, c
         </Paper>
       ) : (
         <Stack gap="xs">
-          {shown.map((f) => <FindingCard key={f.id} f={f} openLabel={openLabel} statement={statement} onOpen={() => onOpenSql(f.sql!, f.title.slice(0, 40))} />)}
+          {shown.map((f) => <FindingCard key={f.id} f={f} openLabel={openLabel} statement={statement} onOpen={() => onOpenSql(f.sql!, f.title.slice(0, 40))}
+            admin={admin} onApplied={onApplied} />)}
         </Stack>
       )}
     </Box>
@@ -224,8 +233,11 @@ function Summary({ loaded, level }: { loaded: Loaded; level: AdminPanelProps['le
   )
 }
 
-function FindingCard({ f, onOpen, openLabel, statement }: { f: Finding; onOpen: () => void; openLabel: string; statement: string }) {
+function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied }: {
+  f: Finding; onOpen: () => void; openLabel: string; statement: string; admin?: Admin; onApplied?: () => void
+}) {
   const [showSql, setShowSql] = useState(false)
+  const settings = admin && f.sql ? systemSettings(f.sql) : null
   const sev = SEVERITY[f.severity]
   return (
     <Paper withBorder p="sm" radius="md" style={{ borderLeft: `3px solid var(--mantine-color-${sev.color}-6)` }}>
@@ -246,6 +258,7 @@ function FindingCard({ f, onOpen, openLabel, statement }: { f: Finding; onOpen: 
               {showSql ? `Hide ${statement}` : `Show ${statement}`}
             </Button>
             <Button size="compact-xs" variant="light" leftSection={<IconPlayerPlay size={12} />} onClick={onOpen}>{openLabel}</Button>
+            {admin && settings && <ApplySettingsButton admin={admin} changes={settings} onDone={onApplied} />}
           </Group>
           {showSql && <Code block mt={6} style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{f.sql}</Code>}
         </>
