@@ -2785,6 +2785,14 @@ export interface ScriptReport {
 }
 
 /** A server's Updates tab. */
+/** The middle of how long one mode's finished runs took (control: RunTypical). */
+export interface RunTypical {
+  runs: number
+  ms: number
+  /** Per planned package, from runs that planned some. */
+  perPackageMs?: number
+}
+
 export interface PackagesView {
   hostname: string
   enrolled: boolean
@@ -2805,6 +2813,12 @@ export interface PackagesView {
   /** When the server's agent last reported; absent from an older control plane. */
   heardAt?: string | null
   runs: PackageRun[]
+  /**
+   * How long finished runs of each mode took across the organization: the
+   * time left for a run on a server that never did one. Absent from older
+   * control planes, and when it could not be read.
+   */
+  typical?: Partial<Record<PackageRun['mode'], RunTypical>>
 }
 
 export interface PackageFleetRow {

@@ -410,3 +410,17 @@ navigates twice gets a service worker claiming the page on the second load,
 after which it re-issues requests invisibly to `page.route` -- the interception
 silently does nothing and the assertion passes against real data. Make the
 stubbed payload a shape the fixture cannot produce, so that failure is loud.
+
+## Time left on running tasks (2026-11)
+
+Every running task says how long it has left through one component,
+`components/TimeLeft.tsx`, over `lib/eta.ts`. Never write a countdown by hand.
+The estimate comes from one of three sources, and its tooltip names which:
+progress measured on this run (bytes, rows, steps out of a known total),
+what the same work took before (the server's own runs, then the
+organization's `PackagesView.typical`; size-scaled where sizes are known), or
+nothing, in which case it says "estimating…" or "no estimate yet" and why. Past
+what earlier runs took it says "longer than usual" in amber, never a negative
+countdown. Work the control plane keeps no history of (SQL statements, Trash's
+copy rate, Argus's own updates, agent updates) is learned in the browser
+under `argus-durations`, keyed by a hash so no SQL text is stored.

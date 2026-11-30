@@ -14,6 +14,8 @@ import {
 import { SectionCard } from '~/components/page'
 import { absTime, bytes, relTime } from '~/components/primitives'
 import { backupDownloadUrl } from '~/lib/live'
+import { backupEta, previousBackup, restoreExpect, testExpect } from '~/lib/backupEta'
+import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
   backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelRestore, useDeleteBackup,
@@ -135,9 +137,9 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
           {error && <Alert color="rose" variant="light">{(error as Error).message}</Alert>}
           {isPending && <Loader size="sm" />}
           {data?.running && <RunningCard b={data.running} view={data} ms={ms} onCancel={canBackup ? () => void onCancel(data.running!) : undefined} />}
-          {data?.testing && <TestingCard t={data.testing} database={database} dba={dba} onOpen={() => setReport(data.testing!.id)} />}
+          {data?.testing && <TestingCard t={data.testing} view={data} database={database} dba={dba} onOpen={() => setReport(data.testing!.id)} />}
           {data?.restores.filter((r) => r.state === 'running' || r.state === 'pending').map((r) => (
-            <RestoreCard key={r.id} r={r} database={database} dba={dba} />
+            <RestoreCard key={r.id} r={r} view={data} database={database} dba={dba} />
           ))}
           {data && <BackupTiles view={data} narrow={narrow} ms={ms} />}
           {data && <ScheduleLine s={data.schedule} database={database} admin={admin} storage={data.storage} />}
@@ -165,7 +167,8 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
 
 /** A backup in progress. pg_dump has no percentage, so the bar is scaled to the previous run and says so. */
 function RunningCard({ b, view, ms, onCancel }: { b: DatabaseBackup; view: BackupsView; ms?: boolean; onCancel?: () => void }) {
-  const last = view.backups.find((x) => x.state === 'done' && x.id !== b.id)
+  const last = previousBackup(view, b)
+  const eta = backupEta(view, b)
   const [, tick] = useState(0)
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t) }, [])
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(b.startedAt)) / 1000))
@@ -185,14 +188,18 @@ function RunningCard({ b, view, ms, onCancel }: { b: DatabaseBackup; view: Backu
       <Group justify="space-between" mt={4}>
         <Text size={FS.micro} ff="monospace">{stageWords(b.stage, b.detail, ms)}</Text>
         <Text size={FS.micro} c={stale ? 'amber' : 'dimmed'}>
-          {stale ? `nothing reported for ${relTime(b.reportedAt)}` : pct !== null ? `Last backup was ${bytes(last!.bytes)}, so this is about ${pct} %` : 'first backup, so no estimate'}
+          {stale ? `nothing reported for ${relTime(b.reportedAt)}` : pct !== null ? `Last backup was ${bytes(last!.bytes)}, so this is about ${pct} %` : 'first backup'}
         </Text>
+      </Group>
+      <Group justify="flex-end" mt={2}>
+        <TimeLeft startedAt={b.startedAt} fraction={eta.fraction} expectedMs={eta.expectedMs}
+          unknown="This is the first backup of this database, so there is no earlier one to measure against." />
       </Group>
     </Box>
   )
 }
 
-function RestoreCard({ r, database, dba }: { r: DatabaseRestore; database: Database; dba: boolean }) {
+function RestoreCard({ r, view, database, dba }: { r: DatabaseRestore; view: BackupsView; database: Database; dba: boolean }) {
   const cancel = useCancelRestore()
   const onCancel = async () => {
     try {
@@ -222,7 +229,11 @@ function RestoreCard({ r, database, dba }: { r: DatabaseRestore; database: Datab
       ) : (
         <>
           <Progress value={100} animated size="sm" mt={6} color="azure" />
-          <Text size={FS.micro} ff="monospace" mt={4}>{stageWords(r.stage, r.detail, isMS(database))}</Text>
+          <Group justify="space-between" mt={4} wrap="nowrap" gap="xs">
+            <Text size={FS.micro} ff="monospace">{stageWords(r.stage, r.detail, isMS(database))}</Text>
+            <TimeLeft startedAt={r.startedAt ?? r.createdAt} expectedMs={restoreExpect(view, r)}
+              unknown="No restore or test restore has finished on this database yet, so there is nothing to measure against. A test restore gives the next one an estimate." />
+          </Group>
         </>
       )}
     </Box>
@@ -295,7 +306,7 @@ const TEST_COLOR: Record<BackupTest['state'], string> = { running: 'azure', pass
 const TEST_WORD: Record<BackupTest['state'], string> = { running: 'testing', passed: 'passed', warned: 'passed with warnings', failed: 'failed', skipped: 'skipped' }
 
 /** A test restore in progress. */
-function TestingCard({ t, database, dba, onOpen }: { t: BackupTest; database: Database; dba: boolean; onOpen: () => void }) {
+function TestingCard({ t, view, database, dba, onOpen }: { t: BackupTest; view: BackupsView; database: Database; dba: boolean; onOpen: () => void }) {
   const cancel = useCancelBackupTest()
   const [, tick] = useState(0)
   useEffect(() => { const x = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(x) }, [])
@@ -324,6 +335,10 @@ function TestingCard({ t, database, dba, onOpen }: { t: BackupTest; database: Da
       <Group justify="space-between" mt={4}>
         <Text size={FS.micro} ff="monospace">{stageWords(t.stage, t.detail)}</Text>
         <Text size={FS.micro} c="dimmed">Runs at low priority. A backup that needs the server stops it, and it is tried again later.</Text>
+      </Group>
+      <Group justify="flex-end" mt={2}>
+        <TimeLeft startedAt={t.startedAt} expectedMs={testExpect(view, t)}
+          unknown="This is the first test restore of this database, so there is nothing to measure against." />
       </Group>
     </Box>
   )

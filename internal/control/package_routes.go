@@ -653,6 +653,9 @@ func (a *API) getAssetPackages(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "package updates", err)
 		return
 	}
+	if typ, err := a.store.PackageRunTypical(r.Context()); err == nil {
+		t.view.Typical = typ
+	}
 	writeJSON(w, http.StatusOK, t.view)
 }
 

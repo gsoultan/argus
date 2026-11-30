@@ -14,6 +14,8 @@ import {
 } from '~/lib/managedReplicas'
 import { assetName } from '~/lib/assetType'
 import { FS } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { expectFromRuns } from '~/lib/eta'
 import { canSee } from '~/lib/roles'
 import type { Database, DatabaseReplica, ReadEndpoint, ReadEndpointAsk, ReadEndpointChoice } from '~/types/domain'
 
@@ -58,7 +60,7 @@ export function StreamingReplicas({ database, narrow }: { database: Database; na
             <Table.Tr><Table.Th>Replica</Table.Th><Table.Th>Where it is</Table.Th>{!narrow && <Table.Th>Asked</Table.Th>}<Table.Th></Table.Th></Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {rows.map((r) => <ReplicaRow key={r.id} r={r} narrow={narrow} endpoint={ep} />)}
+            {rows.map((r) => <ReplicaRow key={r.id} r={r} narrow={narrow} endpoint={ep} expectedMs={r.state === 'running' ? expectFromRuns(r, rows) : null} />)}
           </Table.Tbody>
         </Table>
       )}
@@ -67,7 +69,7 @@ export function StreamingReplicas({ database, narrow }: { database: Database; na
   )
 }
 
-function ReplicaRow({ r, narrow, endpoint }: { r: DatabaseReplica; narrow: boolean; endpoint: ReadEndpoint | null }) {
+function ReplicaRow({ r, narrow, endpoint, expectedMs }: { r: DatabaseReplica; narrow: boolean; endpoint: ReadEndpoint | null; expectedMs: number | null }) {
   const words = r.state === 'running' && r.detail ? `${replicaStage(r)} · ${r.detail}` : replicaStage(r)
   const health = replicaHealth(r)
   const inEndpoint = endpointStatus(r, endpoint)
@@ -84,6 +86,10 @@ function ReplicaRow({ r, narrow, endpoint }: { r: DatabaseReplica; narrow: boole
             leftSection={r.state === 'running' ? <Loader size={8} color="azure" /> : undefined}>{r.state}</Badge>
           <Box>
             {!health && <Text size={FS.meta} lineClamp={2}>{words}</Text>}
+            {r.state === 'running' && (
+              <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs}
+                unknown="No replica of this database has finished being made yet, so there is nothing to go by." />
+            )}
             {health && (
               <Text size={FS.meta} c={health.color === 'teal' ? undefined : health.color} fw={health.color === 'teal' ? undefined : 600}>
                 {health.words}{r.watchedAt ? ` · as of ${relTime(r.watchedAt)}` : ''}

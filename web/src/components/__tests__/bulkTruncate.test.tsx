@@ -40,7 +40,7 @@ describe('BulkTruncateDialog', () => {
     expect(go).toBeDisabled()
     fireEvent.change(screen.getByLabelText(/to go ahead/), { target: { value: 'crm/5 tables' } })
     fireEvent.click(go)
-    expect(onRun).toHaveBeenCalledWith('TRUNCATE public.t0, public.t1, public.t2, public.t3, public.t4 CASCADE', 'crm/5 tables')
+    expect(onRun).toHaveBeenCalledWith('TRUNCATE public.t0, public.t1, public.t2, public.t3, public.t4 CASCADE', 'crm/5 tables', expect.any(Number))
   })
 
   const big = readFacts([
@@ -63,7 +63,7 @@ describe('BulkTruncateDialog', () => {
     expect(go.dataset.fresh).toBe(String(3600 * 1000))
     expect(go.dataset.required).toBe('true')
     fireEvent.click(go)
-    expect(onRun).toHaveBeenCalledWith('TRUNCATE public.t0, public.t1', 'crm/public.t0, public.t1 without a copy')
+    expect(onRun).toHaveBeenCalledWith('TRUNCATE public.t0, public.t1', 'crm/public.t0, public.t1 without a copy', undefined)
   })
 
   it('needs someone who can take the backup', () => {

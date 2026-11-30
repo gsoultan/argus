@@ -5,6 +5,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { IconArrowsShuffle, IconCopy, IconPackage, IconPlayerPlay, IconRefreshAlert } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
 import { absTime, bytes, relTime } from '~/components/primitives'
 import { PanelFrame, type AdminPanelProps } from '~/components/DatabaseAdmin'
 import { ButtonLink } from '~/components/links'
@@ -316,6 +317,10 @@ function Upgrade({ c, database, dba, busy, onStart }: {
           <Text size={FS.meta}>
             {last.running ? 'Running' : last.error ? 'Stopped' : 'Finished'}
             {last.startedBy ? `, started by ${last.startedBy}` : ''}{last.startedAt ? ` ${relTime(last.startedAt)}` : ''}.
+            {last.running && last.steps?.length ? (
+              <> <TimeLeft size={FS.meta} startedAt={last.startedAt}
+                fraction={last.steps.filter((s) => s.state === 'done' || s.state === 'skipped').length / last.steps.length} /></>
+            ) : null}
           </Text>
           {last.error && <Text size={FS.meta} c="rose">{last.error}</Text>}
           <Steps steps={last.steps ?? []} />

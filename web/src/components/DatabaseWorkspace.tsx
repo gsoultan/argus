@@ -45,6 +45,8 @@ import { WriteCheckDialog, dropFactsSQL, type PGCheck, type WriteCheckState } fr
 import { GUARD_DROP_DB, needsCheck, type PGGuard } from '~/lib/sqlClass'
 import { splitSQL } from '~/lib/sqlSplit'
 import { NO_COPY, readFacts, textArray, truncateSet, TRUNCATE_FACTS_SQL, type TruncateSet } from '~/lib/bulkTruncate'
+import { keyOf, recall, remember, typical } from '~/lib/eta'
+import { TimeLeft } from '~/components/TimeLeft'
 import { BulkTruncateDialog, NoRoomDialog, NO_ROOM, type BulkTruncateState, type NoRoomState } from '~/components/BulkTruncate'
 import { grantedLess, noticeShort, warningsIn, type PGNotice } from '~/lib/pgNotices'
 import { SaveQueryDialog, SavedQueriesList } from '~/components/SavedQueries'
@@ -165,6 +167,8 @@ interface Result {
   done?: PGAnswer
   error?: PGAnswer
   startedAt: number
+  /** What this statement took before, or its size times a learned rate (lib/eta). */
+  expectedMs?: number | null
 }
 
 /**
@@ -179,10 +183,34 @@ interface Script {
   /** 1-based statement being checked or run. */
   at: number
   note?: string
+  /** When it started, and what each statement took here before: for the time left. */
+  startedAt: number
+  expects: (number | null)[]
 }
 
 /** What the person decided in a dialog that paused a script. */
-type Gate = { go: boolean; confirm?: string; sql?: string }
+type Gate = { go: boolean; confirm?: string; sql?: string; bytes?: number }
+
+/**
+ * What a statement is expected to take, for its time left: what the same
+ * statement took here before, or, for a TRUNCATE whose tables go to Trash,
+ * their size times how fast Trash copied here before. Null when neither.
+ */
+export function expectFor(db: string, stmt: string, bytes?: number): number | null {
+  const same = typical(recall(keyOf(db, 'sql', stmt)))
+  if (same !== null) return same
+  if (bytes && bytes > 0) {
+    const rate = typical(recall(keyOf(db, 'trash-rate')))
+    if (rate !== null) return bytes * rate
+  }
+  return null
+}
+
+/** Remembers what a statement took; `bytes` when Trash copied that much, to learn its rate. */
+export function learnFrom(db: string, stmt: string, ms: number, bytes?: number) {
+  remember(keyOf(db, 'sql', stmt), ms)
+  if (bytes && bytes > 1024 * 1024) remember(keyOf(db, 'trash-rate'), ms / bytes)
+}
 
 /**
  * Whether a checked write in a script touches only this session's temp
@@ -590,11 +618,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // final answer. It does not end the job: the caller does, after one
   // statement or after a script's last. `at` is where the statement starts
   // in the editor, so an error is marked where Postgres says.
-  const runPart = useCallback((key: string, stmt: string, maxRows: number, at: number, confirm?: string, onStart?: (r: Result) => void, approval?: string) =>
+  const runPart = useCallback((key: string, stmt: string, maxRows: number, at: number, confirm?: string, onStart?: (r: Result) => void, approval?: string, bytes?: number) =>
     new Promise<{ r: Result; a: PGAnswer }>((resolve) => {
       const id = nextId.current++
       const b = bindFor(stmt, key)
-      const r: Result = { id, sql: stmt, cols: [], rows: [], startedAt: Date.now() }
+      const r: Result = { id, sql: stmt, cols: [], rows: [], startedAt: Date.now(), expectedMs: expectFor(database.id, stmt, bytes) }
       live.current.set(id, { tab: key, r })
       runningRef.current = { id, tab: key }
       setRunning(runningRef.current)
@@ -611,6 +639,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         live.current.delete(id)
         if (a.type === 'done') r.done = a
         else r.error = a
+        if (a.type === 'done') learnFrom(database.id, stmt, Date.now() - r.startedAt, a.trash?.length ? bytes : undefined)
         setResults((prev) => ({ ...prev, [key]: { ...r } }))
         if (a.type === 'error' && a.position) {
           const from = pgErrorOffset(b.sql, a.position, at, (o) => originalOffset(b, o))
@@ -627,7 +656,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         r.error = a
         resolve({ r, a })
       }
-    }), [send, bindFor])
+    }), [send, bindFor, database.id])
 
   const startRun = useCallback((job: Extract<Job, { kind: 'run' }>) => {
     setScripts(({ [job.tab]: _s, ...rest }) => rest)
@@ -672,7 +701,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     let job = start
     const key = job.tab
     let total = job.stmts.length
-    const sc: Script = { parts: [], stmts: job.stmts.map((x) => x.sql), state: 'running', at: 1 }
+    const sc: Script = { parts: [], stmts: job.stmts.map((x) => x.sql), state: 'running', at: 1, startedAt: Date.now(), expects: job.stmts.map((x) => expectFor(database.id, x.sql)) }
     const publish = () => setScripts((p) => ({ ...p, [key]: { ...sc, parts: [...sc.parts] } }))
     scriptStop.current.delete(key)
     runningRef.current = { id: -1, tab: key }
@@ -690,6 +719,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       // A script that only empties tables is checked and confirmed once,
       // and runs as the one TRUNCATE the person confirmed.
       let preConfirm: string | undefined
+      // What the tables to empty hold, so Trash's copy can be timed.
+      let preBytes: number | undefined
       if (job.bulk) {
         const g = await askBulk(key, job.bulk)
         if (!g.go || !g.sql) {
@@ -699,7 +730,10 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           job = { ...job, stmts: [{ sql: g.sql, at: job.stmts[0]?.at ?? 0 }] }
           total = 1
           sc.stmts = [g.sql]
+          sc.expects = [expectFor(database.id, g.sql, g.bytes)]
+          sc.startedAt = Date.now()
           preConfirm = g.confirm
+          preBytes = g.bytes
           publish()
         }
       }
@@ -713,6 +747,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           break
         }
         let confirm: string | undefined = i === 0 ? preConfirm : undefined
+        const bytes = i === 0 ? preBytes : undefined
         if (needsCheck(stmt)) {
           const c = await check(stmt, key)
           if (c.type === 'check' && c.check) {
@@ -741,11 +776,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           break
         }
         const onStart = (r: Result) => { sc.parts[i] = r; publish() }
-        let res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval)
+        let res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval, bytes)
         if (res.a.type === 'error' && res.a.guard) {
           const guard = res.a.guard
           const g = await ask(n, total, () => openGuard(stmt, key, guard))
-          if (g.go) { confirm = g.confirm; res = await runPart(key, stmt, job.maxRows, at, g.confirm, onStart, approval) }
+          if (g.go) { confirm = g.confirm; res = await runPart(key, stmt, job.maxRows, at, g.confirm, onStart, approval, bytes) }
           else {
             publish()
             sc.note = `Argus stopped statement ${n} of ${total} before it ran; it and the rest did not run.${open()}`
@@ -756,7 +791,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           const why = res.a.error ?? ''
           const sure = confirm
           const g = await ask(n, total, () => setNoRoom({ tab: key, sql: stmt, why, confirm: sure, script: true }))
-          if (g.go) { confirm = sure + NO_COPY; res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval) }
+          if (g.go) { confirm = sure + NO_COPY; res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval, bytes) }
           else {
             publish()
             sc.note = `Stopped at statement ${n} of ${total}, as you chose: Trash had no room for a copy, so nothing was emptied.${total > n ? ' The statements after it did not run.' : ''}${open()}`
@@ -768,7 +803,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           const id = await askApproval(items, { why: res.a.error })
           if (id) {
             approval = id
-            res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval)
+            res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval, bytes)
           }
         }
         publish()
@@ -793,7 +828,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       scriptStop.current.delete(key)
       finished()
     })()
-  }, [runPart, check, ask, askBulk, openGuard, finished, bindFor, askApproval])
+  }, [runPart, check, ask, askBulk, openGuard, finished, bindFor, askApproval, database.id])
 
   const startExplain = useCallback((job: Extract<Job, { kind: 'explain' }>) => {
     const key = job.tab
@@ -1644,7 +1679,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         }} />
       <BulkTruncateDialog state={bulk} db={database.dbname} label={database.label} needsApproval={writesNeedApproval(database)} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
         onClose={() => { setBulk(null); answerGate({ go: false }) }}
-        onRun={(text, confirm) => { setBulk(null); answerGate({ go: true, confirm, sql: text }) }} />
+        onRun={(text, confirm, bytes) => { setBulk(null); answerGate({ go: true, confirm, sql: text, bytes }) }} />
       <WriteCheckDialog state={writeCheck} label={database.label} step={gateStep} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
         onClose={() => { setWriteCheck(null); answerGate({ go: false }) }}
         onBackups={() => { setWriteCheck(null); answerGate({ go: false }); setView('query'); setPanel('backups') }}
@@ -1699,6 +1734,7 @@ function ScriptSteps({ script, shownId, narrow, onPick }: {
             ? `Running statement ${script.at} of ${total}…`
             : script.note}
         </Text>
+        {script.state === 'running' && <ScriptTimeLeft script={script} />}
       </Group>
       <ScrollArea type="auto" scrollbarSize={6} offsetScrollbars="x">
         <Group gap={4} wrap="nowrap" pb={2}>
@@ -1731,6 +1767,27 @@ function ScriptSteps({ script, shownId, narrow, onPick }: {
       </ScrollArea>
     </Box>
   )
+}
+
+/**
+ * A script's time left: what is left of the statement running now, plus
+ * each statement after it, by what it took before or, failing that, by
+ * the average of the statements this run has finished. Until one has, and
+ * where nothing ran before, by the count of statements done.
+ */
+function ScriptTimeLeft({ script }: { script: Script }) {
+  const total = script.stmts.length
+  const i = Math.min(script.at, total) - 1
+  const cur = script.parts[i]
+  const took = script.parts.slice(0, i).map((p) => p?.done?.ms).filter((ms): ms is number => ms !== undefined)
+  const avg = took.length ? took.reduce((x, y) => x + y, 0) / took.length : null
+  let expect: number | null = 0
+  for (let k = i; k < total && expect !== null; k++) {
+    const v = (k === i ? cur?.expectedMs : script.expects[k]) ?? avg
+    expect = v === null ? null : expect + v
+  }
+  if (expect !== null && cur) return <TimeLeft startedAt={cur.startedAt} expectedMs={expect} prefix="· " />
+  return <TimeLeft startedAt={script.startedAt} fraction={total ? i / total : null} prefix="· " />
 }
 
 /* ── Left bar ───────────────────────────────────────────────────────────── */

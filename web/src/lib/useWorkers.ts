@@ -10,6 +10,8 @@ export interface ChainState {
   links: ChainLink[]
   head: string | null
   progress: number
+  /** When the build now going started (epoch ms), for its time left. */
+  startedAt: number | null
   ms: number | null
   error: string | null
   /**
@@ -22,7 +24,7 @@ export interface ChainState {
 }
 
 const IDLE: ChainState = {
-  status: 'idle', links: [], head: null, progress: 0, ms: null, error: null,
+  status: 'idle', links: [], head: null, progress: 0, startedAt: null, ms: null, error: null,
   againstServer: false, verified: null,
 }
 
@@ -41,7 +43,7 @@ export function useAuditChain(events: ChainInput[] | undefined) {
         setState((s) => ({ ...s, progress: m.total ? m.done / m.total : 0 }))
       } else if (m.type === 'built') {
         setState({
-          status: 'ready', links: m.links, head: m.head, progress: 1, ms: m.ms,
+          status: 'ready', links: m.links, head: m.head, progress: 1, startedAt: null, ms: m.ms,
           error: null, againstServer: m.againstServer, verified: null,
         })
       } else if (m.type === 'verified') {
@@ -62,7 +64,7 @@ export function useAuditChain(events: ChainInput[] | undefined) {
 
   useEffect(() => {
     if (!events || events.length === 0 || !workerRef.current) return
-    setState({ ...IDLE, status: 'working' })
+    setState({ ...IDLE, status: 'working', startedAt: Date.now() })
     workerRef.current.postMessage({ type: 'build', events })
   }, [events])
 

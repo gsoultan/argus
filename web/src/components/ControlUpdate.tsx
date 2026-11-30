@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Alert, Anchor, Badge, Box, Button, Card, Group, Progress, Radio, Skeleton, Stack, Text, ThemeIcon,
 } from '@mantine/core'
@@ -18,6 +18,8 @@ import {
   controlUpdateKey, useCancelControlUpdate, useCheckControlUpdate, useRequestControlUpdate,
 } from '~/lib/queries'
 import { FS, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { keyOf, recall, remember, typical } from '~/lib/eta'
 
 /**
  * Settings › Argus itself › Updates: argus-control updating itself.
@@ -64,6 +66,7 @@ export function ControlUpdatePanel({ v, unreachable }: { v: ControlUpdateView; u
   // The last update's outcome is shown until someone starts another, or for
   // a day, whichever comes first.
   const recent = u && !running && Date.now() - new Date(u.at).getTime() < 24 * 3600_000 ? u : null
+  useEffect(() => { if (u?.state === 'done') learnUpdate(u) }, [u])
   return (
     <Stack gap="sm" data-testid="control-update">
       <Versions v={v} busy={running} />
@@ -252,6 +255,26 @@ const LABEL: Record<ControlUpdateState, string> = {
   cancelled: 'Cancelled',
 }
 
+/*
+The control plane keeps only its latest update, so how long one takes is
+learned in this browser: from the helper taking it to done, once per update.
+The wait for sessions to end comes before that and is not counted.
+*/
+const UPDATE_KEY = keyOf('control-update')
+
+function updateStart(u: ControlUpdateStatus): string | undefined {
+  return u.steps?.find((s) => s.state !== 'waiting')?.at
+}
+
+function learnUpdate(u: ControlUpdateStatus) {
+  const seen = keyOf('control-update-seen', u.id)
+  const from = updateStart(u)
+  const to = u.steps?.find((s) => s.state === 'done')?.at ?? u.at
+  if (!from || recall(seen).length) return
+  remember(seen, 1)
+  remember(UPDATE_KEY, Date.parse(to) - Date.parse(from))
+}
+
 function Progressing({ u, v, unreachable }: { u: ControlUpdateStatus; v: ControlUpdateView; unreachable?: boolean }) {
   const cancel = useCancelControlUpdate()
   const at = Math.max(0, ORDER.indexOf(u.state))
@@ -268,6 +291,10 @@ function Progressing({ u, v, unreachable }: { u: ControlUpdateStatus; v: Control
         : undefined}>
       <Stack gap="sm" data-testid="update-progress" data-state={u.state}>
         <Progress value={pct} color={u.state === 'rolling_back' ? 'amber' : 'azure'} animated />
+        {u.state !== 'waiting' && u.state !== 'rolling_back' && (
+          <TimeLeft startedAt={updateStart(u)} expectedMs={typical(recall(UPDATE_KEY))}
+            unknown="This browser has not watched an update of Argus finish before, so there is nothing to go by yet." />
+        )}
         {unreachable && (
           <Alert color="azure" icon={<IconLoader2 size={16} />} p="xs">
             <Text size={FS.body} lh={1.5}>The control plane is restarting. This page reconnects when it is back.</Text>

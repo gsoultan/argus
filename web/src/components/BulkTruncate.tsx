@@ -53,7 +53,8 @@ export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId
   needsApproval?: boolean
   databaseId?: string
   canBackup?: boolean
-  onRun: (sql: string, confirm: string) => void
+  /** `bytes` is what the tables hold, so the run can say how long Trash's copy takes. */
+  onRun: (sql: string, confirm: string, bytes?: number) => void
   onClose: () => void
 }) {
   const [leaveOut, setLeaveOut] = useState(false)
@@ -89,7 +90,7 @@ export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId
   const phraseOK = ready && typed === phrase
   const sql = plan ? truncateSQL(plan.run, state.set.cascade) : ''
   const emptied = plan ? plan.run.length + plan.reached.length : state.set.names.length
-  const go = () => onRun(sql, typed)
+  const go = () => onRun(sql, typed, withoutCopy ? undefined : plan?.bytes)
   const verb = `Empty ${n(emptied)} ${emptied === 1 ? 'table' : 'tables'}`
 
   const box = (tone: 'rose' | 'amber' | 'plain') => ({

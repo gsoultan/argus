@@ -1590,6 +1590,59 @@ type PackagesView struct {
 	// say how fresh a run's progress is.
 	HeardAt *time.Time   `json:"heardAt"`
 	Runs    []PackageRun `json:"runs"`
+	// Typical is how long finished runs of each mode took across the
+	// organization, so a run on a server that never did one (a release
+	// upgrade, most often) still says roughly how long it has left.
+	// Absent when it could not be read: an estimate is never worth
+	// failing the tab for.
+	Typical map[string]RunTypical `json:"typical,omitempty"`
+}
+
+// RunTypical is the middle of how long one mode's finished runs took.
+type RunTypical struct {
+	// Runs is how many it is taken from.
+	Runs int   `json:"runs"`
+	Ms   int64 `json:"ms"`
+	// PerPackageMs is the same per planned package, from runs that planned
+	// some, for a run whose size is known before it starts.
+	PerPackageMs int64 `json:"perPackageMs,omitempty"`
+}
+
+// typicalWindow is how far back PackageRunTypical looks, and typicalRuns
+// how many of the newest runs it takes at most, which bounds its cost on a
+// large fleet and keeps it following what servers do now.
+const (
+	typicalWindow = "180 days"
+	typicalRuns   = 2000
+)
+
+// PackageRunTypical is RunTypical per mode, from the newest finished runs
+// that did their work (state done) in the organization.
+func (s *Store) PackageRunTypical(ctx context.Context) (map[string]RunTypical, error) {
+	rows, err := s.db(ctx).Query(ctx, `
+		SELECT mode, count(*)::int,
+		       percentile_cont(0.5) WITHIN GROUP (ORDER BY ms)::int8,
+		       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY ms / planned) FILTER (WHERE planned > 0), 0)::int8
+		FROM (SELECT mode, planned, extract(epoch FROM finished_at - started_at) * 1000 AS ms
+		        FROM package_runs
+		       WHERE state = 'done' AND started_at IS NOT NULL AND finished_at > started_at
+		         AND finished_at > now() - interval '`+typicalWindow+`'
+		       ORDER BY finished_at DESC LIMIT $1) r
+		GROUP BY mode`, typicalRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]RunTypical{}
+	for rows.Next() {
+		var mode string
+		var t RunTypical
+		if err := rows.Scan(&mode, &t.Runs, &t.Ms, &t.PerPackageMs); err != nil {
+			return nil, err
+		}
+		out[mode] = t
+	}
+	return out, rows.Err()
 }
 
 // nextWindow is when r's window next opens after now.

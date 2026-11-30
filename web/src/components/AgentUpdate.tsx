@@ -9,6 +9,8 @@ import { isConfigured, versionBefore, type AgentUpdateStatus, type AgentUpdateVi
 import { run } from '~/lib/notify'
 import { agentUpdateQuery, useCancelAgentUpdate, useRequestAgentRestart, useRequestAgentUpdate } from '~/lib/queries'
 import { FS, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { learnedAgentUpdateMs } from '~/lib/agentEta'
 import type { Asset } from '~/types/domain'
 
 const RELEASE = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/
@@ -206,6 +208,10 @@ function UpdateSteps({ view, status }: { view: AgentUpdateView; status: AgentUpd
         )
       })}
       {status?.message && <Text size={FS.micro} c="dimmed">The agent says: {status.message}.</Text>}
+      {!req.restart && status?.state !== 'waiting' && (
+        <TimeLeft startedAt={req.requestedAt} expectedMs={learnedAgentUpdateMs()}
+          unknown="No agent update has finished where this browser could see it yet, so there is nothing to go by." />
+      )}
     </Stack>
   )
 }
