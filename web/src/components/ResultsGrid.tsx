@@ -15,7 +15,9 @@ import {
   addToQuery, columnStats, copyAs, emptyView, isJSONType, isNumeric, pretty, singleTable, viewRows,
   type Cell, type Col, type CopyFormat, type Filter, type ViewState,
 } from '~/lib/resultView'
-import type { Collected } from '~/components/DatabaseAdmin'
+import type { Admin, Collected } from '~/components/DatabaseAdmin'
+import { ApplySettingsButton } from '~/components/ApplySettings'
+import { systemSettings } from '~/lib/pgSettings'
 import {
   deleteStmt, duplicateValues, editable, editableGroups, editorKind, groupUpdateStmt, insertStmt, jsonKeyHints, updateStmt,
   type EditGroup, type Stmt, type TableColumn,
@@ -286,9 +288,11 @@ export function refusedNote(level?: string, canAsk?: boolean): string {
   }
 }
 
-export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRows, level, canAsk }: {
+export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRows, level, canAsk, admin }: {
   result: GridResult | null
   narrow: boolean
+  /** At DBA on Postgres: server settings refused here can be applied as the postgres account. */
+  admin?: Admin
   /** The session's access level and whether more can be asked for, for what a permission error says. */
   level?: string
   canAsk?: boolean
@@ -721,9 +725,18 @@ export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRow
               {result.error.code && <Text span size={FS.micro} ff="monospace" ml={6}>({result.error.code})</Text>}
             </Text>
             {result.error.hint && <Text size={FS.meta} mt={4}>{result.error.hint}</Text>}
-            {result.error.code === '42501' && (
-              <Text size={FS.meta} mt={4}>{refusedNote(level, canAsk)}</Text>
-            )}
+            {result.error.code === '42501' && (() => {
+              const settings = admin ? systemSettings(result.sql) : null
+              return admin && settings ? (
+                <>
+                  <Text size={FS.meta} mt={4}>
+                    Nothing was changed. ALTER SYSTEM needs a superuser, which your DBA role is not. Argus can make this change as the
+                    server’s own postgres account instead; it is recorded in this session like anything you run.
+                  </Text>
+                  <Group gap="xs" mt={6}><ApplySettingsButton admin={admin} changes={settings} label="Apply as postgres" /></Group>
+                </>
+              ) : <Text size={FS.meta} mt={4}>{refusedNote(level, canAsk)}</Text>
+            })()}
           </Box>
         </Box>
       ) : (

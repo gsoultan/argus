@@ -7,27 +7,31 @@ import { useQuery } from '@tanstack/react-query'
 import { FS } from '~/theme'
 import * as live from '~/lib/live'
 import { PanelFrame, type AdminPanelProps, type Collected } from '~/components/DatabaseAdmin'
+import { ApplySettingsButton } from '~/components/ApplySettings'
 import {
-  TUNED, TUNING_SQL, applySql, parseSetting, recommend, undoSql,
+  TUNED, TUNING_SQL, applyChanges, applySql, parseSetting, recommend, undoChanges, undoSql,
   type Storage, type TuningSetting, type Workload,
 } from '~/lib/pgTuning'
+import type { SettingChange } from '~/lib/pgSettings'
 
 /*
 The Tuning panel for Postgres: what the memory, write-ahead log, planner and
 parallel settings should be on this server, from the memory and processors
 its agent reports, and the statements that set them and put them back.
 
-Nothing runs from here. "Open in editor" puts ALTER SYSTEM and a reload in a
-query tab, where the guard, the approval rules and the recording apply as to
-anything typed; "Open undo" does the same for the statements that restore
-what the server runs now. Both are worked out from one reading, so the undo
+"Open in editor" puts ALTER SYSTEM and a reload in a query tab, where the
+guard, the approval rules and the recording apply as to anything typed;
+"Open undo" does the same for the statements that restore what the server
+runs now. ALTER SYSTEM needs a superuser, which the DBA level role is not, so
+at DBA "Apply as postgres" runs the same change through the agent's helper,
+the server's postgres account (settings.set), recorded and approved like any
+administrative operation, and "Put back" undoes it the same way. Both are worked out from one reading, so the undo
 is for exactly the values this panel saw. The arithmetic is lib/pgTuning,
 which is pure and tested.
 */
 
 export interface TuningPanelProps extends AdminPanelProps {
   assetId: string
-  onOpenSql: (sql: string, name: string) => void
 }
 
 const GB = 1024 ** 3
@@ -58,7 +62,8 @@ async function read(p: TuningPanelProps): Promise<{ settings?: TuningSetting[]; 
 }
 
 export function TuningPanel(props: TuningPanelProps) {
-  const { narrow, onBack, onOpenSql, assetId } = props
+  const { narrow, onBack, onOpenSql, assetId, level, admin } = props
+  const [undo, setUndo] = useState<SettingChange[] | null>(null)
   const [settings, setSettings] = useState<TuningSetting[] | null>(null)
   const [privilege, setPrivilege] = useState<Privilege | null>(null)
   const [error, setError] = useState<Collected['error'] | null>(null)
@@ -100,7 +105,9 @@ export function TuningPanel(props: TuningPanelProps) {
     ? recommend({ memoryBytes: memGB * GB, cpus, storage }, settings, workload)
     : [], [settings, memGB, cpus, storage, workload])
   const chosen = advice.filter((a) => !skipped.has(a.name))
-  const allowed = (name: string) => !privilege || privilege.superuser || privilege.granted.has(name)
+  // At DBA the helper applies them as the postgres account, whatever this role may.
+  const asPostgres = level === 'dba'
+  const allowed = (name: string) => asPostgres || !privilege || privilege.superuser || privilege.granted.has(name)
   const refused = chosen.filter((a) => !allowed(a.name))
 
   return (
@@ -186,16 +193,34 @@ export function TuningPanel(props: TuningPanelProps) {
                     This role may not change {refused.map((a) => a.name).join(', ')}. ALTER SYSTEM needs a superuser
                     {privilege && privilege.version >= 150000 ? ', or GRANT ALTER SYSTEM ON PARAMETER to this role' : ''}.
                     A managed service (RDS, Cloud SQL, Azure) sets these in its own parameter group instead.
+                    {' '}At DBA access, Argus applies them for you as the server’s postgres account.
+                  </Text>
+                )}
+                {asPostgres && (
+                  <Text size={FS.meta} c="dimmed">
+                    Apply as postgres runs these through this server’s agent as Postgres’s own account, because ALTER SYSTEM needs a superuser.
+                    It is recorded in this session and, where changes wait for approval, asked for first. This works when Postgres runs on the agent’s server.
                   </Text>
                 )}
                 <Group gap="xs">
-                  <Button size="xs" leftSection={<IconCode size={14} />} disabled={chosen.length === 0}
-                    onClick={() => onOpenSql(applySql(chosen), 'Tuning')}>Open in editor</Button>
-                  <Button size="xs" variant="default" leftSection={<IconArrowBackUp size={14} />} disabled={chosen.length === 0}
-                    onClick={() => onOpenSql(undoSql(chosen, settings), 'Undo tuning')}>Open undo</Button>
+                  {asPostgres && (
+                    <ApplySettingsButton admin={admin} size="xs" changes={applyChanges(chosen)}
+                      onDone={() => { setUndo(undoChanges(chosen, settings)); void refresh() }} />
+                  )}
+                  <Button size="xs" variant={asPostgres ? 'default' : 'filled'} leftSection={<IconCode size={14} />} disabled={chosen.length === 0 || !onOpenSql}
+                    onClick={() => onOpenSql?.(applySql(chosen), 'Tuning')}>Open in editor</Button>
+                  <Button size="xs" variant="default" leftSection={<IconArrowBackUp size={14} />} disabled={chosen.length === 0 || !onOpenSql}
+                    onClick={() => onOpenSql?.(undoSql(chosen, settings), 'Undo tuning')}>Open undo</Button>
                   <Text size={FS.micro} c="dimmed">Keep the undo before applying: it restores the values read just now.</Text>
                 </Group>
               </>
+            )}
+            {asPostgres && undo && (
+              <Group gap="xs">
+                <ApplySettingsButton admin={admin} size="xs" label="Put back as it was" changes={undo}
+                  onDone={() => { setUndo(null); void refresh() }} />
+                <Text size={FS.micro} c="dimmed">Restores {undo.map((c) => c.name).join(', ')} to the values read before you applied.</Text>
+              </Group>
             )}
           </Stack>
         </ScrollArea>

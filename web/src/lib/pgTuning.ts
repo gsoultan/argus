@@ -16,6 +16,8 @@ a fifth of its recommendation is left alone: churning a working server for a
 few percent is not advice.
 */
 
+import type { SettingChange } from '~/lib/pgSettings'
+
 export type Workload = 'web' | 'mixed' | 'reporting'
 export type Storage = 'ssd' | 'hdd'
 
@@ -192,14 +194,26 @@ export function applySql(advice: TuningAdvice[]): string {
  */
 export function undoSql(advice: TuningAdvice[], settings: TuningSetting[]): string {
   if (advice.length === 0) return ''
-  const by = new Map(settings.map((s) => [s.name, s]))
-  const lines = advice.map((a) => {
-    const s = by.get(a.name)
-    if (!s || s.source === 'default' || s.source === '') return `ALTER SYSTEM RESET ${a.name};`
-    const auto = s.sourcefile.endsWith('postgresql.auto.conf')
-    if (s.sourcefile !== '' && !auto) return `ALTER SYSTEM RESET ${a.name};`
-    return `ALTER SYSTEM SET ${a.name} = '${s.setting.replace(/'/g, "''")}';`
-  })
+  const lines = undoChanges(advice, settings).map((c) => c.reset
+    ? `ALTER SYSTEM RESET ${c.name};`
+    : `ALTER SYSTEM SET ${c.name} = '${(c.value ?? '').replace(/'/g, "''")}';`)
   lines.push('SELECT pg_reload_conf();')
   return lines.join('\n')
+}
+
+/** What undoSql does, as changes for settings.set (lib/pgSettings). */
+export function undoChanges(advice: TuningAdvice[], settings: TuningSetting[]): SettingChange[] {
+  const by = new Map(settings.map((s) => [s.name, s]))
+  return advice.map((a) => {
+    const s = by.get(a.name)
+    if (!s || s.source === 'default' || s.source === '') return { name: a.name, reset: true }
+    const auto = s.sourcefile.endsWith('postgresql.auto.conf')
+    if (s.sourcefile !== '' && !auto) return { name: a.name, reset: true }
+    return { name: a.name, value: s.setting }
+  })
+}
+
+/** What applySql does, as changes for settings.set. */
+export function applyChanges(advice: TuningAdvice[]): SettingChange[] {
+  return advice.map((a) => ({ name: a.name, value: a.recommended }))
 }

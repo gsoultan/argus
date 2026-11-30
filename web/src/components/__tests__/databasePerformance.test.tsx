@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders as ui } from '~/test/render'
 import { PerformancePanel } from '~/components/DatabasePerformance'
 import type { Admin, AdminOp, Collect } from '~/components/DatabaseAdmin'
@@ -74,5 +74,23 @@ describe('Performance', () => {
     const collect: Collect = async () => ({ cols: [], rows: [], error: { error: 'permission denied for view pg_stat_database', code: '42501' } })
     ui(<PerformancePanel {...base} collect={collect} admin={fakeAdmin().admin} level="read" onOpenSql={() => {}} />)
     expect(await screen.findByText(/Postgres refused this: permission denied/)).toBeInTheDocument()
+  })
+  // track_io_timing off: its fix is ALTER SYSTEM, which the DBA role may not
+  // run. At DBA it is applied through the helper as postgres; below, it is not offered.
+  it('applies a settings fix as postgres at DBA only', async () => {
+    const collect: Collect = async (sql) => {
+      if (sql.includes('pg_stat_database d')) return { cols: [], rows: [overview] }
+      if (sql.includes('FROM pg_settings')) return { cols: [], rows: [['track_io_timing', 'off', '', 'default']] }
+      return { cols: [], rows: [] }
+    }
+    const { admin, ops } = fakeAdmin()
+    const { unmount } = ui(<PerformancePanel {...base} viaPooler={false} collect={collect} admin={admin} level="dba" onOpenSql={() => {}} />)
+    const card = (await screen.findByText(/track_io_timing = off/)).closest('.mantine-Paper-root') as HTMLElement
+    fireEvent.click(within(card).getByRole('button', { name: /Apply as postgres/ }))
+    await waitFor(() => expect(ops.at(-1)).toEqual({ kind: 'settings.set', settings: [{ name: 'track_io_timing', value: 'on' }] }))
+    unmount()
+    ui(<PerformancePanel {...base} viaPooler={false} collect={collect} admin={admin} level="owner" onOpenSql={() => {}} />)
+    await screen.findByText(/track_io_timing = off/)
+    expect(screen.queryByRole('button', { name: /Apply as postgres/ })).not.toBeInTheDocument()
   })
 })

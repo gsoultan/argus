@@ -208,6 +208,21 @@ left-bar entries, *Extensions* and *Replication*, in
   the list goes through `redactConninfo` (both libpq forms) before leaving
   the helper. `TestPostgresAdminOps` asserts the secret is in Postgres and
   nowhere else: not the recording, not the answer, not the list.
+- **Server settings (`settings.set`, `tunnel/pgsettings.go`).** ALTER
+  SYSTEM needs a superuser (or PG15+ GRANT ALTER SYSTEM ON PARAMETER), which
+  the DBA role is not, so DBAs got 42501 on track_io_timing and every Tuning
+  row read "not permitted". The helper runs `ALTER SYSTEM SET|RESET` per
+  setting then `pg_reload_conf()`, and answers which settings are
+  `pending_restart`. Only `tunnel.PGSystemSettings`: never one that runs a
+  program, loads code, names a file or decides who signs in
+  (archive_command, shared_preload_libraries, ssl_*, hba_file). Values match
+  `^-?[A-Za-z0-9_.]{1,32}$`. ALTER SYSTEM is not transactional: on a refusal
+  the earlier ones are already written, so they are reloaded and named.
+  The control plane gates it like subscription.skip (`pgSettingsGate`:
+  approval of the exact text where changes wait). The console offers it
+  (`ApplySettings`) on the Tuning panel, Performance fixes, and a 42501 in
+  the editor, only when `lib/pgSettings.systemSettings` reads the script as
+  nothing but such settings; `web/src/lib/pgSettings.ts` mirrors the list.
 - Dropping a subscription whose publisher is gone needs
   `SET (slot_name = NONE)` first or `DROP` fails trying to reach it;
   `PublisherGone` does that and the form says the slot is then theirs.

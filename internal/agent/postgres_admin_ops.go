@@ -224,6 +224,13 @@ func buildAdminSQL(op *tunnel.PGAdminOp, actor string) (adminSQL, error) {
 	case tunnel.AdminExtensionList, tunnel.AdminPublicationList, tunnel.AdminSubscriptionList, tunnel.AdminSubscriptionWhy:
 		return adminSQL{}, nil
 
+	case tunnel.AdminSettingsSet:
+		stmts, err := tunnel.PGSettingsSQL(op.Settings)
+		if err != nil {
+			return adminSQL{}, err
+		}
+		return adminSQL{run: stmts, redacted: stmts}, nil
+
 	case tunnel.AdminSubscriptionSkip:
 		stmts, err := tunnel.PGSubscriptionSkipSQL(op.Name, op.LSN)
 		if err != nil {
@@ -641,6 +648,9 @@ func pgAdminOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 	}
 	if op.Preview {
 		return PGAdminResult{OK: true, SQL: built.text()}
+	}
+	if op.Kind == tunnel.AdminSettingsSet {
+		return pgSettingsSet(ctx, conn, op.Settings, built)
 	}
 	var (
 		data any
