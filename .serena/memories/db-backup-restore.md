@@ -17,6 +17,13 @@ backup without Argus).
   `argus-agent pg-backup` helper, on a `Grant` with `GrantBackup` the control
   plane signed for exactly one job (`ForService` = backup; a dump grant
   carries only the public key, a restore grant only the one data key).
+- Compression: `zstd:1` where pg_dump and pg_restore are 16+ and pg_dump
+  is built with zstd (the catalog's `pgDumpHasZstd` probe: pg_dump checks
+  `--compress` before it connects), else gzip 6. Each dump asks the catalog
+  first and anything unclear is gzip. Measured on 2 cores, 8.8 GB: gzip 6
+  128-155 s (pg_dump's one core is the limit), zstd:1 59 s, against 58 s
+  for Postgres alone to COPY it all out, so zstd is at the server's own
+  limit; `-Fd -j2` only reached 52 s and would break the one-stream format.
 - `.argusdump`: magic `ARGUSDUMP1\n`, a JSON header (backup id, database,
   org, versions, wrapped key), then 1 MiB XChaCha20-Poly1305 frames with the
   header as associated data and a last-frame flag, so nothing can be

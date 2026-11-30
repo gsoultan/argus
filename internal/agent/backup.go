@@ -395,11 +395,12 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	defer f.Close()
 
 	j.progress("starting", "", 0)
+	method := j.compression(ctx)
 	hasher := sha256.New()
 	counting := &countWriter{w: io.MultiWriter(f, hasher), job: j, dir: j.cfg.Dir}
 	dw, hdr, err := tunnel.NewDumpWriter(counting, pub, tunnel.DumpHeader{
 		BackupID: j.b.BackupID, DatabaseID: j.b.DatabaseID, Organization: j.b.Organization,
-		DBName: j.b.Name, Host: j.g.Host, Format: "custom", Compression: "gzip",
+		DBName: j.b.Name, Host: j.g.Host, Format: "custom", Compression: method,
 		StartedAt: j.started.UTC(), Reason: j.b.Reason})
 	if err != nil {
 		return j.fail("start", err)
@@ -416,7 +417,7 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	toolErr := make(chan error, 1)
 	go func() {
 		err := j.cfg.Tool(ctx, PGBackupRequest{Op: "dump", Socket: j.socket(), Port: j.b.Port,
-			User: j.b.AdminUser, Database: j.b.Name, Compression: 6}, nil, pw, errLines)
+			User: j.b.AdminUser, Database: j.b.Name, Method: method}, nil, pw, errLines)
 		_ = pw.CloseWithError(err)
 		toolErr <- err
 	}()
@@ -461,7 +462,7 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	// The wrap and the ephemeral key travel together; the control plane
 	// keeps them as one string and splits them to unwrap.
 	res := tunnel.BackupResult{OK: true, Bytes: size, SHA256: sum, WrappedKey: hdr.WrappedKey + "." + hdr.Ephemeral,
-		KeyID: hdr.KeyID, LocalPath: final, Verified: true, Compression: "gzip", DumpVersion: errLines.version}
+		KeyID: hdr.KeyID, LocalPath: final, Verified: true, Compression: method, DumpVersion: errLines.version}
 	if j.b.Destination != tunnel.BackupDestServer {
 		j.progress("uploading", "", 0)
 		if err := j.upload(ctx, final, size); err != nil {
@@ -473,6 +474,25 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 		}
 	}
 	return res
+}
+
+// compression is how this server's pg_dump compresses: zstd where its
+// tools can write and read it (the catalog asks them), gzip otherwise or
+// when they cannot be asked. gzip at pg_dump's default level is one core
+// flat out: on a 2-core server it took a dump 2.5 times as long as zstd,
+// which keeps up with Postgres reading the tables.
+func (j *backupJob) compression(ctx context.Context) string {
+	var out, errb bytes.Buffer
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := j.cfg.Tool(cctx, PGBackupRequest{Op: "catalog", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser}, nil, &out, &errb); err != nil {
+		return tunnel.CompressionGzip
+	}
+	var c tunnel.BackupCatalog
+	if json.Unmarshal(out.Bytes(), &c) != nil || c.Compression != tunnel.CompressionZstd {
+		return tunnel.CompressionGzip
+	}
+	return tunnel.CompressionZstd
 }
 
 func (j *backupJob) stageNow() string {

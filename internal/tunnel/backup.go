@@ -47,6 +47,13 @@ const (
 	FrameBackupResult   byte = 'z'
 )
 
+// The compression methods a Postgres backup is written with (pg_dump's
+// --compress), as BackupCatalog, BackupResult and DumpHeader name them.
+const (
+	CompressionGzip = "gzip"
+	CompressionZstd = "zstd"
+)
+
 // BackupDataChunk is the size of one 'd' frame: well under MaxFrame, and
 // large enough that a gigabyte is a few thousand frames, not a million.
 const BackupDataChunk = 128 << 10

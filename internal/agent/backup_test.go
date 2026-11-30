@@ -192,6 +192,11 @@ func TestBackupDumpsEncryptsVerifiesAndStreams(t *testing.T) {
 	if !h.result.Verified || h.result.SHA256 == "" || h.result.WrappedKey == "" {
 		t.Fatalf("result lacks verification or the wrap: %+v", h.result)
 	}
+	// Written as fast as the tools allow: zstd where they have it, and the
+	// result says which, as the restore tests below read it back.
+	if c, err := pgToolCatalog(); err == nil && h.result.Compression != c.Compression {
+		t.Fatalf("compressed with %q where the tools offer %q", h.result.Compression, c.Compression)
+	}
 	// Streamed up: the bytes are the file, the hash is the file's.
 	if !h.ended || int64(h.data.Len()) != h.result.Bytes {
 		t.Fatalf("streamed %d bytes of %d, ended=%v", h.data.Len(), h.result.Bytes, h.ended)
