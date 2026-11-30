@@ -8,6 +8,7 @@ import {
 } from '@tabler/icons-react'
 import { FS, INK } from '~/theme'
 import { itemLabel, summary, type J } from '~/lib/jsonSummary'
+import { TimeLeft } from '~/components/TimeLeft'
 import { notifyOk, notifyWarn } from '~/lib/notify'
 import { NO_GRANT, NO_GRANT_NOTE, grantedLess, isWarning, noticeHeading, noticeShort, warningsIn, type PGNotice } from '~/lib/pgNotices'
 import {
@@ -53,6 +54,9 @@ export interface GridResult {
   cut?: Set<string>
   done?: { tag?: string; truncated?: boolean; ms?: number; notices?: PGNotice[] }
   error?: { error?: string; code?: string; hint?: string; guard?: unknown }
+  /** While it runs: when it started and what it is expected to take (lib/eta). */
+  startedAt?: number
+  expectedMs?: number | null
 }
 
 /** A single-column foreign key from a result column to another table. */
@@ -627,6 +631,10 @@ export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRow
       <Group gap="sm" px="md" py={6} style={{ borderBottom: '1px solid var(--color-line)' }} wrap={narrow ? 'wrap' : 'nowrap'}>
         <Text size={FS.meta} fw={600}>{result.error ? 'Message' : 'Results'}</Text>
         {summary && <Text size={FS.meta} c="dimmed" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{summary}</Text>}
+        {!result.done && !result.error && result.startedAt !== undefined && (
+          <TimeLeft startedAt={result.startedAt} expectedMs={result.expectedMs} size={FS.meta} prefix="· "
+            unknown="This statement has not run from this browser before, so there is nothing to go by yet. Next time it shows how long it took." />
+        )}
         {!result.error && narrowed && (
           <Group gap={6} wrap="wrap" aria-label="What the grid is showing">
             <Text size={FS.micro} c={INK.pending}>{total.toLocaleString()} of {result.rows.length.toLocaleString()} loaded rows</Text>

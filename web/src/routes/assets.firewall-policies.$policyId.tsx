@@ -22,6 +22,7 @@ import { run as notifyRun } from '~/lib/notify'
 import { assetsQuery, meQuery } from '~/lib/queries'
 import { useDecidesAlone } from '~/lib/selfApproval'
 import { FS, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
 
 export const Route = createFileRoute('/assets/firewall-policies/$policyId')({
   beforeLoad: ({ context }) => guard(context.queryClient, 'fleet'),
@@ -67,6 +68,11 @@ function PolicyPage() {
   )
 }
 
+/** When the first server was sent its change: before then the rollout waited, for approval or its turn. */
+function rolloutStart(r: FWRollout): string | undefined {
+  return (r.servers ?? []).map((c) => c.sentAt).filter((x): x is string => Boolean(x)).sort()[0]
+}
+
 function RolloutCard({ rollout: r, admin }: { rollout: FWRollout; admin: boolean }) {
   const { data: me } = useQuery(meQuery())
   const act = useActOnFirewallRollout()
@@ -109,6 +115,9 @@ function RolloutCard({ rollout: r, admin }: { rollout: FWRollout; admin: boolean
         <Group gap="sm" mb="xs">
           <Progress value={r.total ? (100 * r.done) / r.total : 0} color={r.failed ? 'rose' : 'teal'} style={{ flex: 1 }} />
           <Text size={FS.meta} c="dimmed">{r.done} of {r.total} done{r.failed ? `, ${r.failed} failed` : ''}</Text>
+          {r.state === 'running' && (
+            <TimeLeft size={FS.meta} startedAt={rolloutStart(r)} fraction={r.total ? (r.done + r.failed) / r.total : null} />
+          )}
         </Group>
         {r.message && r.state !== 'running' && <Text size={FS.meta} c="dimmed" mb="xs">{r.message}</Text>}
         <Table verticalSpacing={4}>

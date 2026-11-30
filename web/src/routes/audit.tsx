@@ -12,6 +12,7 @@ import {
 import { DataTable, EmptyState, PageBody, PageHeader, Toolbar } from '~/components/page'
 import { Digest, Mono, absTime, relTime } from '~/components/primitives'
 import { FS, SP, INK } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
 import { downloadJSON, stamp } from '~/lib/download'
 import { notifyOk, notifyWarn } from '~/lib/notify'
 import { auditQuery } from '~/lib/queries'
@@ -273,7 +274,10 @@ function Audit() {
           </Group>
 
           {chain.status === 'working' && (
-            <Progress value={chain.progress * 100} size="xs" mt="sm" color="azure" animated />
+            <>
+              <Progress value={chain.progress * 100} size="xs" mt="sm" color="azure" animated />
+              <TimeLeft startedAt={chain.startedAt} fraction={chain.progress} />
+            </>
           )}
         </Card>
 

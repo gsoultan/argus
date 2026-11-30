@@ -4,6 +4,7 @@ import {
 } from '@mantine/core'
 import { IconDownload, IconFileImport, IconFileSpreadsheet } from '@tabler/icons-react'
 import { FS } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
 import { downloadBlob, downloadText } from '~/lib/download'
 import {
   MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, canUpsert, columnNote, csvTemplate, importStatements, mapHeader, parseCSV, planImport, required,
@@ -36,7 +37,7 @@ export function ImportData({ target, narrow, onClose, run }: {
   const [readError, setReadError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [onConflict, setOnConflict] = useState<OnConflict>('error')
-  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'running'; done: number; total: number }
+  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'running'; done: number; total: number; at: number }
     | { kind: 'done'; rows: number } | { kind: 'failed'; error: string; rows: string }>({ kind: 'idle' })
   const cols = templateColumns(target)
 
@@ -68,8 +69,9 @@ export function ImportData({ target, narrow, onClose, run }: {
   const go = async () => {
     if (!plan || blocked) return
     const stmts = importStatements(target, plan, onConflict === 'update' && !upsert ? 'error' : onConflict)
-    setState({ kind: 'running', done: 0, total: plan.rows.length })
-    const r = await run(stmts, (done) => setState({ kind: 'running', done, total: plan.rows.length }))
+    const at = Date.now()
+    setState({ kind: 'running', done: 0, total: plan.rows.length, at })
+    const r = await run(stmts, (done) => setState({ kind: 'running', done, total: plan.rows.length, at }))
     if (r.ok) setState({ kind: 'done', rows: r.rows })
     else {
       const s = stmts[r.at]
@@ -172,7 +174,10 @@ export function ImportData({ target, narrow, onClose, run }: {
         {state.kind === 'running' && (
           <Box>
             <Progress value={(state.done / Math.max(1, state.total)) * 100} animated />
-            <Text size={FS.micro} c="dimmed" mt={4}>Sent {state.done.toLocaleString()} of {state.total.toLocaleString()} rows; nothing is kept until the last is in.</Text>
+            <Group justify="space-between" gap="xs" mt={4} wrap="wrap">
+              <Text size={FS.micro} c="dimmed">Sent {state.done.toLocaleString()} of {state.total.toLocaleString()} rows; nothing is kept until the last is in.</Text>
+              <TimeLeft startedAt={state.at} fraction={state.done / Math.max(1, state.total)} />
+            </Group>
           </Box>
         )}
         {state.kind === 'done' && <Alert color="teal" variant="light">Imported: {state.rows.toLocaleString()} rows went into {target.table}.</Alert>}

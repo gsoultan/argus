@@ -1,3 +1,5 @@
+import { backupEta } from '~/lib/backupEta'
+import { TimeLeft } from '~/components/TimeLeft'
 import type { ImpactPreview } from '~/lib/changeApproval'
 import { useEffect, useRef, useState } from 'react'
 import { Badge, Box, Button, Group, Loader, Modal, Stack, Text, TextInput } from '@mantine/core'
@@ -307,7 +309,9 @@ export function BackupFirst({ databaseId, label, disabled, what, onGo, freshMs =
   return (
     <Group gap="xs" wrap="nowrap" align="center">
       <Text size={FS.micro} c="dimmed" maw={230} ta="right">
-        {waiting ? <><Loader size={10} mr={4} />Backing up first{mine?.stage ? `: ${mine.stage}` : '…'}</>
+        {waiting ? <><Loader size={10} mr={4} />Backing up first{mine?.stage ? `: ${mine.stage}` : '…'}
+          {mine?.state === 'running' && data && <><br /><TimeLeft startedAt={mine.startedAt} {...backupEta(data, mine)}
+            unknown="This is the first backup of this database, so there is no earlier one to measure against." /></>}</>
           : failed ? `The backup failed: ${failed}.`
             : fresh ? <><IconArchive size={11} /> Last backup {ageText(age)}.</>
               : newest ? `The last backup is from ${ageText(age)}, so one is taken first.` : 'There is no backup yet, so one is taken first.'}

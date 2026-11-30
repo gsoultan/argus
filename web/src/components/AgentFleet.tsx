@@ -9,6 +9,8 @@ import { isConfigured, versionBefore, type AgentFleetRow, type AgentFleetView } 
 import { run } from '~/lib/notify'
 import { agentFleetQuery, useSetAgentAutoUpdate, useUpdateAgentFleet } from '~/lib/queries'
 import { FS, SP, INK } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { agentUpdateExpect } from '~/lib/agentEta'
 
 /**
  * Every server's agent, on the Servers page.
@@ -32,6 +34,7 @@ export function AgentFleetCard({ canEdit }: { canEdit: boolean }) {
 
   const needsLook = v.servers.filter((s) => s.state !== 'current')
   const current = v.servers.length - needsLook.length
+  const updateMs = agentUpdateExpect(v.servers)
 
   return (
     <SectionCard
@@ -50,7 +53,7 @@ export function AgentFleetCard({ canEdit }: { canEdit: boolean }) {
         ) : (
           <Stack gap={SP.cozy}>
             {needsLook.map((s) => (
-              <AgentRow key={s.hostname} row={s} latest={v.latest} canEdit={canEdit} />
+              <AgentRow key={s.hostname} row={s} latest={v.latest} canEdit={canEdit} expectedMs={updateMs} />
             ))}
             {current > 0 && (
               <Text size={FS.meta} c="dimmed">
@@ -154,7 +157,7 @@ const STATE: Record<AgentFleetRow['state'], [string, string]> = {
   not_reported: ['slate', 'not reported'],
 }
 
-function AgentRow({ row: s, latest, canEdit }: { row: AgentFleetRow; latest: string; canEdit: boolean }) {
+function AgentRow({ row: s, latest, canEdit, expectedMs }: { row: AgentFleetRow; latest: string; canEdit: boolean; expectedMs: number | null }) {
   const update = useUpdateAgentFleet()
   const [color, label] = STATE[s.state]
   const progress = s.state === 'updating' && s.status?.id === s.request?.id ? s.status?.message : undefined
@@ -176,7 +179,15 @@ function AgentRow({ row: s, latest, canEdit }: { row: AgentFleetRow; latest: str
           <Text size={FS.meta} ff="monospace" c="dimmed">{s.agentVersion || '?'}</Text>
           <Badge size="xs" variant="light" color={color}>{label}</Badge>
         </Group>
-        {detail && <Text size={FS.meta} c="dimmed" lh={1.4}>{detail}</Text>}
+        {detail && (
+          <Text size={FS.meta} c="dimmed" lh={1.4}>
+            {detail}
+            {s.state === 'updating' && s.request && s.status?.state !== 'waiting' && (
+              <TimeLeft startedAt={s.request.requestedAt} expectedMs={expectedMs} size={FS.meta} prefix=" · "
+                unknown="No agent update has finished where this console could see it yet, so there is nothing to go by." />
+            )}
+          </Text>
+        )}
       </Box>
       {canEdit && (s.state === 'behind' || s.state === 'held') && latest && (
         <Button

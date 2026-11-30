@@ -20,6 +20,8 @@ import { AloneOr, ApproveOwn } from '~/components/ApproveOwn'
 import { useDecidesAlone } from '~/lib/selfApproval'
 import { meQuery } from '~/lib/queries'
 import { FS, INK, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { expectFromRuns } from '~/lib/eta'
 import type { Asset } from '~/types/domain'
 
 /**
@@ -71,7 +73,7 @@ export function DisksTab({ asset, canEdit }: { asset: Asset; canEdit: boolean })
         </Card>
       ) : (
         <>
-          {active && <ActiveRun run={active} canEdit={canEdit} />}
+          {active && <ActiveRun run={active} canEdit={canEdit} expectedMs={expectFromRuns(active, v.runs, (x) => x.plannedBytes || undefined)} />}
           <Header view={v} assetId={asset.id} canEdit={canEdit} count={fss.length} />
           {fss.map((f) => (
             <FilesystemCard key={f.key} fs={f} view={v} asset={asset} canEdit={canEdit} busy={Boolean(active)} />
@@ -476,7 +478,7 @@ function who(r: DiskRun): string {
   return r.trigger === 'automatic' ? `Automatic${r.reason ? ` · ${r.reason}` : ''}` : r.requestedBy
 }
 
-function ActiveRun({ run: r, canEdit }: { run: DiskRun; canEdit: boolean }) {
+function ActiveRun({ run: r, canEdit, expectedMs }: { run: DiskRun; canEdit: boolean; expectedMs: number | null }) {
   return (
     <SectionCard title="Grow" icon={IconDatabase} badge={<DiskRunState state={r.state} />}
       description={`${who(r)} · ${r.summary} · asked ${relTime(r.requestedAt)}`}
@@ -489,6 +491,10 @@ function ActiveRun({ run: r, canEdit }: { run: DiskRun; canEdit: boolean }) {
               : r.state === 'queued' ? 'Asked. The server starts at its next check-in, within 30 seconds.'
                 : r.message || (r.step ? `${r.step}…` : 'Growing. Each step only adds space.')}
           </Text>
+          {r.state === 'running' && (
+            <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs}
+              unknown="No grow has finished on this server yet, so there is nothing to go by." />
+          )}
         </Group>
         {r.steps.length > 0 && <Steps steps={r.steps} />}
       </Stack>

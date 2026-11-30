@@ -5,6 +5,7 @@ import {
 } from '@tabler/icons-react'
 import { formatSize } from '~/lib/files/paths'
 import { FS, INK } from '~/theme'
+import { leftWords } from '~/lib/eta'
 import type { Transfer } from './useTransfers'
 
 /**
@@ -101,7 +102,7 @@ function Row({ t, onResolve, onRetry, onCancel }: {
           <Text size={FS.micro} c="dimmed" mt={4}>
             {formatSize(t.bytes)} of {formatSize(t.size)}
             {rate > 0 ? ` · ${formatSize(rate)}/s` : ''}
-            {left !== null ? ` · about ${left < 60 ? `${left} s` : `${Math.ceil(left / 60)} min`} left` : ''}
+            {left !== null ? ` · ${leftWords(left * 1000)}` : ' · estimating time left…'}
           </Text>
         </>
       )}

@@ -23,6 +23,8 @@ import { AloneOr, ApproveOwn } from '~/components/ApproveOwn'
 import { useDecidesAlone } from '~/lib/selfApproval'
 import { meQuery } from '~/lib/queries'
 import { FS, INK, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { expectFromRuns } from '~/lib/eta'
 import type { Asset } from '~/types/domain'
 
 /**
@@ -73,7 +75,7 @@ export function LogsTab({ asset, canEdit }: { asset: Asset; canEdit: boolean }) 
         </Card>
       ) : (
         <>
-          {active && <ActiveRun run={active} canEdit={canEdit} />}
+          {active && <ActiveRun run={active} canEdit={canEdit} expectedMs={expectFromRuns(active, v.runs, (x) => x.plannedBytes || undefined)} />}
           <Disks view={v} assetId={asset.id} canEdit={canEdit} />
           {v.report && <Items view={v} assetId={asset.id} canEdit={canEdit} busy={Boolean(active)} />}
           {v.report && v.report.open.length > 0 && (
@@ -629,7 +631,7 @@ function who(r: LogRun): string {
   return r.trigger === 'automatic' ? `Automatic${r.reason ? ` · ${r.reason}` : ''}` : r.requestedBy
 }
 
-function ActiveRun({ run: r, canEdit }: { run: LogRun; canEdit: boolean }) {
+function ActiveRun({ run: r, canEdit, expectedMs }: { run: LogRun; canEdit: boolean; expectedMs: number | null }) {
   return (
     <SectionCard title="Cleanup" icon={IconFileText} badge={<LogRunState state={r.state} />}
       description={`${who(r)} · ${r.summary} · asked ${relTime(r.requestedAt)}`}
@@ -641,6 +643,10 @@ function ActiveRun({ run: r, canEdit }: { run: LogRun; canEdit: boolean }) {
             : r.state === 'queued' ? 'Asked. The server starts at its next check-in, within 30 seconds.'
               : r.message || `Cleaning about ${bytes(r.plannedBytes)}. The server checks each file again before it goes.`}
         </Text>
+        {r.state === 'running' && (
+          <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs} fraction={r.plannedBytes > 0 && r.freed > 0 ? Math.min(0.99, r.freed / r.plannedBytes) : null}
+            unknown="No cleanup has finished on this server yet, so there is nothing to go by." />
+        )}
       </Group>
     </SectionCard>
   )

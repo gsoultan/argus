@@ -28,6 +28,8 @@ import {
   useStartSoftwareRun, useUndoSoftwareRun,
 } from '~/lib/softwareQueries'
 import { FS, SP } from '~/theme'
+import { TimeLeft } from '~/components/TimeLeft'
+import { runExpect } from '~/lib/runEta'
 import type { Asset, ServerApp } from '~/types/domain'
 
 /**
@@ -482,15 +484,16 @@ export function RecentChanges({ assetId, runs, loaded = true, canEdit, onPreview
       <Text size={FS.body} fw={600} mb={SP.cozy}>Recent changes <Text span size={FS.micro} c="dimmed" fw={400}>· all in Activity</Text></Text>
       <Table verticalSpacing={6} fz="sm">
         <Table.Tbody>
-          {runs.map((r) => <ChangeRow key={r.id} assetId={assetId} run={r} canEdit={canEdit} onPreview={onPreview} />)}
+          {runs.map((r) => <ChangeRow key={r.id} assetId={assetId} run={r} canEdit={canEdit} onPreview={onPreview}
+            expectedMs={r.state === 'running' ? runExpect(r, runs) : null} />)}
         </Table.Tbody>
       </Table>
     </Box>
   )
 }
 
-function ChangeRow({ assetId, run: r, canEdit, onPreview }: {
-  assetId: string; run: PackageRun; canEdit: boolean; onPreview: (p: SoftwarePreview) => void
+function ChangeRow({ assetId, run: r, canEdit, onPreview, expectedMs }: {
+  assetId: string; run: PackageRun; canEdit: boolean; onPreview: (p: SoftwarePreview) => void; expectedMs: number | null
 }) {
   const { data: me } = useQuery(meQuery())
   const decide = useDecidePackageRun()
@@ -511,6 +514,8 @@ function ChangeRow({ assetId, run: r, canEdit, onPreview }: {
       <Table.Td>
         <Text size="sm">{r.requestedBy} {softwareRunText(r)}</Text>
         {r.message && r.state !== 'done' && <Text size={FS.micro} c={runFinished(r.state) ? 'rose' : 'dimmed'}>{r.message}</Text>}
+        {r.state === 'running' && <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs}
+          unknown="Nothing like this has finished on this server yet, so there is nothing to go by." />}
         {(r.started?.length ?? 0) > 0 && <Text size={FS.micro} c="dimmed">Started {r.started!.join(', ')}</Text>}
         {r.scriptReport && <ScriptReportLines report={r.scriptReport} />}
       </Table.Td>

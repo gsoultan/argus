@@ -31,6 +31,8 @@ import type { SoftwarePreview } from '~/lib/softwareApi'
 import { usePreviewSoftware } from '~/lib/softwareQueries'
 import { changeLine, clock, headline, LastHeard, resultToShow, RunResult, stepTimes, useTicker } from '~/components/server/RunPanel'
 import { ConfirmSources, PostgresCard } from '~/components/server/PostgresCard'
+import { TimeLeft } from '~/components/TimeLeft'
+import { runExpect } from '~/lib/runEta'
 
 /**
  * A server's operating system updates: what its package manager says can be
@@ -91,7 +93,7 @@ export function UpdatesTab({ asset, canEdit }: { asset: Asset; canEdit: boolean 
         </Card>
       ) : (
         <>
-          {active && <ActiveRun run={active} canEdit={canEdit} heardAt={v.heardAt} />}
+          {active && <ActiveRun run={active} canEdit={canEdit} heardAt={v.heardAt} expectedMs={runExpect(active, v.runs, v.typical)} />}
           <Summary view={v} />
           {(v.report?.unfinished?.length ?? 0) > 0 && !active && (
             <Unfinished packages={v.report!.unfinished!} view={v} assetId={asset.id} name={assetName(asset)} canEdit={canEdit} />
@@ -1029,7 +1031,7 @@ export function RunState({ state }: { state: PackageRun['state'] }) {
   return <Badge size="sm" variant="light" color={s.color}>{s.label}</Badge>
 }
 
-function ActiveRun({ run: r, canEdit, heardAt }: { run: PackageRun; canEdit: boolean; heardAt?: string | null }) {
+function ActiveRun({ run: r, canEdit, heardAt, expectedMs }: { run: PackageRun; canEdit: boolean; heardAt?: string | null; expectedMs?: number | null }) {
   const started = r.state === 'running' || r.state === 'rebooting'
   const { data: full } = useQuery(packageRunQuery(r.id, started))
   const t = useTicker()
@@ -1043,7 +1045,9 @@ function ActiveRun({ run: r, canEdit, heardAt }: { run: PackageRun; canEdit: boo
   return (
     <SectionCard title={own ? runTitle(r) : reboot ? 'Reboot' : release ? 'Release upgrade' : 'Update run'}
       icon={reboot ? IconPower : release ? IconArrowBigUpLines : IconPackage}
-      badge={<Group gap={SP.snug} wrap="nowrap"><RunState state={r.state} />{started && going && <Text size={FS.meta} c="dimmed" data-testid="run-elapsed">{going}</Text>}</Group>}
+      badge={<Group gap={SP.snug} wrap="nowrap"><RunState state={r.state} />{started && going && <Text size={FS.meta} c="dimmed" data-testid="run-elapsed">{going}</Text>}
+        {started && <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs} prefix="· " size={FS.meta}
+          unknown="No run like this has finished in your organization yet, so there is nothing to go by. The next one will have an estimate." />}</Group>}
       description={reboot || release || own
         ? `${release ? `To ${r.release ?? 'the next release'} · ` : ''}Asked by ${r.requestedBy} ${relTime(r.requestedAt)}`
         : `${runTitle(r)} · ${r.trigger === 'automatic' ? 'started by its rule' : `asked by ${r.requestedBy}`} ${relTime(r.requestedAt)}${r.reboot === 'if_needed' ? ' · reboot if needed' : ''}`}
