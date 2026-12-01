@@ -22,8 +22,13 @@ const live = vi.hoisted(() => ({
 vi.mock('~/lib/live', async (orig) => ({
   ...(await orig<typeof import('~/lib/live')>()),
   isConfigured: () => true,
-  ...live,
 }))
+
+vi.mock('~/lib/cdcApi', async (orig) => {
+  const m = await orig<typeof import('~/lib/cdcApi')>()
+  Object.assign(m.cdcCalls, { read: live.databaseCDC, refresh: live.refreshCDC, settings: live.setCDCSettings, quiet: live.quietCDCSlot })
+  return m
+})
 
 const NOW = Date.parse('2026-12-01T08:14:00Z')
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString()

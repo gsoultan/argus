@@ -8,7 +8,7 @@ import { IconAlertTriangle, IconChevronRight, IconClock, IconHandFinger, IconRef
 import { SummaryTiles, type SummaryTile } from '~/components/DatabaseShell'
 import { PanelFrame, type Admin } from '~/components/DatabaseAdmin'
 import { bytes, relTime } from '~/components/primitives'
-import { databaseCDCQuery, useQuietCDCSlot, useRefreshCDC, useSetCDCSettings } from '~/lib/queries'
+import { databaseCDCQuery, useQuietCDCSlot, useRefreshCDC, useSetCDCSettings } from '~/lib/cdcApi'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
   durationWords, hoursWords, idleMs, quieted, readerWords, serverProblems, slotStatus, trendWords, worstSlot, type FixKind, type Problem,

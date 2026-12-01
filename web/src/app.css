@@ -16,6 +16,11 @@
 @import 'tailwindcss/preflight.css' layer(base);
 @import 'tailwindcss/utilities.css' layer(utilities);
 
+/* Tailwind makes a utility of every word in the source that names one. The
+   console's words "ring" ("let it ring again") are prose, not the ring
+   utility, which no component uses. */
+@source not inline('ring');
+
 /* Mantine baseline: resets, CSS variables and global rules. Must precede every
    component stylesheet. */
 @import '@mantine/core/styles/baseline.layer.css';
