@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -176,6 +175,32 @@ func cancelOnDone(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex) func()
 // it in a goroutine. The row is created before it returns an error, so the
 // console always sees why.
 func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destination string) (DatabaseBackup, error) {
+	return a.RunBackupPlan(ctx, db, by, reason, destination, BackupPlan{})
+}
+
+// planBackup settles what a backup will be before it starts: what an
+// incremental or differential builds on, or a full when there is nothing
+// to build on yet. SQL Server takes full backups only, for now.
+func (a *API) planBackup(ctx context.Context, db Database, plan BackupPlan) BackupPlan {
+	plan = plan.normal()
+	if db.Engine != tunnel.EnginePostgres {
+		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
+	}
+	if plan.Kind == tunnel.BackupKindFull {
+		plan.BaseID = ""
+		return plan
+	}
+	base, err := a.store.BackupBase(ctx, db.ID, plan.Kind)
+	if err != nil || base == "" {
+		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatPhysical,
+			Note: "There was no whole-server full backup to build on yet, so this is a full backup"}
+	}
+	plan.BaseID = base
+	return plan
+}
+
+// RunBackupPlan is RunBackup of the kind plan asks for.
+func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destination string, plan BackupPlan) (DatabaseBackup, error) {
 	priv, err := a.backupKeyFor(ctx)
 	if err != nil {
 		return DatabaseBackup{}, err
@@ -188,29 +213,45 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 	}
 	// A backup never waits behind a test restore.
 	a.makeWayForBackup(ctx, db)
-	row, err := a.store.StartBackup(ctx, db.ID, by, reason, destination)
+	plan = a.planBackup(ctx, db, plan)
+	row, err := a.store.StartBackupPlan(ctx, db.ID, by, reason, destination, plan)
 	if err != nil {
 		return row, err
 	}
 	a.auditDB(ctx, "db.backup_started", "notice", by, db.Hostname,
-		fmt.Sprintf("Backup %s of %s started (%s)%s.", row.ID, db.Name, destination, reasonSuffix(reason)))
+		fmt.Sprintf("Backup %s of %s started (%s)%s.", row.ID, db.Name, describePlan(plan, destination), reasonSuffix(reason)))
 
-	// What came before sizes the free-space check.
-	var minFree int64
-	if last, err := a.store.Backups(ctx, db.ID, 20); err == nil {
+	// What came before sizes the free-space check: the last of the same
+	// kind, or the last of any when there is none.
+	var minFree, anyFree int64
+	if last, err := a.store.Backups(ctx, db.ID, 50); err == nil {
 		for _, b := range last {
-			if b.State == "done" && b.Bytes > 0 {
+			if b.State != "done" || b.Bytes <= 0 {
+				continue
+			}
+			if anyFree == 0 {
+				anyFree = b.Bytes + b.Bytes/5
+			}
+			if b.Kind == plan.Kind && b.Format == plan.Format {
 				minFree = b.Bytes + b.Bytes/5
 				break
 			}
 		}
 	}
 	if minFree == 0 {
+		minFree = anyFree
+	}
+	if minFree == 0 {
 		minFree = 1 << 30
 	}
-	grant, g, err := a.backupGrant(ctx, by, db, tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
+	physical := plan.Format == tunnel.BackupFormatPhysical
+	gb := tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
 		Destination: destination, PublicKey: tunnel.EncodeBackupPublicKey(priv.PublicKey()), Reason: reason,
-		MinFreeBytes: minFree})
+		MinFreeBytes: minFree}
+	if db.Engine == tunnel.EnginePostgres && (physical || plan.Kind != tunnel.BackupKindFull) {
+		gb.Kind, gb.Format, gb.BaseID, gb.Summaries = plan.Kind, plan.Format, plan.BaseID, true
+	}
+	grant, g, err := a.backupGrant(ctx, by, db, gb)
 	if err != nil {
 		return a.finishBackup(ctx, db, row, tunnel.BackupResult{Stage: "start", Error: "could not sign the job's grant"}, "", "")
 	}
@@ -313,6 +354,22 @@ func spoolRoom(dir string, n int64) error {
 	return nil
 }
 
+// describePlan is a backup's kind in the audit log's words.
+func describePlan(p BackupPlan, destination string) string {
+	p = p.normal()
+	out := p.Kind
+	if p.Format == tunnel.BackupFormatPhysical {
+		out += ", whole server"
+		if p.BaseID != "" {
+			out += ", on backup " + p.BaseID
+		}
+	}
+	if destination != "" {
+		out += ", " + destination
+	}
+	return out
+}
+
 func reasonSuffix(reason string) string {
 	if reason == "" {
 		return ""
@@ -331,9 +388,21 @@ func (a *API) finishBackup(ctx context.Context, db Database, row DatabaseBackup,
 	if res.OK {
 		where := map[string]string{tunnel.BackupDestServer: "on the server", tunnel.BackupDestControl: "in the control plane's storage",
 			tunnel.BackupDestBoth: "on the server and in the control plane's storage"}[row.Destination]
+		if res.SummariesOn {
+			a.auditDB(ctx, "db.backup_summaries_on", "notice", row.StartedBy, db.Hostname,
+				fmt.Sprintf("WAL summaries turned on for the Postgres on %s (summarize_wal = on, a reload, no restart), so incremental and differential backups can build on backup %s.",
+					db.Hostname, row.ID))
+		}
+		what := ""
+		if out.Kind != tunnel.BackupKindFull || out.Format == tunnel.BackupFormatPhysical {
+			what = " (" + describePlan(BackupPlan{Kind: out.Kind, Format: out.Format}, "") + ")"
+		}
+		if out.Note != "" {
+			what += " " + out.Note + "."
+		}
 		a.auditDB(ctx, "db.backup_finished", "notice", row.StartedBy, db.Hostname,
-			fmt.Sprintf("Backup %s of %s finished: %d bytes, sha256 %s, %s, encrypted to key %s, readable: %v.",
-				row.ID, db.Name, res.Bytes, res.SHA256, where, res.KeyID, res.Verified))
+			fmt.Sprintf("Backup %s of %s finished%s: %d bytes, sha256 %s, %s, encrypted to key %s, readable: %v.",
+				row.ID, db.Name, what, res.Bytes, res.SHA256, where, res.KeyID, res.Verified))
 		a.applyRetention(ctx, db)
 		a.afterScheduledBackup(ctx, db, row, true, "")
 		return out, nil
@@ -450,8 +519,7 @@ func (a *API) backupCatalog(ctx context.Context, email string, db Database) (*tu
 // RunRestore applies backup b to db as restore r describes. The restore row
 // exists already (pending or running); this moves it to running and on.
 func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r DatabaseRestore, approvalID string) (DatabaseRestore, error) {
-	priv, err := a.backupKeyFor(ctx)
-	if err != nil {
+	if _, err := a.backupKeyFor(ctx); err != nil {
 		return r, err
 	}
 	fail := func(stage, why string) (DatabaseRestore, error) {
@@ -468,18 +536,10 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 		fmt.Sprintf("Restore %s of %s from backup %s (taken %s) started: %s%s.", r.ID, db.Name, b.ID,
 			b.StartedAt.UTC().Format(time.RFC3339), describeRestore(r, db), reasonSuffix(r.Reason)))
 
-	// Unwrap the data key for this one grant.
-	hdr := tunnel.DumpHeader{KeyID: b.KeyID, WrappedKey: b.wrappedKey}
-	if i := strings.Index(b.wrappedKey, "."); i > 0 {
-		hdr.WrappedKey, hdr.Ephemeral = b.wrappedKey[:i], b.wrappedKey[i+1:]
-	}
-	dataKey, err := tunnel.UnwrapBackupKey(priv, hdr)
+	gb := tunnel.GrantBackup{Job: tunnel.BackupJobRestore, BackupID: b.ID, Reason: r.Reason}
+	source, stream, err := a.readGrant(ctx, b, &gb)
 	if err != nil {
-		return fail("start", "the backup's key does not open with this organization's key: "+err.Error())
-	}
-	source := "local"
-	if b.localPath == "" {
-		source = "stream"
+		return fail("start", err.Error())
 	}
 	gr := tunnel.GrantRestore{Mode: r.Mode, NewName: r.NewName, Source: source, ApprovalID: approvalID}
 	if r.Mode == tunnel.RestoreReplace {
@@ -489,11 +549,8 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 			gr.RenameTo = strings.TrimLeft(gr.RenameTo, "0123456789")
 		}
 	}
-	grant, _, err := a.backupGrant(ctx, r.RequestedBy, db, tunnel.GrantBackup{Job: tunnel.BackupJobRestore, BackupID: b.ID,
-		DataKey: base64.StdEncoding.EncodeToString(dataKey), SHA256: b.SHA256, Restore: &gr, Reason: r.Reason})
-	for i := range dataKey {
-		dataKey[i] = 0
-	}
+	gb.Restore = &gr
+	grant, _, err := a.backupGrant(ctx, r.RequestedBy, db, gb)
 	if err != nil {
 		return fail("start", "could not sign the job's grant")
 	}
@@ -509,9 +566,9 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 	var wmu sync.Mutex
 	defer cancelOnDone(jctx, st, &wmu)()
 
-	// A backup held only here streams down first.
-	if source == "stream" {
-		if err := a.streamDown(jctx, st, &wmu, b, func(n int64) {
+	// What is held only here streams down first.
+	if len(stream) > 0 {
+		if err := a.streamParts(jctx, st, &wmu, stream, func(n int64) {
 			_ = a.store.SetRestoreState(ctx, r.ID, "running", "sending", fmt.Sprintf("%d bytes", n))
 		}); err != nil {
 			return fail("sending", err.Error())
@@ -658,13 +715,20 @@ func (a *API) BackupSweep(ctx context.Context) {
 			continue
 		}
 		by := "schedule:" + db.ID
-		late := now.Sub(*s.NextRunAt)
+		kind, at := s.DueKind(now)
+		if at == nil {
+			continue
+		}
+		late := now.Sub(*at)
 		switch {
 		case late > backupMissedWindow || !db.TunnelConnected:
 			if late > backupMissedWindow || late > backupMissedWindow/2 {
 				// Past the window: a miss, counted and audited.
 				misses, _ := a.store.AdvanceBackupSchedule(ctx, s, true)
 				why := "the agent on " + db.Hostname + " was not connected at the scheduled time"
+				if kind != tunnel.BackupKindFull {
+					why = "the " + kind + " backup was missed: " + why
+				}
 				_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "missed", why)
 				a.auditDB(ctx, "db.backup_missed", "warn", by, db.Hostname,
 					fmt.Sprintf("The scheduled backup of %s was missed: %s (%d in a row).", db.Name, why, misses))
@@ -678,8 +742,12 @@ func (a *API) BackupSweep(ctx context.Context) {
 			if _, err := a.store.AdvanceBackupSchedule(ctx, s, false); err != nil {
 				continue
 			}
+			plan := s.FullPlan()
+			if kind != tunnel.BackupKindFull {
+				plan = BackupPlan{Kind: kind, Format: tunnel.BackupFormatPhysical}
+			}
 			go func(db Database, s BackupSchedule) {
-				if _, err := a.RunBackup(context.WithoutCancel(ctx), db, by, "", s.Destination); err != nil {
+				if _, err := a.RunBackupPlan(context.WithoutCancel(ctx), db, by, "", s.Destination, plan); err != nil {
 					if errors.Is(err, ErrBackupRunning) {
 						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "skipped", "the previous run was still going")
 					}

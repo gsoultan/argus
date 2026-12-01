@@ -48,6 +48,21 @@ type BackupSchedule struct {
 	TestNextAt    *time.Time         `json:"testNextAt,omitempty"`
 	TestChecks    []tunnel.TestCheck `json:"testChecks"`
 	TestOverdueAt *time.Time         `json:"-"`
+	// DiffEvery and IncrEvery are the differential and incremental
+	// rhythms (off, hourly, daily, weekly), each at its own time. Either
+	// on makes the scheduled fulls whole-server (physical) backups, the
+	// only kind they can build on. When two fall due together the full
+	// wins, then the differential.
+	DiffEvery   string     `json:"diffEvery"`
+	DiffHour    int        `json:"diffHour"`
+	DiffMinute  int        `json:"diffMinute"`
+	DiffWeekday int        `json:"diffWeekday"`
+	DiffNextAt  *time.Time `json:"diffNextAt,omitempty"`
+	IncrEvery   string     `json:"incrEvery"`
+	IncrHour    int        `json:"incrHour"`
+	IncrMinute  int        `json:"incrMinute"`
+	IncrWeekday int        `json:"incrWeekday"`
+	IncrNextAt  *time.Time `json:"incrNextAt,omitempty"`
 	// Exists says a row was saved; the zero schedule is what the console
 	// shows before one is.
 	Exists bool `json:"exists"`
@@ -58,7 +73,60 @@ type BackupSchedule struct {
 func DefaultBackupSchedule(dbID string) BackupSchedule {
 	return BackupSchedule{DatabaseID: dbID, Enabled: false, Every: "daily", AtHour: 2,
 		Destination: tunnel.BackupDestServer, KeepLast: 14,
-		TestEvery: "weekly", TestHour: 4, TestWeekday: 0, TestChecks: []tunnel.TestCheck{}}
+		TestEvery: "weekly", TestHour: 4, TestWeekday: 0, TestChecks: []tunnel.TestCheck{},
+		DiffEvery: "off", DiffHour: 2, IncrEvery: "off", IncrHour: 2}
+}
+
+// Chains says the schedule takes differentials or incrementals, and so
+// whole-server fulls for them to build on.
+func (b BackupSchedule) Chains() bool {
+	return (b.DiffEvery != "" && b.DiffEvery != "off") || (b.IncrEvery != "" && b.IncrEvery != "off")
+}
+
+// FullPlan is what a scheduled full is.
+func (b BackupSchedule) FullPlan() BackupPlan {
+	if b.Chains() {
+		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatPhysical}
+	}
+	return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
+}
+
+// rhythm is the schedule of one kind, as a full-only schedule.
+func (b BackupSchedule) rhythm(kind string) (BackupSchedule, bool) {
+	switch kind {
+	case tunnel.BackupKindDifferential:
+		return BackupSchedule{Every: b.DiffEvery, AtHour: b.DiffHour, AtMinute: b.DiffMinute, Weekday: b.DiffWeekday},
+			b.DiffEvery != "" && b.DiffEvery != "off"
+	case tunnel.BackupKindIncremental:
+		return BackupSchedule{Every: b.IncrEvery, AtHour: b.IncrHour, AtMinute: b.IncrMinute, Weekday: b.IncrWeekday},
+			b.IncrEvery != "" && b.IncrEvery != "off"
+	}
+	return b, true
+}
+
+// KindNextRun is when kind next runs after now; nil when it is off.
+func (b BackupSchedule) KindNextRun(kind string, now time.Time) *time.Time {
+	r, on := b.rhythm(kind)
+	if !on || !b.Enabled {
+		return nil
+	}
+	t := r.NextRun(now)
+	return &t
+}
+
+// DueKind is the kind of backup due at now: the full before the
+// differential before the incremental; "" when none is.
+func (b BackupSchedule) DueKind(now time.Time) (string, *time.Time) {
+	for _, k := range []struct {
+		kind string
+		at   *time.Time
+	}{{tunnel.BackupKindFull, b.NextRunAt}, {tunnel.BackupKindDifferential, b.DiffNextAt},
+		{tunnel.BackupKindIncremental, b.IncrNextAt}} {
+		if k.at != nil && !k.at.After(now) {
+			return k.kind, k.at
+		}
+	}
+	return "", nil
 }
 
 func (b *BackupSchedule) validate() error {
@@ -89,6 +157,24 @@ func (b *BackupSchedule) validate() error {
 	}
 	if b.TestHour < 0 || b.TestHour > 23 || b.TestMinute < 0 || b.TestMinute > 59 || b.TestWeekday < 0 || b.TestWeekday > 6 {
 		return ErrInvalidDatabase{"the test restore's time of day is out of range"}
+	}
+	for _, r := range []struct {
+		what                  string
+		every                 *string
+		hour, minute, weekday int
+	}{{"differential", &b.DiffEvery, b.DiffHour, b.DiffMinute, b.DiffWeekday},
+		{"incremental", &b.IncrEvery, b.IncrHour, b.IncrMinute, b.IncrWeekday}} {
+		if *r.every == "" {
+			*r.every = "off"
+		}
+		switch *r.every {
+		case "off", "hourly", "daily", "weekly":
+		default:
+			return ErrInvalidDatabase{r.what + " backups run off, hourly, daily or weekly"}
+		}
+		if r.hour < 0 || r.hour > 23 || r.minute < 0 || r.minute > 59 || r.weekday < 0 || r.weekday > 6 {
+			return ErrInvalidDatabase{"the " + r.what + " backup's time of day is out of range"}
+		}
 	}
 	if b.TestChecks == nil {
 		b.TestChecks = []tunnel.TestCheck{}
@@ -175,6 +261,20 @@ func (b BackupSchedule) Describe() string {
 	if !b.Enabled {
 		return "not scheduled"
 	}
+	out := describeRhythm(b)
+	if b.Chains() {
+		out = "full " + out
+		if r, on := b.rhythm(tunnel.BackupKindDifferential); on {
+			out += ", differential " + describeRhythm(r)
+		}
+		if r, on := b.rhythm(tunnel.BackupKindIncremental); on {
+			out += ", incremental " + describeRhythm(r)
+		}
+	}
+	return out
+}
+
+func describeRhythm(b BackupSchedule) string {
 	at := fmt.Sprintf("%02d:%02d", b.AtHour, b.AtMinute)
 	switch b.Every {
 	case "hourly":
@@ -208,6 +308,16 @@ type DatabaseBackup struct {
 	StartedAt     time.Time  `json:"startedAt"`
 	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
 	ReportedAt    time.Time  `json:"reportedAt"`
+	// Kind is full, differential or incremental; Format logical (pg_dump of
+	// the one database) or physical (the whole server). BaseID is the
+	// backup this one builds on, ChainID the full that starts its chain;
+	// both empty for a backup that builds on nothing and predates chains.
+	// Note says why the backup is not the kind that was asked for.
+	Kind    string `json:"kind"`
+	Format  string `json:"format"`
+	BaseID  string `json:"baseId"`
+	ChainID string `json:"chainId"`
+	Note    string `json:"note"`
 	// not sent to the console
 	localPath  string
 	storageKey string
@@ -264,14 +374,18 @@ func notUUID(err error) bool {
 
 const scheduleCols = `database_id::text, enabled, every, at_hour, at_minute, weekday, destination,
 	keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
-	test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks, test_overdue_at`
+	test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks, test_overdue_at,
+	diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
+	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at`
 
 func scanSchedule(row rowScanner) (BackupSchedule, error) {
 	var b BackupSchedule
 	var checks []byte
 	err := row.Scan(&b.DatabaseID, &b.Enabled, &b.Every, &b.AtHour, &b.AtMinute, &b.Weekday, &b.Destination,
 		&b.KeepLast, &b.KeepDays, &b.NextRunAt, &b.Misses, &b.UpdatedBy, &b.UpdatedAt,
-		&b.TestEvery, &b.TestHour, &b.TestMinute, &b.TestWeekday, &b.TestNextAt, &checks, &b.TestOverdueAt)
+		&b.TestEvery, &b.TestHour, &b.TestMinute, &b.TestWeekday, &b.TestNextAt, &checks, &b.TestOverdueAt,
+		&b.DiffEvery, &b.DiffHour, &b.DiffMinute, &b.DiffWeekday, &b.DiffNextAt,
+		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt)
 	b.Exists = err == nil
 	b.TestChecks = []tunnel.TestCheck{}
 	if len(checks) > 0 {
@@ -304,21 +418,31 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 		next = &t
 	}
 	checks, _ := json.Marshal(b.TestChecks)
+	now := time.Now()
 	out, err := scanSchedule(s.db(ctx).QueryRow(ctx, `
 		INSERT INTO database_backup_schedules (database_id, enabled, every, at_hour, at_minute, weekday,
 			destination, keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
-			test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, now(), $12, $13, $14, $15, $16, $17::jsonb)
+			test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks,
+			diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
+			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, now(), $12, $13, $14, $15, $16, $17::jsonb,
+			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
 		ON CONFLICT (database_id) DO UPDATE SET enabled = EXCLUDED.enabled, every = EXCLUDED.every,
 			at_hour = EXCLUDED.at_hour, at_minute = EXCLUDED.at_minute, weekday = EXCLUDED.weekday,
 			destination = EXCLUDED.destination, keep_last = EXCLUDED.keep_last, keep_days = EXCLUDED.keep_days,
 			next_run_at = EXCLUDED.next_run_at, misses = 0, updated_by = EXCLUDED.updated_by, updated_at = now(),
 			test_every = EXCLUDED.test_every, test_hour = EXCLUDED.test_hour, test_minute = EXCLUDED.test_minute,
 			test_weekday = EXCLUDED.test_weekday, test_next_at = EXCLUDED.test_next_at,
-			test_checks = EXCLUDED.test_checks, test_overdue_at = NULL
+			test_checks = EXCLUDED.test_checks, test_overdue_at = NULL,
+			diff_every = EXCLUDED.diff_every, diff_hour = EXCLUDED.diff_hour, diff_minute = EXCLUDED.diff_minute,
+			diff_weekday = EXCLUDED.diff_weekday, diff_next_at = EXCLUDED.diff_next_at,
+			incr_every = EXCLUDED.incr_every, incr_hour = EXCLUDED.incr_hour, incr_minute = EXCLUDED.incr_minute,
+			incr_weekday = EXCLUDED.incr_weekday, incr_next_at = EXCLUDED.incr_next_at
 		RETURNING `+scheduleCols,
 		b.DatabaseID, b.Enabled, b.Every, b.AtHour, b.AtMinute, b.Weekday, b.Destination, b.KeepLast, b.KeepDays,
-		next, actor, b.TestEvery, b.TestHour, b.TestMinute, b.TestWeekday, b.TestNextRun(time.Now()), string(checks)))
+		next, actor, b.TestEvery, b.TestHour, b.TestMinute, b.TestWeekday, b.TestNextRun(now), string(checks),
+		b.DiffEvery, b.DiffHour, b.DiffMinute, b.DiffWeekday, b.KindNextRun(tunnel.BackupKindDifferential, now),
+		b.IncrEvery, b.IncrHour, b.IncrMinute, b.IncrWeekday, b.KindNextRun(tunnel.BackupKindIncremental, now)))
 	if err != nil && (notUUID(err) || strings.Contains(err.Error(), "foreign key")) {
 		return b, ErrDatabaseNotFound
 	}
@@ -328,7 +452,8 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 // DueBackupSchedules are the enabled schedules whose next run has passed.
 func (s *Store) DueBackupSchedules(ctx context.Context, now time.Time) ([]BackupSchedule, error) {
 	rows, err := s.db(ctx).Query(ctx, `SELECT `+scheduleCols+` FROM database_backup_schedules
-		WHERE enabled AND next_run_at IS NOT NULL AND next_run_at <= $1 ORDER BY next_run_at`, now)
+		WHERE enabled AND (next_run_at <= $1 OR diff_next_at <= $1 OR incr_next_at <= $1)
+		ORDER BY least(next_run_at, diff_next_at, incr_next_at)`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -344,16 +469,29 @@ func (s *Store) DueBackupSchedules(ctx context.Context, now time.Time) ([]Backup
 	return out, rows.Err()
 }
 
-// AdvanceBackupSchedule moves the schedule past now, counting a miss when
-// the run did not start. A run that starts leaves the count alone: whether
-// it produced a backup is known when it ends (CountScheduledOutcome). It
-// returns the count after.
+// AdvanceBackupSchedule moves every rhythm that is due past now (the one
+// run covers them all: a full due with an incremental is the full),
+// counting a miss when the run did not start. A run that starts leaves the
+// count alone: whether it produced a backup is known when it ends
+// (CountScheduledOutcome). It returns the count after.
 func (s *Store) AdvanceBackupSchedule(ctx context.Context, b BackupSchedule, missed bool) (int, error) {
-	next := b.NextRun(time.Now())
+	now := time.Now()
+	advance := func(at *time.Time, kind string) *time.Time {
+		if at == nil || at.After(now) {
+			return at
+		}
+		return b.KindNextRun(kind, now)
+	}
+	next := advance(b.NextRunAt, tunnel.BackupKindFull)
+	if next == nil {
+		t := b.NextRun(now)
+		next = &t
+	}
 	var misses int
 	err := s.db(ctx).QueryRow(ctx, `UPDATE database_backup_schedules
-		SET next_run_at = $2, misses = CASE WHEN $3 THEN misses + 1 ELSE misses END
-		WHERE database_id = $1::uuid RETURNING misses`, b.DatabaseID, next, missed).Scan(&misses)
+		SET next_run_at = $2, misses = CASE WHEN $3 THEN misses + 1 ELSE misses END, diff_next_at = $4, incr_next_at = $5
+		WHERE database_id = $1::uuid RETURNING misses`, b.DatabaseID, next, missed,
+		advance(b.DiffNextAt, tunnel.BackupKindDifferential), advance(b.IncrNextAt, tunnel.BackupKindIncremental)).Scan(&misses)
 	return misses, err
 }
 
@@ -375,13 +513,14 @@ func (s *Store) CountScheduledOutcome(ctx context.Context, dbID string, ok bool)
 
 const backupCols = `id::text, database_id::text, started_by, reason, state, stage, detail, error, destination,
 	local_path, storage_key, bytes, sha256, wrapped_key, key_id, server_version, dump_version, verified, pinned,
-	started_at, finished_at, reported_at`
+	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note`
 
 func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	var b DatabaseBackup
 	err := row.Scan(&b.ID, &b.DatabaseID, &b.StartedBy, &b.Reason, &b.State, &b.Stage, &b.Detail, &b.Error,
 		&b.Destination, &b.localPath, &b.storageKey, &b.Bytes, &b.SHA256, &b.wrappedKey, &b.KeyID,
-		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt)
+		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt,
+		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note)
 	b.OnServer = b.localPath != ""
 	b.OnControl = b.storageKey != ""
 	return b, err
@@ -392,9 +531,20 @@ var ErrBackupRunning = errors.New("a backup of this database is already running"
 
 // StartBackup records a running backup. One per database at a time.
 func (s *Store) StartBackup(ctx context.Context, dbID, by, reason, destination string) (DatabaseBackup, error) {
+	return s.StartBackupPlan(ctx, dbID, by, reason, destination, BackupPlan{})
+}
+
+// StartBackupPlan records a running backup of the kind plan says.
+func (s *Store) StartBackupPlan(ctx context.Context, dbID, by, reason, destination string, plan BackupPlan) (DatabaseBackup, error) {
+	plan = plan.normal()
+	var base *string
+	if plan.BaseID != "" {
+		base = &plan.BaseID
+	}
 	b, err := scanBackup(s.db(ctx).QueryRow(ctx, `
-		INSERT INTO database_backups (database_id, started_by, reason, destination)
-		VALUES ($1::uuid, $2, $3, $4) RETURNING `+backupCols, dbID, by, reason, destination))
+		INSERT INTO database_backups (database_id, started_by, reason, destination, kind, format, base_id, note)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8) RETURNING `+backupCols,
+		dbID, by, reason, destination, plan.Kind, plan.Format, base, plan.Note))
 	if err != nil {
 		switch {
 		case strings.Contains(err.Error(), "database_backups_one_running"):
@@ -420,19 +570,35 @@ func (s *Store) BackupProgress(ctx context.Context, id, stage, detail string, by
 	return err
 }
 
-// FinishBackup records how a backup ended.
+// FinishBackup records how a backup ended. A backup that is done is what
+// the agent says it wrote, which can be a full where an incremental was
+// asked for (and the note says why); a full starts a chain of its own, and
+// one that builds on another joins its base's chain.
 func (s *Store) FinishBackup(ctx context.Context, id string, res tunnel.BackupResult, storageKey, serverVersion string) (DatabaseBackup, error) {
 	state := "done"
 	if !res.OK {
 		state = "failed"
 	}
+	kind, format := res.Kind, res.Format
+	if kind == "" {
+		kind = tunnel.BackupKindFull
+	}
+	if format == "" {
+		format = tunnel.BackupFormatLogical
+	}
 	return scanBackup(s.db(ctx).QueryRow(ctx, `
 		UPDATE database_backups SET state = $2, stage = $3, error = $4, local_path = $5, storage_key = $6,
 			bytes = $7, sha256 = $8, wrapped_key = $9, key_id = $10, server_version = $11, dump_version = $12,
-			compression = $13, verified = $14, finished_at = now(), reported_at = now(), detail = ''
+			compression = $13, verified = $14, finished_at = now(), reported_at = now(), detail = '',
+			kind = CASE WHEN $2 = 'done' THEN $15 ELSE kind END,
+			format = CASE WHEN $2 = 'done' THEN $16 ELSE format END,
+			note = CASE WHEN $2 = 'done' AND $17 <> '' THEN $17 ELSE note END,
+			base_id = CASE WHEN $2 = 'done' AND $15 = 'full' THEN NULL ELSE base_id END,
+			chain_id = CASE WHEN $2 <> 'done' THEN chain_id WHEN $15 = 'full' THEN id
+				ELSE (SELECT b.chain_id FROM database_backups b WHERE b.id = database_backups.base_id) END
 		WHERE id = $1::uuid RETURNING `+backupCols,
 		id, state, res.Stage, res.Error, res.LocalPath, storageKey, res.Bytes, res.SHA256, res.WrappedKey,
-		res.KeyID, serverVersion, res.DumpVersion, res.Compression, res.Verified))
+		res.KeyID, serverVersion, res.DumpVersion, res.Compression, res.Verified, kind, format, res.Note))
 }
 
 // FailStaleBackups marks running backups nothing has reported on for too long.
@@ -535,29 +701,44 @@ func (s *Store) ClearBackupLocal(ctx context.Context, id string) error {
 	return err
 }
 
-// RetentionCandidates are the done, unpinned backups retention no longer
-// keeps: beyond the newest keepLast, and older than keepDays when set. A
-// backup being restored or tested is kept, and so is the last known good:
-// the newest backup a test restore passed.
+// RetentionCandidates are the done backups retention no longer keeps, by
+// chain: a full and every backup that builds on it are kept or deleted
+// together, so a full is never deleted while a kept backup needs it. A
+// logical full is a chain of one, so a schedule of fulls keeps runs as it
+// always did. Kept: the newest keepLast unpinned chains, and with keepDays
+// any chain with a backup newer than that. A chain with a pinned backup, a
+// backup being restored or tested, or the last known good (the newest
+// backup a test restore passed) is kept whole. Dependents come before
+// their bases, so a deletion that stops part way leaves no orphan.
 func (s *Store) RetentionCandidates(ctx context.Context, dbID string, keepLast, keepDays int) ([]DatabaseBackup, error) {
 	rows, err := s.db(ctx).Query(ctx, `
-		WITH ranked AS (
-			SELECT `+backupCols+`, row_number() OVER (ORDER BY started_at DESC) AS rn
-			FROM database_backups WHERE database_id = $1::uuid AND state = 'done' AND NOT pinned)
-		SELECT `+backupCols+` FROM ranked
-		WHERE rn > $2 AND ($3 = 0 OR started_at < now() - ($3 || ' days')::interval)
-		  AND NOT EXISTS (SELECT 1 FROM database_restores r WHERE r.backup_id = ranked.id::uuid AND r.state = 'running')
-		  AND NOT EXISTS (SELECT 1 FROM database_backup_tests t WHERE t.backup_id = ranked.id::uuid AND t.state = 'running')
-		  -- The last known good: the newest backup a test restore passed is
-		  -- kept until a newer one passes.
-		  AND ranked.id::uuid IS DISTINCT FROM (SELECT t.backup_id FROM database_backup_tests t
-			JOIN database_backups g ON g.id = t.backup_id
+		WITH done AS (
+			SELECT b.*, coalesce(b.chain_id, b.id) AS chain FROM database_backups b
+			WHERE b.database_id = $1::uuid AND b.state = 'done'),
+		good AS (
+			SELECT t.backup_id FROM database_backup_tests t JOIN database_backups g ON g.id = t.backup_id
 			WHERE t.database_id = $1::uuid AND t.state IN ('passed', 'warned') AND g.state = 'done'
-			ORDER BY g.started_at DESC LIMIT 1)
-		ORDER BY started_at`, dbID, keepLast, keepDays)
+			ORDER BY g.started_at DESC LIMIT 1),
+		chains AS (
+			SELECT chain, min(started_at) AS oldest, max(started_at) AS newest, bool_or(pinned) AS pinned,
+				bool_or(EXISTS (SELECT 1 FROM database_restores r WHERE r.backup_id = done.id AND r.state = 'running')
+					OR EXISTS (SELECT 1 FROM database_backup_tests t WHERE t.backup_id = done.id AND t.state = 'running')
+					OR done.id IN (SELECT backup_id FROM good)) AS held
+			FROM done GROUP BY chain),
+		ranked AS (
+			SELECT chain, oldest, newest, held, row_number() OVER (ORDER BY oldest DESC) AS rn
+			FROM chains WHERE NOT pinned)
+		SELECT `+backupCols+` FROM done JOIN ranked USING (chain)
+		WHERE rn > $2 AND ($3 = 0 OR ranked.newest < now() - ($3 || ' days')::interval) AND NOT held
+		ORDER BY ranked.oldest, done.started_at DESC`, dbID, keepLast, keepDays)
 	if err != nil {
 		return nil, err
 	}
+	return collectBackups(rows)
+}
+
+// collectBackups reads every row of a backups query.
+func collectBackups(rows *caduceus.Rows) ([]DatabaseBackup, error) {
 	defer rows.Close()
 	var out []DatabaseBackup
 	for rows.Next() {
@@ -568,6 +749,61 @@ func (s *Store) RetentionCandidates(ctx context.Context, dbID string, keepLast, 
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// BackupChain is what a restore of b reads: the full its chain starts
+// with, then each backup it builds on in order, ending with b. A backup
+// that builds on nothing is a chain of itself.
+func (s *Store) BackupChain(ctx context.Context, b DatabaseBackup) ([]DatabaseBackup, error) {
+	chain := []DatabaseBackup{b}
+	for cur := b; cur.BaseID != ""; {
+		if len(chain) > tunnel.MaxBackupParts {
+			return nil, fmt.Errorf("the chain is longer than %d backups", tunnel.MaxBackupParts)
+		}
+		base, err := s.Backup(ctx, cur.BaseID)
+		if err != nil {
+			return nil, fmt.Errorf("a backup this one builds on is gone: %w", err)
+		}
+		chain = append([]DatabaseBackup{base}, chain...)
+		cur = base
+	}
+	return chain, nil
+}
+
+// BackupDependents are the backups that build on id, directly or through
+// another, newest first: deleting id leaves them unrestorable.
+func (s *Store) BackupDependents(ctx context.Context, id string) ([]DatabaseBackup, error) {
+	rows, err := s.db(ctx).Query(ctx, `
+		WITH RECURSIVE dep AS (
+			SELECT b.id FROM database_backups b WHERE b.base_id = $1::uuid AND b.state IN ('done', 'running')
+			UNION
+			SELECT b.id FROM database_backups b JOIN dep ON b.base_id = dep.id WHERE b.state IN ('done', 'running'))
+		SELECT `+backupCols+` FROM database_backups WHERE id IN (SELECT id FROM dep) ORDER BY started_at DESC`, id)
+	if err != nil {
+		if notUUID(err) {
+			return nil, ErrBackupNotFound
+		}
+		return nil, err
+	}
+	return collectBackups(rows)
+}
+
+// BackupBase is what a new backup of kind builds on: for an incremental the
+// newest done physical backup, for a differential the full that starts
+// the newest chain. Empty when there is nothing to build on yet.
+func (s *Store) BackupBase(ctx context.Context, dbID, kind string) (string, error) {
+	q := `SELECT id::text FROM database_backups WHERE database_id = $1::uuid AND state = 'done'
+		AND format = 'physical' ORDER BY started_at DESC LIMIT 1`
+	if kind == tunnel.BackupKindDifferential {
+		q = `SELECT id::text FROM database_backups WHERE database_id = $1::uuid AND state = 'done'
+			AND format = 'physical' AND kind = 'full' ORDER BY started_at DESC LIMIT 1`
+	}
+	var id string
+	err := s.db(ctx).QueryRow(ctx, q, dbID).Scan(&id)
+	if errors.Is(err, caduceus.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 /* ── Restores ────────────────────────────────────────────────────────────── */
@@ -738,4 +974,26 @@ func restoreNameRule(engine string) string {
 		return "the new database's name must be up to 63 characters, not a system database's"
 	}
 	return "the new database's name must be lower-case letters, digits and underscores, up to 63"
+}
+
+// BackupPlan is what a new backup is asked to be: a logical full unless it
+// says otherwise. Note is why the plan is not what was asked for.
+type BackupPlan struct {
+	Kind   string `json:"kind"`
+	Format string `json:"format"`
+	BaseID string `json:"baseId,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+func (p BackupPlan) normal() BackupPlan {
+	if p.Kind == "" {
+		p.Kind = tunnel.BackupKindFull
+	}
+	if p.Format == "" {
+		p.Format = tunnel.BackupFormatLogical
+	}
+	if p.Kind != tunnel.BackupKindFull {
+		p.Format = tunnel.BackupFormatPhysical
+	}
+	return p
 }

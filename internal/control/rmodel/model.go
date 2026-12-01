@@ -1100,6 +1100,17 @@ type DatabaseBackupSchedule struct {
 	TestNextAt    *time.Time
 	TestChecks    storm.JSON
 	TestOverdueAt *time.Time
+	// Differential and incremental rhythms, off by default (migration 123).
+	DiffEvery   string
+	DiffHour    int32
+	DiffMinute  int32
+	DiffWeekday int32
+	DiffNextAt  *time.Time
+	IncrEvery   string
+	IncrHour    int32
+	IncrMinute  int32
+	IncrWeekday int32
+	IncrNextAt  *time.Time
 }
 
 func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
@@ -1137,6 +1148,24 @@ func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
 	t.CheckNamed("database_backup_schedules_test_hour_check", "(test_hour >= 0) AND (test_hour <= 23)")
 	t.CheckNamed("database_backup_schedules_test_minute_check", "(test_minute >= 0) AND (test_minute <= 59)")
 	t.CheckNamed("database_backup_schedules_test_weekday_check", "(test_weekday >= 0) AND (test_weekday <= 6)")
+	t.Col(&m.DiffEvery).Default("'off'::text")
+	t.Col(&m.DiffHour).Default("2")
+	t.Col(&m.DiffMinute).Default("0")
+	t.Col(&m.DiffWeekday).Default("0")
+	t.Col(&m.IncrEvery).Default("'off'::text")
+	t.Col(&m.IncrHour).Default("2")
+	t.Col(&m.IncrMinute).Default("0")
+	t.Col(&m.IncrWeekday).Default("0")
+	t.CheckNamed("database_backup_schedules_diff_every_check",
+		"diff_every = ANY (ARRAY['off'::text, 'hourly'::text, 'daily'::text, 'weekly'::text])")
+	t.CheckNamed("database_backup_schedules_diff_hour_check", "(diff_hour >= 0) AND (diff_hour <= 23)")
+	t.CheckNamed("database_backup_schedules_diff_minute_check", "(diff_minute >= 0) AND (diff_minute <= 59)")
+	t.CheckNamed("database_backup_schedules_diff_weekday_check", "(diff_weekday >= 0) AND (diff_weekday <= 6)")
+	t.CheckNamed("database_backup_schedules_incr_every_check",
+		"incr_every = ANY (ARRAY['off'::text, 'hourly'::text, 'daily'::text, 'weekly'::text])")
+	t.CheckNamed("database_backup_schedules_incr_hour_check", "(incr_hour >= 0) AND (incr_hour <= 23)")
+	t.CheckNamed("database_backup_schedules_incr_minute_check", "(incr_minute >= 0) AND (incr_minute <= 59)")
+	t.CheckNamed("database_backup_schedules_incr_weekday_check", "(incr_weekday >= 0) AND (incr_weekday <= 6)")
 }
 
 // DatabaseBackupTest is table database_backup_tests: one test restore of a
@@ -1218,6 +1247,12 @@ type DatabaseBackup struct {
 	StartedAt     time.Time
 	FinishedAt    *time.Time
 	ReportedAt    time.Time
+	// The backup's type and the chain it belongs to (migration 123).
+	Kind    string
+	Format  string
+	BaseID  *[16]byte
+	ChainID *[16]byte
+	Note    string
 }
 
 func (m *DatabaseBackup) Schema(t *storm.Table) {
@@ -1251,6 +1286,13 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 		"state = ANY (ARRAY['running'::text, 'done'::text, 'failed'::text, 'skipped'::text, 'missed'::text, 'deleted'::text])")
 	t.Index(&m.Database, storm.Desc(&m.StartedAt)).Named("database_backups_db_idx")
 	t.Index(&m.Database).Unique().Where("state = 'running'::text").Named("database_backups_one_running")
+	t.Col(&m.Kind).Default("'full'::text")
+	t.Col(&m.Format).Default("'logical'::text")
+	t.Col(&m.Note).Default("''::text")
+	t.CheckNamed("database_backups_kind_check",
+		"kind = ANY (ARRAY['full'::text, 'differential'::text, 'incremental'::text])")
+	t.CheckNamed("database_backups_format_check", "format = ANY (ARRAY['logical'::text, 'physical'::text])")
+	t.Index(&m.ChainID).Where("chain_id IS NOT NULL").Named("database_backups_chain_idx")
 }
 
 // DatabaseReplica is table database_replicas: a streaming replica of a

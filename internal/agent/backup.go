@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -225,7 +224,9 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	// What the control plane sends: a cancel, or the archive of a streamed
 	// restore. The reader hands data frames to whoever is waiting for them.
 	data := make(chan []byte, 8)
+	wantEnds := max(1, j.b.StreamedParts())
 	go func() {
+		ends := 0
 		defer close(data)
 		fr := tunnel.NewFrameReader(j.stream)
 		for {
@@ -256,11 +257,16 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 					return
 				}
 			case tunnel.FrameBackupEnd:
+				// A chain streams one archive after another, each
+				// ending in its own end frame.
 				select {
 				case data <- nil:
 				case <-ctx.Done():
+					return
 				}
-				return
+				if ends++; ends >= wantEnds {
+					return
+				}
 			}
 		}
 	}()
@@ -321,6 +327,13 @@ func (j *backupJob) catalog(ctx context.Context) tunnel.BackupResult {
 		Port: j.b.Port, AdminUser: j.b.AdminUser}); r.OK {
 		c.ServerVersion = r.Version
 	}
+	if info, err := j.physicalInfo(ctx); err == nil {
+		c.ServerMajor, c.SummarizeWAL = info.Major, info.SummarizeWAL
+		c.PhysicalWhy = info.Why()
+		c.Physical = c.PhysicalWhy == ""
+	} else {
+		c.PhysicalWhy = "could not ask the server: " + err.Error()
+	}
 	c.Dir = j.cfg.Dir
 	c.FreeBytes = freeBytes(j.cfg.Dir)
 	c.Local = map[string]int64{}
@@ -356,6 +369,7 @@ func (j *backupJob) kept(ctx context.Context) tunnel.BackupResult {
 func (j *backupJob) prune() tunnel.BackupResult {
 	var pruned []string
 	for _, id := range j.b.Prune {
+		_ = os.Remove(j.manifestPath(id))
 		p := j.localPath(id)
 		if err := os.Remove(p); err == nil {
 			pruned = append(pruned, id)
@@ -368,8 +382,61 @@ func (j *backupJob) prune() tunnel.BackupResult {
 	return tunnel.BackupResult{OK: true, Pruned: pruned}
 }
 
-// dump writes the archive, checks it reads back, and streams it up if asked.
+// dump writes the archive, checks it reads back, and streams it up if asked:
+// a physical backup of the whole server when the grant asks for one and the
+// server can take it, a pg_dump of the one database otherwise.
 func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
+	if j.b.Format == tunnel.BackupFormatPhysical {
+		return j.physicalDump(ctx)
+	}
+	return j.logicalDump(ctx, "")
+}
+
+// logicalDump is pg_dump of the database; note says why it is one when a
+// physical backup was asked for.
+func (j *backupJob) logicalDump(ctx context.Context, note string) tunnel.BackupResult {
+	method := ""
+	errLines := &progressLines{job: j}
+	res := j.writeArchive(ctx, archiveSpec{
+		format: "custom",
+		compression: func() string {
+			method = j.compression(ctx)
+			return method
+		},
+		produce: func(ctx context.Context, w io.Writer) error {
+			return j.cfg.Tool(ctx, PGBackupRequest{Op: "dump", Socket: j.socket(), Port: j.b.Port,
+				User: j.b.AdminUser, Database: j.b.Name, Method: method}, nil, w, errLines)
+		},
+		failed: func(err error) error {
+			why := strings.TrimSpace(errLines.last)
+			if why == "" {
+				why = err.Error()
+			}
+			return fmt.Errorf("pg_dump failed%s: %s", errLines.where(), why)
+		},
+		verify: j.verify,
+	})
+	if !res.OK {
+		return res
+	}
+	res.DumpVersion = errLines.version
+	res.Kind, res.Format, res.Note = tunnel.BackupKindFull, tunnel.BackupFormatLogical, note
+	return j.ship(ctx, res)
+}
+
+// archiveSpec is how one kind of backup is written: what produces the plain
+// stream, what to call a failure, and how to prove the file reads back.
+type archiveSpec struct {
+	format      string
+	compression func() string
+	produce     func(ctx context.Context, w io.Writer) error
+	failed      func(err error) error
+	verify      func(ctx context.Context, path string, key []byte) error
+}
+
+// writeArchive encrypts what spec produces into the backup's file, checks it
+// reads back, and puts it in place. The result is not yet shipped.
+func (j *backupJob) writeArchive(ctx context.Context, spec archiveSpec) tunnel.BackupResult {
 	pub, err := tunnel.DecodeBackupPublicKey(j.b.PublicKey)
 	if err != nil {
 		return j.fail("start", err)
@@ -395,12 +462,12 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	defer f.Close()
 
 	j.progress("starting", "", 0)
-	method := j.compression(ctx)
+	method := spec.compression()
 	hasher := sha256.New()
 	counting := &countWriter{w: io.MultiWriter(f, hasher), job: j, dir: j.cfg.Dir}
 	dw, hdr, err := tunnel.NewDumpWriter(counting, pub, tunnel.DumpHeader{
 		BackupID: j.b.BackupID, DatabaseID: j.b.DatabaseID, Organization: j.b.Organization,
-		DBName: j.b.Name, Host: j.g.Host, Format: "custom", Compression: method,
+		DBName: j.b.Name, Host: j.g.Host, Format: spec.format, Compression: method,
 		StartedAt: j.started.UTC(), Reason: j.b.Reason})
 	if err != nil {
 		return j.fail("start", err)
@@ -413,11 +480,9 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	defer zero(key)
 
 	pr, pw := io.Pipe()
-	errLines := &progressLines{job: j}
 	toolErr := make(chan error, 1)
 	go func() {
-		err := j.cfg.Tool(ctx, PGBackupRequest{Op: "dump", Socket: j.socket(), Port: j.b.Port,
-			User: j.b.AdminUser, Database: j.b.Name, Method: method}, nil, pw, errLines)
+		err := spec.produce(ctx, pw)
 		_ = pw.CloseWithError(err)
 		toolErr <- err
 	}()
@@ -431,14 +496,10 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 		if errors.As(copyErr, &full) {
 			return j.fail(j.stageNow(), full)
 		}
-		why := strings.TrimSpace(errLines.last)
-		if why == "" && err != nil {
-			why = err.Error()
+		if err == nil {
+			err = copyErr
 		}
-		if why == "" {
-			why = copyErr.Error()
-		}
-		return j.fail(j.stageNow(), fmt.Errorf("pg_dump failed%s: %s", errLines.where(), why))
+		return j.fail(j.stageNow(), spec.failed(err))
 	}
 	if err := dw.Close(); err != nil {
 		return j.fail("finishing", err)
@@ -450,10 +511,10 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	sum := hex.EncodeToString(hasher.Sum(nil))
 	size := dw.Written
 
-	// Readable: pg_restore --list has to parse the table of contents. This
-	// is what "verified" means in the console.
+	// Readable: the tools have to parse it back. This is what "verified"
+	// means in the console.
 	j.progress("verifying", "", size)
-	if err := j.verify(ctx, tmp, key); err != nil {
+	if err := spec.verify(ctx, tmp, key); err != nil {
 		return j.fail("verifying", err)
 	}
 	if err := os.Rename(tmp, final); err != nil {
@@ -461,17 +522,22 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 	}
 	// The wrap and the ephemeral key travel together; the control plane
 	// keeps them as one string and splits them to unwrap.
-	res := tunnel.BackupResult{OK: true, Bytes: size, SHA256: sum, WrappedKey: hdr.WrappedKey + "." + hdr.Ephemeral,
-		KeyID: hdr.KeyID, LocalPath: final, Verified: true, Compression: method, DumpVersion: errLines.version}
-	if j.b.Destination != tunnel.BackupDestServer {
-		j.progress("uploading", "", 0)
-		if err := j.upload(ctx, final, size); err != nil {
-			return j.fail("uploading", err)
-		}
-		if j.b.Destination == tunnel.BackupDestControl {
-			_ = os.Remove(final)
-			res.LocalPath = ""
-		}
+	return tunnel.BackupResult{OK: true, Bytes: size, SHA256: sum, WrappedKey: hdr.WrappedKey + "." + hdr.Ephemeral,
+		KeyID: hdr.KeyID, LocalPath: final, Verified: true, Compression: method}
+}
+
+// ship uploads a written backup when its destination asks for it.
+func (j *backupJob) ship(ctx context.Context, res tunnel.BackupResult) tunnel.BackupResult {
+	if j.b.Destination == tunnel.BackupDestServer {
+		return res
+	}
+	j.progress("uploading", "", 0)
+	if err := j.upload(ctx, res.LocalPath, res.Bytes); err != nil {
+		return j.fail("uploading", err)
+	}
+	if j.b.Destination == tunnel.BackupDestControl {
+		_ = os.Remove(res.LocalPath)
+		res.LocalPath = ""
 	}
 	return res
 }
@@ -556,20 +622,15 @@ func (j *backupJob) upload(ctx context.Context, path string, size int64) error {
 	return j.send(tunnel.FrameBackupEnd, nil)
 }
 
-// restore applies the archive named by the grant.
+// restore applies the archive named by the grant: one pg_dump archive, or a
+// physical chain put back together beside the live server.
 func (j *backupJob) restore(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
-	key, err := base64.StdEncoding.DecodeString(j.b.DataKey)
-	if err != nil || len(key) != 32 {
-		return j.fail("start", errors.New("the grant's key is not readable"))
-	}
-	defer zero(key)
 	r := j.b.Restore
-
-	path, cleanup, res := j.archive(ctx, r.Source, data)
-	defer cleanup()
-	if res != nil {
-		return *res
+	src, bad := j.restoreSourceFor(ctx, r.Source, data)
+	if bad != nil {
+		return *bad
 	}
+	defer src.cleanup()
 
 	target := r.NewName
 	renamed := ""
@@ -584,22 +645,17 @@ func (j *backupJob) restore(ctx context.Context, data <-chan []byte) tunnel.Back
 		renamed = r.RenameTo
 	}
 
-	f, err := os.Open(path)
-	if err != nil {
-		return j.rollback(ctx, renamed, j.fail("restoring", err))
-	}
-	defer f.Close()
-	dr, err := tunnel.NewDumpReader(f, key, j.b.BackupID)
-	if err != nil {
-		return j.rollback(ctx, renamed, j.fail("restoring", err))
-	}
 	j.progress("restoring", "creating "+target, 0)
 	errLines := &progressLines{job: j, restore: true}
-	counting := &countReader{r: dr, job: j}
-	err = j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Database: target},
+	counting := &countReader{r: src.r, job: j}
+	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Database: target},
 		counting, io.Discard, errLines)
+	werr := src.wait()
 	if ctx.Err() != nil {
 		return j.rollback(ctx, renamed, j.fail("restoring", errors.New("cancelled")))
+	}
+	if werr != nil {
+		return j.rollback(ctx, renamed, j.fail("restoring", werr))
 	}
 	if err != nil {
 		// pg_restore exits 1 when it ignored errors it was told to ignore;
@@ -618,7 +674,12 @@ func (j *backupJob) restore(ctx context.Context, data <-chan []byte) tunnel.Back
 // streamed into a scratch file first so its hash can be checked before a
 // byte is restored. A non-nil result is the failure.
 func (j *backupJob) archive(ctx context.Context, source string, data <-chan []byte) (string, func(), *tunnel.BackupResult) {
-	path := j.localPath(j.b.BackupID)
+	return j.archivePart(ctx, j.b.BackupID, j.b.SHA256, source, data)
+}
+
+// archivePart is archive for one backup of a chain.
+func (j *backupJob) archivePart(ctx context.Context, id, sha, source string, data <-chan []byte) (string, func(), *tunnel.BackupResult) {
+	path := j.localPath(id)
 	cleanup := func() {}
 	fail := func(stage string, err error) (string, func(), *tunnel.BackupResult) {
 		r := j.fail(stage, err)
@@ -628,7 +689,7 @@ func (j *backupJob) archive(ctx context.Context, source string, data <-chan []by
 		if err := os.MkdirAll(filepath.Dir(path), backupDirMode); err != nil {
 			return fail("start", err)
 		}
-		path = filepath.Join(filepath.Dir(path), "restore-"+filepath.Base(j.b.BackupID)+".part")
+		path = filepath.Join(filepath.Dir(path), "restore-"+filepath.Base(id)+".part")
 		p := path
 		cleanup = func() { _ = os.Remove(p) }
 		j.progress("receiving", "", 0)
@@ -639,7 +700,7 @@ func (j *backupJob) archive(ctx context.Context, source string, data <-chan []by
 	j.progress("verifying", "", -1)
 	if sum, err := fileSHA256(path); err != nil {
 		return fail("verifying", fmt.Errorf("the backup is not on this server: %w", err))
-	} else if sum != j.b.SHA256 {
+	} else if sum != sha {
 		return fail("verifying", errors.New("the backup's hash is not what the control plane recorded; it was altered or replaced, so it will not be restored"))
 	}
 	return path, cleanup, nil

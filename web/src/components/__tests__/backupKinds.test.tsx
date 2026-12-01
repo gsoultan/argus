@@ -1,0 +1,130 @@
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
+import { BackupSettings, BackupsPanel, presetOf } from '~/components/DatabaseBackups'
+import { chainOf, restoreSentence } from '~/components/BackupKinds'
+import { renderWithProviders } from '~/test/render'
+import type { BackupCatalog, BackupSchedule, BackupsView, Database, DatabaseBackup } from '~/types/domain'
+
+/**
+ * Backup types in the console: full, differential and incremental, each in
+ * plain words; a restore is a moment, and Argus says which backups it reads;
+ * the schedule starts from presets and saves one rhythm per type.
+ */
+
+const live = vi.hoisted(() => ({
+  databaseBackups: vi.fn(),
+  backupCatalog: vi.fn(),
+  startBackup: vi.fn(),
+  restoreBackup: vi.fn(),
+  setBackupSchedule: vi.fn(),
+}))
+
+vi.mock('~/lib/live', async (orig) => ({
+  ...(await orig<typeof import('~/lib/live')>()),
+  isConfigured: () => true,
+  ...live,
+}))
+
+vi.mock('@tanstack/react-router', async (orig) => ({
+  ...(await orig<typeof import('@tanstack/react-router')>()),
+  Link: ({ children }: { children: ReactNode }) => <a>{children}</a>,
+}))
+
+const db: Database = {
+  id: 'db1', assetId: 'a1', hostname: 'db-01', engine: 'postgres', host: '127.0.0.1', port: 5432, poolerHost: '', poolerPort: 0,
+  dbname: 'orders', adminUser: 'postgres', label: 'production' as Database['label'], policy: {} as Database['policy'],
+  createdBy: 'ann@example.com', createdAt: '2026-10-01T00:00:00Z', tunnelConnected: true,
+}
+
+const schedule = (over: Partial<BackupSchedule> = {}): BackupSchedule => ({
+  databaseId: 'db1', enabled: true, every: 'daily', atHour: 2, atMinute: 0, weekday: 0, destination: 'server', keepLast: 7, keepDays: 0,
+  nextRunAt: null, misses: 0, updatedBy: 'ann@example.com', updatedAt: '2026-11-01T00:00:00Z', exists: true,
+  testEvery: 'off', testHour: 4, testMinute: 0, testWeekday: 0, testChecks: [], ...over,
+})
+
+const backup = (id: string, startedAt: string, over: Partial<DatabaseBackup> = {}): DatabaseBackup => ({
+  id, databaseId: 'db1', startedBy: 'schedule:db1', reason: '', state: 'done', stage: '', detail: '', error: '', destination: 'server',
+  onServer: true, onControl: false, bytes: 1 << 30, sha256: '', keyId: 'k', serverVersion: '17.2', dumpVersion: '17.2', verified: true,
+  pinned: false, startedAt, finishedAt: startedAt, reportedAt: startedAt, kind: 'full', format: 'physical', ...over,
+})
+
+// Thursday's full, then Friday's and Saturday's incrementals.
+const full = backup('f', '2026-11-05T02:00:00Z', { chainId: 'f' })
+const fri = backup('i1', '2026-11-06T02:00:00Z', { kind: 'incremental', baseId: 'f', chainId: 'f', bytes: 1 << 26 })
+const sat = backup('i2', '2026-11-07T02:00:00Z', { kind: 'incremental', baseId: 'i1', chainId: 'f', bytes: 1 << 26 })
+
+const view = (over: Partial<BackupsView> = {}): BackupsView => ({
+  backups: [sat, fri, full], running: null, schedule: schedule(), restores: [], level: 'dba', storage: false, staleAfterS: 120,
+  tests: [], testing: null, lastGood: null, ...over,
+})
+
+const catalog = (over: Partial<BackupCatalog> = {}) => ({
+  catalog: { dumpVersion: '17.2', restoreVersion: '17.2', serverVersion: '17.2', freeBytes: 1 << 40, dir: '/var/lib/argus/backups',
+    compression: 'zstd', serverMajor: 17, physical: true, summarizeWal: true, ...over },
+  keyId: 'k',
+})
+
+afterEach(() => vi.clearAllMocks())
+
+describe('backup types', () => {
+  it('finds the backups a moment needs and says so in plain words', () => {
+    const { parts, missing } = chainOf([sat, fri, full], sat)
+    expect(parts.map((p) => p.id)).toEqual(['f', 'i1', 'i2'])
+    expect(missing).toBe(false)
+    expect(restoreSentence(parts, 'orders')).toMatch(/full backup \+ the changes of .* and .* = orders as it was on/)
+    // Friday's incremental deleted: Saturday's cannot be restored.
+    expect(chainOf([sat, full], sat).missing).toBe(true)
+  })
+
+  it('names the preset a schedule is', () => {
+    expect(presetOf(schedule())).toBe('daily-full')
+    expect(presetOf(schedule({ every: 'weekly', incrEvery: 'daily' }))).toBe('weekly-incr')
+    expect(presetOf(schedule({ every: 'weekly', diffEvery: 'daily' }))).toBe('weekly-diff')
+    expect(presetOf(schedule({ every: 'weekly', diffEvery: 'daily', incrEvery: 'hourly' }))).toBe('custom')
+  })
+
+  it('lists each backup with its type, and the incrementals under their full', async () => {
+    live.databaseBackups.mockResolvedValue(view())
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect((await screen.findAllByText('Incremental')).length).toBe(2)
+    expect(screen.getAllByText('Full').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('↳').length).toBe(2)
+  })
+
+  it('backs up the changes since the last backup', async () => {
+    live.databaseBackups.mockResolvedValue(view())
+    live.backupCatalog.mockResolvedValue(catalog())
+    live.startBackup.mockResolvedValue(backup('n', '2026-11-08T02:00:00Z', { state: 'running', kind: 'incremental' }))
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    fireEvent.click(await screen.findByLabelText('Changes since the last backup'))
+    const go = await screen.findByText(/^Back up changes since/)
+    await waitFor(() => expect((go.closest('button') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(go)
+    await waitFor(() => expect(live.startBackup).toHaveBeenCalledWith('db1',
+      expect.objectContaining({ kind: 'incremental', format: 'physical' })))
+  })
+
+  it('greys the types a server cannot take, with the reason', async () => {
+    live.databaseBackups.mockResolvedValue(view({ backups: [backup('l', '2026-11-05T02:00:00Z', { format: 'logical' })] }))
+    live.backupCatalog.mockResolvedValue(catalog({ physical: false, physicalWhy: 'needs Postgres 17 or later (this server runs 16)' }))
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    expect((await screen.findAllByText(/needs Postgres 17 or later \(this server runs 16\)/)).length).toBe(2)
+    expect((screen.getByLabelText('Changes since the last backup') as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('saves weekly fulls with daily incrementals from the preset', async () => {
+    live.databaseBackups.mockResolvedValue(view())
+    live.backupCatalog.mockResolvedValue(catalog({ summarizeWal: false }))
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
+    renderWithProviders(<BackupSettings db={db} />)
+    fireEvent.click(await screen.findByText('Weekly full, daily incremental'))
+    expect(await screen.findByText(/turns WAL summaries on/)).toBeTruthy()
+    expect(screen.getByText('and everything that builds on them')).toBeTruthy()
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
+      expect.objectContaining({ every: 'weekly', incrEvery: 'daily', diffEvery: 'off' })))
+  })
+})

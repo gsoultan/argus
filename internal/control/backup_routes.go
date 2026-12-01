@@ -282,6 +282,11 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 	var in struct {
 		Reason      string `json:"reason"`
 		Destination string `json:"destination"`
+		// Kind is full (the default), differential or incremental; Format
+		// is logical (this database, the default for a full) or physical
+		// (the whole server). Differentials and incrementals are physical.
+		Kind   string `json:"kind"`
+		Format string `json:"format"`
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &in); err != nil {
@@ -291,6 +296,15 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 	}
 	if len(in.Reason) > 200 {
 		writeErr(w, http.StatusBadRequest, "keep the reason under 200 characters")
+		return
+	}
+	if !tunnel.ValidBackupKind(in.Kind) || !tunnel.ValidBackupFormat(in.Format) {
+		writeErr(w, http.StatusBadRequest, "a backup is a full, differential or incremental one, logical or physical")
+		return
+	}
+	plan := BackupPlan{Kind: in.Kind, Format: in.Format}.normal()
+	if db.Engine != tunnel.EnginePostgres && (plan.Kind != tunnel.BackupKindFull || plan.Format != tunnel.BackupFormatLogical) {
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, for now; this database takes full backups")
 		return
 	}
 	if in.Destination == "" {
@@ -310,7 +324,7 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 	}
 	go func() {
 		ctx := context.WithoutCancel(r.Context())
-		if _, err := a.RunBackup(ctx, db, email, in.Reason, in.Destination); err != nil {
+		if _, err := a.RunBackupPlan(ctx, db, email, in.Reason, in.Destination, plan); err != nil {
 			a.log.Warn("backup failed", "database", db.ID, "by", email, "error", err)
 		}
 	}()
@@ -352,6 +366,28 @@ func (a *API) deleteBackupRoute(w http.ResponseWriter, r *http.Request, email st
 	if b.Pinned {
 		writeErr(w, http.StatusConflict, "this backup is pinned; unpin it first")
 		return
+	}
+	// What builds on it goes with it: without it they cannot be restored.
+	deps, err := a.store.BackupDependents(r.Context(), b.ID)
+	if err != nil {
+		a.fail(w, "backup dependents", err)
+		return
+	}
+	for _, d := range deps {
+		switch {
+		case d.State == "running":
+			writeErr(w, http.StatusConflict, "a backup that builds on this one is still running")
+			return
+		case d.Pinned:
+			writeErr(w, http.StatusConflict, "a backup that builds on this one is pinned; unpin it first")
+			return
+		}
+	}
+	for _, d := range deps {
+		if err := a.deleteBackup(r.Context(), db, d, email, "deleted by "+email+" with backup "+b.ID+", which it builds on"); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	}
 	if err := a.deleteBackup(r.Context(), db, b, email, "deleted by "+email); err != nil {
 		if errors.Is(err, ErrBackupRunning) {
@@ -453,6 +489,16 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		TestMinute  *int                `json:"testMinute"`
 		TestWeekday *int                `json:"testWeekday"`
 		TestChecks  *[]tunnel.TestCheck `json:"testChecks"`
+		// The differential and incremental rhythms; left out, they stay
+		// as they were (off, for a schedule saved by an older console).
+		DiffEvery   *string `json:"diffEvery"`
+		DiffHour    *int    `json:"diffHour"`
+		DiffMinute  *int    `json:"diffMinute"`
+		DiffWeekday *int    `json:"diffWeekday"`
+		IncrEvery   *string `json:"incrEvery"`
+		IncrHour    *int    `json:"incrHour"`
+		IncrMinute  *int    `json:"incrMinute"`
+		IncrWeekday *int    `json:"incrWeekday"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -467,7 +513,28 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		AtHour: in.AtHour, AtMinute: in.AtMinute, Weekday: in.Weekday, Destination: in.Destination,
 		KeepLast: in.KeepLast, KeepDays: in.KeepDays,
 		TestEvery: before.TestEvery, TestHour: before.TestHour, TestMinute: before.TestMinute,
-		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks}
+		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks,
+		DiffEvery: before.DiffEvery, DiffHour: before.DiffHour, DiffMinute: before.DiffMinute, DiffWeekday: before.DiffWeekday,
+		IncrEvery: before.IncrEvery, IncrHour: before.IncrHour, IncrMinute: before.IncrMinute, IncrWeekday: before.IncrWeekday}
+	for _, f := range []struct {
+		in  *int
+		out *int
+	}{{in.DiffHour, &next.DiffHour}, {in.DiffMinute, &next.DiffMinute}, {in.DiffWeekday, &next.DiffWeekday},
+		{in.IncrHour, &next.IncrHour}, {in.IncrMinute, &next.IncrMinute}, {in.IncrWeekday, &next.IncrWeekday}} {
+		if f.in != nil {
+			*f.out = *f.in
+		}
+	}
+	if in.DiffEvery != nil {
+		next.DiffEvery = *in.DiffEvery
+	}
+	if in.IncrEvery != nil {
+		next.IncrEvery = *in.IncrEvery
+	}
+	if next.Chains() && db.Engine != tunnel.EnginePostgres {
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, for now; "+db.Name+" is "+engineName(db.Engine))
+		return
+	}
 	if !before.Exists && in.TestEvery == nil {
 		// An older console saving a first schedule: tests stay off until
 		// someone turns them on.
