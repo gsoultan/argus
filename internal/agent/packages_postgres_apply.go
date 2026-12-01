@@ -70,8 +70,8 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 	case pu.Upgrade.Expect() != a.Plan.Expect:
 		return a.nothingChanged(fmt.Sprintf("the server now offers PostgreSQL %s %s to %s, not what was approved "+
 			"(%s); nothing was changed", pu.Upgrade.From, pu.Upgrade.Cluster, pu.Upgrade.To, a.Plan.Expect))
-	case len(pu.Upgrade.Blockers) > 0:
-		return a.nothingChanged("not upgraded, nothing was changed: " + strings.Join(pu.Upgrade.Blockers, "; "))
+	case len(pu.Upgrade.Blocked()) > 0:
+		return a.nothingChanged("not upgraded, nothing was changed: " + strings.Join(pu.Upgrade.Blocked(), "; "))
 	}
 	up := *pu.Upgrade
 	port := strconv.Itoa(up.Port)

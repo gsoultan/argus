@@ -96,6 +96,11 @@ type PgUpgrade struct {
 	// so a cluster with either always moves with Method "upgrade".
 	LogicalSlots  []string `json:"logical_slots,omitempty"`
 	Subscriptions []string `json:"subscriptions,omitempty"`
+	// WaitingSlots are the logical slots pg_upgrade would refuse: no
+	// subscriber reads them, or they lost the WAL theirs needs. They stop
+	// the run as Blockers do, but are listed apart so the console can put
+	// each beside its Change capture reading and the way to drop it.
+	WaitingSlots []PgWaitingSlot `json:"waiting_slots,omitempty"`
 	// Blockers are why the run would not start now, each something to fix.
 	Blockers []string `json:"blockers,omitempty"`
 	// Notes are what a person should know that does not stop the run: a
@@ -108,6 +113,27 @@ type PgUpgrade struct {
 	exts       map[string]string
 	libs       map[string]bool
 	missingFor []string
+}
+
+// PgWaitingSlot is a logical slot that keeps a cluster from moving: nobody
+// reads it, or (Lost) it has lost the WAL its subscriber needs.
+type PgWaitingSlot struct {
+	Name string `json:"name"`
+	Lost bool   `json:"lost,omitempty"`
+}
+
+// Blocked is everything that stops the run, the waiting slots in words.
+func (u PgUpgrade) Blocked() []string {
+	out := append([]string{}, u.Blockers...)
+	for _, s := range u.WaitingSlots {
+		why := "has no subscriber connected, and pg_upgrade only carries a slot whose subscriber has read everything"
+		if s.Lost {
+			why = "has lost the WAL its subscriber needs, and pg_upgrade does not carry a broken slot"
+		}
+		out = append(out, fmt.Sprintf("logical replication slot %s %s: bring its subscriber back, or drop the "+
+			"slot in the database's Change capture if nothing uses it", s.Name, why))
+	}
+	return out
 }
 
 // Expect is how a run names this upgrade: "17/main:19".
@@ -482,6 +508,8 @@ func pgReplicationQuery(ver string) string {
 // changes. pg_upgrade from 17 on carries the slots, the subscriptions and
 // where each had got to, provided every slot is usable and has been read to
 // the end, which is what an active subscriber does as the old cluster stops.
+// A slot that is lost or has no subscriber goes in WaitingSlots, not in the
+// blockers returned, so the console can offer its fix beside it.
 func (u *PgUpgrade) logicalReplication(slots, subs string) []string {
 	var blockers, idle, lost, copying []string
 	for _, sl := range strings.Split(slots, ",") {
@@ -523,14 +551,10 @@ func (u *PgUpgrade) logicalReplication(slots, subs string) []string {
 			strings.Join(append(append([]string{}, u.LogicalSlots...), u.Subscriptions...), ", "), u.From))
 	}
 	for _, s := range lost {
-		blockers = append(blockers, fmt.Sprintf("logical replication slot %s has lost the WAL its subscriber needs, "+
-			"and pg_upgrade does not carry a broken slot: set that subscription up again, or drop the slot if "+
-			"nothing uses it (`select pg_drop_replication_slot('%s')`)", s, s))
+		u.WaitingSlots = append(u.WaitingSlots, PgWaitingSlot{Name: s, Lost: true})
 	}
 	for _, s := range idle {
-		blockers = append(blockers, fmt.Sprintf("logical replication slot %s has no subscriber connected, and "+
-			"pg_upgrade only carries a slot whose subscriber has read everything: reconnect its subscriber, or "+
-			"drop the slot if nothing uses it (`select pg_drop_replication_slot('%s')`)", s, s))
+		u.WaitingSlots = append(u.WaitingSlots, PgWaitingSlot{Name: s})
 	}
 	return blockers
 }

@@ -1282,6 +1282,21 @@ func TestPackagePostgresRuns(t *testing.T) {
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "not enough space") {
 		t.Fatalf("blocked: %d %s", w.Code, w.Body)
 	}
+	// A slot nobody reads stops the run as a blocker does, and reaches the
+	// console by name, with the agent's notes, which the view used to drop.
+	waiting := report()
+	waiting.Postgres.Upgrade.WaitingSlots = []PgWaitingSlot{{Name: "admission_slot"}}
+	waiting.Postgres.Upgrade.Notes = []string{"PostgreSQL 20 is out"}
+	e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Reboot: true, Report: waiting})
+	w = do(t, e.h, http.MethodPost, "/api/v1/assets/"+asset.ID+"/packages/runs", "admin-token",
+		`{"mode":"postgres_upgrade","expect":"17/main:19"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "admission_slot has no subscriber reading it") {
+		t.Fatalf("waiting slot: %d %s", w.Code, w.Body)
+	}
+	if u := e.view(t, asset).Report.Postgres.Upgrade; len(u.WaitingSlots) != 1 || u.WaitingSlots[0].Name != "admission_slot" ||
+		len(u.Notes) != 1 {
+		t.Fatalf("view upgrade = %+v", u)
+	}
 	e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Reboot: true, Report: report()})
 	if v := e.view(t, asset); v.Report == nil || v.Report.Postgres == nil || v.Report.Postgres.NewerClient == nil ||
 		v.Report.AptSources == nil || v.Report.AptSources.Fingerprint != fp {

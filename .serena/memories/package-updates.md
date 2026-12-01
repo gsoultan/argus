@@ -127,4 +127,11 @@ zypper only through unit tests.
   with no button: the postgresql-client metapackage depends on it.
 - Leftovers are moved only when `<base>.sources|.list` exists beside them; a
   card appears only when apt actually prints a notice for one.
+- Logical slots that pg_upgrade would refuse (no reader, or lost) are
+  `waiting_slots`, not blocker strings, so the card can put each beside its
+  Change capture reading and link to `/databases/$id?panel=cdc&slot=`. They
+  block all the same: the agent's `Blocked()` and control's `blocked()` add
+  them back. An older agent still sends them as blocker strings.
+- Control's `PgUpgrade` must carry every field the card reads: it re-marshals
+  the report, and `notes` was silently dropped until it was added there.
 - Console: `components/server/PostgresCard.tsx` on the Updates tab.

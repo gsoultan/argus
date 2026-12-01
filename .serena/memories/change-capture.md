@@ -40,7 +40,8 @@ Design: the project's `plans/cdc-watch/design.md`.
 
 `web/src/components/DatabaseCDC.tsx` (rail item *Change capture*, Look
 after, Postgres), words in `web/src/lib/cdc.ts`, rail count via
-`withCDCCount`. Reads through the control API, so any level sees it; quiet
+`withCDCCount`. `?panel=cdc&slot=<name>` opens that slot's drawer; the
+PostgreSQL upgrade card links there for each slot in the upgrade's way. Reads through the control API, so any level sees it; quiet
 and read-now need DBA.
 
 ## SQL Server (migration 126)

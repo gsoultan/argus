@@ -35,6 +35,8 @@ export interface CDCPanelProps {
   onBack?: () => void
   onOpenSql?: (sql: string, name: string) => void
   onAskForAccess?: () => void
+  /** A slot to open on arrival, as the PostgreSQL upgrade card links to it. */
+  initialSlot?: string
 }
 
 const FIX: Record<FixKind, { label: string; color: string; icon: typeof IconShieldCheck; hint: string }> = {
@@ -54,11 +56,11 @@ export function FixBadge({ fix }: { fix: FixKind }) {
 
 const dropSQL = (name: string) => `SELECT pg_drop_replication_slot('${name}');`
 
-export function CDCPanel({ database, admin, level, narrow, onBack, onOpenSql, onAskForAccess }: CDCPanelProps) {
+export function CDCPanel({ database, admin, level, narrow, onBack, onOpenSql, onAskForAccess, initialSlot }: CDCPanelProps) {
   const { data, isLoading, error } = useQuery(databaseCDCQuery(database.id))
   const srv = isMSCDC(data) || isLogCDC(data) ? undefined : data
   const refresh = useRefreshCDC()
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(initialSlot ?? null)
   const [settings, setSettings] = useState(false)
   const dba = level === 'dba'
   const now = Date.now()

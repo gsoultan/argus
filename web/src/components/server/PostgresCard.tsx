@@ -1,9 +1,15 @@
 import { useState } from 'react'
-import { Alert, Badge, Button, Code, Group, List, Modal, Stack, Text, TextInput } from '@mantine/core'
-import { IconArrowBigUpLines, IconDatabase, IconFolderOff, IconTrash } from '@tabler/icons-react'
+import { Alert, Badge, Box, Button, Code, CopyButton, Group, List, Modal, Paper, Stack, Text, TextInput } from '@mantine/core'
+import { useQuery } from '@tanstack/react-query'
+import { IconArrowBigUpLines, IconDatabase, IconDatabaseShare, IconFolderOff, IconTrash } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { AssetDialogTitle } from '~/components/primitives'
 import { AloneOr } from '~/components/ApproveOwn'
+import { ButtonLink } from '~/components/links'
+import { databaseCDCQuery } from '~/lib/cdcApi'
+import { readerWords, slotStatus } from '~/lib/cdc'
+import { databasesOnAssetQuery } from '~/lib/queries'
+import { isMSCDC, type CDCServer, type Database } from '~/types/domain'
 import type { AptSourcesFix, PackagesView, PostgresUpkeep } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
 import { useStartPackageRun } from '~/lib/packageQueries'
@@ -49,7 +55,7 @@ export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
         )}
         {pg?.newer_client && <NewerClient c={pg.newer_client} />}
         {pg?.upgrade && (
-          <Upgrade u={pg.upgrade} canEdit={canEdit} busy={busy} onUpgrade={() => setAsking('upgrade')} />
+          <Upgrade u={pg.upgrade} assetId={assetId} canEdit={canEdit} busy={busy} onUpgrade={() => setAsking('upgrade')} />
         )}
         {src && <Sources src={src} canEdit={canEdit} busy={busy} onFix={() => setAsking('sources')} />}
         {why && <Text size={FS.meta} c="dimmed">{why}</Text>}
@@ -96,15 +102,18 @@ function NewerClient({ c }: { c: NonNullable<PostgresUpkeep['newer_client']> }) 
   )
 }
 
-function Upgrade({ u, canEdit, busy, onUpgrade }: {
+function Upgrade({ u, assetId, canEdit, busy, onUpgrade }: {
   u: NonNullable<PostgresUpkeep['upgrade']>
+  assetId: string
   canEdit: boolean
   busy: boolean
   onUpgrade: () => void
 }) {
   const blockers = u.blockers ?? []
+  const waiting = u.waiting_slots ?? []
+  const stopped = blockers.length + waiting.length > 0
   return (
-    <Alert color={blockers.length ? 'amber' : 'azure'} p="xs"
+    <Alert color={stopped ? 'amber' : 'azure'} p="xs"
       title={`PostgreSQL ${u.from} ${u.cluster} can move to ${u.to}`}>
       <Stack gap={SP.cozy}>
         <Text size={FS.body} lh={1.5}>
@@ -112,6 +121,7 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
           {' '}{gb(u.size_bytes)}; it is down while it is upgraded, {u.method === 'upgrade' ? 'usually minutes, since its files are copied' : 'for as long as a dump and restore takes'}.
         </Text>
         <LogicalReplication u={u} />
+        {waiting.length > 0 && <WaitingSlots u={u} assetId={assetId} />}
         {(u.notes ?? []).map((n) => <Text key={n} size={FS.meta} c="dimmed" lh={1.5}>{cap(n)}.</Text>)}
         {blockers.length > 0 && (
           <List size="sm" spacing={4}>
@@ -120,12 +130,12 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
         )}
         {canEdit && (
           <Group gap={SP.cozy} wrap="wrap">
-            <Button size="compact-sm" variant="white" color={blockers.length ? 'amber' : 'azure'}
-              leftSection={<IconArrowBigUpLines size={14} />} disabled={busy || blockers.length > 0} onClick={onUpgrade}>
+            <Button size="compact-sm" variant="white" color={stopped ? 'amber' : 'azure'}
+              leftSection={<IconArrowBigUpLines size={14} />} disabled={busy || stopped} onClick={onUpgrade}>
               Upgrade to PostgreSQL {u.to}…
             </Button>
             <Text size={FS.meta} c="dimmed">
-              {blockers.length ? 'The button turns on when nothing above is in the way.' : 'You see every step before anything changes.'}
+              {stopped ? 'The button turns on when nothing above is in the way.' : 'You see every step before anything changes.'}
             </Text>
           </Group>
         )}
@@ -134,20 +144,94 @@ function Upgrade({ u, canEdit, busy, onUpgrade }: {
   )
 }
 
-/** What happens to the cluster's logical replication, which does not stop an upgrade. */
+/**
+ * What happens to the cluster's logical replication. It is not a standby, so
+ * it does not stop the upgrade: pg_upgrade (17 on) carries every slot and
+ * subscription. The slots it would refuse are WaitingSlots, below.
+ */
 function LogicalReplication({ u }: { u: NonNullable<PostgresUpkeep['upgrade']> }) {
   const slots = u.logical_slots ?? []
   const subs = u.subscriptions ?? []
   if (slots.length === 0 && subs.length === 0) return null
   const names = (l: string[]) => l.map((n, i) => <span key={n}>{i > 0 ? ', ' : ''}<Code>{n}</Code></span>)
+  const one = slots.length + subs.length === 1
   return (
     <Text size={FS.body} lh={1.5}>
-      {slots.length > 0 && <>Logical subscribers read this cluster&apos;s changes through {slots.length === 1 ? 'the slot' : `${slots.length} slots`} {names(slots)}. </>}
-      {subs.length > 0 && <>It subscribes to other servers through {names(subs)}. </>}
-      Neither is a standby. The upgrade uses pg_upgrade, which keeps {slots.length + subs.length === 1 ? 'it' : 'them'} and where
-      {slots.length + subs.length === 1 ? ' it' : ' each'} had got to, so replication pauses while the cluster is down and
-      catches up once {u.to} runs.
+      {slots.length > 0 && <>Readers elsewhere take this cluster&apos;s changes through {slots.length === 1 ? 'one logical slot' : `${slots.length} logical slots`}: {names(slots)}. </>}
+      {subs.length > 0 && <>It takes other servers&apos; changes through {subs.length === 1 ? 'one subscription' : `${subs.length} subscriptions`}: {names(subs)}. </>}
+      Logical replication is not a standby, so it does not stop the upgrade. pg_upgrade keeps {one ? 'it' : 'each one'} and
+      where it had got to, so replication pauses while the cluster is down and catches up once {u.to} runs.
+      {slots.length > 0 && ' A slot is only kept if its reader has read everything when the cluster stops.'}
     </Text>
+  )
+}
+
+/** The Argus database on this cluster that Change capture reads it through, preferring one the person may open. */
+function cdcDatabase(dbs: Database[], access: Record<string, { level: string }>, port: number): Database | undefined {
+  const here = dbs.filter((d) => d.engine === 'postgres' && d.port === port)
+  return here.find((d) => access[d.id]?.level) ?? here[0]
+}
+
+/**
+ * The slots pg_upgrade would refuse: no reader, or lost. Each shows what
+ * Change capture last saw of it (who read it, from which server, when) and
+ * opens that slot there, where it can be quieted or dropped through the
+ * database's approval. Without an Argus database on this cluster there is
+ * no Change capture, so the statement is offered to copy instead.
+ */
+function WaitingSlots({ u, assetId }: { u: NonNullable<PostgresUpkeep['upgrade']>; assetId: string }) {
+  const waiting = u.waiting_slots ?? []
+  const { data: onAsset } = useQuery(databasesOnAssetQuery(assetId))
+  const db = onAsset ? cdcDatabase(onAsset.databases, onAsset.access, u.port) : undefined
+  const { data: view } = useQuery(databaseCDCQuery(db?.id ?? '', Boolean(db)))
+  const srv: CDCServer | undefined = view && !isMSCDC(view) ? view : undefined
+  const now = Date.now()
+  const n = waiting.length
+  return (
+    <Stack gap={SP.tight}>
+      <Text size={FS.body} lh={1.5} fw={600}>
+        {n === 1 ? 'One slot is' : `${n} slots are`} in the way: pg_upgrade would not keep {n === 1 ? 'it' : 'them'}.
+      </Text>
+      <Text size={FS.meta} c="dimmed" lh={1.5}>
+        For each, bring its reader back so it reads everything, or drop the slot if nothing uses it any more.
+        {db ? ' Change capture shows what the slot keeps and drops it through this database’s approval.' : ''}
+      </Text>
+      <Paper withBorder radius="sm">
+        {waiting.map((w, i) => {
+          const s = srv?.slots.find((x) => x.name === w.name && !x.goneAt)
+          const st = s && srv ? slotStatus(s, srv.settings, now) : undefined
+          const r = s ? readerWords(s) : undefined
+          return (
+            <Group key={w.name} px="sm" py={6} gap="sm" justify="space-between" wrap="wrap" data-testid="pg-waiting-slot"
+              style={{ borderTop: i === 0 ? undefined : '1px solid var(--color-line)' }}>
+              <Box style={{ minWidth: 0 }}>
+                <Group gap="xs" wrap="wrap">
+                  <Text size={FS.meta} ff="monospace" fw={600}>{w.name}</Text>
+                  <Badge size="sm" variant="light" radius="sm" color={st?.color ?? (w.lost ? 'rose' : 'amber')}>
+                    {st?.label ?? (w.lost ? 'Lost · can’t resume' : 'No reader')}
+                  </Badge>
+                </Group>
+                <Text size={FS.micro} c="dimmed">
+                  {r ? [r.who, r.note].filter(Boolean).join(' · ')
+                    : db ? 'Change capture has not read this slot yet.'
+                    : 'Add a database on port ' + u.port + ' to Argus to see who read it and drop it from Change capture.'}
+                </Text>
+              </Box>
+              {db ? (
+                <ButtonLink size="compact-xs" variant="default" leftSection={<IconDatabaseShare size={12} />}
+                  to="/databases/$dbId" params={{ dbId: db.id }} search={{ panel: 'cdc', slot: w.name }}>
+                  Reconnect or drop…
+                </ButtonLink>
+              ) : (
+                <CopyButton value={`SELECT pg_drop_replication_slot('${w.name.replace(/'/g, "''")}');`}>
+                  {({ copied, copy }) => <Button size="compact-xs" variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy drop SQL'}</Button>}
+                </CopyButton>
+              )}
+            </Group>
+          )
+        })}
+      </Paper>
+    </Stack>
   )
 }
 

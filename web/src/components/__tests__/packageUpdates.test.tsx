@@ -6,8 +6,9 @@ import { UpdatesTab, heldBy, windowText } from '~/components/server/UpdatesTab'
 import { PackageUpdateSettings } from '~/components/PackageUpdateSettings'
 import { PackageFleetCard } from '~/components/PackageFleet'
 import type { PackageFleetRow, PackagePolicy, PackageRun, PackagesView } from '~/lib/live'
+import { cdcCalls } from '~/lib/cdcApi'
 import { theme } from '~/theme'
-import type { Asset } from '~/types/domain'
+import type { Asset, CDCServer, CDCSlot, Database } from '~/types/domain'
 
 /**
  * Operating system updates on a server's page and in Settings: what is
@@ -26,9 +27,12 @@ const live = vi.hoisted(() => ({
   startPackageRuns: vi.fn(),
 }))
 
+const dbs = vi.hoisted(() => ({ databasesOnAsset: vi.fn() }))
+
 vi.mock('~/lib/live', async (orig) => ({
   ...(await orig<typeof import('~/lib/live')>()),
   isConfigured: () => true,
+  ...dbs,
 }))
 
 vi.mock('~/lib/packageApi', async (orig) => ({
@@ -45,6 +49,9 @@ vi.mock('~/lib/softwareApi', async (orig) => ({
 
 vi.mock('~/components/links', () => ({
   AnchorLink: ({ children }: { children: React.ReactNode }) => <a href="/assets">{children}</a>,
+  ButtonLink: ({ children, params, search }: { children: React.ReactNode; params: { dbId: string }; search: Record<string, string> }) => (
+    <a href={`/databases/${params.dbId}?${new URLSearchParams(search)}`}>{children}</a>
+  ),
 }))
 
 const asset = { id: 'a1', hostname: 'web-01', protocol: 'ssh' } as Asset
@@ -566,10 +573,57 @@ describe('PostgreSQL', () => {
     Object.assign(v.report!.postgres!.upgrade!, { method: 'upgrade', logical_slots: ['athena_sub', 'autocount_sub'] })
     live.assetPackages.mockResolvedValue(v)
     renderWith(<UpdatesTab asset={asset} canEdit />)
-    expect(await screen.findByText(/Logical subscribers read this cluster/)).toBeTruthy()
+    expect(await screen.findByText(/through 2 logical slots/)).toBeTruthy()
     expect(screen.getByText('athena_sub')).toBeTruthy()
-    expect(screen.getByText(/Neither is a standby/)).toBeTruthy()
+    // It used to say "Neither is a standby" whatever the count, 8 slots included.
+    expect(screen.queryByText(/Neither/)).toBeNull()
+    expect(screen.getByText(/Logical replication is not a standby/)).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Upgrade to PostgreSQL 19…' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  const pgDB = { id: 'db1', assetId: 'a1', engine: 'postgres', port: 5432, dbname: 'app' } as Database
+  const cdcSlot = (over: Partial<CDCSlot>): CDCSlot => ({
+    name: 's', type: 'logical', active: false, retainedBytes: 0, lagBytes: -1, firstSeen: '2026-11-01T00:00:00Z', growthBph: 0, ...over,
+  })
+
+  // The card used to send a person to psql with pg_drop_replication_slot for
+  // each slot in the way. Each now shows who read it and when, from Change
+  // capture, and opens that slot there, where it is dropped with approval.
+  it('puts each slot in the way beside its reader, and opens it in Change capture', async () => {
+    const v = pgView()
+    Object.assign(v.report!.postgres!.upgrade!, { method: 'upgrade', logical_slots: ['admission_slot', 'event_slot', 'old_slot'],
+      waiting_slots: [{ name: 'admission_slot' }, { name: 'old_slot', lost: true }] })
+    live.assetPackages.mockResolvedValue(v)
+    dbs.databasesOnAsset.mockResolvedValue({ databases: [pgDB], access: { db1: { level: 'read' } } })
+    vi.spyOn(cdcCalls, 'read').mockResolvedValue({
+      assetId: 'a1', port: 5432, hostname: 'web-01', database: 'app', canSettings: false, watchedAt: new Date().toISOString(),
+      settings: { idleMin: 30, keepGb: 10, fullH: 24, guard: false, guardFullH: 2, guardIdleH: 24 },
+      maxSlots: 10, keepLimitBytes: -1, standbys: 0, inRecovery: false, walFreeBytes: 0, walDiskBytes: 0, unkeyed: [],
+      slots: [cdcSlot({ name: 'admission_slot', readerApp: 'debezium', readerHost: 'etl-02', lastReadAt: new Date(Date.now() - 3 * 864e5).toISOString(),
+        idleSince: new Date(Date.now() - 3 * 864e5).toISOString() })],
+    } as unknown as CDCServer)
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText(/2 slots are in the way/)).toBeTruthy()
+    const rows = await screen.findAllByTestId('pg-waiting-slot')
+    expect(rows).toHaveLength(2)
+    await waitFor(() => expect(within(rows[0]!).getByText(/debezium at etl-02 · last read/)).toBeTruthy())
+    expect(within(rows[0]!).getByText(/No reader · 3 days/)).toBeTruthy()
+    expect(within(rows[1]!).getByText('Lost · can’t resume')).toBeTruthy()
+    expect(within(rows[0]!).getByRole('link', { name: /Reconnect or drop/ }).getAttribute('href'))
+      .toBe('/databases/db1?panel=cdc&slot=admission_slot')
+    expect(screen.queryByText(/pg_drop_replication_slot/)).toBeNull()
+    expect((screen.getByRole('button', { name: 'Upgrade to PostgreSQL 19…' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('offers the drop statement to copy when no Argus database reads the cluster', async () => {
+    const v = pgView()
+    Object.assign(v.report!.postgres!.upgrade!, { method: 'upgrade', logical_slots: ['admission_slot'], waiting_slots: [{ name: 'admission_slot' }] })
+    live.assetPackages.mockResolvedValue(v)
+    dbs.databasesOnAsset.mockResolvedValue({ databases: [], access: {} })
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText(/One slot is in the way/)).toBeTruthy()
+    expect(await screen.findByText(/Add a database on port 5432 to Argus/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy drop SQL' })).toBeTruthy()
   })
 
   it('removes the old cluster an upgrade left, only when asked', async () => {

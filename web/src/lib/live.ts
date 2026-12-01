@@ -2597,6 +2597,8 @@ export interface PostgresUpkeep {
     logical_slots?: string[]
     /** Subscriptions this cluster itself has. */
     subscriptions?: string[]
+    /** Logical slots pg_upgrade would refuse: no reader, or lost. They stop the run; absent from an older agent, which words them as blockers. */
+    waiting_slots?: { name: string; lost?: boolean }[]
     blockers?: string[]
     /** What to know that does not stop the run: a newer version passed over, an unused extension package left behind. */
     notes?: string[]
