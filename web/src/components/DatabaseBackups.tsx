@@ -63,20 +63,34 @@ function whereIs(b: DatabaseBackup): string {
 /** SQL Server is backed up with BACKUP DATABASE, not pg_dump. */
 const isMS = (d: Pick<Database, 'engine'>) => d.engine === 'mssql'
 
+/** MySQL is backed up with mysqldump, full backups only for now. */
+const isMy = (d: Pick<Database, 'engine'>) => d.engine === 'mysql'
+
+/** Only Postgres has test restores, the last-good card and whole-server backups. */
+const isPG = (d: Pick<Database, 'engine'>) => d.engine === 'postgres'
+
+/** The tool a logical backup of this engine runs. */
+const dumpTool = (d: Pick<Database, 'engine'>) => isMS(d) ? 'BACKUP DATABASE' : isMy(d) ? 'mysqldump' : 'pg_dump'
+
 /** The words SQL Server's stages use where Postgres's name its tools. */
 const MS_STAGES: Record<string, string> = {
   starting: 'starting', data: 'backing up', verifying: 'reading it back', encrypting: 'encrypting',
   unpacking: 'unpacking the backup',
 }
 
-function stageWords(stage: string, detail: string, ms = false): string {
+/** The words MySQL's stages use. */
+const MY_STAGES: Record<string, string> = {
+  starting: 'starting', data: 'running', verifying: 'checking the dump finished', restoring: 'loading into',
+}
+
+function stageWords(stage: string, detail: string, engine = 'postgres'): string {
   const s: Record<string, string> = {
     starting: 'starting pg_dump', schema: 'dumping the schema', data: 'dumping', verifying: 'reading it back with pg_restore',
     uploading: 'sending to the control plane', restoring: 'restoring', preparing: 'preparing', finishing: 'finishing',
     creating: 'creating the database', renaming: 'renaming the current database', downloading: 'fetching the backup',
     room: 'checking free space', fetching: 'fetching the backup', checking: 'checking the copy', counting: 'counting rows',
     dropping: 'dropping the copy', queued: 'waiting for the server', encrypting: 'encrypting', unpacking: 'unpacking the backup',
-    ...(ms ? MS_STAGES : {}),
+    ...(engine === 'mssql' ? MS_STAGES : engine === 'mysql' ? MY_STAGES : {}),
   }
   const w = s[stage] ?? stage
   return detail ? `${w} ${detail}` : w
@@ -108,12 +122,11 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
   const [report, setReport] = useState<string | null>(null)
   const canBackup = atLeast(level, 'owner')
   const dba = level === 'dba'
-  const ms = isMS(database)
 
   const onCancel = async (b: DatabaseBackup) => {
     try {
       await cancel.mutateAsync({ id: database.id, backupId: b.id })
-      notifyOk('Stopping', `${ms ? 'BACKUP DATABASE' : 'pg_dump'} is being stopped; the partial file is removed.`)
+      notifyOk('Stopping', `${dumpTool(database)} is being stopped; the partial file is removed.`)
     } catch (err) {
       notifyError('Not stopped', err)
     }
@@ -141,22 +154,22 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
         <Stack gap="md" p="md">
           {error && <Alert color="rose" variant="light">{(error as Error).message}</Alert>}
           {isPending && <Loader size="sm" />}
-          {data?.running && <RunningCard b={data.running} view={data} ms={ms} onCancel={canBackup ? () => void onCancel(data.running!) : undefined} />}
+          {data?.running && <RunningCard b={data.running} view={data} engine={database.engine} onCancel={canBackup ? () => void onCancel(data.running!) : undefined} />}
           {data?.testing && <TestingCard t={data.testing} view={data} database={database} dba={dba} onOpen={() => setReport(data.testing!.id)} />}
           {data?.restores.filter((r) => r.state === 'running' || r.state === 'pending').map((r) => (
             <RestoreCard key={r.id} r={r} view={data} database={database} dba={dba} />
           ))}
-          {data && <BackupTiles view={data} narrow={narrow} ms={ms} />}
+          {data && <BackupTiles view={data} narrow={narrow} ms={!isPG(database)} />}
           {data && <ScheduleLine s={data.schedule} database={database} admin={admin} storage={data.storage} />}
           {data && data.restores.some((r) => r.state === 'done' && r.renamedTo && !r.keptDropped) && (
             <KeptCopies restores={data.restores} database={database} dba={dba} />
           )}
-          {data && !ms && <LastGoodCard view={data} onOpen={setReport} />}
+          {data && isPG(database) && <LastGoodCard view={data} onOpen={setReport} />}
           {data && <BackupTable view={data} database={database} level={level} onRestore={setRestoring} onReport={setReport} />}
           {data && (
             <Text size={FS.micro} c="dimmed">
               Retention keeps the last {data.schedule.keepLast}{data.schedule.keepDays ? ` and anything newer than ${data.schedule.keepDays} days` : ''}.
-              Pinned backups are kept until you unpin them{ms ? '' : ', and so is the newest one that passed a test restore'}. Deleting one is audited.
+              Pinned backups are kept until you unpin them{isPG(database) ? ', and so is the newest one that passed a test restore' : ''}. Deleting one is audited.
             </Text>
           )}
         </Stack>
@@ -171,7 +184,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
 }
 
 /** A backup in progress. pg_dump has no percentage, so the bar is scaled to the previous run and says so. */
-function RunningCard({ b, view, ms, onCancel }: { b: DatabaseBackup; view: BackupsView; ms?: boolean; onCancel?: () => void }) {
+function RunningCard({ b, view, engine, onCancel }: { b: DatabaseBackup; view: BackupsView; engine?: string; onCancel?: () => void }) {
   const last = previousBackup(view, b)
   const eta = backupEta(view, b)
   const [, tick] = useState(0)
@@ -191,7 +204,7 @@ function RunningCard({ b, view, ms, onCancel }: { b: DatabaseBackup; view: Backu
       </Group>
       <Progress value={pct ?? 100} animated={pct === null} size="sm" mt={6} color="azure" />
       <Group justify="space-between" mt={4}>
-        <Text size={FS.micro} ff="monospace">{stageWords(b.stage, b.detail, ms)}</Text>
+        <Text size={FS.micro} ff="monospace">{stageWords(b.stage, b.detail, engine)}</Text>
         <Text size={FS.micro} c={stale ? 'amber' : 'dimmed'}>
           {stale ? `nothing reported for ${relTime(b.reportedAt)}` : pct !== null ? `Last backup was ${bytes(last!.bytes)}, so this is about ${pct} %` : 'first backup'}
         </Text>
@@ -235,7 +248,7 @@ function RestoreCard({ r, view, database, dba }: { r: DatabaseRestore; view: Bac
         <>
           <Progress value={100} animated size="sm" mt={6} color="azure" />
           <Group justify="space-between" mt={4} wrap="nowrap" gap="xs">
-            <Text size={FS.micro} ff="monospace">{stageWords(r.stage, r.detail, isMS(database))}</Text>
+            <Text size={FS.micro} ff="monospace">{stageWords(r.stage, r.detail, database.engine)}</Text>
             <TimeLeft startedAt={r.startedAt ?? r.createdAt} expectedMs={restoreExpect(view, r)}
               unknown="No restore or test restore has finished on this database yet, so there is nothing to measure against. A test restore gives the next one an estimate." />
           </Group>
@@ -259,7 +272,7 @@ function ScheduleLine({ s, database, admin, storage }: { s: BackupSchedule; data
         <Text size={FS.meta} c="dimmed">Nothing runs on its own{storage ? '' : '; the control plane has no storage, so backups can only stay on the server'}.</Text>
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
-      {s.enabled && s.testEvery === 'off' && !isMS(database) && (
+      {s.enabled && s.testEvery === 'off' && isPG(database) && (
         <Tooltip label="A backup that pg_restore can read may still not restore. A test restore proves it on this server, then drops the copy." withArrow multiline w={300}>
           <Badge size="xs" color="amber" variant="light" leftSection={<IconFlask size={10} />}>never test-restored on a schedule</Badge>
         </Tooltip>
@@ -672,7 +685,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target><ActionIcon variant="subtle" size="sm" aria-label="More"><IconDotsVertical size={14} /></ActionIcon></Menu.Target>
                       <Menu.Dropdown>
-                        {!isMS(database) && (
+                        {isPG(database) && (
                           <Menu.Item leftSection={<IconFlask size={14} />} disabled={Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
                             onClick={() => void onTest(b)}>
                             Test restore: restore a copy, check it, drop it
@@ -726,7 +739,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const physical = Boolean(cat?.catalog.physical)
   const logWhy = ms ? cat?.catalog.logWhy : undefined
   const simple = ms && cat?.catalog.recoveryModel === 'SIMPLE'
-  const why = cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
+  const why = isMy(database) ? 'MySQL takes full backups only in Argus, for now.' : cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
   const offWhy = (k: BackupKind) => k === 'full' ? '' : !physical ? why : k === 'incremental' && logWhy ? `Not here: ${logWhy}` : ''
   const base = kind === 'full' ? undefined : baseFor(backups, kind)
   const format: BackupFormat = kind !== 'full' || server ? chainFmt : 'logical'
@@ -737,7 +750,8 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
         kind, format })
-      notifyOk('Backing up', ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
+      notifyOk('Backing up', isMy(database) ? `mysqldump is running on ${database.hostname}. The list shows its progress.`
+        : ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
         : format === 'physical' ? `pg_basebackup is copying ${kind === 'full' ? 'the whole server' : 'what changed'} on ${database.hostname}. The list shows its progress.`
           : `pg_dump is running on ${database.hostname}. The list shows its progress.`)
       onClose(); setReason('')
@@ -795,7 +809,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
           </Box>
         </Group>
         <Box p="xs" style={{ border: '1px dashed var(--color-line)', borderRadius: 8 }}>
-          <Text size={FS.micro} c="dimmed">Details: {details(ms, kind, format, database, cat?.catalog.compression)}</Text>
+          <Text size={FS.micro} c="dimmed">Details: {details(database.engine, kind, format, database, cat?.catalog.compression)}</Text>
           {kind === 'full' && physical && (
             <SegmentedControl mt={6} size="xs" value={server ? 'server' : 'db'} onChange={(v) => setServer(v === 'server')}
               data={ms
@@ -822,8 +836,9 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
 }
 
 /** What a backup of this kind and format is, in a line. */
-function details(ms: boolean, kind: BackupKind, format: BackupFormat, database: Database, compression?: string): React.ReactNode {
-  if (ms) {
+function details(engine: string, kind: BackupKind, format: BackupFormat, database: Database, compression?: string): React.ReactNode {
+  if (engine === 'mysql') return <>this database only (mysqldump --single-transaction, so writes keep going) · zstd · encrypted. Restores into a new database with the mysql client.</>
+  if (engine === 'mssql') {
     if (format !== 'native') return <>a copy-only BACKUP DATABASE, so the backups you already take are not affected · checked, encrypted, SQL Server’s file deleted. Sessions keep running.</>
     if (kind === 'incremental') return <>BACKUP LOG: what happened since the last backup. It truncates the log, so Argus takes log backups only when no other tool does · encrypted.</>
     if (kind === 'differential') return <>BACKUP DATABASE WITH DIFFERENTIAL: what changed since the last full in the chain · encrypted. A restore applies that full, then this.</>
@@ -836,18 +851,24 @@ function details(ms: boolean, kind: BackupKind, format: BackupFormat, database: 
 
 /* ── Restore ────────────────────────────────────────────────────────────── */
 
-export function suggestName(dbname: string, ms = false): string {
+export function suggestName(dbname: string, engine = 'postgres'): string {
   const d = new Date()
   const base = `${dbname}_${d.getFullYear()}_${String(d.getMonth() + 1).padStart(2, '0')}_${String(d.getDate()).padStart(2, '0')}`
-  return ms ? [...base].slice(0, 63).join('') : base.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 63)
+  if (engine === 'mysql') return [...base.replace(/[./\\]/g, '_')].slice(0, 64).join('')
+  return engine === 'mssql' ? [...base].slice(0, 63).join('') : base.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 63)
 }
 
 const NAME = /^[a-z_][a-z0-9_]{0,62}$/
 const MS_SYSTEM = new Set(['master', 'model', 'msdb', 'tempdb'])
 
-/** Whether name is one a restore may create: Postgres's plain names, or SQL Server's up to 63 characters. */
-export function restoreNameOk(name: string, ms: boolean): boolean {
-  if (!ms) return NAME.test(name)
+const MY_SYSTEM = new Set(['mysql', 'sys', 'information_schema', 'performance_schema'])
+
+/** Whether name is one a restore may create: Postgres's plain names, SQL Server's up to 63 characters, MySQL's up to 64. */
+export function restoreNameOk(name: string, engine: string): boolean {
+  if (engine === 'mysql') {
+    return name.length > 0 && [...name].length <= 64 && name.trimEnd() === name && !/[\u0000./\\]/.test(name) && !MY_SYSTEM.has(name.toLowerCase())
+  }
+  if (engine !== 'mssql') return NAME.test(name)
   return name.length > 0 && [...name].length <= 63 && name.trim() === name && !MS_SYSTEM.has(name.toLowerCase()) && !/[\u0000-\u001f\u007f]/.test(name) && !name.startsWith('argus_test_')
 }
 
@@ -866,10 +887,11 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const dba = level === 'dba'
   const [mode, setMode] = useState<'new' | 'replace'>('new')
   const ms = isMS(database)
-  const [name, setName] = useState(() => suggestName(database.dbname, ms))
+  const my = isMy(database)
+  const [name, setName] = useState(() => suggestName(database.dbname, database.engine))
   const [confirm, setConfirm] = useState('')
   const [why, setWhy] = useState('')
-  const nameOk = restoreNameOk(name, ms) && name !== database.dbname
+  const nameOk = restoreNameOk(name, database.engine) && name !== database.dbname
   const canSubmit = !broken && (mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10)
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', 'T')
   const submit = async () => {
@@ -890,7 +912,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
         <Select label="1 · Go back to" value={picked.id} onChange={(v) => v && setPicked(v)} allowDeselect={false} searchable
           data={moments.map((x) => ({ value: x.id, label: `${absTime(x.startedAt)} · ${kindOf(x)}${x.reason ? ` · ${x.reason}` : ''}` }))} />
         <Text size={FS.micro} c="dimmed" mt={-6}>
-          {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${ms ? 'SQL Server' : 'Postgres'} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
+          {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${ms ? 'SQL Server' : my ? 'MySQL' : 'Postgres'} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
         </Text>
         {(chain.parts.length > 1 || wholeServer(picked) || broken) && (
           <Box p="sm" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
@@ -917,10 +939,16 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 description="Nothing that exists is touched. The new database is added to Argus with no one assigned until an admin says who." />
               <Group gap="xs" mt="xs" pl={28}>
                 <Text size={FS.meta} c="dimmed">Name</Text>
-                <TextInput value={name} onChange={(e) => setName(ms ? e.currentTarget.value : e.currentTarget.value.toLowerCase())} ff="monospace" w={260} disabled={mode !== 'new'}
-                  error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
+                <TextInput value={name} onChange={(e) => setName(ms || my ? e.currentTarget.value : e.currentTarget.value.toLowerCase())} ff="monospace" w={260} disabled={mode !== 'new'}
+                  error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
               </Group>
             </Box>
+            {my ? (
+              <Text size={FS.micro} c="dimmed">
+                Replacing {database.dbname} is not offered for MySQL yet: MySQL cannot rename a database, so there is no safe way to keep the current one for putting back.
+                Restore into a new database, check it, then point the application at it.
+              </Text>
+            ) : (
             <Box p="sm" style={{ border: `1px solid ${mode === 'replace' ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8, opacity: dba ? 1 : .6 }}>
               <Radio value="replace" disabled={!dba} label={<Group gap={6}><Text fw={600} size={FS.body}>Replace {database.dbname}</Text>{!dba && <Badge size="xs" variant="light" color="slate" leftSection={<IconLock size={10} />}>DBA</Badge>}</Group>}
                 description={<>Every open session on {database.dbname} ends now. The current database is <b>renamed to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. Needs an approver.</>} />
@@ -932,11 +960,14 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 </Stack>
               )}
             </Box>
+            )}
           </Stack>
         </Radio.Group>
         {compatible && (
           <Alert color="teal" variant="light" icon={<IconCheck size={14} />} p="xs">
-            {ms
+            {my
+              ? <>MySQL {compatible} on {database.hostname} loads it into the new database with the mysql client.</>
+              : ms
               ? <>{compatible} on {database.hostname} restores it with RESTORE DATABASE, into new files beside the current ones.</>
               : <>pg_restore {compatible} on {database.hostname} can read this backup{picked.serverVersion ? ` (Postgres ${picked.serverVersion})` : ''}.</>}
           </Alert>
@@ -972,7 +1003,7 @@ export function BackupSettings({ db }: { db: Database }) {
   const last = data.backups.find((b) => b.state === 'done')
   const save = async () => {
     try {
-      await set.mutateAsync({ id: db.id, ...pick(s), ...(isMS(db) ? { testEvery: 'off' as const } : {}) })
+      await set.mutateAsync({ id: db.id, ...pick(s), ...(isPG(db) ? {} : { testEvery: 'off' as const }) })
       setForm(null)
       notifyOk('Saved', s.enabled
         ? `${describeSchedule(s)}, keeping the last ${s.keepLast}${s.testEvery !== 'off' ? `; ${describeTests(s)}` : ''}.`
@@ -985,7 +1016,7 @@ export function BackupSettings({ db }: { db: Database }) {
     <Group align="flex-start" gap="md" wrap="wrap">
       <Stack gap="md" style={{ flex: 1, minWidth: 320 }}>
         <SectionCard title="Schedule" action={<Switch checked={s.enabled} onChange={(e) => patch({ enabled: e.currentTarget.checked })} aria-label="Scheduled backups" />}>
-          <Group gap="xs" mb="sm">
+          {!isMy(db) && <Group gap="xs" mb="sm">
               {PRESETS.map((p) => (
                 <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
                   variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
@@ -994,28 +1025,32 @@ export function BackupSettings({ db }: { db: Database }) {
                 </Button>
               ))}
               <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
-          </Group>
+          </Group>}
           <Stack gap={0}>
             <RhythmRow kind="full" db={db} on={s.enabled} fixed
               r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
               onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
                 ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
               chains={chainsOn(s)} />
-            <>
+            {isMy(db) ? (
+              <Text size={FS.micro} c="dimmed" py="xs" style={{ borderTop: '1px solid var(--color-line)' }}>
+                MySQL takes full backups only in Argus, for now. Each one is a complete copy of {db.dbname} that restores on its own.
+              </Text>
+            ) : <>
               <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
                 onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
               <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
                 onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
-            </>
+            </>}
           </Stack>
-          {chainsOn(s) && cat && !cat.catalog.physical && (
+          {chainsOn(s) && !isMy(db) && cat && !cat.catalog.physical && (
             <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
               Differentials and incrementals need whole-server backups, which this server cannot take: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.
             </Alert>
           )}
-          {!isMS(db) && chainsOn(s) && cat?.catalog.physical && !cat.catalog.summarizeWal && (
+          {isPG(db) && chainsOn(s) && cat?.catalog.physical && !cat.catalog.summarizeWal && (
             <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
               The first run turns WAL summaries on (summarize_wal = on): a reload, no restart, recorded in the audit log. Incrementals need them.
             </Alert>
@@ -1041,7 +1076,7 @@ export function BackupSettings({ db }: { db: Database }) {
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
         </SectionCard>
-        {!isMS(db) && <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} />}
+        {isPG(db) && <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} />}
         <SectionCard title="Keep">
           <Group align="flex-end" gap="md">
             <NumberInput label="The last" value={s.keepLast} onChange={(v) => patch({ keepLast: Number(v) || 1 })} min={1} max={1000} w={120}
@@ -1084,7 +1119,12 @@ export function BackupSettings({ db }: { db: Database }) {
           {cat && (
             <Table verticalSpacing={2} fz={FS.meta}>
               <Table.Tbody>
-                {isMS(db)
+                {isMy(db)
+                  ? <>
+                    <Table.Tr><Table.Td c="dimmed">mysqldump</Table.Td><Table.Td ff="monospace">{cat.catalog.dumpVersion} · {cat.catalog.compression}</Table.Td></Table.Tr>
+                    <Table.Tr><Table.Td c="dimmed">MySQL</Table.Td><Table.Td ff="monospace">{cat.catalog.serverVersion}</Table.Td></Table.Tr>
+                  </>
+                  : isMS(db)
                   ? <Table.Tr><Table.Td c="dimmed">SQL Server</Table.Td><Table.Td ff="monospace">{cat.catalog.serverVersion} · {cat.catalog.compression === 'none' ? 'no compression' : 'compressed'}</Table.Td></Table.Tr>
                   : <>
                     <Table.Tr><Table.Td c="dimmed">pg_dump</Table.Td><Table.Td ff="monospace">{cat.catalog.dumpVersion} · {cat.catalog.compression}</Table.Td></Table.Tr>
@@ -1092,7 +1132,7 @@ export function BackupSettings({ db }: { db: Database }) {
                   </>}
                 <Table.Tr><Table.Td c="dimmed">Free space</Table.Td><Table.Td ff="monospace">{bytes(cat.catalog.freeBytes)} under {cat.catalog.dir}</Table.Td></Table.Tr>
                 {last && <Table.Tr><Table.Td c="dimmed">Last backup</Table.Td><Table.Td ff="monospace">{bytes(last.bytes)}{last.finishedAt ? ` · ${Math.round((Date.parse(last.finishedAt) - Date.parse(last.startedAt)) / 1000)} s` : ''}</Table.Td></Table.Tr>}
-                <Table.Tr><Table.Td c="dimmed">Runs as</Table.Td><Table.Td ff="monospace">{isMS(db) ? `the login in ${db.configPath || '/etc/argus/mssql.conf'}` : `${db.adminUser} · peer auth`}</Table.Td></Table.Tr>
+                <Table.Tr><Table.Td c="dimmed">Runs as</Table.Td><Table.Td ff="monospace">{isMS(db) ? `the login in ${db.configPath || '/etc/argus/mssql.conf'}` : isMy(db) ? (db.configPath ? `the account in ${db.configPath}` : 'root · socket auth') : `${db.adminUser} · peer auth`}</Table.Td></Table.Tr>
               </Table.Tbody>
             </Table>
           )}
@@ -1147,12 +1187,13 @@ function describeRhythm(r: Rhythm): string {
   return `Every day at ${at}`
 }
 
-const ROW_WHAT: Record<BackupKind, (chains: boolean, ms: boolean) => string> = {
-  full: (chains, ms) => ms
+const ROW_WHAT: Record<BackupKind, (chains: boolean, engine: string) => string> = {
+  full: (chains, engine) => engine === 'mysql' ? 'This database (mysqldump). Writes keep going while it runs.'
+    : engine === 'mssql'
     ? (chains ? 'BACKUP DATABASE. Starts a new chain.' : 'A copy-only BACKUP DATABASE. Backups you already take are not affected.')
     : (chains ? 'Whole server. Starts a new chain.' : 'This database (pg_dump). Restores into any Postgres version.'),
   differential: () => 'Changes since the last full.',
-  incremental: (_, ms) => ms ? 'A log backup: changes since the last backup. Skipped when a full or differential runs.'
+  incremental: (_, engine) => engine === 'mssql' ? 'A log backup: changes since the last backup. Skipped when a full or differential runs.'
     : 'Changes since the last backup. Skipped when a full or differential runs.',
 }
 
@@ -1170,7 +1211,7 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
       <Box w={100}><KindBadge kind={kind} /></Box>
       <Box style={{ flex: 1, minWidth: 180 }}>
         <Text size={FS.body} fw={active ? 600 : 400} c={active ? undefined : 'dimmed'}>{describeRhythm({ ...r, every: active ? r.every : 'off' })}</Text>
-        <Text size={FS.micro} c="dimmed">{ROW_WHAT[kind](chains, isMS(db))}</Text>
+        <Text size={FS.micro} c="dimmed">{ROW_WHAT[kind](chains, db.engine)}</Text>
       </Box>
       {active && (
         <Group gap="xs" align="flex-end" wrap="wrap">

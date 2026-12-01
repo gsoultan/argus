@@ -284,8 +284,11 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 			}
 		}
 	}()
-	if j.b.Engine == tunnel.EngineMSSQL {
+	switch j.b.Engine {
+	case tunnel.EngineMSSQL:
 		return j.msRun(ctx, data)
+	case tunnel.EngineMySQL:
+		return j.myRun(ctx, data)
 	}
 	switch j.b.Job {
 	case tunnel.BackupJobCatalog:

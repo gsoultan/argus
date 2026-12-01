@@ -27,7 +27,8 @@ func TestSQLServerBackupGrants(t *testing.T) {
 		{func(b *GrantBackup) { b.Job = BackupJobChecks }, "SQL Server has no checks job"},
 		{func(b *GrantBackup) { b.ConfigPath = "/etc/shadow" }, "not an admin file"},
 		{func(b *GrantBackup) { b.Name = "master" }, "not a database name"},
-		{func(b *GrantBackup) { b.Engine = EngineMySQL }, "backups are not for mysql"},
+		{func(b *GrantBackup) { b.Engine = EngineMySQL }, "MySQL has no drop job"},
+		{func(b *GrantBackup) { b.Engine = EngineRedis }, "backups are not for redis"},
 		{func(b *GrantBackup) { b.Engine = ""; b.ConfigPath = "/etc/argus/mssql.conf" }, "reads no admin file"},
 	} {
 		b := base(BackupJobDrop)

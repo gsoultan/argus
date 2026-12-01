@@ -89,9 +89,11 @@ func (a *API) backupKeyFor(ctx context.Context) (*ecdh.PrivateKey, error) {
 // backupGrant signs a grant for one job on db's server.
 func (a *API) backupGrant(ctx context.Context, email string, db Database, b tunnel.GrantBackup) (string, tunnel.Grant, error) {
 	b.DatabaseID, b.Name, b.Host, b.Port, b.AdminUser = db.ID, db.Name, db.Host, db.Port, db.AdminUser
-	if db.Engine == tunnel.EngineMSSQL {
-		// SQL Server signs in with its admin file, not as an OS account.
-		b.Engine, b.ConfigPath, b.AdminUser = tunnel.EngineMSSQL, db.ConfigPath, ""
+	switch db.Engine {
+	case tunnel.EngineMSSQL, tunnel.EngineMySQL:
+		// SQL Server and MySQL sign in with an admin or option file (or
+		// MySQL's root over its socket), not as an OS account.
+		b.Engine, b.ConfigPath, b.AdminUser = db.Engine, db.ConfigPath, ""
 	}
 	b.Organization = tenantIDOf(ctx)
 	g := tunnel.NewGrant(email, db.agent(), "backup", "")
