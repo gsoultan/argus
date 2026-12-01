@@ -225,3 +225,31 @@ refuse anything else).
 - Tests: `TestPhysicalChainBacksUpAndRestoresEachMoment` (PG17+, not as
   root: pg_ctl refuses), control `backup_chain_test.go`,
   `web/src/components/__tests__/backupKinds.test.tsx`.
+
+## SQL Server chains (2026-12)
+
+`agent/backup_mssql_chain.go`, migration 124 (format `native`). A native
+backup is SQL Server's own chain: a full (not COPY_ONLY), `WITH
+DIFFERENTIAL`, or `BACKUP LOG` for an incremental. A logical SQL Server
+backup stays the COPY_ONLY full. `tunnel.ChainFormat(engine)` is the format
+a chain is in (physical or native), `tunnel.Chained(format)` whether a
+backup is restored from parts.
+
+- msdb's record of each native backup (set uuid, type, LSNs, diff base) is
+  kept beside the archive as `<id>.manifest` (JSON), like the Postgres
+  manifest; prune removes it.
+- Before a run (`msPlan`): a differential needs
+  `sys.master_files.differential_base_guid` to still be its full's set
+  uuid; an incremental needs FULL/BULK_LOGGED, `last_log_backup_lsn` set,
+  no log backup in the last week to a device not named `argus-*`
+  (`msForeignLog`, also the catalog's `logWhy`), and no newer log backup
+  than its base. Otherwise a full with a Note.
+- `Summaries` on a SQL Server grant means "may SET RECOVERY FULL"; control
+  sets it only for an incremental or a schedule with incrementals. Audited
+  `db.backup_recovery_full`.
+- Restore of a chain: each part decrypted into staging in turn, `RESTORE
+  HEADERONLY` says its type (1 full, 5 diff, 2 log), the first WITH MOVE,
+  all WITH NORECOVERY but the last. A replace renames just before the full.
+- Test: `TestMSSQLChainBacksUpAndRestoresEachMoment` (SQL Server 2022 in
+  docker; the staging folder must belong to uid 10001; it clears this
+  database's msdb history first or an earlier run reads as another tool).

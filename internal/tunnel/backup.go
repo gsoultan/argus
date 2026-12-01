@@ -63,13 +63,29 @@ const (
 	BackupKindIncremental  = "incremental"
 )
 
-// Backup formats: logical is one database as pg_dump writes it; physical is
-// the whole Postgres server as pg_basebackup writes it, the only kind an
-// incremental or differential can build on.
+// Backup formats: logical is one database as pg_dump writes it (or, on SQL
+// Server, a COPY_ONLY BACKUP that leaves every chain alone); physical is the
+// whole Postgres server as pg_basebackup writes it; native is SQL Server's
+// own BACKUP DATABASE or BACKUP LOG as part of the database's backup chain.
+// Only physical and native backups can be built on.
 const (
 	BackupFormatLogical  = "logical"
 	BackupFormatPhysical = "physical"
+	BackupFormatNative   = "native"
 )
+
+// ChainFormat is the format an engine's differentials and incrementals, and
+// the fulls they build on, are written in.
+func ChainFormat(engine string) string {
+	if engine == EngineMSSQL {
+		return BackupFormatNative
+	}
+	return BackupFormatPhysical
+}
+
+// Chained says whether a backup of format f is part of a chain, and so is
+// restored from its parts.
+func Chained(f string) bool { return f == BackupFormatPhysical || f == BackupFormatNative }
 
 // PhysicalMinMajor is the first Postgres whose pg_basebackup takes
 // incremental backups (and whose pg_combinebackup puts them together).
@@ -89,7 +105,7 @@ func ValidBackupKind(k string) bool {
 }
 
 func ValidBackupFormat(f string) bool {
-	return f == "" || f == BackupFormatLogical || f == BackupFormatPhysical
+	return f == "" || f == BackupFormatLogical || f == BackupFormatPhysical || f == BackupFormatNative
 }
 
 // BackupDataChunk is the size of one 'd' frame: well under MaxFrame, and
@@ -281,8 +297,10 @@ type GrantBackup struct {
 	Kind   string `json:"kind,omitempty"`
 	Format string `json:"format,omitempty"`
 	BaseID string `json:"baseId,omitempty"`
-	// Summaries turns WAL summaries on before a physical backup, when they
-	// are off, so incrementals can build on it: a reload, no restart.
+	// Summaries lets the dump change the one setting a chain needs: on
+	// Postgres it turns WAL summaries on before a physical backup (a
+	// reload, no restart); on SQL Server it puts the database in the FULL
+	// recovery model, without which there are no log backups.
 	Summaries bool `json:"summaries,omitempty"`
 	// Parts is the chain a physical restore or test reads, full first and
 	// ending with BackupID; each part carries its own key and hash.
@@ -401,7 +419,8 @@ type BackupResult struct {
 	Kind   string `json:"kind,omitempty"`
 	Format string `json:"format,omitempty"`
 	Note   string `json:"note,omitempty"`
-	// SummariesOn says the dump turned WAL summaries on.
+	// SummariesOn says the dump turned WAL summaries on (Postgres) or put
+	// the database in the FULL recovery model (SQL Server).
 	SummariesOn bool `json:"summariesOn,omitempty"`
 }
 
@@ -425,6 +444,11 @@ type BackupCatalog struct {
 	Physical     bool   `json:"physical"`
 	PhysicalWhy  string `json:"physicalWhy,omitempty"`
 	SummarizeWAL bool   `json:"summarizeWal"`
+	// RecoveryModel is a SQL Server database's: SIMPLE, FULL or
+	// BULK_LOGGED. LogWhy says why Argus will not back its log up, such as
+	// another tool doing so already, which would split the log chain.
+	RecoveryModel string `json:"recoveryModel,omitempty"`
+	LogWhy        string `json:"logWhy,omitempty"`
 }
 
 // ValidDBName is a Postgres database name Argus will create: lower-case,
@@ -463,8 +487,8 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("a Postgres backup reads no admin file")
 		}
 	case EngineMSSQL:
-		if (b.Kind != "" && b.Kind != BackupKindFull) || (b.Format != "" && b.Format != BackupFormatLogical) || len(b.Parts) > 0 {
-			return errors.New("SQL Server backups are full backups only, for now")
+		if b.Format == BackupFormatPhysical {
+			return errors.New("SQL Server backups are not whole-server backups")
 		}
 		switch b.Job {
 		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo:
@@ -599,8 +623,8 @@ func (b *GrantBackup) validateKind() error {
 	}
 	switch b.Kind {
 	case BackupKindDifferential, BackupKindIncremental:
-		if b.Format != BackupFormatPhysical {
-			return errors.New("only a physical backup can be a differential or an incremental")
+		if b.Format != ChainFormat(b.Engine) {
+			return fmt.Errorf("a differential or an incremental is a %s backup", ChainFormat(b.Engine))
 		}
 		if !ValidBackupID.MatchString(b.BaseID) || b.BaseID == b.BackupID {
 			return errors.New("the grant does not name the backup this one builds on")

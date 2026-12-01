@@ -180,20 +180,25 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 
 // planBackup settles what a backup will be before it starts: what an
 // incremental or differential builds on, or a full when there is nothing
-// to build on yet. SQL Server takes full backups only, for now.
+// to build on yet. Postgres and SQL Server have chains; anything else
+// takes full backups only.
 func (a *API) planBackup(ctx context.Context, db Database, plan BackupPlan) BackupPlan {
-	plan = plan.normal()
-	if db.Engine != tunnel.EnginePostgres {
+	if db.Engine != tunnel.EnginePostgres && db.Engine != tunnel.EngineMSSQL {
 		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
 	}
+	plan = plan.normalFor(db.Engine)
 	if plan.Kind == tunnel.BackupKindFull {
 		plan.BaseID = ""
 		return plan
 	}
-	base, err := a.store.BackupBase(ctx, db.ID, plan.Kind)
+	chain := tunnel.ChainFormat(db.Engine)
+	base, err := a.store.BackupBase(ctx, db.ID, plan.Kind, chain)
 	if err != nil || base == "" {
-		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatPhysical,
-			Note: "There was no whole-server full backup to build on yet, so this is a full backup"}
+		note := "There was no whole-server full backup to build on yet, so this is a full backup"
+		if db.Engine == tunnel.EngineMSSQL {
+			note = "There was no full backup in SQL Server's backup chain to build on yet, so this is a full backup"
+		}
+		return BackupPlan{Kind: tunnel.BackupKindFull, Format: chain, Note: note}
 	}
 	plan.BaseID = base
 	return plan
@@ -244,12 +249,17 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	if minFree == 0 {
 		minFree = 1 << 30
 	}
-	physical := plan.Format == tunnel.BackupFormatPhysical
 	gb := tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
 		Destination: destination, PublicKey: tunnel.EncodeBackupPublicKey(priv.PublicKey()), Reason: reason,
 		MinFreeBytes: minFree}
-	if db.Engine == tunnel.EnginePostgres && (physical || plan.Kind != tunnel.BackupKindFull) {
+	if tunnel.Chained(plan.Format) || plan.Kind != tunnel.BackupKindFull {
 		gb.Kind, gb.Format, gb.BaseID, gb.Summaries = plan.Kind, plan.Format, plan.BaseID, true
+		if db.Engine == tunnel.EngineMSSQL {
+			// The FULL recovery model is a bigger change than a reload:
+			// only when log backups are wanted.
+			s, _ := a.store.BackupSchedule(ctx, db.ID)
+			gb.Summaries = plan.Kind == tunnel.BackupKindIncremental || (s.Enabled && s.TakesLog())
+		}
 	}
 	grant, g, err := a.backupGrant(ctx, by, db, gb)
 	if err != nil {
@@ -358,11 +368,14 @@ func spoolRoom(dir string, n int64) error {
 func describePlan(p BackupPlan, destination string) string {
 	p = p.normal()
 	out := p.Kind
-	if p.Format == tunnel.BackupFormatPhysical {
+	switch p.Format {
+	case tunnel.BackupFormatPhysical:
 		out += ", whole server"
-		if p.BaseID != "" {
-			out += ", on backup " + p.BaseID
-		}
+	case tunnel.BackupFormatNative:
+		out += ", in SQL Server's backup chain"
+	}
+	if tunnel.Chained(p.Format) && p.BaseID != "" {
+		out += ", on backup " + p.BaseID
 	}
 	if destination != "" {
 		out += ", " + destination
@@ -388,13 +401,18 @@ func (a *API) finishBackup(ctx context.Context, db Database, row DatabaseBackup,
 	if res.OK {
 		where := map[string]string{tunnel.BackupDestServer: "on the server", tunnel.BackupDestControl: "in the control plane's storage",
 			tunnel.BackupDestBoth: "on the server and in the control plane's storage"}[row.Destination]
-		if res.SummariesOn {
+		switch {
+		case res.SummariesOn && db.Engine == tunnel.EngineMSSQL:
+			a.auditDB(ctx, "db.backup_recovery_full", "notice", row.StartedBy, db.Hostname,
+				fmt.Sprintf("%s on %s put in the FULL recovery model (it was SIMPLE), so its log can be backed up as incremental backups from backup %s on.",
+					db.Name, db.Hostname, row.ID))
+		case res.SummariesOn:
 			a.auditDB(ctx, "db.backup_summaries_on", "notice", row.StartedBy, db.Hostname,
 				fmt.Sprintf("WAL summaries turned on for the Postgres on %s (summarize_wal = on, a reload, no restart), so incremental and differential backups can build on backup %s.",
 					db.Hostname, row.ID))
 		}
 		what := ""
-		if out.Kind != tunnel.BackupKindFull || out.Format == tunnel.BackupFormatPhysical {
+		if out.Kind != tunnel.BackupKindFull || tunnel.Chained(out.Format) {
 			what = " (" + describePlan(BackupPlan{Kind: out.Kind, Format: out.Format}, "") + ")"
 		}
 		if out.Note != "" {
@@ -742,9 +760,9 @@ func (a *API) BackupSweep(ctx context.Context) {
 			if _, err := a.store.AdvanceBackupSchedule(ctx, s, false); err != nil {
 				continue
 			}
-			plan := s.FullPlan()
+			plan := s.FullPlan(db.Engine)
 			if kind != tunnel.BackupKindFull {
-				plan = BackupPlan{Kind: kind, Format: tunnel.BackupFormatPhysical}
+				plan = BackupPlan{Kind: kind, Format: tunnel.ChainFormat(db.Engine)}
 			}
 			go func(db Database, s BackupSchedule) {
 				if _, err := a.RunBackupPlan(context.WithoutCancel(ctx), db, by, "", s.Destination, plan); err != nil {

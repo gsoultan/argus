@@ -116,6 +116,17 @@ func (j *backupJob) msCatalog(ctx context.Context) tunnel.BackupResult {
 	if c.Compression == "" {
 		c.Compression = "none"
 	}
+	// Every SQL Server takes differentials and log backups; whether the log
+	// can be backed up depends on the database.
+	c.Physical = true
+	if j.b.Name != "" {
+		if model, _, err := msRecoveryModel(ctx, a, j.b.Name); err == nil {
+			c.RecoveryModel = model
+		}
+		if why, err := msForeignLog(ctx, a, j.b.Name); err == nil {
+			c.LogWhy = why
+		}
+	}
 	c.Dir = j.cfg.Dir
 	c.FreeBytes = freeBytes(j.cfg.Dir)
 	c.Local = map[string]int64{}
@@ -211,19 +222,35 @@ func (j *backupJob) msDump(ctx context.Context) tunnel.BackupResult {
 		return j.fail("start", err)
 	}
 	srvBak, locBak := stg.file("argus-" + filepath.Base(j.b.BackupID) + ".bak")
-	// The plaintext never outlives the job.
+	// The plaintext never outlives the job, nor a chain record a failed one.
 	defer os.Remove(locBak)
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(j.manifestPath(j.b.BackupID))
+		}
+	}()
 
 	comp := msCompression(a)
-	with := " WITH COPY_ONLY, CHECKSUM, INIT, FORMAT"
-	if comp != "" {
-		with += ", COMPRESSION"
+	shot, err := j.msPlan(ctx, a)
+	if err != nil {
+		return j.fail("start", err)
 	}
-	q := "BACKUP DATABASE " + tunnel.MSSQLIdent(j.b.Name) + " TO DISK = " + tunnel.MSSQLString(srvBak) + with
-	j.progress("data", "BACKUP DATABASE", -1)
+	q := msStatement(j.b.Name, srvBak, comp, shot)
+	stmt := strings.SplitN(q, " ", 3)[0] + " " + strings.SplitN(q, " ", 3)[1]
+	j.progress("data", stmt, -1)
 	if err := j.msExec(ctx, a, "data", q); err != nil {
 		_ = os.Remove(locBak)
-		return j.fail("data", fmt.Errorf("BACKUP DATABASE failed: %s", err))
+		return j.fail("data", fmt.Errorf("%s failed: %s", stmt, err))
+	}
+	if shot.format == tunnel.BackupFormatNative {
+		info, err := msRecord(ctx, a, j.b.Name, srvBak)
+		if err != nil {
+			return j.fail("verifying", err)
+		}
+		if err := j.msKeep(info); err != nil {
+			return j.fail("finishing", fmt.Errorf("could not keep the backup's chain record: %w", err))
+		}
 	}
 	j.progress("verifying", "RESTORE VERIFYONLY", -1)
 	if err := j.msExec(ctx, a, "verifying", "RESTORE VERIFYONLY FROM DISK = "+tunnel.MSSQLString(srvBak)+" WITH CHECKSUM"); err != nil {
@@ -282,7 +309,8 @@ func (j *backupJob) msDump(ctx context.Context) tunnel.BackupResult {
 	}
 	res := tunnel.BackupResult{OK: true, Bytes: size, SHA256: hex.EncodeToString(hasher.Sum(nil)),
 		WrappedKey: hdr.WrappedKey + "." + hdr.Ephemeral, KeyID: hdr.KeyID, LocalPath: final, Verified: true,
-		Compression: comp, ServerVersion: a.version, DumpVersion: "SQL Server " + a.version}
+		Compression: comp, ServerVersion: a.version, DumpVersion: "SQL Server " + a.version,
+		Kind: shot.kind, Format: shot.format, Note: shot.note, SummariesOn: shot.summariesOn}
 	if j.b.Destination != tunnel.BackupDestServer {
 		j.progress("uploading", "", 0)
 		if err := j.upload(ctx, final, size); err != nil {
@@ -293,6 +321,7 @@ func (j *backupJob) msDump(ctx context.Context) tunnel.BackupResult {
 			res.LocalPath = ""
 		}
 	}
+	ok = true
 	return res
 }
 
@@ -467,8 +496,11 @@ func msDrop(ctx context.Context, a *mssqlAdmin, name string) error {
 	return nil
 }
 
-// msRestore applies the archive named by the grant.
+// msRestore applies the archive named by the grant, or the chain.
 func (j *backupJob) msRestore(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
+	if j.b.Physical() {
+		return j.msRestoreParts(ctx, data)
+	}
 	key, err := base64.StdEncoding.DecodeString(j.b.DataKey)
 	if err != nil || len(key) != 32 {
 		return j.fail("start", errors.New("the grant's key is not readable"))
@@ -544,12 +576,17 @@ func (j *backupJob) msRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 // msUnpack decrypts the archive at path to out, a file only dir's owner
 // (SQL Server) and root can read.
 func (j *backupJob) msUnpack(path, out string, key []byte, dir string) error {
+	return j.msUnpackPart(path, out, key, j.b.BackupID, dir)
+}
+
+// msUnpackPart is msUnpack of the archive of backup id.
+func (j *backupJob) msUnpackPart(path, out string, key []byte, id, dir string) error {
 	in, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	dr, err := tunnel.NewDumpReader(in, key, j.b.BackupID)
+	dr, err := tunnel.NewDumpReader(in, key, id)
 	if err != nil {
 		return err
 	}
@@ -609,4 +646,55 @@ func (j *backupJob) msKept(ctx context.Context) tunnel.BackupResult {
 		return j.fail("rollback-replace", fmt.Errorf("could not rename %s back: %s", j.b.Kept, err))
 	}
 	return tunnel.BackupResult{OK: true, RenamedTo: j.b.Kept}
+}
+
+// msRestoreParts restores a chain: into a new database, or over the grant's
+// after renaming it, which a failure puts back.
+func (j *backupJob) msRestoreParts(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
+	r := j.b.Restore
+	a, err := j.msConn(ctx)
+	if err != nil {
+		return j.fail("start", err)
+	}
+	defer a.close()
+	stg, err := msStagingOf(ctx, a)
+	if err != nil {
+		return j.fail("start", err)
+	}
+	target := r.NewName
+	if r.Mode == tunnel.RestoreReplace {
+		target = j.b.Name
+	} else if there, err := msExists(ctx, a, target); err != nil {
+		return j.fail("start", err)
+	} else if there {
+		return j.fail("start", fmt.Errorf("%s already has a database called %s", j.g.Host, target))
+	}
+	renamed := ""
+	prepare := func() error {
+		if r.Mode != tunnel.RestoreReplace {
+			return nil
+		}
+		j.progress("preparing", "ending sessions and renaming "+j.b.Name+" to "+r.RenameTo, -1)
+		if there, err := msExists(ctx, a, r.RenameTo); err != nil || there {
+			return fmt.Errorf("%s is there already", r.RenameTo)
+		}
+		if err := msRename(ctx, a, j.b.Name, r.RenameTo); err != nil {
+			return fmt.Errorf("could not rename %s: %s", j.b.Name, err)
+		}
+		renamed = r.RenameTo
+		return nil
+	}
+	n, stage, err := j.msRestoreChain(ctx, a, stg, target, data, prepare)
+	if err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if renamed != "" || r.Mode != tunnel.RestoreReplace {
+			_ = msDrop(rctx, a, target)
+		}
+		if ctx.Err() != nil {
+			err = errors.New("cancelled")
+		}
+		return j.msRollback(rctx, a, renamed, j.fail(stage, err))
+	}
+	return tunnel.BackupResult{OK: true, RenamedTo: renamed, Bytes: n}
 }

@@ -1369,7 +1369,9 @@ export type BackupRhythm = 'off' | 'hourly' | 'daily' | 'weekly'
 export type BackupKind = 'full' | 'differential' | 'incremental'
 
 /** logical: this database (pg_dump); physical: the whole server (pg_basebackup). */
-export type BackupFormat = 'logical' | 'physical'
+/** logical: one database (pg_dump, or SQL Server COPY_ONLY); physical: the
+ *  whole Postgres server; native: SQL Server's own chain backups. */
+export type BackupFormat = 'logical' | 'physical' | 'native'
 
 export interface TestCheck { name: string; sql: string }
 
@@ -1512,6 +1514,10 @@ export interface BackupCatalog {
   physical?: boolean
   physicalWhy?: string
   summarizeWal?: boolean
+  /** SQL Server: the database's recovery model, and why Argus will not back
+   *  its log up (another tool does). */
+  recoveryModel?: string
+  logWhy?: string
 }
 
 /** The backups page of one database. */
