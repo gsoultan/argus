@@ -16,7 +16,7 @@ import {
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
 import { factsTitle, objectFacts, ownerApart, serverTime } from '~/lib/objectFacts'
-import type { CDCServer, DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
+import type { CDCView, DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
 import { ResultsGrid } from '~/components/ResultsGrid'
 import type { SaveResult } from '~/components/RowEdits'
 import type { Stmt } from '~/lib/rowEdit'
@@ -34,6 +34,7 @@ import { RolesManager } from '~/components/DatabaseRoles'
 import { NetworkPanel } from '~/components/DatabaseNetwork'
 import { ReplicationPanel } from '~/components/DatabaseReplication'
 import { CDCPanel } from '~/components/DatabaseCDC'
+import { MSSQLCDCPanel } from '~/components/DatabaseCDCMSSQL'
 import { cdcCount } from '~/lib/cdc'
 import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
@@ -1550,7 +1551,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     })()
     return () => { live = false }
   }, [status, dialect, level, railKeyForCounts, collectWithId])
-  const { data: cdc } = useQuery({ ...databaseCDCQuery(database.id, dialect === 'postgres'), refetchInterval: 300_000 })
+  const { data: cdc } = useQuery({ ...databaseCDCQuery(database.id, dialect === 'postgres' || dialect === 'mssql'), refetchInterval: 300_000 })
   const railItems = withCounts(withCDCCount(withBackupAge(railFor(dialect), all?.lastBackups?.[database.id]), cdc), counts)
   const railKey = view === 'diagram' ? 'diagram' : panel
   const onWork = railKey === 'query' || railKey === 'diagram'
@@ -1647,6 +1648,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'roles' && dialect !== 'mssql' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
         {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} />}
+        {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'replication' && dialect !== 'mssql' && <ReplicationPanel {...adminProps} database={database}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
         {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} />}
@@ -2103,6 +2105,7 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: waits, costly queries, indexes, memory and settings', dba: true, group: 'care' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: size, fragmentation, use, rebuild and reorganize; statistics; the indexes SQL Server asked for', dba: true, group: 'care' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'DBCC CHECKDB, and pages found damaged', dba: true, group: 'care' },
+  { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Change data capture and who reads it: the capture and cleanup jobs, readers that stay away, columns not captured', group: 'care' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
   { key: 'jobs', label: 'Agent jobs', icon: IconClock, hint: 'SQL Server Agent jobs that work on this database', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Availability group replicas and lag, publications and subscribers, log shipping', dba: true, group: 'dba' },
@@ -2176,7 +2179,7 @@ export function withCounts(items: RailItem[], counts: RailCounts): RailItem[] {
 }
 
 /** Puts the change capture watch's problem count beside Change capture. */
-export function withCDCCount(items: RailItem[], srv: CDCServer | undefined, now = Date.now()): RailItem[] {
+export function withCDCCount(items: RailItem[], srv: CDCView | undefined, now = Date.now()): RailItem[] {
   const count = cdcCount(srv, now)
   return count ? items.map((i) => (i.key === 'cdc' ? { ...i, count } : i)) : items
 }

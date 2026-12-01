@@ -1,5 +1,5 @@
 import { bytes, relTime } from '~/components/primitives'
-import type { CDCServer, CDCSettings, CDCSlot } from '~/types/domain'
+import { isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type CDCView } from '~/types/domain'
 
 /*
 What the Change capture panel makes of the watch's reading
@@ -8,7 +8,7 @@ slot, who can fix it, and the server's other problems. The control plane
 rings the bell from the same reading; these are the words for the page.
 */
 
-export type FixKind = 'approval' | 'you'
+export type FixKind = 'argus' | 'approval' | 'you'
 
 export interface SlotStatus {
   label: string
@@ -143,8 +143,12 @@ export function worstSlot(srv: CDCServer, now: number): CDCSlot | undefined {
 }
 
 /** The rail's count: the problems, red when a slot is lost or the disk fills within the bell's limit. */
-export function cdcCount(srv: CDCServer | undefined, now = Date.now()): { text: string; tone?: 'pending' | 'denied' } | undefined {
+export function cdcCount(srv: CDCView | undefined, now = Date.now()): { text: string; tone?: 'pending' | 'denied' } | undefined {
   if (!srv) return undefined
+  if (isMSCDC(srv)) {
+    const n = srv.problems.length
+    return n ? { text: String(n), tone: srv.problems.some((p) => p.severity === 'critical') ? 'denied' : 'pending' } : undefined
+  }
   const slotFixes = srv.slots.filter((s) => slotStatus(s, srv.settings, now).fix && !quieted(s, now)).length
   const n = slotFixes + serverProblems(srv).filter((p) => p.fix === 'approval' && p.key.startsWith('unkeyed')).length
   if (n === 0) return undefined

@@ -1,7 +1,7 @@
-# Change capture watch (Postgres)
+# Change capture watch (Postgres, SQL Server)
 
-Design: the project's `plans/cdc-watch/design.md`. SQL Server, MySQL and
-MongoDB come later on the same panel shape.
+Design: the project's `plans/cdc-watch/design.md`. MySQL and MongoDB come
+later on the same panel shape.
 
 ## Shape
 
@@ -43,3 +43,27 @@ MongoDB come later on the same panel shape.
 after, Postgres), words in `web/src/lib/cdc.ts`, rail count via
 `withCDCCount`. Reads through the control API, so any level sees it; quiet
 and read-now need DBA.
+
+## SQL Server (migration 126)
+
+- Change data capture is per database, so its state is keyed by database:
+  `cdc_ms_dbs` (reading, remembered readers, restarts, open alert kinds).
+  Settings still live in `cdc_servers` by (asset, port); `autofix` (on by
+  default) and `away_pct` were added there. The watch's lock key for a SQL
+  Server database is `cdcKey{db.ID, 0}`.
+- Agent half: `internal/agent/mscdc.go`, run as the admin login, ops
+  `status`, `start-job` (capture|cleanup) and `start-agent` (Windows only;
+  on Linux Agent is part of the server and needs mssql-conf).
+- `start-job` never starts a disabled job: someone turned it off. A job
+  already running counts as started.
+- Autofix: `cdcMSFixes` decides; three starts per job per hour
+  (`cdcMSRecent`), then one give-up record and a critical alert, and no more
+  tries that hour. After giving up, the panel shows the problem as the
+  person's, with `sp_cdc_start_job`.
+- A reader is a session whose last statement touched the cdc functions; one
+  away for `away_pct` of the cleanup retention rings, with the time left
+  before its changes are deleted. The panel's fix doubles the retention.
+- Problems are computed server-side (`cdcMSPanelProblems`) and sent with the
+  view, so the web never re-derives them.
+- Web: `web/src/components/DatabaseCDCMSSQL.tsx`, same rail item, readable at
+  any level like the Postgres one.

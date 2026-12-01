@@ -1679,6 +1679,10 @@ export interface CDCSettings {
   guard: boolean
   guardFullH: number
   guardIdleH: number
+  /** SQL Server: start a stopped capture or cleanup job, or Agent on Windows, by itself. On by default. */
+  autofix: boolean
+  /** SQL Server: ring when a reader has been away this share of the retention, in percent. */
+  awayPct: number
   by?: string
   at?: string
 }
@@ -1738,3 +1742,98 @@ export interface CDCServer {
   database: string
   canSettings: boolean
 }
+
+/** One of the two SQL Agent jobs of a database's change data capture. */
+export interface MSCDCJob {
+  type: 'capture' | 'cleanup' | string
+  name: string
+  enabled: boolean
+  running: boolean
+  /** succeeded, failed, retrying, cancelled or running; empty before the first run. */
+  lastOutcome?: string
+  lastRunAt?: string
+  /** The cleanup job's retention, in minutes. */
+  retentionMin?: number
+}
+
+/** A capture instance: one table's change table. */
+export interface MSCDCInstance {
+  name: string
+  /** The table, as [schema].[name]. */
+  source: string
+  /** Columns of the table the instance does not capture: added after it was made. */
+  missing: number
+  missingCol?: string
+  createdAt?: string
+}
+
+/** What the agent read of a database's change data capture. */
+export interface MSCDCReading {
+  version: string
+  platform: string
+  enabled: boolean
+  agentState: string
+  logReuseWait: string
+  recovery: string
+  jobs: MSCDCJob[]
+  instances: MSCDCInstance[]
+  readers: { app?: string; host?: string; login?: string; lastAt?: string }[]
+  /** Seconds the capture job is behind; -1 when not known. */
+  latencyS: number
+  lastScanAt?: string
+  scanErrors: number
+  lastChangeAt?: string
+  logUsedPct: number
+}
+
+/** A program Argus has seen reading change data, remembered for 30 days. */
+export interface CDCMSReader {
+  app?: string
+  host?: string
+  login?: string
+  firstSeen: string
+  lastSeen: string
+  /** Seen reading at the last reading. */
+  here: boolean
+}
+
+/** A job Argus started by itself, or gave up starting. */
+export interface CDCMSRestart {
+  at: string
+  what: string
+  job: string
+  ok: boolean
+  gaveUp?: boolean
+  error?: string
+}
+
+/** What rings the bell for a SQL Server database now, and who fixes it. */
+export interface CDCMSProblem {
+  kind: string
+  severity: 'critical' | 'warning' | string
+  title: string
+  detail: string
+  fix?: 'argus' | 'approval' | 'you'
+  sql?: string
+}
+
+/** A SQL Server database's change capture, as the panel reads it. */
+export interface CDCMSView {
+  engine: 'mssql'
+  hostname: string
+  port: number
+  database: string
+  settings: CDCSettings
+  canSettings: boolean
+  watchedAt?: string
+  watchError?: string
+  reading?: MSCDCReading
+  readers: CDCMSReader[] | null
+  restarts: CDCMSRestart[] | null
+  problems: CDCMSProblem[]
+}
+
+/** The change capture panel's reading: a Postgres server's, or a SQL Server database's. */
+export type CDCView = CDCServer | CDCMSView
+
+export const isMSCDC = (v: CDCView | undefined): v is CDCMSView => !!v && 'engine' in v && v.engine === 'mssql'

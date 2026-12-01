@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -26,12 +27,12 @@ func (s *Store) cdcServer(ctx context.Context, k cdcKey) (CDCServer, error) {
 	srv := CDCServer{AssetID: k.AssetID, Port: k.Port, Settings: DefaultCDCSettings, KeepLimit: -1, Unkeyed: []string{}, Slots: []CDCSlot{}}
 	var watchedAt, settingsAt *time.Time
 	err := s.db(ctx).QueryRow(ctx, `SELECT a.hostname, c.idle_min, c.keep_gb, c.full_h, c.guard, c.guard_full_h, c.guard_idle_h,
-		c.settings_by, c.settings_at, c.watched_at, c.watch_error, c.version, c.wal_level, c.max_slots, c.keep_limit,
+		c.autofix, c.away_pct, c.settings_by, c.settings_at, c.watched_at, c.watch_error, c.version, c.wal_level, c.max_slots, c.keep_limit,
 		c.standbys, c.in_recovery, c.wal_free, c.wal_disk, c.unkeyed, c.full_alerted
 		FROM cdc_servers c JOIN assets a ON a.id = c.asset_id
 		WHERE c.asset_id = $1::uuid AND c.port = $2`, k.AssetID, k.Port).Scan(
 		&srv.Hostname, &srv.Settings.IdleMin, &srv.Settings.KeepGB, &srv.Settings.FullH, &srv.Settings.Guard,
-		&srv.Settings.GuardFullH, &srv.Settings.GuardIdleH, &srv.Settings.By, &settingsAt, &watchedAt, &srv.WatchError,
+		&srv.Settings.GuardFullH, &srv.Settings.GuardIdleH, &srv.Settings.Autofix, &srv.Settings.AwayPct, &srv.Settings.By, &settingsAt, &watchedAt, &srv.WatchError,
 		&srv.Version, &srv.WalLevel, &srv.MaxSlots, &srv.KeepLimit, &srv.Standbys, &srv.InRecovery, &srv.WalFree,
 		&srv.WalDisk, &srv.Unkeyed, &srv.FullAlerted)
 	if errors.Is(err, caduceus.ErrNoRows) {
@@ -133,9 +134,9 @@ func (s *Store) setCDCSettings(ctx context.Context, k cdcKey, set CDCSettings, b
 		return err
 	}
 	_, err := s.db(ctx).Exec(ctx, `UPDATE cdc_servers SET idle_min = $3, keep_gb = $4, full_h = $5, guard = $6,
-		guard_full_h = $7, guard_idle_h = $8, settings_by = $9, settings_at = now()
+		guard_full_h = $7, guard_idle_h = $8, settings_by = $9, settings_at = now(), autofix = $10, away_pct = $11
 		WHERE asset_id = $1::uuid AND port = $2`, k.AssetID, k.Port, set.IdleMin, set.KeepGB, set.FullH, set.Guard,
-		set.GuardFullH, set.GuardIdleH, by)
+		set.GuardFullH, set.GuardIdleH, by, set.Autofix, set.AwayPct)
 	return err
 }
 
@@ -176,4 +177,63 @@ func (s *Store) cdcReaderHosts(ctx context.Context, addrs []string) (map[string]
 		out[a] = h
 	}
 	return out, rows.Err()
+}
+
+/* ── SQL Server (cdc_mssql.go) ─────────────────────────────────────────── */
+
+// cdcMSDatabase reads a SQL Server database's last reading; one never read
+// reads as empty.
+func (s *Store) cdcMSDatabase(ctx context.Context, id string) (CDCMSDatabase, error) {
+	out := CDCMSDatabase{Readers: []CDCMSReader{}, Restarts: []CDCMSRestart{}, Alerted: []string{}}
+	var reading, readers, restarts []byte
+	err := s.db(ctx).QueryRow(ctx, `SELECT watched_at, watch_error, reading, readers, restarts, alerted
+		FROM cdc_ms_dbs WHERE database_id = $1::uuid`, id).Scan(&out.WatchedAt, &out.WatchError, &reading, &readers, &restarts, &out.Alerted)
+	if errors.Is(err, caduceus.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if len(reading) > 2 {
+		var st tunnel.MSCDCStatus
+		if json.Unmarshal(reading, &st) == nil {
+			out.Reading = &st
+		}
+	}
+	_ = json.Unmarshal(readers, &out.Readers)
+	_ = json.Unmarshal(restarts, &out.Restarts)
+	if out.Readers == nil {
+		out.Readers = []CDCMSReader{}
+	}
+	if out.Restarts == nil {
+		out.Restarts = []CDCMSRestart{}
+	}
+	if out.Alerted == nil {
+		out.Alerted = []string{}
+	}
+	return out, nil
+}
+
+// setCDCMSError records that a SQL Server database could not be read; the
+// last reading stays.
+func (s *Store) setCDCMSError(ctx context.Context, id, msg string) error {
+	_, err := s.db(ctx).Exec(ctx, `INSERT INTO cdc_ms_dbs (database_id, watch_error) VALUES ($1::uuid, $2)
+		ON CONFLICT (database_id) DO UPDATE SET watch_error = EXCLUDED.watch_error`, id, clip(msg, 500))
+	return err
+}
+
+// saveCDCMS stores a reading of a SQL Server database.
+func (s *Store) saveCDCMS(ctx context.Context, id string, d CDCMSDatabase, now time.Time) error {
+	reading, err := json.Marshal(d.Reading)
+	if err != nil {
+		return err
+	}
+	readers, _ := json.Marshal(d.Readers)
+	restarts, _ := json.Marshal(d.Restarts)
+	_, err = s.db(ctx).Exec(ctx, `INSERT INTO cdc_ms_dbs (database_id, watched_at, watch_error, reading, readers, restarts, alerted)
+		VALUES ($1::uuid, $2, '', $3::jsonb, $4::jsonb, $5::jsonb, $6)
+		ON CONFLICT (database_id) DO UPDATE SET watched_at = EXCLUDED.watched_at, watch_error = '', reading = EXCLUDED.reading,
+			readers = EXCLUDED.readers, restarts = EXCLUDED.restarts, alerted = EXCLUDED.alerted`,
+		id, now, string(reading), string(readers), string(restarts), d.Alerted)
+	return err
 }

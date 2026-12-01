@@ -57,18 +57,24 @@ const (
 // CDCSettings is when the watch rings the bell for one server, and whether
 // it may drop a slot by itself.
 type CDCSettings struct {
-	IdleMin    int        `json:"idleMin"`
-	KeepGB     int        `json:"keepGb"`
-	FullH      int        `json:"fullH"`
-	Guard      bool       `json:"guard"`
-	GuardFullH int        `json:"guardFullH"`
-	GuardIdleH int        `json:"guardIdleH"`
-	By         string     `json:"by,omitempty"`
-	At         *time.Time `json:"at,omitempty"`
+	IdleMin    int  `json:"idleMin"`
+	KeepGB     int  `json:"keepGb"`
+	FullH      int  `json:"fullH"`
+	Guard      bool `json:"guard"`
+	GuardFullH int  `json:"guardFullH"`
+	GuardIdleH int  `json:"guardIdleH"`
+	// Autofix lets Argus start a stopped SQL Server capture or cleanup job,
+	// or SQL Server Agent, by itself.
+	Autofix bool `json:"autofix"`
+	// AwayPct is how much of a SQL Server retention window a reader may be
+	// away before the bell rings.
+	AwayPct int        `json:"awayPct"`
+	By      string     `json:"by,omitempty"`
+	At      *time.Time `json:"at,omitempty"`
 }
 
 // DefaultCDCSettings is what a server starts with.
-var DefaultCDCSettings = CDCSettings{IdleMin: 30, KeepGB: 10, FullH: 24, GuardFullH: 2, GuardIdleH: 24}
+var DefaultCDCSettings = CDCSettings{IdleMin: 30, KeepGB: 10, FullH: 24, GuardFullH: 2, GuardIdleH: 24, Autofix: true, AwayPct: 50}
 
 // Validate says what is wrong with s, or nil.
 func (s CDCSettings) Validate() error {
@@ -83,6 +89,8 @@ func (s CDCSettings) Validate() error {
 		return fmt.Errorf("the disk guard acts 1 to 48 hours before the disk is full")
 	case s.GuardIdleH < 1 || s.GuardIdleH > 720:
 		return fmt.Errorf("the disk guard drops only a slot nobody has read for 1 hour to 30 days")
+	case s.AwayPct < 10 || s.AwayPct > 100:
+		return fmt.Errorf("a reader counts as away after 10%% to 100%% of the retention window")
 	}
 	return nil
 }
@@ -182,6 +190,15 @@ func (a *API) WatchCDC(ctx context.Context, now time.Time) {
 		a.watchCDCServer(ctx, key, group, now)
 		mu.Unlock()
 	}
+	for _, db := range dbs {
+		if db.Engine != tunnel.EngineMSSQL {
+			continue
+		}
+		mu := cdcLock(tenantIDOf(ctx), cdcKey{db.ID, 0})
+		mu.Lock()
+		a.watchCDCMS(ctx, db, now)
+		mu.Unlock()
+	}
 }
 
 // cdcGroups puts the Postgres databases together by server, each server's
@@ -203,6 +220,10 @@ func cdcGroups(dbs []Database) map[cdcKey][]Database {
 
 // WatchCDCOf reads db's server now, for the console's refresh.
 func (a *API) WatchCDCOf(ctx context.Context, db Database) error {
+	if db.Engine == tunnel.EngineMSSQL {
+		a.watchCDCMS(ctx, db, time.Now().UTC())
+		return nil
+	}
 	dbs, err := a.store.Databases(ctx, db.AssetID)
 	if err != nil {
 		return err

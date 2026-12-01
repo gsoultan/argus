@@ -47,7 +47,7 @@ const slot = (over: Partial<CDCSlot>): CDCSlot => ({
 
 const server = (over: Partial<CDCServer> = {}): CDCServer => ({
   assetId: 'a1', port: 5432, hostname: 'athena-db-01', database: 'athena_etl_db', canSettings: true,
-  settings: { idleMin: 30, keepGb: 10, fullH: 24, guard: false, guardFullH: 2, guardIdleH: 24 },
+  settings: { idleMin: 30, keepGb: 10, fullH: 24, guard: false, guardFullH: 2, guardIdleH: 24, autofix: true, awayPct: 50 },
   watchedAt: ago(1), version: '17.2', walLevel: 'logical', maxSlots: 10, keepLimitBytes: -1, standbys: 0, inRecovery: false,
   walFreeBytes: 86 * GB, walDiskBytes: 120 * GB, unkeyed: [], hoursLeft: 9,
   slots: [

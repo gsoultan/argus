@@ -418,6 +418,8 @@ type BackupResult struct {
 	Cluster *PGClusterProbe `json:"cluster,omitempty"`
 	// CDC is a change capture job's answer (pgcdc.go).
 	CDC *PGCDCStatus `json:"cdc,omitempty"`
+	// MSCDC is a SQL Server change capture job's answer.
+	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// For a dump: what was written, which can differ from what was asked
 	// (a full when an incremental could not build on its base), and why.
 	Kind   string `json:"kind,omitempty"`
@@ -499,9 +501,12 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("SQL Server backups are not whole-server backups")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC:
 		default:
 			return fmt.Errorf("SQL Server has no %s job", b.Job)
+		}
+		if b.Job == BackupJobCDC && b.CDC != nil && b.CDC.Op == CDCDropSlot {
+			return errors.New("SQL Server has no replication slots")
 		}
 		if b.ConfigPath != "" && !ValidMSSQLAdminFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
@@ -549,6 +554,9 @@ func (b *GrantBackup) Validate() error {
 	case BackupJobCDC:
 		if err := b.CDC.Validate(); err != nil {
 			return err
+		}
+		if b.Engine != EngineMSSQL && (b.CDC.Op == CDCStartJob || b.CDC.Op == CDCStartAgent) {
+			return errors.New("starting a capture job is for SQL Server")
 		}
 	case BackupJobDump:
 		if !ValidBackupID.MatchString(b.BackupID) {

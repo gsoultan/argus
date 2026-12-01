@@ -70,6 +70,8 @@ func pgCDCOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGAdm
 		st, dataDir, err = cdcStatus(ctx, conn)
 	case tunnel.CDCDropSlot:
 		st, err = cdcDropSlot(ctx, conn, req.CDC.Slot)
+	default:
+		err = fmt.Errorf("Postgres has no %s step", req.CDC.Op)
 	}
 	if err != nil {
 		return PGAdminResult{Error: err.Error(), Version: version}

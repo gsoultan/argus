@@ -471,9 +471,9 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelRead, a.getReplicas))
 	mux.HandleFunc("POST /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelDBA, a.postReplica))
 	// The change capture watch: slots, their readers, the bell; see cdc_watch.go.
-	mux.HandleFunc("GET /api/v1/databases/{id}/cdc", a.withPostgres("change capture", tunnel.LevelRead, a.getCDC))
-	mux.HandleFunc("POST /api/v1/databases/{id}/cdc/refresh", a.withPostgres("change capture", tunnel.LevelDBA, a.postCDCRefresh))
-	mux.HandleFunc("PUT /api/v1/databases/{id}/cdc/settings", a.withPostgres("change capture", tunnel.LevelDBA, a.putCDCSettings))
+	mux.HandleFunc("GET /api/v1/databases/{id}/cdc", a.withEngines("change capture", tunnel.LevelRead, cdcEngines, a.getCDC))
+	mux.HandleFunc("POST /api/v1/databases/{id}/cdc/refresh", a.withEngines("change capture", tunnel.LevelDBA, cdcEngines, a.postCDCRefresh))
+	mux.HandleFunc("PUT /api/v1/databases/{id}/cdc/settings", a.withEngines("change capture", tunnel.LevelDBA, cdcEngines, a.putCDCSettings))
 	mux.HandleFunc("POST /api/v1/databases/{id}/cdc/slots/{slot}/quiet", a.withPostgres("change capture", tunnel.LevelDBA, a.postCDCQuiet))
 	mux.HandleFunc("GET /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelRead, a.getCluster))
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster", a.withPostgres("cluster", tunnel.LevelDBA, a.postCluster))

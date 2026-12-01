@@ -5,21 +5,21 @@
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { get, isConfigured, post, send } from '~/lib/live'
-import type { CDCServer, CDCSettings } from '~/types/domain'
+import type { CDCSettings, CDCView } from '~/types/domain'
 
 const cdcPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}/cdc`
 
 /** The calls; an object so tests can stub one. */
 export const cdcCalls = {
-  /** The watch's last reading of the database's Postgres server. */
-  read: (id: string): Promise<CDCServer> => get(cdcPath(id)),
+  /** The watch's last reading: the database's Postgres server, or the SQL Server database itself. */
+  read: (id: string): Promise<CDCView> => get(cdcPath(id)),
   /** Reads the server's slots now instead of at the next round. */
-  refresh: (id: string): Promise<CDCServer> => post<CDCServer>(`${cdcPath(id)}/refresh`, {}),
+  refresh: (id: string): Promise<CDCView> => post<CDCView>(`${cdcPath(id)}/refresh`, {}),
   /** When the watch rings, and the disk guard; an admin's. */
-  settings: (id: string, settings: CDCSettings): Promise<CDCServer> => send<CDCServer>('PUT', `${cdcPath(id)}/settings`, settings),
+  settings: (id: string, settings: CDCSettings): Promise<CDCView> => send<CDCView>('PUT', `${cdcPath(id)}/settings`, settings),
   /** Stops the bell for one slot for some days; 0 lets it ring again. */
-  quiet: (id: string, slot: string, days: number): Promise<CDCServer> =>
-    post<CDCServer>(`${cdcPath(id)}/slots/${encodeURIComponent(slot)}/quiet`, { days }),
+  quiet: (id: string, slot: string, days: number): Promise<CDCView> =>
+    post<CDCView>(`${cdcPath(id)}/slots/${encodeURIComponent(slot)}/quiet`, { days }),
 }
 
 /** The change capture watch's reading of a database's Postgres server; the watch reads every 5 minutes. */
@@ -31,7 +31,7 @@ export const databaseCDCQuery = (id: string, enabled = true) =>
     refetchInterval: 60_000,
   })
 
-function useCDCMutation<V extends { id: string }>(fn: (v: V) => Promise<CDCServer>) {
+function useCDCMutation<V extends { id: string }>(fn: (v: V) => Promise<CDCView>) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,
