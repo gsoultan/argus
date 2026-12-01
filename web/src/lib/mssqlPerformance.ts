@@ -430,7 +430,7 @@ export function analyzeMSSQL(f: MSFacts): MSReport {
   for (const m of [...f.indexes.missing].sort((a, b) => b.seeks * b.impact - a.seeks * a.impact).slice(0, 5)) {
     if (tied.has(m) || m.seeks < 10 || m.impact < 50) continue
     add({
-      id: `ms-missing-${m.schema}.${m.table}.${m.equality ?? ''}${m.range ?? ''}`, severity: m.seeks * m.impact >= 100_000 ? 'medium' : 'low', area: 'indexes',
+      id: `ms-missing-${m.schema}.${m.table}.${m.equality ?? ''}${m.range ?? ''}`, severity: m.seeks * m.impact >= 100_000 ? 'medium' : 'low', area: 'indexes', target: { table: `${m.schema}.${m.table}` },
       title: `${m.schema}.${m.table} is missing an index SQL Server wants`,
       why: 'While planning queries, SQL Server noted that an index on these columns would have let them seek instead of scan.',
       evidence: [`On (${[m.equality, m.range].filter(Boolean).join(', ')})${m.include ? `, including ${m.include}` : ''}: wanted by ${count(m.seeks)} seeks, ${impact(m)}% cheaper by its estimate.`],
@@ -453,7 +453,7 @@ export function analyzeMSSQL(f: MSFacts): MSReport {
       if (i === keep || i.primary || i.unique || i.type === 'clustered') continue
       dup.add(i)
       add({
-        id: `ms-dup-${i.schema}.${i.table}.${i.name}`, severity: 'medium', area: 'indexes', title: `${i.table}.${i.name} duplicates ${keep.name}`,
+        id: `ms-dup-${i.schema}.${i.table}.${i.name}`, severity: 'medium', area: 'indexes', target: { table: `${i.schema}.${i.table}`, index: i.name ?? '' }, title: `${i.table}.${i.name} duplicates ${keep.name}`,
         why: 'Two indexes with the same keys cost twice on every write and in memory; the optimizer needs only one (included columns aside).',
         evidence: [`Both on (${i.keys!.join(', ')}).`], fix: `Drop ${i.name} once you have checked its included columns are covered.`,
         sql: `DROP INDEX ${msIdent(i.name!)} ON ${table(i.schema, i.table)};`,
@@ -464,7 +464,7 @@ export function analyzeMSSQL(f: MSFacts): MSReport {
     for (const i of ix.filter((x) => x.type === 'nonclustered' && x.name && !x.primary && !x.unique && !x.disabled && !dup.has(x)
       && x.seeks + x.scans + x.lookups === 0 && x.updates > 0).sort((a, b) => b.updates - a.updates).slice(0, 10)) {
       add({
-        id: `ms-unused-${i.schema}.${i.table}.${i.name}`, severity: 'low', area: 'indexes', title: `${i.table}.${i.name} is never read`,
+        id: `ms-unused-${i.schema}.${i.table}.${i.name}`, severity: 'low', area: 'indexes', target: { table: `${i.schema}.${i.table}`, index: i.name ?? '' }, title: `${i.table}.${i.name} is never read`,
         why: 'Every insert, update and delete maintains it, and it takes memory and backup space, but no query has used it.',
         evidence: [`${count(i.updates)} writes, no seeks, scans or lookups; ${mb(i.pages * 8 / 1024)}. ${counting}`],
         fix: 'Drop it if no rare job (month-end, a report) relies on it; script it first so it can be put back.',
@@ -486,7 +486,7 @@ export function analyzeMSSQL(f: MSFacts): MSReport {
       id: `ms-frag-${i.schema}.${i.table}.${i.name}`, severity: 'low', area: 'maintenance', title: `${i.table}.${i.name} is ${i.fragmentation.toFixed(0)}% fragmented`,
       why: 'Its pages are out of order and part empty, so range scans read more pages than the data needs. On SSDs the order matters less than the empty space.',
       evidence: [`${count(i.pages)} pages, ${i.fragmentation.toFixed(0)}% fragmented.`],
-      fix: 'Rebuild it in a quiet hour (Indexes & statistics). If it fragments again quickly, a lower fill factor helps.',
+      fix: 'Rebuild it in a quiet hour (Indexes, under Look after). If it fragments again quickly, a lower fill factor helps.',
       sql: `ALTER INDEX ${msIdent(i.name!)} ON ${table(i.schema, i.table)} REBUILD${enterprise ? ' WITH (ONLINE = ON)' : ''};`,
     })
   }

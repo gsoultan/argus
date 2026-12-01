@@ -3,13 +3,14 @@ import {
   ActionIcon, Badge, Box, Button, Drawer, Group, Loader, ScrollArea, Stack, Text, TextInput, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
-import { IconGauge, IconLeaf, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react'
+import { IconGauge, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
 import { JsonView } from '~/components/JsonView'
 import { ConfirmByName, FatalBanner } from '~/components/StoreChrome'
 import { DatabaseHeader, DatabaseRail, RailPicker, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { useStoreSession, type RedisKey, type StoreAnswer } from '~/components/useStoreSession'
+import type { IxFocus } from '~/lib/indexes/model'
 
 /*
 MongoDB in the browser: the collections on the left, the selected one's first
@@ -27,6 +28,7 @@ const NewCollection = lazy(() => import('~/components/mongo/MongoNew').then((m) 
 const NewIndex = lazy(() => import('~/components/mongo/MongoNew').then((m) => ({ default: m.NewIndex })))
 const MongoNetwork = lazy(() => import('~/components/mongo/MongoNetwork').then((m) => ({ default: m.MongoNetwork })))
 const MongoPerformance = lazy(() => import('~/components/mongo/MongoPerformance').then((m) => ({ default: m.MongoPerformance })))
+const MongoIndexes = lazy(() => import('~/components/indexes/MongoIndexes').then((m) => ({ default: m.MongoIndexes })))
 
 export interface MongoWorkspaceProps {
   database: Database
@@ -99,6 +101,7 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
   const canNetwork = s.ready?.ops?.includes('network') ?? false
   const [perf, setPerf] = useState(initialPanel === 'performance')
   const canPerf = s.ready?.ops?.includes('perf') ?? false
+  const [indexes, setIndexes] = useState<IxFocus | null | false>(initialPanel === 'indexes' ? null : false)
 
   // Collections.
   const [filter, setFilter] = useState('')
@@ -229,13 +232,15 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
   const railItems: RailItem[] = [
     { key: 'collections', label: 'Collections', icon: IconLeaf, hint: 'The collections, their first documents, and the command line', group: 'work' },
     ...(canPerf ? [{ key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Slow operations, indexes and what to change', group: 'care' as const }] : []),
+    { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, collection by collection: keys, size, use, and what to change', group: 'care' },
     ...(canNetwork ? [{ key: 'network', label: 'Network', icon: IconNetwork, hint: 'Where it listens and which machines can connect', group: 'dba' as const }] : []),
   ]
   // Performance and Network open over the collections, as before.
-  const railKey = perf && canPerf ? 'performance' : network && canNetwork ? 'network' : 'collections'
+  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : network && canNetwork ? 'network' : 'collections'
   const pick = (key: string) => {
     setPerf(key === 'performance')
     setNetwork(key === 'network')
+    setIndexes(key === 'indexes' ? null : false)
   }
   const [railOpen, toggleRail] = useRailFold(true)
   const detail = [s.ready?.version ? `MongoDB ${s.ready.version}` : '', s.ready?.user ? `as ${s.ready.user}` : ''].filter(Boolean).join(' · ')
@@ -304,7 +309,14 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
       )}
       {perf && canPerf && (
         <Suspense fallback={null}>
-          <MongoPerformance s={s} opened onClose={() => setPerf(false)} narrow={narrow} onUse={setCmd} />
+          <MongoPerformance s={s} opened onClose={() => setPerf(false)} narrow={narrow} onUse={setCmd}
+            onShowIndexes={(f) => { setPerf(false); setIndexes(f) }} />
+        </Suspense>
+      )}
+      {indexes !== false && (
+        <Suspense fallback={null}>
+          <MongoIndexes s={s} dba={canPerf && level === 'dba'} opened onClose={() => setIndexes(false)} narrow={narrow} onUse={setCmd} focus={indexes}
+            collections={colls.filter((c) => c.type === 'collection').map((c) => ({ name: c.name, count: c.count }))} />
         </Suspense>
       )}
       {network && canNetwork && (

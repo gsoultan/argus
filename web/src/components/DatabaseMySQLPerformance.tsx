@@ -63,7 +63,7 @@ export function MySQLPerformancePanel(props: MySQLPerformanceProps) {
           <Stack gap="md" p="md" maw={1100}>
             <Summary perf={data.perf} report={data.report} />
             <FindingsList findings={data.report.findings} narrow={narrow} onOpenSql={onOpenSql} countingS={data.report.countingS}
-              engine={data.report.mariadb ? 'MariaDB' : 'MySQL'} connLabel="Connections" />
+              engine={data.report.mariadb ? 'MariaDB' : 'MySQL'} connLabel="Connections" onShowIndexes={props.onShowIndexes} />
             {data.report.digests.length > 0 && <CostliestStatements report={data.report} narrow={narrow} onOpenSql={onOpenSql} />}
           </Stack>
         </ScrollArea>

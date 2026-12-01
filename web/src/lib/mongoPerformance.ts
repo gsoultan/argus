@@ -275,7 +275,7 @@ export function analyzeMongo(p: MongoPerf, now = Date.now()): MongoReport {
       const longer = ix.find((o) => o !== i && Object.keys(o.key).length > k.length && k.every(([f, d], n) => Object.entries(o.key)[n]?.[0] === f && Object.entries(o.key)[n]?.[1] === d))
       if (longer && !longer.partial) {
         add({
-          id: `mg-redundant-${c.name}.${i.name}`, severity: 'low', area: 'indexes', title: `${c.name}.${i.name} is covered by ${longer.name}`,
+          id: `mg-redundant-${c.name}.${i.name}`, severity: 'low', area: 'indexes', target: { table: c.name, index: i.name }, title: `${c.name}.${i.name} is covered by ${longer.name}`,
           why: 'An index on the leading fields of another index serves no query the longer one cannot, but every write updates both and both take cache.',
           evidence: [`${keyText(i.key)} leads ${keyText(longer.key)}${c.indexSize?.[i.name] ? `; ${bytes(c.indexSize[i.name]!)}` : ''}.`],
           fix: `Drop ${i.name} once you are sure no query hints it by name.`,
@@ -286,7 +286,7 @@ export function analyzeMongo(p: MongoPerf, now = Date.now()): MongoReport {
       const since = i.accesses?.since ? Date.parse(i.accesses.since) : NaN
       if ((i.accesses?.ops ?? 0) === 0 && Number.isFinite(since) && now - since >= 7 * 86400_000) {
         add({
-          id: `mg-unused-${c.name}.${i.name}`, severity: 'low', area: 'indexes', title: `${c.name}.${i.name} is never used`,
+          id: `mg-unused-${c.name}.${i.name}`, severity: 'low', area: 'indexes', target: { table: c.name, index: i.name }, title: `${c.name}.${i.name} is never used`,
           why: 'Every insert and update maintains it and it takes cache, but no query has used it since it was last loaded.',
           evidence: [`No uses since ${i.accesses!.since!.slice(0, 10)}${c.indexSize?.[i.name] ? `; ${bytes(c.indexSize[i.name]!)}` : ''}.`],
           fix: 'Drop it if no rare job relies on it; hide it first ({ collMod, index: { name, hidden: true } }) to try without losing it.',
@@ -297,7 +297,7 @@ export function analyzeMongo(p: MongoPerf, now = Date.now()): MongoReport {
     const indexBytes = Object.values(c.indexSize ?? {}).reduce((a, x) => a + x, 0)
     if (indexBytes >= 1024 ** 3 && indexBytes > c.size) {
       add({
-        id: `mg-index-heavy-${c.name}`, severity: 'low', area: 'indexes', title: `${c.name}'s indexes are bigger than its data`,
+        id: `mg-index-heavy-${c.name}`, severity: 'low', area: 'indexes', target: { table: c.name }, title: `${c.name}'s indexes are bigger than its data`,
         why: 'Indexes compete with documents for the cache. Many wide or overlapping indexes push data out of memory.',
         evidence: [`${bytes(indexBytes)} of indexes for ${bytes(c.size)} of documents, in ${c.indexes.length} indexes.`],
         fix: 'Drop the unused and redundant ones; merge overlapping ones into one compound index.',

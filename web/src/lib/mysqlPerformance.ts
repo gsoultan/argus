@@ -420,7 +420,7 @@ export function analyzeMySQL(p: MySQLPerf): MyReport {
       if (i === keep || i.unique || i.name === 'PRIMARY') continue
       dup.add(i)
       add({
-        id: `my-dup-${i.table}.${i.name}`, severity: 'medium', area: 'indexes', title: `${i.table}.${i.name} duplicates ${keep.name}`,
+        id: `my-dup-${i.table}.${i.name}`, severity: 'medium', area: 'indexes', target: { table: i.table, index: i.name }, title: `${i.table}.${i.name} duplicates ${keep.name}`,
         why: 'Two indexes on the same columns cost twice on every write and in the buffer pool, and the optimizer only needs one.',
         evidence: [`Both on (${i.columns.join(', ')}).`], fix: `Drop ${i.name}.`,
         sql: `ALTER TABLE ${myIdent(i.table)} DROP INDEX ${myIdent(i.name)};`,
@@ -435,7 +435,7 @@ export function analyzeMySQL(p: MySQLPerf): MyReport {
       && i.columns.every((c, k) => o.columns[k] === c))
     if (longer) {
       add({
-        id: `my-redundant-${i.table}.${i.name}`, severity: 'low', area: 'indexes', title: `${i.table}.${i.name} is covered by ${longer.name}`,
+        id: `my-redundant-${i.table}.${i.name}`, severity: 'low', area: 'indexes', target: { table: i.table, index: i.name }, title: `${i.table}.${i.name} is covered by ${longer.name}`,
         why: 'An index on the leading columns of another index adds write cost and memory; the longer index serves the same lookups.',
         evidence: [`(${i.columns.join(', ')}) leads (${longer.columns.join(', ')}).`],
         fix: `Drop ${i.name} once you have checked no query hints it by name.`,
@@ -450,7 +450,7 @@ export function analyzeMySQL(p: MySQLPerf): MyReport {
       const i = ix.find((x) => x.table === r[0] && x.name === r[1])
       if (!i || i.unique || dup.has(i)) continue
       add({
-        id: `my-unused-${r[0]}.${r[1]}`, severity: 'low', area: 'indexes', title: `${r[0]}.${r[1]} is never used`,
+        id: `my-unused-${r[0]}.${r[1]}`, severity: 'low', area: 'indexes', target: { table: r[0] ?? '', index: r[1] ?? '' }, title: `${r[0]}.${r[1]} is never used`,
         why: 'Every write updates every index of a table, and the index takes buffer pool memory. An index no query reads is cost with no benefit.',
         evidence: [`No reads or writes through it. ${counting}`],
         fix: 'Drop it if no rare job relies on it; keep its definition to put it back.',

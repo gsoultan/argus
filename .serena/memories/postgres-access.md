@@ -471,6 +471,20 @@ editor" puts it in a tab, where the guard, checks and approvals apply.
 - The index suggestion is a guess from the statement text
   (`statementsOn` + `filterColumns`) and says to confirm with Explain.
   Explain of a pg_stat_statements query uses `EXPLAIN (GENERIC_PLAN)` on 16+.
+
+## Indexes page (every engine)
+
+Look after › Indexes shows every index table by table, on Postgres, MySQL,
+SQL Server and MongoDB alike. `web/src/lib/indexes/model.ts` holds the shared
+model (`IxTable`, `Ix`, `IxNote`) and the rules worded once for every engine
+(`commonNotes`: same key, covered by a longer key, never read over 7+ days of
+counting); one adapter per engine beside it knows its catalog reads and its
+statements. `components/indexes/IndexesPage.tsx` is the one UI; Performance
+findings, the Diagram and SQL Server's page open it at a table through
+`onShowIndexes`. Reads are recorded statements as the person's role (plus
+mysql.perf / ms.indexes / Mongo perf at DBA). A fix only ever opens in a query
+tab or on the command line, never runs from the page. An index behind a key or
+constraint, or one disabled, invalid or TTL, is never offered for dropping.
 - **PgBouncer** is admin op `pooler.stats` (`tunnel/pgperf.go`, read-only,
   not recorded, DBA only). The agent (`pgbouncer_stats.go`) picks the
   PgBouncer the entry's PoolPort (or Port) names, sends its tuning settings

@@ -33,6 +33,8 @@ export interface Finding {
   fix: string
   /** A statement that carries out (or starts) the fix, for the editor. */
   sql?: string
+  /** The table (and index) it is about, for the Indexes page. */
+  target?: { table: string; index?: string }
 }
 
 /* ── Facts ─────────────────────────────────────────────────────────────── */
@@ -699,7 +701,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
   for (const i of unused.slice(0, 15)) {
     const name = qualified(i.schema, i.name)
     add({
-      id: `unused-${name}`, severity: longEnough && i.bytes >= 1024 ** 3 ? 'medium' : 'low', area: 'indexes',
+      id: `unused-${name}`, severity: longEnough && i.bytes >= 1024 ** 3 ? 'medium' : 'low', area: 'indexes', target: { table: `${i.schema}.${i.table}`, index: i.name },
       title: `${name} is never used`,
       why: 'Every INSERT and most UPDATEs write to every index of a table, and the index takes memory the cache could use. An index no query reads is cost with no benefit.',
       evidence: [`No scans of this ${bytes(i.bytes)} index on ${qualified(i.schema, i.table)}. ${counting}`,
@@ -711,7 +713,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
   for (const [i, keep] of dupes) {
     const name = qualified(i.schema, i.name)
     add({
-      id: `dup-${name}`, severity: 'medium', area: 'indexes',
+      id: `dup-${name}`, severity: 'medium', area: 'indexes', target: { table: `${i.schema}.${i.table}`, index: i.name },
       title: `${name} duplicates ${qi(keep.name)}`,
       why: 'Two indexes with the same definition cost twice on every write and in memory, and the planner only ever needs one.',
       evidence: [`${i.def}`, `${bytes(i.bytes)}, ${count(i.scans)} scans; ${qi(keep.name)} has ${count(keep.scans)}.`],
@@ -721,7 +723,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
   }
   for (const k of f.foreignKeys.slice(0, 15)) {
     add({
-      id: `fk-${k.table}-${k.name}`, severity: 'low', area: 'indexes',
+      id: `fk-${k.table}-${k.name}`, severity: 'low', area: 'indexes', target: { table: k.table },
       title: `Foreign key ${qi(k.name)} on ${k.table} has no index`,
       why: `Deleting or changing a row in ${k.references} has to find the rows that point at it; without an index on ${k.table} (${k.columns}) each one is a full scan, and joins on that key are slow too.`,
       evidence: [`${k.table} (${k.columns}) references ${k.references}, and no index starts with those columns.`],

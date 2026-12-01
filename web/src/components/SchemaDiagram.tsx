@@ -40,12 +40,14 @@ function savePositions(key: string, p: Positions): void {
   }
 }
 
-export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery }: {
+export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, onShowIndexes }: {
   databaseId: string
   schemas: string[]
   collect: Collect
   narrow: boolean
   onQuery: (sql: string, name: string) => void
+  /** Opens the Indexes page at a table. */
+  onShowIndexes?: (target: { table: string }) => void
 }) {
   const [schema, setSchema] = useState(() => (schemas.includes('public') ? 'public' : schemas[0] ?? 'public'))
   const [erd, setErd] = useState<Erd | null>(null)
@@ -151,7 +153,7 @@ export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery }:
   )
   const side = selected && erd.byId.get(selected) ? (
     <TableDetail erd={erd} id={selected} schema={schema} collect={collect} narrow={narrow}
-      onFocus={() => focusOn(selected)} onQuery={onQuery} onPick={(id) => setSelected(id)} />
+      onFocus={() => focusOn(selected)} onQuery={onQuery} onPick={(id) => setSelected(id)} onShowIndexes={onShowIndexes} />
   ) : null
 
   if (narrow) {
@@ -214,9 +216,10 @@ function rowsText(n: number): string {
   return `${n} rows`
 }
 
-function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPick }: {
+function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPick, onShowIndexes }: {
   erd: Erd; id: string; schema: string; collect: Collect; narrow: boolean
   onFocus: () => void; onQuery: (sql: string, name: string) => void; onPick: (id: string) => void
+  onShowIndexes?: (target: { table: string }) => void
 }) {
   const t = erd.byId.get(id)!
   const [indexes, setIndexes] = useState<{ name: string; def: string }[] | null>(null)
@@ -253,7 +256,12 @@ function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPic
           <Text size={FS.micro} ff="monospace">{erd.byId.get(l.from)?.name}.{l.fromCols.join(', ')}</Text>
         </UnstyledButton>
       ))}
-      {head('Indexes')}
+      <Group gap={6} justify="space-between" wrap="nowrap">
+        {head('Indexes')}
+        {onShowIndexes && (
+          <Button size="compact-xs" variant="subtle" mt="sm" onClick={() => onShowIndexes({ table: `${schema}.${t.name}` })}>Open in Indexes</Button>
+        )}
+      </Group>
       {indexes === null ? <Loader size={12} /> : indexes.length === 0 ? <Text size={FS.micro} c="dimmed">none</Text> : indexes.map((x) => (
         <Text key={x.name} size={FS.micro} ff="monospace" style={{ wordBreak: 'break-all' }}>{x.name} <Text span c="dimmed" inherit>{x.def}</Text></Text>
       ))}

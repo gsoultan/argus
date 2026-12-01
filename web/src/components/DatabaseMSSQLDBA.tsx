@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActionIcon, Badge, Box, Button, Code, Group, Loader, Modal, NumberInput, Paper, ScrollArea, SegmentedControl, Select,
-  Stack, Switch, Table, Tabs, Text, TextInput, Tooltip,
+  Stack, Switch, Table, Text, TextInput,
 } from '@mantine/core'
 import { IconRefresh } from '@tabler/icons-react'
 import { FS, INK } from '~/theme'
@@ -10,6 +10,9 @@ import { usePreview } from '~/components/DatabaseExtensions'
 import { FindingsList, Stat } from '~/components/DatabasePerformance'
 import { duration } from '~/lib/pgPerformance'
 import { analyzeMSSQL, type MSFacts, type MSReport } from '~/lib/mssqlPerformance'
+import { IndexesPage } from '~/components/indexes/IndexesPage'
+import { analyzeMsIndexes, indexAdvice, staleStatistic, type MSIndexes } from '~/lib/indexes/mssql'
+import type { IxFocus, IxTable } from '~/lib/indexes/model'
 import { AdminRefused, PanelFrame, type Admin, type AdminFailure, type AdminOp, type AdminPanelProps } from '~/components/DatabaseAdmin'
 
 /*
@@ -31,12 +34,8 @@ interface Session {
   wait?: string; waitMs?: number; resource?: string; blockedBy?: number; elapsedMs?: number; cpuMs?: number
   reads?: number; openTran?: number; lastRequest?: string; statement?: string; elsewhere?: boolean; yours?: boolean; argus?: boolean
 }
-export interface MSIndexRow {
-  schema: string; table: string; name?: string; type: string; primary?: boolean; unique?: boolean; disabled?: boolean
-  pages: number; fragmentation: number; seeks: number; scans: number; lookups: number; updates: number; lastUsed?: string
-}
-interface Statistic { schema: string; table: string; name: string; auto?: boolean; lastUpdated?: string; rows: number; sampled: number; modified: number }
-interface Missing { schema: string; table: string; equality?: string; range?: string; include?: string; seeks: number; impact: number; create: string }
+export type { MSIndexRow } from '~/lib/indexes/mssql'
+export { indexAdvice } from '~/lib/indexes/mssql'
 interface Job {
   name: string; enabled: boolean; description?: string; category?: string; owner?: string; running?: boolean
   lastOutcome?: string; lastRun?: string; lastSecs?: number; nextRun?: string; schedules: number
@@ -269,7 +268,7 @@ function useHealth(admin: Admin) {
   return { facts, failure, busy, asOf, refresh }
 }
 
-export function MSSQLPerformance({ admin, narrow, onBack, onOpenSql }: AdminPanelProps) {
+export function MSSQLPerformance({ admin, narrow, onBack, onOpenSql, onShowIndexes }: AdminPanelProps) {
   const [sort, setSort] = useState('cpu')
   const { facts, failure, busy, asOf, refresh } = useHealth(admin)
   const report = useMemo(() => (facts ? analyzeMSSQL(facts) : null), [facts])
@@ -292,7 +291,7 @@ export function MSSQLPerformance({ admin, narrow, onBack, onOpenSql }: AdminPane
         <ScrollArea style={{ flex: 1 }} type="auto">
           <Stack gap="md" p="md" maw={1100}>
             <HealthSummary facts={facts} report={report} />
-            <FindingsList findings={report.findings} narrow={narrow} onOpenSql={open} countingS={report.countingS} engine="SQL Server" connLabel="Blocking" />
+            <FindingsList findings={report.findings} narrow={narrow} onOpenSql={open} countingS={report.countingS} engine="SQL Server" connLabel="Blocking" onShowIndexes={onShowIndexes} />
           </Stack>
           <Box px="md" py="sm">
             <Text size={FS.body} fw={600}>Waits, since {when(facts.performance.since)}</Text>
@@ -368,25 +367,20 @@ function HealthSummary({ facts, report }: { facts: MSFacts; report: MSReport }) 
   )
 }
 
-/* ── Indexes & statistics ────────────────────────────────────────────────── */
+/* ── Indexes ──────────────────────────────────────────────────────────────── */
 
-/** What to do about an index, by the usual rule: reorganize from 5%, rebuild from 30%, and only past 1,000 pages. */
-export function indexAdvice(x: MSIndexRow): 'rebuild' | 'reorganize' | '' {
-  if (!x.name || x.disabled || x.pages < 1000) return ''
-  if (x.fragmentation >= 30) return 'rebuild'
-  if (x.fragmentation >= 5) return 'reorganize'
-  return ''
-}
-
-export function MSSQLIndexes({ admin, narrow, onBack }: AdminPanelProps) {
-  const { data, failure, busy, refresh } = useRead<{ indexes: MSIndexRow[]; statistics: Statistic[]; missing: Missing[]; truncated?: boolean }>(admin, { kind: 'ms.indexes' })
-  const [tab, setTab] = useState<string | null>('indexes')
-  const [filter, setFilter] = useState('')
+/*
+SQL Server's indexes on the shared Indexes page (components/indexes), table
+by table, from ms.indexes. Rebuild, Reorganize and Update statistics keep
+their confirmation with the agent's own preview; the indexes SQL Server
+asked for open in a query tab.
+*/
+export function MSSQLIndexes({ admin, narrow, onBack, onOpenSql, focus }: AdminPanelProps & { focus?: IxFocus | null }) {
+  const { data, failure, busy, refresh, asOf } = useRead<MSIndexes>(admin, { kind: 'ms.indexes' })
+  const report = useMemo(() => (data ? analyzeMsIndexes(data) : null), [data])
   const [pending, setPending] = useState<Pending | null>(null)
   const [online, setOnline] = useState(false)
   const [sample, setSample] = useState<string>('default')
-  const q = filter.trim().toLowerCase()
-  const hit = (s: string, t: string, n?: string) => !q || `${s}.${t}`.toLowerCase().includes(q) || (n ?? '').toLowerCase().includes(q)
   const upkeep = (kind: 'ms.index.rebuild' | 'ms.index.reorganize', x: { schema: string; table: string; name?: string }) => {
     const rebuild = kind === 'ms.index.rebuild'
     const what = x.name ? `the index ${x.name} on ${x.schema}.${x.table}` : `every index on ${x.schema}.${x.table}`
@@ -404,101 +398,68 @@ export function MSSQLIndexes({ admin, narrow, onBack }: AdminPanelProps) {
     title: `Update statistics on ${x.schema}.${x.table}`, verb: 'Update', done: 'Statistics updated',
     words: `${x.name ? `Updates ${x.name}` : 'Updates every statistic on the table'}, ${sample === 'full' ? 'reading every row' : 'from SQL Server’s default sample'}. Plans that used it compile again.`,
   })
+  const of = (t: IxTable) => ({ schema: t.schema ?? 'dbo', table: t.name })
   return (
-    <PanelFrame title="Indexes & statistics" narrow={narrow} onBack={onBack} right={<RefreshButton busy={busy} onClick={() => void refresh()} />}
-      blurb="Each index’s size, fragmentation and use since the server started; each statistic’s age and how much changed since; and the indexes SQL Server says it missed.">
-      <Group gap="sm" px="md" py={6} style={{ borderBottom: '1px solid var(--color-line)' }} wrap="wrap">
-        <TextInput size="xs" placeholder="Filter by table or name…" value={filter} onChange={(e) => setFilter(e.currentTarget.value)} w={narrow ? '100%' : 240} aria-label="Filter indexes" />
-        {tab === 'indexes' && <Switch size="xs" label="Rebuild online" checked={online} onChange={(e) => setOnline(e.currentTarget.checked)} />}
-        {tab === 'statistics' && <SegmentedControl size="xs" value={sample} onChange={setSample} data={[{ value: 'default', label: 'Default sample' }, { value: 'full', label: 'Every row' }]} />}
-      </Group>
-      {failure ? <Failed failure={failure} /> : !data ? <Loader size={16} m="md" /> : (
-        <Tabs value={tab} onChange={setTab} style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-          <Tabs.List px="md">
-            <Tabs.Tab value="indexes">Indexes</Tabs.Tab>
-            <Tabs.Tab value="statistics">Statistics</Tabs.Tab>
-            <Tabs.Tab value="missing">Missing{data.missing.length ? ` (${data.missing.length})` : ''}</Tabs.Tab>
-          </Tabs.List>
-          <ScrollArea style={{ flex: 1 }} type="auto">
-            <Tabs.Panel value="indexes">
-              <Table verticalSpacing={3} fz={12} striped highlightOnHover>
-                <Table.Thead style={stickyHead}><Table.Tr>
-                  <Table.Th>Table</Table.Th><Table.Th>Index</Table.Th><Table.Th>Size</Table.Th><Table.Th>Fragmented</Table.Th>
-                  {!narrow && <Table.Th>Reads</Table.Th>}{!narrow && <Table.Th>Writes</Table.Th>}<Table.Th></Table.Th>
-                </Table.Tr></Table.Thead>
-                <Table.Tbody>
-                  {data.indexes.filter((x) => hit(x.schema, x.table, x.name)).map((x) => {
-                    const advice = indexAdvice(x)
-                    const reads = x.seeks + x.scans + x.lookups
-                    return (
-                      <Table.Tr key={`${x.schema}.${x.table}.${x.name ?? ''}`}>
-                        <Table.Td style={mono}>{x.schema}.{x.table}</Table.Td>
-                        <Table.Td style={mono}>
-                          {x.name || <Text span size={FS.micro} c="dimmed">heap</Text>}
-                          {x.primary && <Badge size="xs" variant="light" ml={4}>primary key</Badge>}
-                          {x.disabled && <Badge size="xs" variant="outline" color="amber" ml={4}>disabled</Badge>}
-                          {!x.primary && x.name && reads === 0 && x.updates > 0 && <Tooltip label="Written to but never read since the server started"><Badge size="xs" variant="outline" color="slate" ml={4}>unused</Badge></Tooltip>}
-                        </Table.Td>
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>{x.pages >= 128 ? `${count(Math.round(x.pages / 128))} MB` : `${x.pages} pages`}</Table.Td>
-                        <Table.Td style={{ whiteSpace: 'nowrap', color: advice === 'rebuild' ? INK.denied : advice ? INK.pending : undefined }}>{x.fragmentation.toFixed(0)}%</Table.Td>
-                        {!narrow && <Table.Td>{count(reads)}</Table.Td>}
-                        {!narrow && <Table.Td>{count(x.updates)}</Table.Td>}
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                          {x.name && !x.disabled && <>
-                            <Button size="compact-xs" variant={advice === 'reorganize' ? 'light' : 'subtle'} onClick={() => upkeep('ms.index.reorganize', x)}>Reorganize</Button>
-                            <Button size="compact-xs" variant={advice === 'rebuild' ? 'light' : 'subtle'} onClick={() => upkeep('ms.index.rebuild', x)}>Rebuild</Button>
-                          </>}
-                          {x.disabled && <Button size="compact-xs" variant="subtle" onClick={() => upkeep('ms.index.rebuild', x)}>Rebuild to enable</Button>}
-                        </Table.Td>
-                      </Table.Tr>
-                    )
-                  })}
-                </Table.Tbody>
-              </Table>
-              {data.truncated && <Text size={FS.micro} c="dimmed" p="md">The 500 largest are shown.</Text>}
-            </Tabs.Panel>
-            <Tabs.Panel value="statistics">
-              <Table verticalSpacing={3} fz={12} striped highlightOnHover>
-                <Table.Thead style={stickyHead}><Table.Tr>
-                  <Table.Th>Table</Table.Th><Table.Th>Statistic</Table.Th><Table.Th>Updated</Table.Th><Table.Th>Rows</Table.Th>
-                  {!narrow && <Table.Th>Sampled</Table.Th>}<Table.Th>Changed since</Table.Th><Table.Th></Table.Th>
-                </Table.Tr></Table.Thead>
-                <Table.Tbody>
-                  {data.statistics.filter((x) => hit(x.schema, x.table, x.name)).map((x) => {
-                    const stale = x.rows > 0 && x.modified > Math.max(500, x.rows * 0.2)
-                    return (
-                      <Table.Tr key={`${x.schema}.${x.table}.${x.name}`}>
-                        <Table.Td style={mono}>{x.schema}.{x.table}</Table.Td>
-                        <Table.Td style={mono}>{x.name}{x.auto && <Text span size={FS.micro} c="dimmed" ml={4}>auto</Text>}</Table.Td>
-                        <Table.Td style={{ whiteSpace: 'nowrap' }}>{when(x.lastUpdated)}</Table.Td>
-                        <Table.Td>{count(x.rows)}</Table.Td>
-                        {!narrow && <Table.Td>{x.rows ? `${Math.round(100 * x.sampled / x.rows)}%` : ''}</Table.Td>}
-                        <Table.Td style={{ color: stale ? INK.pending : undefined }}>{count(x.modified)}</Table.Td>
-                        <Table.Td><Button size="compact-xs" variant={stale ? 'light' : 'subtle'} onClick={() => stats(x)}>Update</Button></Table.Td>
-                      </Table.Tr>
-                    )
-                  })}
-                </Table.Tbody>
-              </Table>
-            </Tabs.Panel>
-            <Tabs.Panel value="missing">
-              <Box p="md">
-                <Text size={FS.meta} c="dimmed">What SQL Server’s optimizer wished it had while compiling plans, since the server started. Weigh each against the writes an index costs; copy the statement into the Query tab to make one.</Text>
-                {data.missing.filter((x) => hit(x.schema, x.table)).map((x, i) => (
-                  <Box key={i} mt="sm">
-                    <Group gap="xs"><Text size={FS.meta} ff="monospace" fw={600}>{x.schema}.{x.table}</Text>
-                      <Text size={FS.micro} c="dimmed">{count(x.seeks)} uses · {x.impact.toFixed(0)}% cheaper</Text></Group>
-                    <Code block fz={12} mt={2} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{x.create}</Code>
-                  </Box>
-                ))}
-                {data.missing.length === 0 && <Text size={FS.meta} mt="sm">None.</Text>}
-              </Box>
-            </Tabs.Panel>
-          </ScrollArea>
-        </Tabs>
-      )}
+    <>
+      <IndexesPage report={report} error={failure?.error} busy={busy} asOf={asOf} onRefresh={() => void refresh()} narrow={narrow} onBack={onBack}
+        focus={focus} onOpenFix={onOpenSql} fixLabel="Open in Query"
+        blurb="Every index in this database, table by table: size, fragmentation and use since SQL Server started, the indexes it asked for, and each table’s statistics."
+        tableActions={(t) => (
+          <Group gap="xs" wrap="nowrap">
+            <Switch size="xs" label="Rebuild online" checked={online} onChange={(e) => setOnline(e.currentTarget.checked)} />
+            {t.indexes.length > 0 && <Button size="compact-xs" variant="default" onClick={() => upkeep('ms.index.rebuild', of(t))}>Rebuild all</Button>}
+          </Group>
+        )}
+        rowActions={(t, i) => {
+          const advice = indexAdvice(i)
+          if (i.disabled) return <Button size="compact-xs" variant="subtle" onClick={() => upkeep('ms.index.rebuild', { ...of(t), name: i.name })}>Rebuild to enable</Button>
+          return (
+            <>
+              <Button size="compact-xs" variant={advice === 'reorganize' ? 'light' : 'subtle'} onClick={() => upkeep('ms.index.reorganize', { ...of(t), name: i.name })}>Reorganize</Button>
+              <Button size="compact-xs" variant={advice === 'rebuild' ? 'light' : 'subtle'} onClick={() => upkeep('ms.index.rebuild', { ...of(t), name: i.name })}>Rebuild</Button>
+            </>
+          )
+        }}
+        tableExtra={(t) => {
+          const st = (data?.statistics ?? []).filter((x) => x.schema === (t.schema ?? 'dbo') && x.table === t.name)
+          if (!st.length) return null
+          return (
+            <Box>
+              <Group gap="sm" justify="space-between" mb={6} mt="xs" wrap="wrap">
+                <Text size={FS.body} fw={650}>Statistics on {t.key}</Text>
+                <Group gap="xs" wrap="nowrap">
+                  <SegmentedControl size="xs" value={sample} onChange={setSample} data={[{ value: 'default', label: 'Default sample' }, { value: 'full', label: 'Every row' }]} />
+                  <Button size="compact-xs" variant="default" onClick={() => stats(of(t))}>Update all</Button>
+                </Group>
+              </Group>
+              <Paper withBorder radius="md" style={{ overflow: 'hidden' }}>
+                <Table verticalSpacing={3} fz={12} striped highlightOnHover>
+                  <Table.Thead style={stickyHead}><Table.Tr>
+                    <Table.Th>Statistic</Table.Th><Table.Th>Updated</Table.Th><Table.Th>Rows</Table.Th>
+                    {!narrow && <Table.Th>Sampled</Table.Th>}<Table.Th>Changed since</Table.Th><Table.Th></Table.Th>
+                  </Table.Tr></Table.Thead>
+                  <Table.Tbody>
+                    {st.map((x) => {
+                      const stale = staleStatistic(x)
+                      return (
+                        <Table.Tr key={x.name}>
+                          <Table.Td style={mono}>{x.name}{x.auto && <Text span size={FS.micro} c="dimmed" ml={4}>auto</Text>}</Table.Td>
+                          <Table.Td style={{ whiteSpace: 'nowrap' }}>{when(x.lastUpdated)}</Table.Td>
+                          <Table.Td>{count(x.rows)}</Table.Td>
+                          {!narrow && <Table.Td>{x.rows ? `${Math.round(100 * x.sampled / x.rows)}%` : ''}</Table.Td>}
+                          <Table.Td style={{ color: stale ? INK.pending : undefined }}>{count(x.modified)}</Table.Td>
+                          <Table.Td><Button size="compact-xs" variant={stale ? 'light' : 'subtle'} onClick={() => stats({ ...of(t), name: x.name })}>Update</Button></Table.Td>
+                        </Table.Tr>
+                      )
+                    })}
+                  </Table.Tbody>
+                </Table>
+              </Paper>
+            </Box>
+          )
+        }} />
       <ConfirmOp admin={admin} pending={pending} onClose={() => setPending(null)} onDone={() => { setPending(null); void refresh() }} />
-    </PanelFrame>
+    </>
   )
 }
 
