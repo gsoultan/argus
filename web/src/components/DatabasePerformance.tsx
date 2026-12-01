@@ -3,7 +3,7 @@ import { SummaryTiles } from '~/components/DatabaseShell'
 import {
   ActionIcon, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, SegmentedControl, Stack, Table, Text, Tooltip,
 } from '@mantine/core'
-import { IconCode, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
+import { IconCode, IconListTree, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
 import { FS, INK } from '~/theme'
 import { PanelFrame, type Admin, type AdminPanelProps, type Collected } from '~/components/DatabaseAdmin'
 import { ApplySettingsButton } from '~/components/ApplySettings'
@@ -139,7 +139,7 @@ export function PerformancePanel(props: PerformancePanelProps) {
             <Summary loaded={loaded} level={level} />
             <FindingsList findings={loaded.report.findings} narrow={narrow} onOpenSql={onOpenSql} countingS={loaded.report.countingS}
               admin={level === 'dba' ? props.admin : undefined} onApplied={() => void refresh()}
-              engine="Postgres" connLabel="Connections & PgBouncer" partial={loaded.facts.statements === null} />
+              engine="Postgres" connLabel="Connections & PgBouncer" partial={loaded.facts.statements === null} onShowIndexes={props.onShowIndexes} />
             {loaded.facts.statements && loaded.facts.statements.length > 0 && (
               <CostliestQueries facts={loaded.facts} narrow={narrow} onOpenSql={onOpenSql} />
             )}
@@ -152,13 +152,15 @@ export function PerformancePanel(props: PerformancePanelProps) {
 }
 
 /** The findings, filtered by area: shared by every engine's panel. */
-export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, connLabel, partial, openLabel = 'Open in editor', statement = 'statement', admin, onApplied }: {
+export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, connLabel, partial, openLabel = 'Open in editor', statement = 'statement', admin, onApplied, onShowIndexes }: {
   findings: Finding[]; narrow: boolean; onOpenSql: (sql: string, name: string) => void; countingS: number
   engine: string; connLabel: string; partial?: boolean
   /** At DBA on Postgres: a settings-only fix can be applied as the postgres account. */
   admin?: Admin; onApplied?: () => void
   /** Where a fix goes, on its button; and what a fix is called. */
   openLabel?: string; statement?: string
+  /** Opens the Indexes page at the table a finding is about. */
+  onShowIndexes?: (target: { table: string; index?: string }) => void
 }) {
   const [filter, setFilter] = useState('all')
   const filters = FILTERS.map((f) => (f.value === 'conn' ? { ...f, label: connLabel } : f))
@@ -181,7 +183,7 @@ export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, c
       ) : (
         <Stack gap="xs">
           {shown.map((f) => <FindingCard key={f.id} f={f} openLabel={openLabel} statement={statement} onOpen={() => onOpenSql(f.sql!, f.title.slice(0, 40))}
-            admin={admin} onApplied={onApplied} />)}
+            admin={admin} onApplied={onApplied} onShowIndexes={onShowIndexes} />)}
         </Stack>
       )}
     </Box>
@@ -233,9 +235,11 @@ function Summary({ loaded, level }: { loaded: Loaded; level: AdminPanelProps['le
   )
 }
 
-function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied }: {
+function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied, onShowIndexes }: {
   f: Finding; onOpen: () => void; openLabel: string; statement: string; admin?: Admin; onApplied?: () => void
+  onShowIndexes?: (target: { table: string; index?: string }) => void
 }) {
+  const show = f.target && onShowIndexes ? () => onShowIndexes(f.target!) : null
   const [showSql, setShowSql] = useState(false)
   const settings = admin && f.sql ? systemSettings(f.sql) : null
   const sev = SEVERITY[f.severity]
@@ -251,9 +255,15 @@ function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied }: {
         {f.evidence.map((e, i) => <Text key={i} component="li" size={FS.meta} c="dimmed" style={{ wordBreak: 'break-word' }}>{e}</Text>)}
       </Box>
       <Text size={FS.meta} mt={6}><b>What to change: </b>{f.fix}</Text>
+      {!f.sql && show && (
+        <Group gap="xs" mt={8}>
+          <Button size="compact-xs" variant="default" leftSection={<IconListTree size={12} />} onClick={show}>Show in Indexes</Button>
+        </Group>
+      )}
       {f.sql && (
         <>
           <Group gap="xs" mt={8}>
+            {show && <Button size="compact-xs" variant="default" leftSection={<IconListTree size={12} />} onClick={show}>Show in Indexes</Button>}
             <Button size="compact-xs" variant="default" leftSection={<IconCode size={12} />} onClick={() => setShowSql((v) => !v)}>
               {showSql ? `Hide ${statement}` : `Show ${statement}`}
             </Button>

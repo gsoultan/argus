@@ -84,7 +84,7 @@ describe('Workspace layout', () => {
     await open('owner', db, 'backups')
     const names = within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
     expect(names).toEqual([
-      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
+      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
       'Tuning', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Cluster', 'Network',
     ])
     // Below DBA the DBA section says so once, and each of its items carries a lock.
@@ -128,7 +128,7 @@ describe('MySQL workspace', () => {
   it('shows the Performance and Network panels it has on the rail', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Performance', 'Tuning', 'Network'])
+    expect(names).toEqual(['Query', 'Performance', 'Indexes', 'Tuning', 'Network'])
   })
 })
 
@@ -157,8 +157,8 @@ describe('SQL Server workspace', () => {
     const rail = () => screen.getByRole('navigation', { name: 'Database' })
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
-      'Query', 'Activity & blocking', 'Performance', 'Integrity', 'Backups',
-      'Indexes & statistics', 'Agent jobs', 'Replication', 'Logins & access', 'Settings',
+      'Query', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Backups',
+      'Agent jobs', 'Replication', 'Logins & access', 'Settings',
     ])
     expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(8)
     expect(await screen.findByText('Activity & blocking needs DBA access')).toBeInTheDocument()

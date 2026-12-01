@@ -61,7 +61,7 @@ describe('SQL Server DBA tools', () => {
     await waitFor(() => expect(ran(ops, 'ms.kill')?.msdba).toEqual({ session: 61 }))
   })
 
-  it('rebuilds an index online, and updates statistics from every row', async () => {
+  it('rebuilds an index online, and updates statistics from every row, on the table’s own page', async () => {
     const { admin, ops } = fakeAdmin({ 'ms.indexes': {
       indexes: [{ schema: 'dbo', table: 'orders', name: 'ix_customer', type: 'nonclustered', pages: 9000, fragmentation: 41, seeks: 10, scans: 0, lookups: 0, updates: 99 }],
       statistics: [{ schema: 'dbo', table: 'orders', name: 'ix_customer', lastUpdated: '2026-11-01T00:00:00Z', rows: 1000, sampled: 300, modified: 900 }],
@@ -76,7 +76,9 @@ describe('SQL Server DBA tools', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Rebuild' }))
     await waitFor(() => expect(ran(ops, 'ms.index.rebuild')?.msdba).toEqual({ schema: 'dbo', table: 'orders', index: 'ix_customer', online: true }))
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Statistics' }))
+    // The table's statistics and the index SQL Server asked for sit with its indexes.
+    expect(screen.getByText('Statistics on dbo.orders')).toBeInTheDocument()
+    expect(screen.getByText('SQL Server asked for an index on ([status])')).toBeInTheDocument()
     fireEvent.click(await screen.findByText('Every row'))
     fireEvent.click(screen.getByRole('button', { name: 'Update' }))
     await screen.findByText('-- preview of ms.stats.update')

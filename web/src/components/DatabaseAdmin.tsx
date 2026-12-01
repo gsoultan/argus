@@ -134,7 +134,15 @@ export interface AdminPanelProps {
   assetId?: string
   /** Puts a statement in a new editor tab, without running it. */
   onOpenSql?: (sql: string, name: string) => void
+  /** Opens the Indexes page at a table (and an index on it). */
+  onShowIndexes?: (target: { table: string; index?: string }) => void
+  /** Runs statements in order as the person's role, one approval for them all where changes need one. */
+  runSteps?: RunSteps
+  /** Changes to this database wait for approval. */
+  writesNeedApproval?: boolean
 }
+
+export type RunSteps = (steps: string[], cleanup?: string[]) => Promise<{ ok: true } | { ok: false; at: number; error: string }>
 
 const REFRESH_MS = 10_000
 

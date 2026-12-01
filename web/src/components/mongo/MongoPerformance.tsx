@@ -15,13 +15,15 @@ agent both refuse it below), read as the person's own MongoDB user. A fix is
 put on the command line, never run from here.
 */
 
-export function MongoPerformance({ s, opened, onClose, narrow, onUse }: {
+export function MongoPerformance({ s, opened, onClose, narrow, onUse, onShowIndexes }: {
   s: StoreSession
   opened: boolean
   onClose: () => void
   narrow: boolean
   /** Puts a command on the command line. */
   onUse: (cmd: string) => void
+  /** Opens the Indexes page at a collection. */
+  onShowIndexes?: (target: { table: string; index?: string }) => void
 }) {
   const [data, setData] = useState<{ perf: MongoPerf; report: MongoReport; asOf: Date } | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -62,7 +64,7 @@ export function MongoPerformance({ s, opened, onClose, narrow, onUse }: {
               <Stack gap="md" p="md">
                 <Summary perf={data.perf} report={data.report} />
                 <FindingsList findings={data.report.findings} narrow={narrow} countingS={data.report.countingS} engine="MongoDB" connLabel="Connections" openLabel="Put on the command line" statement="command"
-                  onOpenSql={(cmd) => { onUse(cmd); onClose() }} />
+                  onOpenSql={(cmd) => { onUse(cmd); onClose() }} onShowIndexes={onShowIndexes} />
                 {data.perf.slow.length > 0 && <SlowOps perf={data.perf} narrow={narrow} />}
               </Stack>
             </ScrollArea>

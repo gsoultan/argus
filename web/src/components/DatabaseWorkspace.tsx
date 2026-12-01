@@ -25,7 +25,7 @@ import { SqlEditor, pgErrorOffset, type EditorError, type SqlEditorHandle } from
 import { bindParams, originalOffset, paramNames, type Bound } from '~/lib/sqlParams'
 import { catalogFrom, completeSQL, type SQLCatalog, type SQLColumn } from '~/lib/sqlComplete'
 import {
-  ActivityPanel, RolesPanel, type Admin, type AdminOp, type AdminResult, type Collect, type Collected,
+  ActivityPanel, RolesPanel, type Admin, type AdminOp, type AdminResult, type Collect, type Collected, type RunSteps,
 } from '~/components/DatabaseAdmin'
 import { ExtensionsPanel } from '~/components/DatabaseExtensions'
 import { RolesManager } from '~/components/DatabaseRoles'
@@ -41,6 +41,8 @@ import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
+import { SqlIndexes } from '~/components/indexes/SqlIndexes'
+import type { IxFocus } from '~/lib/indexes/model'
 import { WriteCheckDialog, dropFactsSQL, type PGCheck, type WriteCheckState } from '~/components/WriteCheck'
 import { GUARD_DROP_DB, needsCheck, type PGGuard } from '~/lib/sqlClass'
 import { splitSQL } from '~/lib/sqlSplit'
@@ -310,8 +312,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // Statements the administration panels run: collected whole, by request
   // id, without touching the editor's result.
   const collectors = useRef(new Map<number, Collected>())
-  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'mssql') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && m.only === 'mysql')) ? initialPanel as Panel : 'query')
+  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'mssql') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) ? initialPanel as Panel : 'query')
   const [view, setView] = useState<'query' | 'diagram'>('query')
+  // Where the Indexes page opens when another panel sends the person there.
+  const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
+  const showIndexes = useCallback((t: IxFocus) => { setIxFocus(t); setView('query'); setPanel('indexes') }, [])
 
   // Tabs: each its own editor text, row limit, result and plan. Text is
   // kept in this browser per database; results never are.
@@ -561,6 +566,29 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (r.error?.code !== NEEDS_APPROVAL) return r
     const id = await askApproval([{ sql: text, params }], { why: r.error.error })
     return id ? collectWithId(text, max, undefined, params, id) : r
+  }, [collectWithId, askApproval])
+
+  // runSteps runs a panel's statements one after another, outside any
+  // transaction (CREATE INDEX CONCURRENTLY refuses one), each recorded. Where
+  // changes need approval, the first refusal asks once for every step and the
+  // steps run again under that one approval. When a step fails nothing after
+  // it runs, and cleanup undoes what a failed first step left behind.
+  const runSteps: RunSteps = useCallback(async (steps, cleanup) => {
+    const attempt = async (approval?: string) => {
+      for (let i = 0; i < steps.length; i++) {
+        const r = await collectWithId(steps[i]!, 1, undefined, undefined, approval)
+        if (!r.error) continue
+        if (r.error.code === NEEDS_APPROVAL && !approval && i === 0) return { ok: false as const, at: 0, error: r.error.error ?? '', approve: true }
+        if (i === 0) for (const c of cleanup ?? []) await collectWithId(c, 1, undefined, undefined, approval)
+        return { ok: false as const, at: i, error: `${r.error.error ?? 'the server refused it'}${r.error.code ? ` (${r.error.code})` : ''}` }
+      }
+      return { ok: true as const }
+    }
+    const first = await attempt()
+    if (first.ok || !('approve' in first)) return first
+    const id = await askApproval(steps.map((sql) => ({ sql })), { why: first.error })
+    if (!id) return { ok: false, at: 0, error: 'it needs approval on production, and none was given. Nothing ran.' }
+    return attempt(id)
   }, [collectWithId, askApproval])
 
   // openGuard shows why the agent stopped a statement, and for a DROP or
@@ -1298,7 +1326,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   )
   const adminProps = {
     collect, admin, level, levels: ready?.levels ?? {}, self: ready?.role ?? '', narrow,
-    onAskForAccess,
+    onAskForAccess, onShowIndexes: showIndexes, runSteps, writesNeedApproval: writesNeedApproval(database),
     onOpenSql: (text: string, name: string) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } },
   }
   const busyElsewhere = running !== null && running.tab !== tab.key
@@ -1523,6 +1551,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const onWork = railKey === 'query' || railKey === 'diagram'
   const [railOpen, toggleRail] = useRailFold(onWork)
   const pick = (key: string) => {
+    setIxFocus(null)
     if (key === 'diagram') { setView('diagram'); setPanel('query'); return }
     setView('query')
     setPanel(key as Panel)
@@ -1568,7 +1597,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <Box style={{ flex: 1, minHeight: narrow ? 0 : 0 }}>
             {schemaNames === null ? <Loader size={14} m="md" /> : (
               <SchemaDiagram databaseId={database.id} schemas={schemaNames} collect={collect} narrow={narrow}
-                onQuery={(text, name) => { const k = openTab({ sql: text, name, named: true }); setView('query'); if (k) run(text, k) }} />
+                onQuery={(text, name) => { const k = openTab({ sql: text, name, named: true }); setView('query'); if (k) run(text, k) }}
+                onShowIndexes={showIndexes} />
             )}
           </Box>
         )}
@@ -1593,8 +1623,15 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <MySQLPerformancePanel {...adminProps} database={database.dbname}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
+        {view === 'query' && panel === 'indexes' && dialect !== 'mssql' && (
+          <SqlIndexes {...adminProps} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} focus={ixFocus} />
+        )}
         {view === 'query' && dialect === 'mssql' && panel in MSSQL_PANELS && (() => {
           const P = MSSQL_PANELS[panel as keyof typeof MSSQL_PANELS]
+          if (level === 'dba' && panel === 'indexes') {
+            const I = MSSQL_PANELS.indexes
+            return <Suspense fallback={<Loader size={16} m="md" />}><I {...adminProps} focus={ixFocus} /></Suspense>
+          }
           return level === 'dba'
             ? <Suspense fallback={<Loader size={16} m="md" />}><P {...adminProps} /></Suspense>
             : <NeedsDBA what={MSSQL_MANAGE.find((m) => m.key === panel)!.label} onAskForAccess={onAskForAccess} />
@@ -2008,6 +2045,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'activity', label: 'Activity & locks', icon: IconActivity, hint: 'What is running on this database now, and what waits on what', group: 'care' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
+  { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
   { key: 'pitr', label: 'Point-in-time', icon: IconClockHour4, hint: 'Restore this Postgres server as it was at any moment, as a copy beside the live one', dba: true, group: 'care', only: 'postgres' },
   { key: 'changes', label: 'Data changes', icon: IconHistory, hint: 'Who inserted, updated or deleted what, from the console', group: 'care' },
@@ -2026,9 +2064,9 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
 const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'activity', label: 'Activity & blocking', icon: IconActivity, hint: 'Who is connected, what each runs and waits on, and who blocks whom', dba: true, group: 'care' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: waits, costly queries, indexes, memory and settings', dba: true, group: 'care' },
+  { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: size, fragmentation, use, rebuild and reorganize; statistics; the indexes SQL Server asked for', dba: true, group: 'care' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'DBCC CHECKDB, and pages found damaged', dba: true, group: 'care' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
-  { key: 'indexes', label: 'Indexes & statistics', icon: IconListTree, hint: 'Fragmentation, use, rebuild and reorganize; statistics; missing indexes', dba: true, group: 'dba' },
   { key: 'jobs', label: 'Agent jobs', icon: IconClock, hint: 'SQL Server Agent jobs that work on this database', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Availability group replicas and lag, publications and subscribers, log shipping', dba: true, group: 'dba' },
   { key: 'roles', label: 'Logins & access', icon: IconUsersGroup, hint: 'Users and roles, grant, revoke and deny, and what each can do', dba: true, group: 'dba' },
@@ -2122,7 +2160,7 @@ export function railFor(dialect: Dialect): RailItem[] {
   const manage = dialect === 'mssql'
     ? MSSQL_MANAGE
     : dialect === 'mysql'
-      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network')
+      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network' || m.key === 'indexes')
       : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,
