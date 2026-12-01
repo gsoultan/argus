@@ -9,7 +9,7 @@ import { ButtonLink } from '~/components/links'
 import { databaseCDCQuery } from '~/lib/cdcApi'
 import { readerWords, slotStatus } from '~/lib/cdc'
 import { databasesOnAssetQuery } from '~/lib/queries'
-import { isMSCDC, type CDCServer, type Database } from '~/types/domain'
+import { isLogCDC, isMSCDC, type CDCServer, type Database } from '~/types/domain'
 import type { AptSourcesFix, PackagesView, PostgresUpkeep } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
 import { useStartPackageRun } from '~/lib/packageQueries'
@@ -184,7 +184,7 @@ function WaitingSlots({ u, assetId }: { u: NonNullable<PostgresUpkeep['upgrade']
   const { data: onAsset } = useQuery(databasesOnAssetQuery(assetId))
   const db = onAsset ? cdcDatabase(onAsset.databases, onAsset.access, u.port) : undefined
   const { data: view } = useQuery(databaseCDCQuery(db?.id ?? '', Boolean(db)))
-  const srv: CDCServer | undefined = view && !isMSCDC(view) ? view : undefined
+  const srv: CDCServer | undefined = view && !isMSCDC(view) && !isLogCDC(view) ? view : undefined
   const now = Date.now()
   const n = waiting.length
   return (
