@@ -27,8 +27,12 @@ import type { DBLevel } from '~/types/domain'
  */
 export const Route = createFileRoute('/databases/$dbId')({
   component: DatabasePage,
-  // ?panel=changes opens a panel, as a data change alert links to it.
-  validateSearch: (s: Record<string, unknown>): { panel?: string } => (typeof s.panel === 'string' ? { panel: s.panel } : {}),
+  // ?panel=changes opens a panel, as a data change alert links to it;
+  // ?panel=cdc&slot=name opens one slot, as the PostgreSQL upgrade card does.
+  validateSearch: (s: Record<string, unknown>): { panel?: string; slot?: string } => ({
+    ...(typeof s.panel === 'string' ? { panel: s.panel } : {}),
+    ...(typeof s.slot === 'string' ? { slot: s.slot } : {}),
+  }),
   loader: ({ context, params }) =>
     Promise.all([
       context.queryClient.ensureQueryData(meQuery()).catch(() => undefined),
@@ -38,7 +42,7 @@ export const Route = createFileRoute('/databases/$dbId')({
 
 function DatabasePage() {
   const { dbId } = Route.useParams()
-  const { panel } = Route.useSearch()
+  const { panel, slot } = Route.useSearch()
   const { data: me } = useQuery(meQuery())
   const { data, error } = useQuery(databaseQuery(dbId))
   const [asking, ask] = useDisclosure(false)
@@ -133,6 +137,7 @@ function DatabasePage() {
           onAskForAccess={access.approvable ? ask.open : undefined}
           orgAdmin={admin}
           initialPanel={panel}
+          initialSlot={slot}
         />
       )}
       {access.approvable && (

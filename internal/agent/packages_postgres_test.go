@@ -147,7 +147,7 @@ func TestPostgresUpgradeBlockers(t *testing.T) {
 	if u == nil || u.Method != "upgrade" {
 		t.Fatalf("upgrade = %+v", u)
 	}
-	all := strings.Join(u.Blockers, "\n")
+	all := strings.Join(u.Blocked(), "\n")
 	for _, want := range []string{"apt has no postgresql-19-mystery", "2 physical standby server(s)", "needs about 61.00 GB free",
 		"slot stale has lost the WAL", "slot idle has no subscriber connected",
 		"argus-control runs on this server"} {
@@ -183,15 +183,17 @@ func TestPgLogicalReplication(t *testing.T) {
 		from, slots, subs   string
 		want                []string
 		slotsKept, subsKept int
+		waiting             string
 	}{
-		{"17", "", "", nil, 0, 0},
-		{"18", "", "athena_sub,autocount_sub", nil, 0, 2},
-		{"16", "a:a:reserved", "", []string{"only pg_upgrade from PostgreSQL 17 on keeps it"}, 1, 0},
-		{"16", "", "s1", []string{"(s1)"}, 0, 1},
+		{"17", "", "", nil, 0, 0, ""},
+		{"18", "", "athena_sub,autocount_sub", nil, 0, 2, ""},
+		{"16", "a:a:reserved", "", []string{"only pg_upgrade from PostgreSQL 17 on keeps it"}, 1, 0, ""},
+		{"16", "", "s1", []string{"(s1)"}, 0, 1, ""},
 		{"18", "pg_16390_sync_16384_7713298142827162561:i:reserved,a:a:reserved", "",
-			[]string{"still copying tables from this cluster (1 table sync slot(s)"}, 1, 0},
-		{"18", "gone:i:lost,off:i:reserved", "", []string{"slot gone has lost the WAL",
-			"slot off has no subscriber connected"}, 2, 0},
+			[]string{"still copying tables from this cluster (1 table sync slot(s)"}, 1, 0, ""},
+		// A slot nobody reads, or one that is lost, is listed apart from the
+		// blockers, so the console can put the way to drop it beside it.
+		{"18", "gone:i:lost,off:i:reserved,on:a:reserved", "", nil, 3, 0, "gone(lost),off"},
 	} {
 		u := &PgUpgrade{From: tc.from}
 		got := strings.Join(u.logicalReplication(tc.slots, tc.subs), "\n")
@@ -205,6 +207,13 @@ func TestPgLogicalReplication(t *testing.T) {
 		}
 		if len(u.LogicalSlots) != tc.slotsKept || len(u.Subscriptions) != tc.subsKept {
 			t.Errorf("%+v: slots %q, subscriptions %q", tc, u.LogicalSlots, u.Subscriptions)
+		}
+		var waiting []string
+		for _, w := range u.WaitingSlots {
+			waiting = append(waiting, w.Name+map[bool]string{true: "(lost)"}[w.Lost])
+		}
+		if strings.Join(waiting, ",") != tc.waiting {
+			t.Errorf("%+v: waiting slots %q", tc, waiting)
 		}
 	}
 }
@@ -533,5 +542,21 @@ func TestValidPostgresExpect(t *testing.T) {
 	}
 	if validPostgresExpect(PackagesPostgresDropOld, "17/main --stop") {
 		t.Error("drop accepted options")
+	}
+}
+
+// A slot nobody reads stops the run as a blocker does, though it is listed
+// apart: Blocked is what the run checks before it changes anything.
+func TestPgUpgradeBlockedByWaitingSlots(t *testing.T) {
+	u := PgUpgrade{WaitingSlots: []PgWaitingSlot{{Name: "admission_slot"}, {Name: "old_slot", Lost: true}}}
+	got := strings.Join(u.Blocked(), "\n")
+	for _, want := range []string{"slot admission_slot has no subscriber connected", "slot old_slot has lost the WAL",
+		"Change capture"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if len((PgUpgrade{}).Blocked()) != 0 {
+		t.Error("an upgrade with nothing in the way is blocked")
 	}
 }

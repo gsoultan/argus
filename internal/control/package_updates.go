@@ -142,10 +142,36 @@ type PgUpgrade struct {
 	// which pg_upgrade keeps; the agent upgrades such a cluster that way.
 	LogicalSlots  []string `json:"logical_slots,omitempty"`
 	Subscriptions []string `json:"subscriptions,omitempty"`
-	Blockers      []string `json:"blockers,omitempty"`
+	// WaitingSlots are logical slots pg_upgrade would refuse, listed apart
+	// from Blockers so the console can offer each one's fix; they block all
+	// the same. Absent from an older agent, which words them as blockers.
+	WaitingSlots []PgWaitingSlot `json:"waiting_slots,omitempty"`
+	Blockers     []string        `json:"blockers,omitempty"`
+	// Notes are what does not stop the run: a newer version passed over,
+	// an unused extension package left behind.
+	Notes []string `json:"notes,omitempty"`
+}
+
+// PgWaitingSlot is a logical slot nobody reads, or one that is lost.
+type PgWaitingSlot struct {
+	Name string `json:"name"`
+	Lost bool   `json:"lost,omitempty"`
 }
 
 func (u *PgUpgrade) expect() string { return u.From + "/" + u.Cluster + ":" + u.To }
+
+// blocked is why the run cannot start, the waiting slots included.
+func (u *PgUpgrade) blocked() []string {
+	out := append([]string{}, u.Blockers...)
+	for _, s := range u.WaitingSlots {
+		why := "has no subscriber reading it"
+		if s.Lost {
+			why = "is lost"
+		}
+		out = append(out, "logical replication slot "+s.Name+" "+why)
+	}
+	return out
+}
 
 // PgOldCluster is the stopped cluster an upgrade left.
 type PgOldCluster struct {
@@ -341,6 +367,13 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 			u.LogicalSlots = list(u.LogicalSlots, 100, 64)
 			u.Subscriptions = list(u.Subscriptions, 100, 64)
 			u.Blockers = list(u.Blockers, 40, 500)
+			u.Notes = list(u.Notes, 20, 500)
+			if len(u.WaitingSlots) > 100 {
+				u.WaitingSlots = u.WaitingSlots[:100]
+			}
+			for i := range u.WaitingSlots {
+				clip(&u.WaitingSlots[i].Name, 64)
+			}
 		}
 		if o := pg.OldCluster; o != nil {
 			clip(&o.Version, 10)

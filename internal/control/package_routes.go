@@ -581,8 +581,8 @@ func postgresReady(w http.ResponseWriter, t packageTarget, in runRequest) bool {
 		case pg.Upgrade.expect() != in.Expect:
 			writeErr(w, http.StatusConflict, fmt.Sprintf("the server offers PostgreSQL %s %s to %s, not %s%s",
 				pg.Upgrade.From, pg.Upgrade.Cluster, pg.Upgrade.To, in.Expect, again))
-		case len(pg.Upgrade.Blockers) > 0:
-			writeErr(w, http.StatusConflict, "PostgreSQL cannot be upgraded yet: "+strings.Join(pg.Upgrade.Blockers, "; "))
+		case len(pg.Upgrade.blocked()) > 0:
+			writeErr(w, http.StatusConflict, "PostgreSQL cannot be upgraded yet: "+strings.Join(pg.Upgrade.blocked(), "; "))
 		default:
 			return true
 		}
