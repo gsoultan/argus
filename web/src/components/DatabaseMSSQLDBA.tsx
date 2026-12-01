@@ -11,6 +11,7 @@ import { FindingsList, Stat } from '~/components/DatabasePerformance'
 import { duration } from '~/lib/pgPerformance'
 import { analyzeMSSQL, type MSFacts, type MSReport } from '~/lib/mssqlPerformance'
 import { IndexesPage } from '~/components/indexes/IndexesPage'
+import { useChanges } from '~/components/indexes/SqlIndexes'
 import { analyzeMsIndexes, indexAdvice, staleStatistic, type MSIndexes } from '~/lib/indexes/mssql'
 import type { IxFocus, IxTable } from '~/lib/indexes/model'
 import { AdminRefused, PanelFrame, type Admin, type AdminFailure, type AdminOp, type AdminPanelProps } from '~/components/DatabaseAdmin'
@@ -375,7 +376,8 @@ by table, from ms.indexes. Rebuild, Reorganize and Update statistics keep
 their confirmation with the agent's own preview; the indexes SQL Server
 asked for open in a query tab.
 */
-export function MSSQLIndexes({ admin, narrow, onBack, onOpenSql, focus }: AdminPanelProps & { focus?: IxFocus | null }) {
+export function MSSQLIndexes({ admin, collect, runSteps, writesNeedApproval, narrow, onBack, onOpenSql, focus }: AdminPanelProps & { focus?: IxFocus | null }) {
+  const changes = useChanges('mssql', collect, runSteps, !!writesNeedApproval)
   const { data, failure, busy, refresh, asOf } = useRead<MSIndexes>(admin, { kind: 'ms.indexes' })
   const report = useMemo(() => (data ? analyzeMsIndexes(data) : null), [data])
   const [pending, setPending] = useState<Pending | null>(null)
@@ -402,24 +404,33 @@ export function MSSQLIndexes({ admin, narrow, onBack, onOpenSql, focus }: AdminP
   return (
     <>
       <IndexesPage report={report} error={failure?.error} busy={busy} asOf={asOf} onRefresh={() => void refresh()} narrow={narrow} onBack={onBack}
-        focus={focus} onOpenFix={onOpenSql} fixLabel="Open in Query"
+        focus={focus} onOpenFix={onOpenSql} fixLabel="Open in Query" changes={changes}
         blurb="Every index in this database, table by table: size, fragmentation and use since SQL Server started, the indexes it asked for, and each table’s statistics."
         tableActions={(t) => (
           <Group gap="xs" wrap="nowrap">
             <Switch size="xs" label="Rebuild online" checked={online} onChange={(e) => setOnline(e.currentTarget.checked)} />
-            {t.indexes.length > 0 && <Button size="compact-xs" variant="default" onClick={() => upkeep('ms.index.rebuild', of(t))}>Rebuild all</Button>}
+            {t.indexes.length > 0 && <Button size="xs" variant="default" onClick={() => upkeep('ms.index.rebuild', of(t))}>Rebuild all</Button>}
+            {t.indexes.length > 0 && <Button size="xs" variant="default" onClick={() => stats(of(t))}>Update statistics</Button>}
           </Group>
         )}
         rowActions={(t, i) => {
           const advice = indexAdvice(i)
           if (i.disabled) return <Button size="compact-xs" variant="subtle" onClick={() => upkeep('ms.index.rebuild', { ...of(t), name: i.name })}>Rebuild to enable</Button>
-          return (
-            <>
-              <Button size="compact-xs" variant={advice === 'reorganize' ? 'light' : 'subtle'} onClick={() => upkeep('ms.index.reorganize', { ...of(t), name: i.name })}>Reorganize</Button>
-              <Button size="compact-xs" variant={advice === 'rebuild' ? 'light' : 'subtle'} onClick={() => upkeep('ms.index.rebuild', { ...of(t), name: i.name })}>Rebuild</Button>
-            </>
-          )
+          // The advised upkeep sits on the row; both are always in its menu.
+          if (!advice) return null
+          return <Button size="compact-xs" variant="default" onClick={() => upkeep(advice === 'rebuild' ? 'ms.index.rebuild' : 'ms.index.reorganize', { ...of(t), name: i.name })}>{advice === 'rebuild' ? 'Rebuild' : 'Reorganize'}</Button>
         }}
+        noteAction={(n, t) => {
+          const i = n.id.startsWith('frag:') ? t.indexes.find((x) => x.name === n.index) : undefined
+          const advice = i ? indexAdvice(i) : ''
+          if (!i || !advice) return null
+          return <Button size="compact-xs" variant="default" onClick={() => upkeep(advice === 'rebuild' ? 'ms.index.rebuild' : 'ms.index.reorganize', { ...of(t), name: i.name })}>{advice === 'rebuild' ? 'Rebuild it' : 'Reorganize it'}</Button>
+        }}
+        rowMenu={(t, i) => i.disabled ? [] : [
+          { label: 'Reorganize…', hint: 'from 5%', onClick: () => upkeep('ms.index.reorganize', { ...of(t), name: i.name }) },
+          { label: 'Rebuild…', hint: 'from 30%', onClick: () => upkeep('ms.index.rebuild', { ...of(t), name: i.name }) },
+          { label: 'Update statistics…', onClick: () => stats({ ...of(t), name: i.name }) },
+        ]}
         tableExtra={(t) => {
           const st = (data?.statistics ?? []).filter((x) => x.schema === (t.schema ?? 'dbo') && x.table === t.name)
           if (!st.length) return null

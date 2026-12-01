@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  ActionIcon, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, SegmentedControl, Stack, Table, Text, TextInput,
+  ActionIcon, Badge, Box, Button, Code, Group, Loader, Menu, Paper, ScrollArea, SegmentedControl, Stack, Table, Text, TextInput,
   Tooltip, UnstyledButton,
 } from '@mantine/core'
-import { IconAlertTriangle, IconArrowLeft, IconCircleCheck, IconCode, IconInfoCircle, IconRefresh, IconSearch } from '@tabler/icons-react'
+import {
+  IconAlertTriangle, IconArrowLeft, IconCircleCheck, IconCode, IconDots, IconInfoCircle, IconPlus, IconRefresh, IconSearch,
+} from '@tabler/icons-react'
+import { DropReview, IndexForm, RenameForm, Review, type RunIx } from '~/components/indexes/IndexForms'
+import { dropRefusal, specOf, type IxAction, type IxDialect, type IxSpec, type PickColumn } from '~/lib/indexes/statements'
 import { FS, INK, SP } from '~/theme'
 import { PanelFrame } from '~/components/DatabaseAdmin'
 import { bytes, count } from '~/lib/pgPerformance'
@@ -16,11 +20,27 @@ workspace reads its own report (lib/indexes/<engine>) and hands it here,
 with whatever its engine adds: SQL Server's Rebuild and statistics, a
 MongoDB collection read when it is opened.
 
-Nothing on this page changes the database by itself. A fix is a statement
-put in a query tab (or on MongoDB's command line), where it is checked,
-approved and recorded like anything typed; SQL Server's upkeep keeps its
-confirmation with the agent's own preview.
+Every change (New, Edit, Rename, upkeep, Drop) is shown as its statements
+before it runs, and runs through the session as the person's own role:
+recorded, and waiting for approval where the database's changes need it.
+"Open in Query" puts the same statements in a tab instead. SQL Server's
+Rebuild and Reorganize keep their confirmation with the agent's preview.
 */
+
+/** What the page needs to change indexes; without it the page only reads. */
+export interface IxChanges {
+  dialect: IxDialect
+  loadColumns?: (t: IxTable) => Promise<PickColumn[] | string>
+  run: RunIx
+  needsApproval: boolean
+}
+
+type Dialog =
+  | { kind: 'new'; t: IxTable; initial?: Partial<IxSpec> }
+  | { kind: 'edit'; t: IxTable; i: Ix }
+  | { kind: 'rename'; t: IxTable; i: Ix }
+  | { kind: 'drop'; t: IxTable; i: Ix; note?: IxNote }
+  | { kind: 'action'; t: IxTable; a: IxAction }
 
 export interface IndexesPageProps {
   report: IxReport | null
@@ -45,7 +65,12 @@ export interface IndexesPageProps {
   tableExtra?: (t: IxTable) => React.ReactNode
   noteAction?: (n: IxNote, t: IxTable) => React.ReactNode
   asOf?: Date | null
+  changes?: IxChanges
+  /** An engine's own items for an index's menu, such as SQL Server's Rebuild. */
+  rowMenu?: (t: IxTable, i: Ix) => { label: string; hint?: string; onClick: () => void }[]
 }
+
+interface DetailHandlers { open: (d: Dialog) => void }
 
 const SEV: Record<IxNote['severity'], string> = { medium: 'var(--mantine-color-amber-6)', low: 'var(--mantine-color-slate-4)', info: 'var(--mantine-color-sky-6)' }
 const mono = { fontFamily: 'var(--font-mono)' }
@@ -68,6 +93,7 @@ export function IndexesPage(p: IndexesPageProps) {
   const [picked, setPicked] = useState<string | null>(null)
   const [listOnPhone, setListOnPhone] = useState(true)
   const [loaded, setLoaded] = useState<Record<string, Ix[] | string>>({})
+  const [dialog, setDialog] = useState<Dialog | null>(null)
 
   useEffect(() => {
     if (!report) return
@@ -100,6 +126,7 @@ export function IndexesPage(p: IndexesPageProps) {
   }, [base?.key])
 
   const pick = (k: string) => { setPicked(k); setListOnPhone(false) }
+  const done = () => { setLoaded({}); p.onRefresh() }
 
   const list = (
     <Box style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', background: 'var(--color-surface)' }}>
@@ -133,7 +160,20 @@ export function IndexesPage(p: IndexesPageProps) {
   const detail = table ? (
     <TableDetail {...p} table={table} loading={extra === 'loading'} loadError={typeof extra === 'string' && extra !== 'loading' ? extra : undefined}
       notes={(report?.notes ?? []).filter((n) => n.table === table.key)} focusIndex={p.focus?.table && table.key === picked ? p.focus.index : undefined}
-      onBackToList={narrow ? () => setListOnPhone(true) : undefined} />
+      onBackToList={narrow ? () => setListOnPhone(true) : undefined} open={setDialog} />
+  ) : null
+  const ch = p.changes
+  const common = ch ? { dialect: ch.dialect, needsApproval: ch.needsApproval, onRun: ch.run, onDone: done, onClose: () => setDialog(null), onOpenFix: p.onOpenFix, fixLabel: p.fixLabel, narrow } : null
+  const dialogs = ch && common && dialog ? (
+    dialog.kind === 'new' ? <IndexForm {...common} t={dialog.t} initial={dialog.initial} loadColumns={ch.loadColumns} />
+    : dialog.kind === 'edit' ? <IndexForm {...common} t={dialog.t} editing={dialog.i} loadColumns={ch.loadColumns} />
+    : dialog.kind === 'rename' ? <RenameForm {...common} t={dialog.t} i={dialog.i} />
+    : dialog.kind === 'drop' ? (
+      <DropReview {...common} t={dialog.t} i={dialog.i} refusal={dropRefusal(dialog.i, ch.dialect.engine)}
+        checks={dialog.note?.checks ? <Checks n={dialog.note} /> : undefined}
+        onTry={hideAction(ch.dialect, dialog.t, dialog.i) ? () => setDialog({ kind: 'action', t: dialog.t, a: hideAction(ch.dialect, dialog.t, dialog.i)! }) : undefined} />
+    )
+    : <Review {...common} t={dialog.t} title={`${dialog.a.label}${dialog.a.hint ? ` · ${dialog.a.hint}` : ''}`} steps={dialog.a.steps} verb="Run" />
   ) : null
 
   return (
@@ -144,6 +184,7 @@ export function IndexesPage(p: IndexesPageProps) {
           <Tooltip label="Read again" withArrow>
             <ActionIcon variant="subtle" onClick={p.onRefresh} loading={p.busy} aria-label="Read the indexes again"><IconRefresh size={16} /></ActionIcon>
           </Tooltip>
+          {ch && table && !narrow && <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setDialog({ kind: 'new', t: table })}>New index</Button>}
         </Group>
       )}>
       {p.error ? (
@@ -164,11 +205,17 @@ export function IndexesPage(p: IndexesPageProps) {
           </Box>
         </Box>
       )}
+      {dialogs}
     </PanelFrame>
   )
 }
 
-function TableDetail(p: IndexesPageProps & {
+/** The engine's "try before dropping": hide, make invisible, disable. */
+function hideAction(d: IxDialect, t: IxTable, i: Ix): IxAction | undefined {
+  return d.indexActions(t, i).find((a) => a.key === 'hide' || a.key === 'invisible' || a.key === 'disable')
+}
+
+function TableDetail(p: IndexesPageProps & DetailHandlers & {
   table: IxTable; notes: IxNote[]; loading: boolean; loadError?: string; focusIndex?: string; onBackToList?: () => void
 }) {
   const { table: t, report, narrow, rowWord = 'rows' } = p
@@ -198,7 +245,17 @@ function TableDetail(p: IndexesPageProps & {
             <Text fw={650} size={FS.body} style={{ ...mono, fontSize: 15 }}>{t.key}</Text>
             {meta && <Text size={FS.meta} c="dimmed" mt={2}>{meta}</Text>}
           </Box>
-          {p.tableActions?.(t)}
+          <Group gap={6} wrap="wrap">
+            {p.tableActions?.(t)}
+            {p.changes?.dialect.tableActions(t).map((a) => (
+              <Button key={a.key} size="xs" variant="default" onClick={() => p.open({ kind: 'action', t, a })}>{a.label}</Button>
+            ))}
+            {p.changes && (
+              <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => p.open({ kind: 'new', t })}>
+                {narrow ? 'New' : `New index on ${t.name}`}
+              </Button>
+            )}
+          </Group>
         </Group>
 
         {p.notes.map((n) => <NoteCard key={n.id} n={n} t={t} {...p} />)}
@@ -216,7 +273,10 @@ function TableDetail(p: IndexesPageProps & {
                 <Stack gap={0}>
                   {t.indexes.map((i) => (
                     <Box key={i.name} p="sm" style={{ borderBottom: '1px solid var(--color-line)', background: i.name === p.focusIndex ? 'var(--mantine-color-azure-light)' : undefined }}>
-                      <IndexName i={i} note={flagged.get(i.name)} />
+                      <Group gap={4} justify="space-between" wrap="nowrap" align="flex-start">
+                        <IndexName i={i} note={flagged.get(i.name)} />
+                        {p.changes && <RowMenu {...p} t={t} i={i} note={flagged.get(i.name)} />}
+                      </Group>
                       <Box mt={4}><Columns i={i} /></Box>
                       <Text size={FS.micro} c="dimmed" mt={2}>
                         {[i.bytes !== undefined ? bytes(i.bytes) : '', i.reads !== undefined ? `${count(i.reads)} reads` : '', frag && i.fragmentation !== undefined ? `${Math.round(i.fragmentation)}% fragmented` : ''].filter(Boolean).join(' · ')}
@@ -230,7 +290,7 @@ function TableDetail(p: IndexesPageProps & {
                   <Table.Thead style={stickyHead}><Table.Tr>
                     <Table.Th>Index</Table.Th><Table.Th>Columns, in order</Table.Th>
                     {sized && <Table.Th>Size</Table.Th>}{frag && <Table.Th>Fragmented</Table.Th>}{read && <Table.Th>Reads</Table.Th>}
-                    {p.rowActions && <Table.Th />}
+                    {(p.rowActions || p.changes) && <Table.Th />}
                   </Table.Tr></Table.Thead>
                   <Table.Tbody>
                     {t.indexes.map((i) => (
@@ -251,7 +311,15 @@ function TableDetail(p: IndexesPageProps & {
                             )}
                           </Table.Td>
                         )}
-                        {p.rowActions && <Table.Td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>{p.rowActions(t, i)}</Table.Td>}
+                        {(p.rowActions || p.changes) && (
+                          <Table.Td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
+                            <Group gap={4} justify="flex-end" wrap="nowrap">
+                              {p.rowActions?.(t, i)}
+                              {p.changes && <RowEdit {...p} t={t} i={i} />}
+                              {p.changes && <RowMenu {...p} t={t} i={i} note={flagged.get(i.name)} />}
+                            </Group>
+                          </Table.Td>
+                        )}
                       </Table.Tr>
                     ))}
                   </Table.Tbody>
@@ -267,8 +335,65 @@ function TableDetail(p: IndexesPageProps & {
   )
 }
 
-function NoteCard({ n, t, onOpenFix, fixLabel = 'Open in Query', noteAction }: IndexesPageProps & { n: IxNote; t: IxTable }) {
+/** Why an index can't be edited from here, or ''. */
+const editRefusal = (i: Ix) => (i.primary ? 'The primary key is changed with its constraint.' : i.constraint ? 'It backs a constraint, which is changed instead.' : '')
+
+function RowEdit({ t, i, open }: IndexesPageProps & DetailHandlers & { t: IxTable; i: Ix }) {
+  const why = editRefusal(i)
+  const b = <Button size="compact-xs" variant="subtle" disabled={!!why} onClick={() => open({ kind: 'edit', t, i })} aria-label={`Edit ${i.name}`}>Edit</Button>
+  return why ? <Tooltip label={why} withArrow><span>{b}</span></Tooltip> : b
+}
+
+/** Everything else for one index: rename, the engine's upkeep, copy, query tab, drop. */
+function RowMenu({ t, i, note, open, changes, onOpenFix, fixLabel = 'Open in Query', rowMenu }: IndexesPageProps & DetailHandlers & { t: IxTable; i: Ix; note?: IxNote }) {
+  const d = changes!.dialect
+  const def = i.def ?? d.create(t, { ...specOf(i, d.kinds), online: false })[0]!.sql
+  const refusal = dropRefusal(i, d.engine)
+  return (
+    <Menu position="bottom-end" withinPortal shadow="md">
+      <Menu.Target>
+        <ActionIcon variant="subtle" size="sm" aria-label={`More for ${i.name}`}><IconDots size={14} /></ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item disabled={!!editRefusal(i)} onClick={() => open({ kind: 'edit', t, i })}>Edit…</Menu.Item>
+        {d.renames && <Menu.Item onClick={() => open({ kind: 'rename', t, i })}>Rename…</Menu.Item>}
+        {d.indexActions(t, i).map((a) => (
+          <Menu.Item key={a.key} onClick={() => open({ kind: 'action', t, a })} rightSection={a.hint ? <Text size={FS.micro} c="dimmed">{a.hint}</Text> : undefined}>{a.label}…</Menu.Item>
+        ))}
+        {rowMenu?.(t, i).map((m) => (
+          <Menu.Item key={m.label} onClick={m.onClick} rightSection={m.hint ? <Text size={FS.micro} c="dimmed">{m.hint}</Text> : undefined}>{m.label}</Menu.Item>
+        ))}
+        <Menu.Divider />
+        <Menu.Item onClick={() => void navigator.clipboard?.writeText(def)}>Copy definition</Menu.Item>
+        {onOpenFix && <Menu.Item onClick={() => onOpenFix(def, i.name)}>Definition: {fixLabel}</Menu.Item>}
+        <Menu.Divider />
+        <Menu.Item color="rose" disabled={!!refusal} title={refusal || undefined} onClick={() => open({ kind: 'drop', t, i, note })}>Drop…</Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  )
+}
+
+/** A note's one button, when the page can make changes: create what it asks for, or review the drop. */
+function NoteButton({ n, t, open, changes }: IndexesPageProps & DetailHandlers & { n: IxNote; t: IxTable }) {
+  if (!changes) return null
+  if (n.create) {
+    return <Button size="compact-xs" variant="default" onClick={() => open({ kind: 'new', t, initial: { columns: n.create!.columns.map((name) => ({ name })), include: n.create!.include ?? [] } })}>
+      {n.id.startsWith('missing:') ? 'Review and create' : 'Create it'}
+    </Button>
+  }
+  const i = n.index ? t.indexes.find((x) => x.name === n.index) : undefined
+  if (i && /^(dup|covered|unused):/.test(n.id)) return <Button size="compact-xs" variant="default" onClick={() => open({ kind: 'drop', t, i, note: n })}>Review drop</Button>
+  if (i && n.id.startsWith('invalid:')) {
+    const a = changes.dialect.indexActions(t, i).find((x) => x.key === 'reindex')
+    if (a) return <Button size="compact-xs" variant="default" onClick={() => open({ kind: 'action', t, a })}>Rebuild it</Button>
+  }
+  return null
+}
+
+function NoteCard(props: IndexesPageProps & DetailHandlers & { n: IxNote; t: IxTable }) {
+  const { n, t, onOpenFix, fixLabel = 'Open in Query', noteAction, changes } = props
   const [show, setShow] = useState(false)
+  const button = changes ? <NoteButton {...props} /> : null
   return (
     <Paper withBorder radius="md" p="sm" style={{ borderLeft: `3px solid ${SEV[n.severity]}` }}>
       <Group gap="sm" align="flex-start" wrap="wrap">
@@ -278,8 +403,9 @@ function NoteCard({ n, t, onOpenFix, fixLabel = 'Open in Query', noteAction }: I
         </Box>
         <Group gap={4} wrap="nowrap">
           {noteAction?.(n, t)}
-          {n.sql && <Button size="compact-xs" variant="default" leftSection={<IconCode size={12} />} onClick={() => setShow((v) => !v)}>{show ? 'Hide' : 'Show'} statement</Button>}
-          {n.sql && onOpenFix && <Button size="compact-xs" variant="light" onClick={() => onOpenFix(n.sql!, n.title.slice(0, 40))}>{fixLabel}</Button>}
+          {button}
+          {!button && n.sql && <Button size="compact-xs" variant="default" leftSection={<IconCode size={12} />} onClick={() => setShow((v) => !v)}>{show ? 'Hide' : 'Show'} statement</Button>}
+          {!button && n.sql && onOpenFix && <Button size="compact-xs" variant="light" onClick={() => onOpenFix(n.sql!, n.title.slice(0, 40))}>{fixLabel}</Button>}
         </Group>
       </Group>
       {n.checks && <Checks n={n} />}

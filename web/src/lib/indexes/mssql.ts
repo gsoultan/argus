@@ -56,6 +56,9 @@ export function msTables(d: MSIndexes): IxTable[] {
 
 export const msDrop = (t: IxTable, i: Ix) => `DROP INDEX ${bracket(i.name)} ON ${bracket(t.schema ?? 'dbo')}.${bracket(t.name)};`
 
+/** "[a], [b]" as its names. */
+export const splitBracketed = (s: string) => (s.match(/\[(?:[^\]]|\]\])*\]|[^,\s][^,]*/g) ?? []).map((x) => x.trim().replace(/^\[|\]$/g, '').replace(/\]\]/g, ']'))
+
 export function msNotes(d: MSIndexes, tables: IxTable[]): IxNote[] {
   const out: IxNote[] = []
   for (const t of tables) for (const i of t.indexes) {
@@ -77,6 +80,7 @@ export function msNotes(d: MSIndexes, tables: IxTable[]): IxNote[] {
       title: `SQL Server asked for an index on (${cols})${m.include ? ` including ${m.include}` : ''}`,
       why: `Wanted ${count(m.seeks)} times since SQL Server started; it estimates those queries ${Math.round(m.impact)}% cheaper. Weigh it against the write every index costs.`,
       sql: m.create,
+      create: { columns: splitBracketed(cols), ...(m.include ? { include: splitBracketed(m.include) } : {}) },
     })
   }
   return out

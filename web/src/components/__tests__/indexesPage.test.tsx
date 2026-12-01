@@ -5,6 +5,7 @@ import { IndexesPage } from '~/components/indexes/IndexesPage'
 import { analyzePgIndexes } from '~/lib/indexes/postgres'
 import { mongoShallow } from '~/lib/indexes/mongo'
 import { explainUnused } from '~/lib/indexes/model'
+import { pgDialect } from '~/lib/indexes/statements'
 
 /*
 The Indexes page is the one place indexes are shown on every engine, table
@@ -86,5 +87,61 @@ describe('Indexes page', () => {
     expect(within(box).getByText(/1 standby read a copy of this server/)).toBeInTheDocument()
     expect(within(box).getByText('No foreign key relies on it.')).toBeInTheDocument()
     expect(within(box).getByText('Check the point marked before dropping it.')).toBeInTheDocument()
+  })
+  describe('changes, shown as their statements before they run', () => {
+    const changes = (run = vi.fn(async () => null as string | null)) => ({
+      dialect: pgDialect, needsApproval: true, run,
+      loadColumns: async () => [{ name: 'id', type: 'bigint', pk: true }, { name: 'customer_id', type: 'bigint' }, { name: 'status', type: 'text' }, { name: 'created_at', type: 'timestamptz' }],
+    })
+
+    it('makes a new index by picking columns, names it, warns of one that already does the job, and asks to create it', async () => {
+      const run = vi.fn(async () => null as string | null)
+      const refresh = vi.fn()
+      ui(<IndexesPage {...base} onRefresh={refresh} report={report} changes={changes(run)} />)
+      fireEvent.click(screen.getByRole('button', { name: 'New index on orders' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(await within(dialog).findByText('customer_id'))
+      expect(within(dialog).getByText(/Same as orders_customer_idx/)).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByText('status'))
+      fireEvent.click(within(dialog).getByText('created_at'))
+      fireEvent.click(within(dialog).getAllByText('Descending')[2]!)
+      expect(within(dialog).getByDisplayValue('orders_customer_id_status_created_at_idx')).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ask to create' }))
+      await waitFor(() => expect(run).toHaveBeenCalledWith(['CREATE INDEX CONCURRENTLY orders_customer_id_status_created_at_idx\n  ON public.orders USING btree (customer_id, status, created_at DESC);'], undefined))
+      expect(refresh).toHaveBeenCalled()
+    })
+
+    it('edits an index as build, drop, rename, under one approval', async () => {
+      const run = vi.fn(async () => null as string | null)
+      ui(<IndexesPage {...base} report={report} changes={changes(run)} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit orders_customer_idx' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(await within(dialog).findByText('status'))
+      expect(within(dialog).getByText('Now')).toBeInTheDocument()
+      expect(within(dialog).getByText(/3 statements, run as you, recorded\. Waits for approval like a typed statement, one approval for all\./)).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ask to change' }))
+      await waitFor(() => expect(run).toHaveBeenCalledWith([
+        'CREATE INDEX CONCURRENTLY orders_customer_idx_new\n  ON public.orders USING btree (customer_id, status);',
+        'DROP INDEX CONCURRENTLY public.orders_customer_idx;',
+        'ALTER INDEX public.orders_customer_idx_new RENAME TO orders_customer_idx;',
+      ], ['DROP INDEX CONCURRENTLY IF EXISTS public.orders_customer_idx_new;']))
+    })
+
+    it('reviews the drop a note suggests, and shows what the server said when it refused', async () => {
+      const run = vi.fn(async () => 'must be owner of index orders_customer_idx')
+      ui(<IndexesPage {...base} report={report} changes={changes(run)} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Review drop' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ask to drop' }))
+      expect(await within(dialog).findByText('It did not run: must be owner of index orders_customer_idx')).toBeInTheDocument()
+      expect(run).toHaveBeenCalledWith(['DROP INDEX CONCURRENTLY public.orders_customer_idx;'], undefined)
+    })
+
+    it('never offers to edit or drop a primary key', async () => {
+      ui(<IndexesPage {...base} report={report} changes={changes()} focus={{ table: 'public.customers' }} />)
+      expect(screen.getByRole('button', { name: 'Edit customers_pkey' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: 'More for customers_pkey' }))
+      expect(await screen.findByRole('menuitem', { name: 'Drop…' })).toBeDisabled()
+    })
   })
 })

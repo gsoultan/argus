@@ -78,6 +78,8 @@ export interface IxNote {
   why: string
   /** A statement that carries out the fix, for a query tab or the command line. */
   sql?: string
+  /** A note that asks for an index: its columns, to start the New index form from. */
+  create?: { columns: string[]; include?: string[] }
   /** The short word on the index's row: "never read in 41 days". */
   badge?: string
   /** For a never-read index: what was checked before calling it safe to drop. */
@@ -289,7 +291,7 @@ export function unusedChecks(t: IxTable, i: Ix, f: UnusedFacts, sql?: string): {
   else if (f.replicas !== undefined && f.replicas > 0) checks.push({ tone: 'warn', text: `${f.replicas} ${f.replicaWord ?? 'replica'}${f.replicas === 1 ? '' : 's'} read a copy of this server and count their reads there, not here. The drop reaches them too, so check each one first.` })
   else if (f.replicas === 0) checks.push({ tone: 'ok', text: `No ${f.replicaWord ?? 'replica'}s read from a copy, so these counts are every read.` })
 
-  if (sql?.startsWith('-- ')) checks.push({ tone: 'ok', text: 'Easy to undo: the statement keeps its definition on the first line, to create it again if something slows down.' })
+  if (sql?.startsWith('-- ')) checks.push({ tone: 'ok', text: 'Easy to undo: its definition is kept with the drop, to create it again if something slows down.' })
 
   const warns = checks.filter((c) => c.tone === 'warn').length
   return {

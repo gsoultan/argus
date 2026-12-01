@@ -25,7 +25,7 @@ import { SqlEditor, pgErrorOffset, type EditorError, type SqlEditorHandle } from
 import { bindParams, originalOffset, paramNames, type Bound } from '~/lib/sqlParams'
 import { catalogFrom, completeSQL, type SQLCatalog, type SQLColumn } from '~/lib/sqlComplete'
 import {
-  ActivityPanel, RolesPanel, type Admin, type AdminOp, type AdminResult, type Collect, type Collected,
+  ActivityPanel, RolesPanel, type Admin, type AdminOp, type AdminResult, type Collect, type Collected, type RunSteps,
 } from '~/components/DatabaseAdmin'
 import { ExtensionsPanel } from '~/components/DatabaseExtensions'
 import { RolesManager } from '~/components/DatabaseRoles'
@@ -566,6 +566,29 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (r.error?.code !== NEEDS_APPROVAL) return r
     const id = await askApproval([{ sql: text, params }], { why: r.error.error })
     return id ? collectWithId(text, max, undefined, params, id) : r
+  }, [collectWithId, askApproval])
+
+  // runSteps runs a panel's statements one after another, outside any
+  // transaction (CREATE INDEX CONCURRENTLY refuses one), each recorded. Where
+  // changes need approval, the first refusal asks once for every step and the
+  // steps run again under that one approval. When a step fails nothing after
+  // it runs, and cleanup undoes what a failed first step left behind.
+  const runSteps: RunSteps = useCallback(async (steps, cleanup) => {
+    const attempt = async (approval?: string) => {
+      for (let i = 0; i < steps.length; i++) {
+        const r = await collectWithId(steps[i]!, 1, undefined, undefined, approval)
+        if (!r.error) continue
+        if (r.error.code === NEEDS_APPROVAL && !approval && i === 0) return { ok: false as const, at: 0, error: r.error.error ?? '', approve: true }
+        if (i === 0) for (const c of cleanup ?? []) await collectWithId(c, 1, undefined, undefined, approval)
+        return { ok: false as const, at: i, error: `${r.error.error ?? 'the server refused it'}${r.error.code ? ` (${r.error.code})` : ''}` }
+      }
+      return { ok: true as const }
+    }
+    const first = await attempt()
+    if (first.ok || !('approve' in first)) return first
+    const id = await askApproval(steps.map((sql) => ({ sql })), { why: first.error })
+    if (!id) return { ok: false, at: 0, error: 'it needs approval on production, and none was given. Nothing ran.' }
+    return attempt(id)
   }, [collectWithId, askApproval])
 
   // openGuard shows why the agent stopped a statement, and for a DROP or
@@ -1303,7 +1326,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   )
   const adminProps = {
     collect, admin, level, levels: ready?.levels ?? {}, self: ready?.role ?? '', narrow,
-    onAskForAccess, onShowIndexes: showIndexes,
+    onAskForAccess, onShowIndexes: showIndexes, runSteps, writesNeedApproval: writesNeedApproval(database),
     onOpenSql: (text: string, name: string) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } },
   }
   const busyElsewhere = running !== null && running.tab !== tab.key

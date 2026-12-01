@@ -118,6 +118,7 @@ export function pgForeignKeyNotes(rows: Row[]): IxNote[] {
       title: `Foreign key ${r[2]} (${r[3]}) has no index`,
       why: `Deleting or changing a row in ${r[4]} has to find the rows here that point at it. Without an index on (${r[3]}) each one reads the whole table, and joins on it are slow too.`,
       sql: `CREATE INDEX CONCURRENTLY ON ${pgQualified(r[0] ?? '', r[1] ?? '')} (${r[3]});`,
+      create: { columns: (r[3] ?? '').split(', ').map((c) => (/^".*"$/.test(c) ? c.slice(1, -1).replace(/""/g, '"') : c)) },
     }
   })
 }
