@@ -87,11 +87,6 @@ func (s *serverJobs) give(db string) {
 
 // testRestore runs a test restore end to end.
 func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
-	key, err := base64.StdEncoding.DecodeString(j.b.DataKey)
-	if err != nil || len(key) != 32 {
-		return j.fail("start", errors.New("the grant's key is not readable"))
-	}
-	defer zero(key)
 	t := j.b.Test
 	out := &tunnel.BackupTestResult{Scratch: t.Scratch}
 	created := false
@@ -142,25 +137,14 @@ func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.
 	}
 	step("Room", st, true, room)
 
-	// Hash.
-	st = time.Now()
-	path, cleanup, bad := j.archive(ctx, t.Source, data)
-	defer cleanup()
+	// Hash, and what the archive says it holds; for a physical chain,
+	// every part's hash and the server put back together.
+	src, toc, bad := j.testSource(ctx, t.Source, data, step)
 	if bad != nil {
-		step("Hash", st, false, bad.Error)
 		return finish(*bad)
 	}
-	step("Hash", st, true, "SHA-256 matches what the control plane recorded")
-
-	// What the archive says it holds.
-	st = time.Now()
-	expected, err := j.tocTables(ctx, path, key)
-	if err != nil {
-		step("Contents", st, false, err.Error())
-		return finish(j.fail("reading", err))
-	}
-	out.Expected = expected
-	step("Contents", st, true, fmt.Sprintf("%d tables with data in the backup", len(expected)))
+	defer src.cleanup()
+	out.Expected = src.tables
 
 	// The throwaway database.
 	st = time.Now()
@@ -175,27 +159,26 @@ func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.
 
 	// Restore, timed: this is how long a real restore would take.
 	st = time.Now()
-	f, err := os.Open(path)
-	if err != nil {
-		step("Restore", st, false, err.Error())
-		return finish(j.fail("restoring", err))
-	}
-	defer f.Close()
-	dr, err := tunnel.NewDumpReader(f, key, j.b.BackupID)
-	if err != nil {
-		step("Restore", st, false, err.Error())
-		return finish(j.fail("restoring", err))
-	}
 	j.progress("restoring", "into "+t.Scratch, 0)
 	errLines := &progressLines{job: j, restore: true}
-	counting := &countReader{r: dr, job: j}
-	err = j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser,
+	counting := &countReader{r: src.r, job: j}
+	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser,
 		Database: t.Scratch, Existing: true, Low: true}, counting, io.Discard, errLines)
+	werr := src.wait()
 	out.RestoreMS = time.Since(st).Milliseconds()
 	out.Warnings = errLines.warnings
 	if ctx.Err() != nil {
 		step("Restore", st, false, "cancelled")
 		return finish(j.fail("restoring", errors.New("cancelled")))
+	}
+	if werr != nil {
+		step("Restore", st, false, werr.Error())
+		return finish(j.fail("restoring", werr))
+	}
+	if toc != nil {
+		cst := time.Now()
+		out.Expected = toc()
+		step("Contents", cst, true, fmt.Sprintf("%d tables with data in the restored server's copy of %s", len(out.Expected), j.b.Name))
 	}
 	if err != nil && !(errLines.warnings > 0 && errLines.ignored) {
 		why := fmt.Sprintf("pg_restore failed: %s", lastLine(strings.TrimSpace(errLines.last)))
@@ -221,6 +204,91 @@ func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.
 	step("Checks", st, true, fmt.Sprintf("%d tables counted, %d indexes read, %d of your checks run",
 		len(chk.Test.Tables), chk.Test.Indexes, len(chk.Test.Checks)))
 	return finish(tunnel.BackupResult{OK: true, Bytes: counting.n})
+}
+
+// testSource opens what a test restores, and records the Hash and Contents
+// steps. For a physical chain the contents are read on the way into the
+// test copy, so toc gives them after the restore.
+func (j *backupJob) testSource(ctx context.Context, source string, data <-chan []byte,
+	step func(string, time.Time, bool, string)) (*restoreSource, func() []string, *tunnel.BackupResult) {
+	st := time.Now()
+	if j.b.Physical() {
+		src, bad := j.physicalSource(ctx, data)
+		if bad != nil {
+			step("Backups", st, false, bad.Error)
+			return nil, nil, bad
+		}
+		step("Backups", st, true, fmt.Sprintf("%d backups match their recorded SHA-256 and were put back together beside the server",
+			len(j.b.Parts)))
+		toc := j.teeToc(ctx, src)
+		return src, toc, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(j.b.DataKey)
+	if err != nil || len(key) != 32 {
+		r := j.fail("start", errors.New("the grant's key is not readable"))
+		return nil, nil, &r
+	}
+	defer zero(key)
+	path, cleanup, bad := j.archive(ctx, source, data)
+	if bad != nil {
+		cleanup()
+		step("Hash", st, false, bad.Error)
+		return nil, nil, bad
+	}
+	step("Hash", st, true, "SHA-256 matches what the control plane recorded")
+	st = time.Now()
+	expected, err := j.tocTables(ctx, path, key)
+	if err != nil {
+		cleanup()
+		step("Contents", st, false, err.Error())
+		r := j.fail("reading", err)
+		return nil, nil, &r
+	}
+	step("Contents", st, true, fmt.Sprintf("%d tables with data in the backup", len(expected)))
+	f, err := os.Open(path)
+	if err != nil {
+		cleanup()
+		r := j.fail("restoring", err)
+		return nil, nil, &r
+	}
+	dr, err := tunnel.NewDumpReader(f, key, j.b.BackupID)
+	if err != nil {
+		f.Close()
+		cleanup()
+		r := j.fail("restoring", err)
+		return nil, nil, &r
+	}
+	return &restoreSource{r: dr, wait: func() error { return nil }, cleanup: func() { f.Close(); cleanup() },
+		tables: expected}, nil, nil
+}
+
+// teeToc reads the table of contents of what src streams, as it goes past.
+func (j *backupJob) teeToc(ctx context.Context, src *restoreSource) func() []string {
+	pr, pw := io.Pipe()
+	src.r = io.TeeReader(src.r, lenient{pw})
+	done := make(chan []string, 1)
+	before := src.cleanup
+	src.cleanup = func() { _ = pw.Close(); before() }
+	go func() {
+		var list bytes.Buffer
+		_ = j.cfg.Tool(ctx, PGBackupRequest{Op: "toc", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser}, pr, &list, io.Discard)
+		// pg_restore stops reading after the table of contents; the rest
+		// goes nowhere, so the restore is never held up by it.
+		_, _ = io.Copy(io.Discard, pr)
+		done <- tocDataTables(list.String())
+	}()
+	return func() []string {
+		_ = pw.Close()
+		return <-done
+	}
+}
+
+// lenient is a writer whose failures do not stop the stream it copies.
+type lenient struct{ w io.Writer }
+
+func (l lenient) Write(p []byte) (int, error) {
+	_, _ = l.w.Write(p)
+	return len(p), nil
 }
 
 // tocTables lists the tables the archive has data for, as schema.name.

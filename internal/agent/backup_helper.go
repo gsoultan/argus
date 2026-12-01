@@ -25,7 +25,10 @@ service runs as the server's postgres account, over the local socket with
 peer authentication. It takes one request (base64 JSON in its one argument:
 no secrets, nothing a `ps` would mind) and does exactly one of:
 
-	dump      pg_dump of the database to stdout, --verbose progress on stderr
+	dump      pg_dump of the database to stdout, --verbose progress on stderr;
+	          with Method none, uncompressed (a restore copy's database,
+	          piped straight into pg_restore)
+	physical-*  whole-server backups and restores; backup_physical_helper.go
 	restore   createdb + pg_restore of the plain archive on stdin; with
 	          Existing, pg_restore alone into a test copy already made
 	catalog   the versions of the tools, on stdout as JSON
@@ -64,6 +67,13 @@ type PGBackupRequest struct {
 	// Standby is what standby writes into a stopped data directory; the
 	// replication password comes on stdin (pgcluster.go).
 	Standby *ClusterStandby `json:"standby,omitempty"`
+	// Incremental makes physical-dump an incremental backup on the base
+	// manifest that comes on stdin.
+	Incremental bool `json:"incremental,omitempty"`
+	// Work and Part name a physical restore's work directory and the part
+	// of the chain being unpacked (backup_physical_helper.go).
+	Work string `json:"work,omitempty"`
+	Part int    `json:"part,omitempty"`
 }
 
 // EncodePGBackupRequest and DecodePGBackupRequest carry it on the command line.
@@ -123,6 +133,9 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 	}
 	if req.Op == "standby" {
 		return runStandby(req, stdin)
+	}
+	if strings.HasPrefix(req.Op, "physical-") {
+		return runPhysical(ctx, req, user, stdin, stdout, stderr)
 	}
 	conn := []string{"--host=" + req.Socket, "--port=" + strconv.Itoa(req.Port), "--no-password", "--username=" + user}
 	switch req.Op {
@@ -186,6 +199,9 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 // gzip is pg_dump's one busy core on a small server, and with zstd the
 // dump goes as fast as Postgres can read the tables out.
 func dumpCompress(method string, level int) string {
+	if method == "none" {
+		return "0"
+	}
 	if method == tunnel.CompressionZstd {
 		if level <= 0 || level > 22 {
 			level = 1

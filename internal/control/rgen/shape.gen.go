@@ -721,6 +721,11 @@ func _assertDatabaseBackupShape(m m0.DatabaseBackup) {
 		m.StartedAt,
 		m.FinishedAt,
 		m.ReportedAt,
+		m.Kind,
+		m.Format,
+		m.BaseID,
+		m.ChainID,
+		m.Note,
 	}
 }
 
@@ -749,6 +754,16 @@ func _assertDatabaseBackupScheduleShape(m m0.DatabaseBackupSchedule) {
 		m.TestNextAt,
 		m.TestChecks,
 		m.TestOverdueAt,
+		m.DiffEvery,
+		m.DiffHour,
+		m.DiffMinute,
+		m.DiffWeekday,
+		m.DiffNextAt,
+		m.IncrEvery,
+		m.IncrHour,
+		m.IncrMinute,
+		m.IncrWeekday,
+		m.IncrNextAt,
 	}
 }
 

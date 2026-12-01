@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -104,21 +103,13 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 		return a.finishBackupTest(ctx, db, b, row, res, prev)
 	}
 
-	dataKey, err := unwrapDataKey(ctx, a, b)
+	gb := tunnel.GrantBackup{Job: tunnel.BackupJobTest, BackupID: b.ID, Checks: sched.TestChecks, Reason: "test restore"}
+	source, stream, err := a.readGrant(ctx, b, &gb)
 	if err != nil {
 		return finish(tunnel.BackupResult{Stage: "start", Error: err.Error()})
 	}
-	source := "local"
-	if b.localPath == "" {
-		source = "stream"
-	}
-	grant, _, err := a.backupGrant(ctx, by, db, tunnel.GrantBackup{Job: tunnel.BackupJobTest, BackupID: b.ID,
-		DataKey: base64.StdEncoding.EncodeToString(dataKey), SHA256: b.SHA256,
-		Test: &tunnel.GrantTest{Scratch: scratch, Source: source}, Checks: sched.TestChecks,
-		Reason: "test restore"})
-	for i := range dataKey {
-		dataKey[i] = 0
-	}
+	gb.Test = &tunnel.GrantTest{Scratch: scratch, Source: source}
+	grant, _, err := a.backupGrant(ctx, by, db, gb)
 	if err != nil {
 		return finish(tunnel.BackupResult{Stage: "start", Error: "could not sign the job's grant"})
 	}
@@ -133,8 +124,8 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 	defer st.Close()
 	var wmu sync.Mutex
 	defer cancelOnDone(jctx, st, &wmu)()
-	if source == "stream" {
-		if err := a.streamDown(jctx, st, &wmu, b, func(n int64) {
+	if len(stream) > 0 {
+		if err := a.streamParts(jctx, st, &wmu, stream, func(n int64) {
 			_ = a.store.BackupTestProgress(ctx, row.ID, "sending", humanSize(n))
 		}); err != nil {
 			return finish(tunnel.BackupResult{Stage: "receiving", Error: err.Error()})

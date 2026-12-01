@@ -1347,7 +1347,29 @@ export interface BackupSchedule {
   testNextAt?: string | null
   /** An admin's checks, each one SELECT, run on the restored copy. */
   testChecks: TestCheck[]
+  /** Differential and incremental rhythms, each at its own time; either on
+   *  makes the scheduled fulls whole-server backups. Absent from an older
+   *  control plane, which reads as off. */
+  diffEvery?: BackupRhythm
+  diffHour?: number
+  diffMinute?: number
+  diffWeekday?: number
+  diffNextAt?: string | null
+  incrEvery?: BackupRhythm
+  incrHour?: number
+  incrMinute?: number
+  incrWeekday?: number
+  incrNextAt?: string | null
 }
+
+export type BackupRhythm = 'off' | 'hourly' | 'daily' | 'weekly'
+
+/** What a backup holds: everything, changes since the full of its chain, or
+ *  changes since the backup before it. */
+export type BackupKind = 'full' | 'differential' | 'incremental'
+
+/** logical: this database (pg_dump); physical: the whole server (pg_basebackup). */
+export type BackupFormat = 'logical' | 'physical'
 
 export interface TestCheck { name: string; sql: string }
 
@@ -1431,6 +1453,14 @@ export interface DatabaseBackup {
   startedAt: string
   finishedAt?: string
   reportedAt: string
+  /** Absent from an older control plane: a logical full. */
+  kind?: BackupKind
+  format?: BackupFormat
+  /** The backup this one builds on, and the full its chain starts with. */
+  baseId?: string
+  chainId?: string
+  /** Why it is not the kind that was asked for. */
+  note?: string
 }
 
 export type RestoreState = 'pending' | 'denied' | 'cancelled' | 'running' | 'done' | 'failed' | 'undone'
@@ -1476,6 +1506,12 @@ export interface BackupCatalog {
   dir: string
   compression: string
   local?: Record<string, number>
+  /** Whole-server backups, and so differentials and incrementals:
+   *  Postgres 17 or later. physicalWhy says why not. */
+  serverMajor?: number
+  physical?: boolean
+  physicalWhy?: string
+  summarizeWal?: boolean
 }
 
 /** The backups page of one database. */

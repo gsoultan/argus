@@ -54,6 +54,44 @@ const (
 	CompressionZstd = "zstd"
 )
 
+// Backup kinds: what a backup holds. A full holds everything and restores on
+// its own; a differential holds what changed since the full of its chain; an
+// incremental holds what changed since the backup before it, of any kind.
+const (
+	BackupKindFull         = "full"
+	BackupKindDifferential = "differential"
+	BackupKindIncremental  = "incremental"
+)
+
+// Backup formats: logical is one database as pg_dump writes it; physical is
+// the whole Postgres server as pg_basebackup writes it, the only kind an
+// incremental or differential can build on.
+const (
+	BackupFormatLogical  = "logical"
+	BackupFormatPhysical = "physical"
+)
+
+// PhysicalMinMajor is the first Postgres whose pg_basebackup takes
+// incremental backups (and whose pg_combinebackup puts them together).
+const PhysicalMinMajor = 17
+
+// MaxBackupParts bounds a restore's chain: a full and what builds on it.
+const MaxBackupParts = 400
+
+// ValidBackupKind and ValidBackupFormat say whether a kind or format is one
+// Argus writes; empty is the default (a logical full).
+func ValidBackupKind(k string) bool {
+	switch k {
+	case "", BackupKindFull, BackupKindDifferential, BackupKindIncremental:
+		return true
+	}
+	return false
+}
+
+func ValidBackupFormat(f string) bool {
+	return f == "" || f == BackupFormatLogical || f == BackupFormatPhysical
+}
+
 // BackupDataChunk is the size of one 'd' frame: well under MaxFrame, and
 // large enough that a gigabyte is a few thousand frames, not a million.
 const BackupDataChunk = 128 << 10
@@ -234,7 +272,60 @@ type GrantBackup struct {
 	Cluster *GrantCluster `json:"cluster,omitempty"`
 	// Reason is why, shown in the agent's log and the archive header.
 	Reason string `json:"reason,omitempty"`
+	// Kind and Format are what a dump writes: empty is a logical full
+	// (pg_dump of the one database). A physical full, differential or
+	// incremental is the whole server (pg_basebackup, Postgres 17 or
+	// later); BaseID is the backup a differential or incremental builds
+	// on, whose manifest the agent kept. The agent writes a full instead,
+	// and says why, when it cannot build on the base.
+	Kind   string `json:"kind,omitempty"`
+	Format string `json:"format,omitempty"`
+	BaseID string `json:"baseId,omitempty"`
+	// Summaries turns WAL summaries on before a physical backup, when they
+	// are off, so incrementals can build on it: a reload, no restart.
+	Summaries bool `json:"summaries,omitempty"`
+	// Parts is the chain a physical restore or test reads, full first and
+	// ending with BackupID; each part carries its own key and hash.
+	Parts []GrantPart `json:"parts,omitempty"`
 }
+
+// GrantPart is one backup of a physical chain a restore reads.
+type GrantPart struct {
+	BackupID string `json:"backupId"`
+	// DataKey opens it (base64); SHA256 is what the file must hash to.
+	DataKey string `json:"dataKey"`
+	SHA256  string `json:"sha256"`
+	// Source is local (on this server) or stream (sent by the control
+	// plane after the answer, in the order of the parts).
+	Source string `json:"source"`
+}
+
+// StreamedParts is how many archives the control plane sends down for a
+// restore or test: one per streamed part of a chain, or the one archive.
+func (b *GrantBackup) StreamedParts() int {
+	if len(b.Parts) == 0 {
+		src := ""
+		if b.Restore != nil {
+			src = b.Restore.Source
+		} else if b.Test != nil {
+			src = b.Test.Source
+		}
+		if src == "stream" {
+			return 1
+		}
+		return 0
+	}
+	n := 0
+	for _, p := range b.Parts {
+		if p.Source == "stream" {
+			n++
+		}
+	}
+	return n
+}
+
+// Physical says whether a restore or test reads a physical chain.
+func (b *GrantBackup) Physical() bool { return len(b.Parts) > 0 }
 
 // GrantRestore is how a restore applies the archive.
 type GrantRestore struct {
@@ -305,6 +396,13 @@ type BackupResult struct {
 	Replica json.RawMessage `json:"replica,omitempty"`
 	// Cluster is a cluster job's answer: the server after the step.
 	Cluster *PGClusterProbe `json:"cluster,omitempty"`
+	// For a dump: what was written, which can differ from what was asked
+	// (a full when an incremental could not build on its base), and why.
+	Kind   string `json:"kind,omitempty"`
+	Format string `json:"format,omitempty"`
+	Note   string `json:"note,omitempty"`
+	// SummariesOn says the dump turned WAL summaries on.
+	SummariesOn bool `json:"summariesOn,omitempty"`
 }
 
 // BackupCatalog is what a server can do.
@@ -319,6 +417,14 @@ type BackupCatalog struct {
 	Compression string `json:"compression"`
 	// Local lists the backups on the server's disk by id, with sizes.
 	Local map[string]int64 `json:"local,omitempty"`
+	// Physical says the server can take physical backups, and so
+	// differentials and incrementals: Postgres 17 or later, with its
+	// pg_basebackup and pg_combinebackup, and no tablespaces of its own.
+	// PhysicalWhy says why not; SummarizeWAL is summarize_wal now.
+	ServerMajor  int    `json:"serverMajor,omitempty"`
+	Physical     bool   `json:"physical"`
+	PhysicalWhy  string `json:"physicalWhy,omitempty"`
+	SummarizeWAL bool   `json:"summarizeWal"`
 }
 
 // ValidDBName is a Postgres database name Argus will create: lower-case,
@@ -357,6 +463,9 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("a Postgres backup reads no admin file")
 		}
 	case EngineMSSQL:
+		if (b.Kind != "" && b.Kind != BackupKindFull) || (b.Format != "" && b.Format != BackupFormatLogical) || len(b.Parts) > 0 {
+			return errors.New("SQL Server backups are full backups only, for now")
+		}
 		switch b.Job {
 		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo:
 		default:
@@ -402,6 +511,9 @@ func (b *GrantBackup) Validate() error {
 		if _, err := DecodeBackupPublicKey(b.PublicKey); err != nil {
 			return err
 		}
+		if err := b.validateKind(); err != nil {
+			return err
+		}
 	case BackupJobRestore:
 		if !ValidBackupID.MatchString(b.BackupID) {
 			return errors.New("the grant does not name the backup it restores")
@@ -433,8 +545,8 @@ func (b *GrantBackup) Validate() error {
 		if b.Restore.Source != "local" && b.Restore.Source != "stream" {
 			return fmt.Errorf("unknown restore source %q", b.Restore.Source)
 		}
-		if len(b.DataKey) == 0 || len(b.SHA256) != 64 {
-			return errors.New("the grant does not carry the key and hash of the backup")
+		if err := b.validateParts(); err != nil {
+			return err
 		}
 	case BackupJobTest:
 		if !ValidBackupID.MatchString(b.BackupID) {
@@ -446,8 +558,8 @@ func (b *GrantBackup) Validate() error {
 		if b.Test.Source != "local" && b.Test.Source != "stream" {
 			return fmt.Errorf("unknown restore source %q", b.Test.Source)
 		}
-		if len(b.DataKey) == 0 || len(b.SHA256) != 64 {
-			return errors.New("the grant does not carry the key and hash of the backup")
+		if err := b.validateParts(); err != nil {
+			return err
 		}
 		if err := ValidateTestChecks(b.Checks); err != nil {
 			return err
@@ -473,6 +585,63 @@ func (b *GrantBackup) Validate() error {
 				return fmt.Errorf("not a backup id: %q", id)
 			}
 		}
+	}
+	return nil
+}
+
+// validateKind checks what a dump is asked to write.
+func (b *GrantBackup) validateKind() error {
+	if !ValidBackupKind(b.Kind) {
+		return fmt.Errorf("unknown backup kind %q", b.Kind)
+	}
+	if !ValidBackupFormat(b.Format) {
+		return fmt.Errorf("unknown backup format %q", b.Format)
+	}
+	switch b.Kind {
+	case BackupKindDifferential, BackupKindIncremental:
+		if b.Format != BackupFormatPhysical {
+			return errors.New("only a physical backup can be a differential or an incremental")
+		}
+		if !ValidBackupID.MatchString(b.BaseID) || b.BaseID == b.BackupID {
+			return errors.New("the grant does not name the backup this one builds on")
+		}
+	default:
+		if b.BaseID != "" {
+			return errors.New("a full backup builds on nothing")
+		}
+	}
+	return nil
+}
+
+// validateParts checks the archive, or the chain, a restore or test reads.
+func (b *GrantBackup) validateParts() error {
+	if len(b.Parts) == 0 {
+		if len(b.DataKey) == 0 || len(b.SHA256) != 64 {
+			return errors.New("the grant does not carry the key and hash of the backup")
+		}
+		return nil
+	}
+	if len(b.Parts) > MaxBackupParts {
+		return fmt.Errorf("a chain of at most %d backups", MaxBackupParts)
+	}
+	if b.DataKey != "" || b.SHA256 != "" {
+		return errors.New("a chain's keys travel with its parts")
+	}
+	seen := map[string]bool{}
+	for _, p := range b.Parts {
+		if !ValidBackupID.MatchString(p.BackupID) || seen[p.BackupID] {
+			return fmt.Errorf("not a chain of backups: %q", p.BackupID)
+		}
+		seen[p.BackupID] = true
+		if len(p.DataKey) == 0 || len(p.SHA256) != 64 {
+			return errors.New("each backup of the chain needs its key and hash")
+		}
+		if p.Source != "local" && p.Source != "stream" {
+			return fmt.Errorf("unknown restore source %q", p.Source)
+		}
+	}
+	if b.Parts[len(b.Parts)-1].BackupID != b.BackupID {
+		return errors.New("the chain does not end with the backup it restores")
 	}
 	return nil
 }

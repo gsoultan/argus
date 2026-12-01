@@ -159,6 +159,24 @@ Postgres's own local socket.
   Setting up and removing are recorded like any change. A pool does not open
   the firewall; the Network panel does that.
 
+- **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps
+  them on the server, in control-plane storage or both, and restores any of
+  them into a new database or over the old one (approved first). There are
+  three types. A *full* saves everything. A *differential* saves what changed
+  since the last full. An *incremental* saves what changed since the backup
+  before it. Every backup is a moment you can go back to: pick it and Argus
+  reads the backups it needs, checks each one's hash, and puts them together.
+  Schedules set a rhythm for each type, such as a weekly full with daily
+  incrementals. Retention keeps whole chains, so a full is never deleted
+  while a kept backup still builds on it, and deleting a backup also deletes
+  what builds on it. If a chain is broken, the next run is a full and says
+  why. On Postgres, differentials and incrementals need Postgres 17 or later.
+  They back up the whole server with `pg_basebackup --incremental`, and Argus
+  turns `summarize_wal` on (a reload, audited). A restore rebuilds the server
+  with `pg_combinebackup` beside the live one, under the postgres account's
+  home, on a private socket, copies the one database out, and removes the
+  copy. A full of just one database (`pg_dump`) restores into any version.
+  Other engines take fulls for now.
 - **Point-in-time** (DBA, Linux servers) restores the Postgres server as it
   was at any moment since its oldest base backup, to the minute. Postgres
   archives its write-ahead log on its own server with a plain `cp`, so

@@ -42,9 +42,19 @@ type Row struct {
 	TestNextAt    runtime.Null[time.Time]
 	TestChecks    runtime.JSON
 	TestOverdueAt runtime.Null[time.Time]
+	DiffEvery     string
+	DiffHour      int32
+	DiffMinute    int32
+	DiffWeekday   int32
+	DiffNextAt    runtime.Null[time.Time]
+	IncrEvery     string
+	IncrHour      int32
+	IncrMinute    int32
+	IncrWeekday   int32
+	IncrNextAt    runtime.Null[time.Time]
 }
 
-const nCols = 20
+const nCols = 30
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -152,6 +162,26 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.TestNextAt.V)
 	case 19:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.TestOverdueAt.V)
+	case 20:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.DiffEvery)
+	case 21:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.DiffHour))
+	case 22:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.DiffMinute))
+	case 23:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.DiffWeekday))
+	case 24:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.DiffNextAt.V)
+	case 25:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.IncrEvery)
+	case 26:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.IncrHour))
+	case 27:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.IncrMinute))
+	case 28:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.IncrWeekday))
+	case 29:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.IncrNextAt.V)
 	}
 	q.over = q.over || !ok
 }
@@ -329,6 +359,16 @@ var (
 	TestNextAt    = NullTimeCol{17}
 	TestChecks    = JSONCol{18}
 	TestOverdueAt = NullTimeCol{19}
+	DiffEvery     = TextCol{20}
+	DiffHour      = Int32Col{21}
+	DiffMinute    = Int32Col{22}
+	DiffWeekday   = Int32Col{23}
+	DiffNextAt    = NullTimeCol{24}
+	IncrEvery     = TextCol{25}
+	IncrHour      = Int32Col{26}
+	IncrMinute    = Int32Col{27}
+	IncrWeekday   = Int32Col{28}
+	IncrNextAt    = NullTimeCol{29}
 )
 
 // UUIDCol addresses a uuid column.
@@ -598,9 +638,9 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 2, 6, 11, 13, 18:
+		case 2, 6, 11, 13, 18, 20, 25:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
-		case 3, 4, 5, 7, 8, 10, 14, 15, 16:
+		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		}
 	default:
@@ -609,11 +649,11 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
 		case 1:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
-		case 2, 6, 11, 13:
+		case 2, 6, 11, 13, 20, 25:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 3, 4, 5, 7, 8, 10, 14, 15, 16:
+		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 9, 12, 17, 19:
+		case 9, 12, 17, 19, 24, 29:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 18:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
@@ -797,8 +837,100 @@ func (q Query) TestOverdueAtLt(v time.Time) Query          { return q.Where(Test
 func (q Query) TestOverdueAtLte(v time.Time) Query         { return q.Where(TestOverdueAt.Lte(v)) }
 func (q Query) TestOverdueAtIsNull() Query                 { return q.Where(TestOverdueAt.IsNull()) }
 func (q Query) TestOverdueAtIsNotNull() Query              { return q.Where(TestOverdueAt.IsNotNull()) }
+func (q Query) DiffEveryEq(v string) Query                 { return q.Where(DiffEvery.Eq(v)) }
+func (q Query) DiffEveryNotEq(v string) Query              { return q.Where(DiffEvery.NotEq(v)) }
+func (q Query) DiffEveryGt(v string) Query                 { return q.Where(DiffEvery.Gt(v)) }
+func (q Query) DiffEveryGte(v string) Query                { return q.Where(DiffEvery.Gte(v)) }
+func (q Query) DiffEveryLt(v string) Query                 { return q.Where(DiffEvery.Lt(v)) }
+func (q Query) DiffEveryLte(v string) Query                { return q.Where(DiffEvery.Lte(v)) }
+func (q Query) DiffEveryEqLower(v string) Query            { return q.Where(DiffEvery.EqLower(v)) }
+func (q Query) DiffEveryLike(v string) Query               { return q.Where(DiffEvery.Like(v)) }
+func (q Query) DiffEveryILike(v string) Query              { return q.Where(DiffEvery.ILike(v)) }
+func (q Query) DiffEveryIn(v ...string) Query              { return q.Where(DiffEvery.In(v...)) }
+func (q Query) DiffEveryNotIn(v ...string) Query           { return q.Where(DiffEvery.NotIn(v...)) }
+func (q Query) DiffEveryHasPrefix(v string) Query          { return q.Where(DiffEvery.HasPrefix(v)) }
+func (q Query) DiffEveryHasSuffix(v string) Query          { return q.Where(DiffEvery.HasSuffix(v)) }
+func (q Query) DiffEveryContains(v string) Query           { return q.Where(DiffEvery.Contains(v)) }
+func (q Query) DiffHourEq(v int32) Query                   { return q.Where(DiffHour.Eq(v)) }
+func (q Query) DiffHourNotEq(v int32) Query                { return q.Where(DiffHour.NotEq(v)) }
+func (q Query) DiffHourGt(v int32) Query                   { return q.Where(DiffHour.Gt(v)) }
+func (q Query) DiffHourGte(v int32) Query                  { return q.Where(DiffHour.Gte(v)) }
+func (q Query) DiffHourLt(v int32) Query                   { return q.Where(DiffHour.Lt(v)) }
+func (q Query) DiffHourLte(v int32) Query                  { return q.Where(DiffHour.Lte(v)) }
+func (q Query) DiffHourIn(v ...int32) Query                { return q.Where(DiffHour.In(v...)) }
+func (q Query) DiffHourNotIn(v ...int32) Query             { return q.Where(DiffHour.NotIn(v...)) }
+func (q Query) DiffMinuteEq(v int32) Query                 { return q.Where(DiffMinute.Eq(v)) }
+func (q Query) DiffMinuteNotEq(v int32) Query              { return q.Where(DiffMinute.NotEq(v)) }
+func (q Query) DiffMinuteGt(v int32) Query                 { return q.Where(DiffMinute.Gt(v)) }
+func (q Query) DiffMinuteGte(v int32) Query                { return q.Where(DiffMinute.Gte(v)) }
+func (q Query) DiffMinuteLt(v int32) Query                 { return q.Where(DiffMinute.Lt(v)) }
+func (q Query) DiffMinuteLte(v int32) Query                { return q.Where(DiffMinute.Lte(v)) }
+func (q Query) DiffMinuteIn(v ...int32) Query              { return q.Where(DiffMinute.In(v...)) }
+func (q Query) DiffMinuteNotIn(v ...int32) Query           { return q.Where(DiffMinute.NotIn(v...)) }
+func (q Query) DiffWeekdayEq(v int32) Query                { return q.Where(DiffWeekday.Eq(v)) }
+func (q Query) DiffWeekdayNotEq(v int32) Query             { return q.Where(DiffWeekday.NotEq(v)) }
+func (q Query) DiffWeekdayGt(v int32) Query                { return q.Where(DiffWeekday.Gt(v)) }
+func (q Query) DiffWeekdayGte(v int32) Query               { return q.Where(DiffWeekday.Gte(v)) }
+func (q Query) DiffWeekdayLt(v int32) Query                { return q.Where(DiffWeekday.Lt(v)) }
+func (q Query) DiffWeekdayLte(v int32) Query               { return q.Where(DiffWeekday.Lte(v)) }
+func (q Query) DiffWeekdayIn(v ...int32) Query             { return q.Where(DiffWeekday.In(v...)) }
+func (q Query) DiffWeekdayNotIn(v ...int32) Query          { return q.Where(DiffWeekday.NotIn(v...)) }
+func (q Query) DiffNextAtEq(v time.Time) Query             { return q.Where(DiffNextAt.Eq(v)) }
+func (q Query) DiffNextAtNotEq(v time.Time) Query          { return q.Where(DiffNextAt.NotEq(v)) }
+func (q Query) DiffNextAtGt(v time.Time) Query             { return q.Where(DiffNextAt.Gt(v)) }
+func (q Query) DiffNextAtGte(v time.Time) Query            { return q.Where(DiffNextAt.Gte(v)) }
+func (q Query) DiffNextAtLt(v time.Time) Query             { return q.Where(DiffNextAt.Lt(v)) }
+func (q Query) DiffNextAtLte(v time.Time) Query            { return q.Where(DiffNextAt.Lte(v)) }
+func (q Query) DiffNextAtIsNull() Query                    { return q.Where(DiffNextAt.IsNull()) }
+func (q Query) DiffNextAtIsNotNull() Query                 { return q.Where(DiffNextAt.IsNotNull()) }
+func (q Query) IncrEveryEq(v string) Query                 { return q.Where(IncrEvery.Eq(v)) }
+func (q Query) IncrEveryNotEq(v string) Query              { return q.Where(IncrEvery.NotEq(v)) }
+func (q Query) IncrEveryGt(v string) Query                 { return q.Where(IncrEvery.Gt(v)) }
+func (q Query) IncrEveryGte(v string) Query                { return q.Where(IncrEvery.Gte(v)) }
+func (q Query) IncrEveryLt(v string) Query                 { return q.Where(IncrEvery.Lt(v)) }
+func (q Query) IncrEveryLte(v string) Query                { return q.Where(IncrEvery.Lte(v)) }
+func (q Query) IncrEveryEqLower(v string) Query            { return q.Where(IncrEvery.EqLower(v)) }
+func (q Query) IncrEveryLike(v string) Query               { return q.Where(IncrEvery.Like(v)) }
+func (q Query) IncrEveryILike(v string) Query              { return q.Where(IncrEvery.ILike(v)) }
+func (q Query) IncrEveryIn(v ...string) Query              { return q.Where(IncrEvery.In(v...)) }
+func (q Query) IncrEveryNotIn(v ...string) Query           { return q.Where(IncrEvery.NotIn(v...)) }
+func (q Query) IncrEveryHasPrefix(v string) Query          { return q.Where(IncrEvery.HasPrefix(v)) }
+func (q Query) IncrEveryHasSuffix(v string) Query          { return q.Where(IncrEvery.HasSuffix(v)) }
+func (q Query) IncrEveryContains(v string) Query           { return q.Where(IncrEvery.Contains(v)) }
+func (q Query) IncrHourEq(v int32) Query                   { return q.Where(IncrHour.Eq(v)) }
+func (q Query) IncrHourNotEq(v int32) Query                { return q.Where(IncrHour.NotEq(v)) }
+func (q Query) IncrHourGt(v int32) Query                   { return q.Where(IncrHour.Gt(v)) }
+func (q Query) IncrHourGte(v int32) Query                  { return q.Where(IncrHour.Gte(v)) }
+func (q Query) IncrHourLt(v int32) Query                   { return q.Where(IncrHour.Lt(v)) }
+func (q Query) IncrHourLte(v int32) Query                  { return q.Where(IncrHour.Lte(v)) }
+func (q Query) IncrHourIn(v ...int32) Query                { return q.Where(IncrHour.In(v...)) }
+func (q Query) IncrHourNotIn(v ...int32) Query             { return q.Where(IncrHour.NotIn(v...)) }
+func (q Query) IncrMinuteEq(v int32) Query                 { return q.Where(IncrMinute.Eq(v)) }
+func (q Query) IncrMinuteNotEq(v int32) Query              { return q.Where(IncrMinute.NotEq(v)) }
+func (q Query) IncrMinuteGt(v int32) Query                 { return q.Where(IncrMinute.Gt(v)) }
+func (q Query) IncrMinuteGte(v int32) Query                { return q.Where(IncrMinute.Gte(v)) }
+func (q Query) IncrMinuteLt(v int32) Query                 { return q.Where(IncrMinute.Lt(v)) }
+func (q Query) IncrMinuteLte(v int32) Query                { return q.Where(IncrMinute.Lte(v)) }
+func (q Query) IncrMinuteIn(v ...int32) Query              { return q.Where(IncrMinute.In(v...)) }
+func (q Query) IncrMinuteNotIn(v ...int32) Query           { return q.Where(IncrMinute.NotIn(v...)) }
+func (q Query) IncrWeekdayEq(v int32) Query                { return q.Where(IncrWeekday.Eq(v)) }
+func (q Query) IncrWeekdayNotEq(v int32) Query             { return q.Where(IncrWeekday.NotEq(v)) }
+func (q Query) IncrWeekdayGt(v int32) Query                { return q.Where(IncrWeekday.Gt(v)) }
+func (q Query) IncrWeekdayGte(v int32) Query               { return q.Where(IncrWeekday.Gte(v)) }
+func (q Query) IncrWeekdayLt(v int32) Query                { return q.Where(IncrWeekday.Lt(v)) }
+func (q Query) IncrWeekdayLte(v int32) Query               { return q.Where(IncrWeekday.Lte(v)) }
+func (q Query) IncrWeekdayIn(v ...int32) Query             { return q.Where(IncrWeekday.In(v...)) }
+func (q Query) IncrWeekdayNotIn(v ...int32) Query          { return q.Where(IncrWeekday.NotIn(v...)) }
+func (q Query) IncrNextAtEq(v time.Time) Query             { return q.Where(IncrNextAt.Eq(v)) }
+func (q Query) IncrNextAtNotEq(v time.Time) Query          { return q.Where(IncrNextAt.NotEq(v)) }
+func (q Query) IncrNextAtGt(v time.Time) Query             { return q.Where(IncrNextAt.Gt(v)) }
+func (q Query) IncrNextAtGte(v time.Time) Query            { return q.Where(IncrNextAt.Gte(v)) }
+func (q Query) IncrNextAtLt(v time.Time) Query             { return q.Where(IncrNextAt.Lt(v)) }
+func (q Query) IncrNextAtLte(v time.Time) Query            { return q.Where(IncrNextAt.Lte(v)) }
+func (q Query) IncrNextAtIsNull() Query                    { return q.Where(IncrNextAt.IsNull()) }
+func (q Query) IncrNextAtIsNotNull() Query                 { return q.Where(IncrNextAt.IsNotNull()) }
 
-const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at" FROM "database_backup_schedules"`
+const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at" FROM "database_backup_schedules"`
 const countPrefix = `SELECT count(*) FROM "database_backup_schedules"`
 const existsPrefix = `SELECT 1 FROM "database_backup_schedules"`
 const existsSuffix = ` LIMIT 1`
@@ -853,6 +985,16 @@ var orderTable = [nCols][4]string{
 	{"\"test_next_at\"", "\"test_next_at\" DESC", "\"test_next_at\" ASC NULLS FIRST", "\"test_next_at\" DESC NULLS LAST"},
 	{"\"test_checks\"", "\"test_checks\" DESC", "\"test_checks\" ASC NULLS FIRST", "\"test_checks\" DESC NULLS LAST"},
 	{"\"test_overdue_at\"", "\"test_overdue_at\" DESC", "\"test_overdue_at\" ASC NULLS FIRST", "\"test_overdue_at\" DESC NULLS LAST"},
+	{"\"diff_every\"", "\"diff_every\" DESC", "\"diff_every\" ASC NULLS FIRST", "\"diff_every\" DESC NULLS LAST"},
+	{"\"diff_hour\"", "\"diff_hour\" DESC", "\"diff_hour\" ASC NULLS FIRST", "\"diff_hour\" DESC NULLS LAST"},
+	{"\"diff_minute\"", "\"diff_minute\" DESC", "\"diff_minute\" ASC NULLS FIRST", "\"diff_minute\" DESC NULLS LAST"},
+	{"\"diff_weekday\"", "\"diff_weekday\" DESC", "\"diff_weekday\" ASC NULLS FIRST", "\"diff_weekday\" DESC NULLS LAST"},
+	{"\"diff_next_at\"", "\"diff_next_at\" DESC", "\"diff_next_at\" ASC NULLS FIRST", "\"diff_next_at\" DESC NULLS LAST"},
+	{"\"incr_every\"", "\"incr_every\" DESC", "\"incr_every\" ASC NULLS FIRST", "\"incr_every\" DESC NULLS LAST"},
+	{"\"incr_hour\"", "\"incr_hour\" DESC", "\"incr_hour\" ASC NULLS FIRST", "\"incr_hour\" DESC NULLS LAST"},
+	{"\"incr_minute\"", "\"incr_minute\" DESC", "\"incr_minute\" ASC NULLS FIRST", "\"incr_minute\" DESC NULLS LAST"},
+	{"\"incr_weekday\"", "\"incr_weekday\" DESC", "\"incr_weekday\" ASC NULLS FIRST", "\"incr_weekday\" DESC NULLS LAST"},
+	{"\"incr_next_at\"", "\"incr_next_at\" DESC", "\"incr_next_at\" ASC NULLS FIRST", "\"incr_next_at\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -878,6 +1020,16 @@ var identTable = [nCols]string{
 	"\"test_next_at\"",
 	"\"test_checks\"",
 	"\"test_overdue_at\"",
+	"\"diff_every\"",
+	"\"diff_hour\"",
+	"\"diff_minute\"",
+	"\"diff_weekday\"",
+	"\"diff_next_at\"",
+	"\"incr_every\"",
+	"\"incr_hour\"",
+	"\"incr_minute\"",
+	"\"incr_weekday\"",
+	"\"incr_next_at\"",
 }
 
 var lowering = runtime.Lowering{
@@ -900,7 +1052,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [20][34]runtime.Frag{
+var fragTable = [30][34]runtime.Frag{
 	{ // database_id
 		runtime.OpEq:    {A: "\"database_id\" = $"},
 		runtime.OpNotEq: {A: "\"database_id\" <> $"},
@@ -1111,6 +1263,118 @@ var fragTable = [20][34]runtime.Frag{
 		runtime.OpIsNull:    {A: "\"test_overdue_at\" IS NULL"},
 		runtime.OpIsNotNull: {A: "\"test_overdue_at\" IS NOT NULL"},
 	},
+	{ // diff_every
+		runtime.OpEq:            {A: "\"diff_every\" = $"},
+		runtime.OpNotEq:         {A: "\"diff_every\" <> $"},
+		runtime.OpGt:            {A: "\"diff_every\" > $"},
+		runtime.OpGte:           {A: "\"diff_every\" >= $"},
+		runtime.OpLt:            {A: "\"diff_every\" < $"},
+		runtime.OpLte:           {A: "\"diff_every\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"diff_every\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"diff_every\" LIKE $"},
+		runtime.OpILike:         {A: "\"diff_every\" ILIKE $"},
+		runtime.OpIn:            {A: "\"diff_every\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"diff_every\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"diff_every\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"diff_every\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"diff_every\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
+	{ // diff_hour
+		runtime.OpEq:    {A: "\"diff_hour\" = $"},
+		runtime.OpNotEq: {A: "\"diff_hour\" <> $"},
+		runtime.OpGt:    {A: "\"diff_hour\" > $"},
+		runtime.OpGte:   {A: "\"diff_hour\" >= $"},
+		runtime.OpLt:    {A: "\"diff_hour\" < $"},
+		runtime.OpLte:   {A: "\"diff_hour\" <= $"},
+		runtime.OpIn:    {A: "\"diff_hour\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"diff_hour\" <> ALL($", B: ")"},
+	},
+	{ // diff_minute
+		runtime.OpEq:    {A: "\"diff_minute\" = $"},
+		runtime.OpNotEq: {A: "\"diff_minute\" <> $"},
+		runtime.OpGt:    {A: "\"diff_minute\" > $"},
+		runtime.OpGte:   {A: "\"diff_minute\" >= $"},
+		runtime.OpLt:    {A: "\"diff_minute\" < $"},
+		runtime.OpLte:   {A: "\"diff_minute\" <= $"},
+		runtime.OpIn:    {A: "\"diff_minute\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"diff_minute\" <> ALL($", B: ")"},
+	},
+	{ // diff_weekday
+		runtime.OpEq:    {A: "\"diff_weekday\" = $"},
+		runtime.OpNotEq: {A: "\"diff_weekday\" <> $"},
+		runtime.OpGt:    {A: "\"diff_weekday\" > $"},
+		runtime.OpGte:   {A: "\"diff_weekday\" >= $"},
+		runtime.OpLt:    {A: "\"diff_weekday\" < $"},
+		runtime.OpLte:   {A: "\"diff_weekday\" <= $"},
+		runtime.OpIn:    {A: "\"diff_weekday\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"diff_weekday\" <> ALL($", B: ")"},
+	},
+	{ // diff_next_at
+		runtime.OpEq:        {A: "\"diff_next_at\" = $"},
+		runtime.OpNotEq:     {A: "\"diff_next_at\" <> $"},
+		runtime.OpGt:        {A: "\"diff_next_at\" > $"},
+		runtime.OpGte:       {A: "\"diff_next_at\" >= $"},
+		runtime.OpLt:        {A: "\"diff_next_at\" < $"},
+		runtime.OpLte:       {A: "\"diff_next_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"diff_next_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"diff_next_at\" IS NOT NULL"},
+	},
+	{ // incr_every
+		runtime.OpEq:            {A: "\"incr_every\" = $"},
+		runtime.OpNotEq:         {A: "\"incr_every\" <> $"},
+		runtime.OpGt:            {A: "\"incr_every\" > $"},
+		runtime.OpGte:           {A: "\"incr_every\" >= $"},
+		runtime.OpLt:            {A: "\"incr_every\" < $"},
+		runtime.OpLte:           {A: "\"incr_every\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"incr_every\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"incr_every\" LIKE $"},
+		runtime.OpILike:         {A: "\"incr_every\" ILIKE $"},
+		runtime.OpIn:            {A: "\"incr_every\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"incr_every\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"incr_every\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"incr_every\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"incr_every\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
+	{ // incr_hour
+		runtime.OpEq:    {A: "\"incr_hour\" = $"},
+		runtime.OpNotEq: {A: "\"incr_hour\" <> $"},
+		runtime.OpGt:    {A: "\"incr_hour\" > $"},
+		runtime.OpGte:   {A: "\"incr_hour\" >= $"},
+		runtime.OpLt:    {A: "\"incr_hour\" < $"},
+		runtime.OpLte:   {A: "\"incr_hour\" <= $"},
+		runtime.OpIn:    {A: "\"incr_hour\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"incr_hour\" <> ALL($", B: ")"},
+	},
+	{ // incr_minute
+		runtime.OpEq:    {A: "\"incr_minute\" = $"},
+		runtime.OpNotEq: {A: "\"incr_minute\" <> $"},
+		runtime.OpGt:    {A: "\"incr_minute\" > $"},
+		runtime.OpGte:   {A: "\"incr_minute\" >= $"},
+		runtime.OpLt:    {A: "\"incr_minute\" < $"},
+		runtime.OpLte:   {A: "\"incr_minute\" <= $"},
+		runtime.OpIn:    {A: "\"incr_minute\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"incr_minute\" <> ALL($", B: ")"},
+	},
+	{ // incr_weekday
+		runtime.OpEq:    {A: "\"incr_weekday\" = $"},
+		runtime.OpNotEq: {A: "\"incr_weekday\" <> $"},
+		runtime.OpGt:    {A: "\"incr_weekday\" > $"},
+		runtime.OpGte:   {A: "\"incr_weekday\" >= $"},
+		runtime.OpLt:    {A: "\"incr_weekday\" < $"},
+		runtime.OpLte:   {A: "\"incr_weekday\" <= $"},
+		runtime.OpIn:    {A: "\"incr_weekday\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"incr_weekday\" <> ALL($", B: ")"},
+	},
+	{ // incr_next_at
+		runtime.OpEq:        {A: "\"incr_next_at\" = $"},
+		runtime.OpNotEq:     {A: "\"incr_next_at\" <> $"},
+		runtime.OpGt:        {A: "\"incr_next_at\" > $"},
+		runtime.OpGte:       {A: "\"incr_next_at\" >= $"},
+		runtime.OpLt:        {A: "\"incr_next_at\" < $"},
+		runtime.OpLte:       {A: "\"incr_next_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"incr_next_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"incr_next_at\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1192,7 +1456,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\" FROM \"database_backup_schedules\""
+	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\" FROM \"database_backup_schedules\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1414,6 +1678,40 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("test_overdue_at", "timestamptz", 8, b)
 	}
 	r.TestOverdueAt = runtime.Nullable(rv[19], runtime.Timestamptz)
+	r.DiffEvery = sl.Str(rv[20])
+	if len(rv[21]) != 4 {
+		return runtime.ShapeErr("diff_hour", "int4", 4, rv[21])
+	}
+	r.DiffHour = runtime.Int4(rv[21])
+	if len(rv[22]) != 4 {
+		return runtime.ShapeErr("diff_minute", "int4", 4, rv[22])
+	}
+	r.DiffMinute = runtime.Int4(rv[22])
+	if len(rv[23]) != 4 {
+		return runtime.ShapeErr("diff_weekday", "int4", 4, rv[23])
+	}
+	r.DiffWeekday = runtime.Int4(rv[23])
+	if b := rv[24]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("diff_next_at", "timestamptz", 8, b)
+	}
+	r.DiffNextAt = runtime.Nullable(rv[24], runtime.Timestamptz)
+	r.IncrEvery = sl.Str(rv[25])
+	if len(rv[26]) != 4 {
+		return runtime.ShapeErr("incr_hour", "int4", 4, rv[26])
+	}
+	r.IncrHour = runtime.Int4(rv[26])
+	if len(rv[27]) != 4 {
+		return runtime.ShapeErr("incr_minute", "int4", 4, rv[27])
+	}
+	r.IncrMinute = runtime.Int4(rv[27])
+	if len(rv[28]) != 4 {
+		return runtime.ShapeErr("incr_weekday", "int4", 4, rv[28])
+	}
+	r.IncrWeekday = runtime.Int4(rv[28])
+	if b := rv[29]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("incr_next_at", "timestamptz", 8, b)
+	}
+	r.IncrNextAt = runtime.Nullable(rv[29], runtime.Timestamptz)
 	return nil
 }
 
@@ -1469,9 +1767,9 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 2, 6, 11, 13, 18:
+			case 2, 6, 11, 13, 18, 20, 25:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
-			case 3, 4, 5, 7, 8, 10, 14, 15, 16:
+			case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
 			}
 			continue
@@ -1481,11 +1779,11 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
 		case 1:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
-		case 2, 6, 11, 13:
+		case 2, 6, 11, 13, 20, 25:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 3, 4, 5, 7, 8, 10, 14, 15, 16:
+		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 9, 12, 17, 19:
+		case 9, 12, 17, 19, 24, 29:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 18:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
@@ -1696,7 +1994,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at"`
+const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at"`
 
 const updatePrefix = `UPDATE "database_backup_schedules" SET `
 const deletePrefix = `DELETE FROM "database_backup_schedules"`
@@ -1723,9 +2021,19 @@ const (
 	dTestNextAt    uint64 = 1 << 16
 	dTestChecks    uint64 = 1 << 17
 	dTestOverdueAt uint64 = 1 << 18
+	dDiffEvery     uint64 = 1 << 19
+	dDiffHour      uint64 = 1 << 20
+	dDiffMinute    uint64 = 1 << 21
+	dDiffWeekday   uint64 = 1 << 22
+	dDiffNextAt    uint64 = 1 << 23
+	dIncrEvery     uint64 = 1 << 24
+	dIncrHour      uint64 = 1 << 25
+	dIncrMinute    uint64 = 1 << 26
+	dIncrWeekday   uint64 = 1 << 27
+	dIncrNextAt    uint64 = 1 << 28
 )
 
-const nUpdatable = 19
+const nUpdatable = 29
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1748,6 +2056,16 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"test_next_at\" = $", B: ""},    // test_next_at
 	{A: "\"test_checks\" = $", B: ""},     // test_checks
 	{A: "\"test_overdue_at\" = $", B: ""}, // test_overdue_at
+	{A: "\"diff_every\" = $", B: ""},      // diff_every
+	{A: "\"diff_hour\" = $", B: ""},       // diff_hour
+	{A: "\"diff_minute\" = $", B: ""},     // diff_minute
+	{A: "\"diff_weekday\" = $", B: ""},    // diff_weekday
+	{A: "\"diff_next_at\" = $", B: ""},    // diff_next_at
+	{A: "\"incr_every\" = $", B: ""},      // incr_every
+	{A: "\"incr_hour\" = $", B: ""},       // incr_hour
+	{A: "\"incr_minute\" = $", B: ""},     // incr_minute
+	{A: "\"incr_weekday\" = $", B: ""},    // incr_weekday
+	{A: "\"incr_next_at\" = $", B: ""},    // incr_next_at
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1773,6 +2091,16 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"test_next_at\" = now()", B: ""},                // test_next_at = the database's clock
 	{},                                                    // test_checks has no server-side form
 	{A: "\"test_overdue_at\" = now()", B: ""},             // test_overdue_at = the database's clock
+	{}, // diff_every has no server-side form
+	{A: "\"diff_hour\" = \"diff_hour\" + 1", B: ""},       // diff_hour = its own value plus one
+	{A: "\"diff_minute\" = \"diff_minute\" + 1", B: ""},   // diff_minute = its own value plus one
+	{A: "\"diff_weekday\" = \"diff_weekday\" + 1", B: ""}, // diff_weekday = its own value plus one
+	{A: "\"diff_next_at\" = now()", B: ""},                // diff_next_at = the database's clock
+	{},                                                    // incr_every has no server-side form
+	{A: "\"incr_hour\" = \"incr_hour\" + 1", B: ""},       // incr_hour = its own value plus one
+	{A: "\"incr_minute\" = \"incr_minute\" + 1", B: ""},   // incr_minute = its own value plus one
+	{A: "\"incr_weekday\" = \"incr_weekday\" + 1", B: ""}, // incr_weekday = its own value plus one
+	{A: "\"incr_next_at\" = now()", B: ""},                // incr_next_at = the database's clock
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1800,6 +2128,16 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // test_next_at cannot be added to
 	{}, // test_checks cannot be added to
 	{}, // test_overdue_at cannot be added to
+	{}, // diff_every cannot be added to
+	{A: "\"diff_hour\" = \"diff_hour\" + $", B: ""},       // diff_hour = its own value plus an amount
+	{A: "\"diff_minute\" = \"diff_minute\" + $", B: ""},   // diff_minute = its own value plus an amount
+	{A: "\"diff_weekday\" = \"diff_weekday\" + $", B: ""}, // diff_weekday = its own value plus an amount
+	{}, // diff_next_at cannot be added to
+	{}, // incr_every cannot be added to
+	{A: "\"incr_hour\" = \"incr_hour\" + $", B: ""},       // incr_hour = its own value plus an amount
+	{A: "\"incr_minute\" = \"incr_minute\" + $", B: ""},   // incr_minute = its own value plus an amount
+	{A: "\"incr_weekday\" = \"incr_weekday\" + $", B: ""}, // incr_weekday = its own value plus an amount
+	{}, // incr_next_at cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -1831,9 +2169,19 @@ const (
 	iTestNextAt    uint64 = 1 << 17
 	iTestChecks    uint64 = 1 << 18
 	iTestOverdueAt uint64 = 1 << 19
+	iDiffEvery     uint64 = 1 << 20
+	iDiffHour      uint64 = 1 << 21
+	iDiffMinute    uint64 = 1 << 22
+	iDiffWeekday   uint64 = 1 << 23
+	iDiffNextAt    uint64 = 1 << 24
+	iIncrEvery     uint64 = 1 << 25
+	iIncrHour      uint64 = 1 << 26
+	iIncrMinute    uint64 = 1 << 27
+	iIncrWeekday   uint64 = 1 << 28
+	iIncrNextAt    uint64 = 1 << 29
 )
 
-const nInsertable = 20
+const nInsertable = 30
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1857,6 +2205,16 @@ var insCols = [nInsertable]string{
 	"\"test_next_at\"",
 	"\"test_checks\"",
 	"\"test_overdue_at\"",
+	"\"diff_every\"",
+	"\"diff_hour\"",
+	"\"diff_minute\"",
+	"\"diff_weekday\"",
+	"\"diff_next_at\"",
+	"\"incr_every\"",
+	"\"incr_hour\"",
+	"\"incr_minute\"",
+	"\"incr_weekday\"",
+	"\"incr_next_at\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1865,7 +2223,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_backup_schedules\""
-const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\""
+const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -1884,7 +2242,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\""
+const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2252,6 +2610,196 @@ func (m *Mut) SetTestOverdueAtNull() {
 	m.expr &^= dTestOverdueAt
 }
 
+func (m *Mut) SetDiffEvery(v string) {
+	m.row.DiffEvery = v
+	m.dirty |= dDiffEvery
+	m.expr &^= dDiffEvery
+}
+
+func (m *Mut) SetDiffHour(v int32) {
+	m.row.DiffHour = v
+	m.dirty |= dDiffHour
+	m.expr &^= dDiffHour
+}
+
+// IncDiffHour adds one to the column's own value, in the database.
+func (m *Mut) IncDiffHour() {
+	m.expr |= dDiffHour
+	m.dirty &^= dDiffHour
+}
+
+// AddDiffHour adds n to the column's OWN value, in the database, for
+// the same reason IncDiffHour does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddDiffHour(n int32) {
+	m.row.DiffHour = n
+	m.dirty |= dDiffHour
+	m.expr |= dDiffHour
+}
+
+func (m *Mut) SetDiffMinute(v int32) {
+	m.row.DiffMinute = v
+	m.dirty |= dDiffMinute
+	m.expr &^= dDiffMinute
+}
+
+// IncDiffMinute adds one to the column's own value, in the database.
+func (m *Mut) IncDiffMinute() {
+	m.expr |= dDiffMinute
+	m.dirty &^= dDiffMinute
+}
+
+// AddDiffMinute adds n to the column's OWN value, in the database, for
+// the same reason IncDiffMinute does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddDiffMinute(n int32) {
+	m.row.DiffMinute = n
+	m.dirty |= dDiffMinute
+	m.expr |= dDiffMinute
+}
+
+func (m *Mut) SetDiffWeekday(v int32) {
+	m.row.DiffWeekday = v
+	m.dirty |= dDiffWeekday
+	m.expr &^= dDiffWeekday
+}
+
+// IncDiffWeekday adds one to the column's own value, in the database.
+func (m *Mut) IncDiffWeekday() {
+	m.expr |= dDiffWeekday
+	m.dirty &^= dDiffWeekday
+}
+
+// AddDiffWeekday adds n to the column's OWN value, in the database, for
+// the same reason IncDiffWeekday does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddDiffWeekday(n int32) {
+	m.row.DiffWeekday = n
+	m.dirty |= dDiffWeekday
+	m.expr |= dDiffWeekday
+}
+
+func (m *Mut) SetDiffNextAt(v time.Time) {
+	m.row.DiffNextAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dDiffNextAt
+	m.expr &^= dDiffNextAt
+}
+
+// SetDiffNextAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetDiffNextAtNow() {
+	m.expr |= dDiffNextAt
+	m.dirty &^= dDiffNextAt
+}
+
+// SetDiffNextAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetDiffNextAtNull() {
+	m.row.DiffNextAt = runtime.Null[time.Time]{}
+	m.dirty |= dDiffNextAt
+	m.expr &^= dDiffNextAt
+}
+
+func (m *Mut) SetIncrEvery(v string) {
+	m.row.IncrEvery = v
+	m.dirty |= dIncrEvery
+	m.expr &^= dIncrEvery
+}
+
+func (m *Mut) SetIncrHour(v int32) {
+	m.row.IncrHour = v
+	m.dirty |= dIncrHour
+	m.expr &^= dIncrHour
+}
+
+// IncIncrHour adds one to the column's own value, in the database.
+func (m *Mut) IncIncrHour() {
+	m.expr |= dIncrHour
+	m.dirty &^= dIncrHour
+}
+
+// AddIncrHour adds n to the column's OWN value, in the database, for
+// the same reason IncIncrHour does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddIncrHour(n int32) {
+	m.row.IncrHour = n
+	m.dirty |= dIncrHour
+	m.expr |= dIncrHour
+}
+
+func (m *Mut) SetIncrMinute(v int32) {
+	m.row.IncrMinute = v
+	m.dirty |= dIncrMinute
+	m.expr &^= dIncrMinute
+}
+
+// IncIncrMinute adds one to the column's own value, in the database.
+func (m *Mut) IncIncrMinute() {
+	m.expr |= dIncrMinute
+	m.dirty &^= dIncrMinute
+}
+
+// AddIncrMinute adds n to the column's OWN value, in the database, for
+// the same reason IncIncrMinute does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddIncrMinute(n int32) {
+	m.row.IncrMinute = n
+	m.dirty |= dIncrMinute
+	m.expr |= dIncrMinute
+}
+
+func (m *Mut) SetIncrWeekday(v int32) {
+	m.row.IncrWeekday = v
+	m.dirty |= dIncrWeekday
+	m.expr &^= dIncrWeekday
+}
+
+// IncIncrWeekday adds one to the column's own value, in the database.
+func (m *Mut) IncIncrWeekday() {
+	m.expr |= dIncrWeekday
+	m.dirty &^= dIncrWeekday
+}
+
+// AddIncrWeekday adds n to the column's OWN value, in the database, for
+// the same reason IncIncrWeekday does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddIncrWeekday(n int32) {
+	m.row.IncrWeekday = n
+	m.dirty |= dIncrWeekday
+	m.expr |= dIncrWeekday
+}
+
+func (m *Mut) SetIncrNextAt(v time.Time) {
+	m.row.IncrNextAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dIncrNextAt
+	m.expr &^= dIncrNextAt
+}
+
+// SetIncrNextAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetIncrNextAtNow() {
+	m.expr |= dIncrNextAt
+	m.dirty &^= dIncrNextAt
+}
+
+// SetIncrNextAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetIncrNextAtNull() {
+	m.row.IncrNextAt = runtime.Null[time.Time]{}
+	m.dirty |= dIncrNextAt
+	m.expr &^= dIncrNextAt
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2323,6 +2871,26 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.TestChecks.OrNull())
 		case 19:
 			args = append(args, n.row.TestOverdueAt.Arg())
+		case 20:
+			args = append(args, n.row.DiffEvery)
+		case 21:
+			args = append(args, n.row.DiffHour)
+		case 22:
+			args = append(args, n.row.DiffMinute)
+		case 23:
+			args = append(args, n.row.DiffWeekday)
+		case 24:
+			args = append(args, n.row.DiffNextAt.Arg())
+		case 25:
+			args = append(args, n.row.IncrEvery)
+		case 26:
+			args = append(args, n.row.IncrHour)
+		case 27:
+			args = append(args, n.row.IncrMinute)
+		case 28:
+			args = append(args, n.row.IncrWeekday)
+		case 29:
+			args = append(args, n.row.IncrNextAt.Arg())
 		}
 	}
 	return args
@@ -2539,6 +3107,130 @@ func (n *Ins) SetTestOverdueAtNull() {
 	n.set |= iTestOverdueAt
 }
 
+func (n *Ins) SetDiffEvery(v string) {
+	n.row.DiffEvery = v
+	n.set |= iDiffEvery
+}
+
+func (n *Ins) SetDiffHour(v int32) {
+	n.row.DiffHour = v
+	n.set |= iDiffHour
+	n.add &^= iDiffHour
+}
+
+// AddDiffHourOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetDiffHour.
+func (n *Ins) AddDiffHourOnConflict(v int32) {
+	n.row.DiffHour = v
+	n.set |= iDiffHour
+	n.add |= iDiffHour
+}
+
+func (n *Ins) SetDiffMinute(v int32) {
+	n.row.DiffMinute = v
+	n.set |= iDiffMinute
+	n.add &^= iDiffMinute
+}
+
+// AddDiffMinuteOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetDiffMinute.
+func (n *Ins) AddDiffMinuteOnConflict(v int32) {
+	n.row.DiffMinute = v
+	n.set |= iDiffMinute
+	n.add |= iDiffMinute
+}
+
+func (n *Ins) SetDiffWeekday(v int32) {
+	n.row.DiffWeekday = v
+	n.set |= iDiffWeekday
+	n.add &^= iDiffWeekday
+}
+
+// AddDiffWeekdayOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetDiffWeekday.
+func (n *Ins) AddDiffWeekdayOnConflict(v int32) {
+	n.row.DiffWeekday = v
+	n.set |= iDiffWeekday
+	n.add |= iDiffWeekday
+}
+
+func (n *Ins) SetDiffNextAt(v time.Time) {
+	n.row.DiffNextAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iDiffNextAt
+}
+
+// SetDiffNextAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetDiffNextAtNull() {
+	n.row.DiffNextAt = runtime.Null[time.Time]{}
+	n.set |= iDiffNextAt
+}
+
+func (n *Ins) SetIncrEvery(v string) {
+	n.row.IncrEvery = v
+	n.set |= iIncrEvery
+}
+
+func (n *Ins) SetIncrHour(v int32) {
+	n.row.IncrHour = v
+	n.set |= iIncrHour
+	n.add &^= iIncrHour
+}
+
+// AddIncrHourOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetIncrHour.
+func (n *Ins) AddIncrHourOnConflict(v int32) {
+	n.row.IncrHour = v
+	n.set |= iIncrHour
+	n.add |= iIncrHour
+}
+
+func (n *Ins) SetIncrMinute(v int32) {
+	n.row.IncrMinute = v
+	n.set |= iIncrMinute
+	n.add &^= iIncrMinute
+}
+
+// AddIncrMinuteOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetIncrMinute.
+func (n *Ins) AddIncrMinuteOnConflict(v int32) {
+	n.row.IncrMinute = v
+	n.set |= iIncrMinute
+	n.add |= iIncrMinute
+}
+
+func (n *Ins) SetIncrWeekday(v int32) {
+	n.row.IncrWeekday = v
+	n.set |= iIncrWeekday
+	n.add &^= iIncrWeekday
+}
+
+// AddIncrWeekdayOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetIncrWeekday.
+func (n *Ins) AddIncrWeekdayOnConflict(v int32) {
+	n.row.IncrWeekday = v
+	n.set |= iIncrWeekday
+	n.add |= iIncrWeekday
+}
+
+func (n *Ins) SetIncrNextAt(v time.Time) {
+	n.row.IncrNextAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iIncrNextAt
+}
+
+// SetIncrNextAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetIncrNextAtNull() {
+	n.row.IncrNextAt = runtime.Null[time.Time]{}
+	n.set |= iIncrNextAt
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2574,7 +3266,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 19)
+	set := make([]string, 0, 29)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2587,11 +3279,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29},
 }
 
 var assignNames = [1][]string{
-	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at"},
+	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at"},
 }
 
 // OnConflictDatabaseID upserts on the unique index over (database_id).
@@ -2654,6 +3346,18 @@ func assignAdded(c string, add uint64) (string, bool) {
 		return "\"test_minute\" = \"database_backup_schedules\".\"test_minute\" + EXCLUDED.\"test_minute\"", add&iTestMinute != 0
 	case "test_weekday":
 		return "\"test_weekday\" = \"database_backup_schedules\".\"test_weekday\" + EXCLUDED.\"test_weekday\"", add&iTestWeekday != 0
+	case "diff_hour":
+		return "\"diff_hour\" = \"database_backup_schedules\".\"diff_hour\" + EXCLUDED.\"diff_hour\"", add&iDiffHour != 0
+	case "diff_minute":
+		return "\"diff_minute\" = \"database_backup_schedules\".\"diff_minute\" + EXCLUDED.\"diff_minute\"", add&iDiffMinute != 0
+	case "diff_weekday":
+		return "\"diff_weekday\" = \"database_backup_schedules\".\"diff_weekday\" + EXCLUDED.\"diff_weekday\"", add&iDiffWeekday != 0
+	case "incr_hour":
+		return "\"incr_hour\" = \"database_backup_schedules\".\"incr_hour\" + EXCLUDED.\"incr_hour\"", add&iIncrHour != 0
+	case "incr_minute":
+		return "\"incr_minute\" = \"database_backup_schedules\".\"incr_minute\" + EXCLUDED.\"incr_minute\"", add&iIncrMinute != 0
+	case "incr_weekday":
+		return "\"incr_weekday\" = \"database_backup_schedules\".\"incr_weekday\" + EXCLUDED.\"incr_weekday\"", add&iIncrWeekday != 0
 	}
 	return "", false
 }
@@ -2678,6 +3382,16 @@ var assignFor = map[string]string{
 	"test_next_at":    "\"test_next_at\" = EXCLUDED.\"test_next_at\"",
 	"test_checks":     "\"test_checks\" = EXCLUDED.\"test_checks\"",
 	"test_overdue_at": "\"test_overdue_at\" = EXCLUDED.\"test_overdue_at\"",
+	"diff_every":      "\"diff_every\" = EXCLUDED.\"diff_every\"",
+	"diff_hour":       "\"diff_hour\" = EXCLUDED.\"diff_hour\"",
+	"diff_minute":     "\"diff_minute\" = EXCLUDED.\"diff_minute\"",
+	"diff_weekday":    "\"diff_weekday\" = EXCLUDED.\"diff_weekday\"",
+	"diff_next_at":    "\"diff_next_at\" = EXCLUDED.\"diff_next_at\"",
+	"incr_every":      "\"incr_every\" = EXCLUDED.\"incr_every\"",
+	"incr_hour":       "\"incr_hour\" = EXCLUDED.\"incr_hour\"",
+	"incr_minute":     "\"incr_minute\" = EXCLUDED.\"incr_minute\"",
+	"incr_weekday":    "\"incr_weekday\" = EXCLUDED.\"incr_weekday\"",
+	"incr_next_at":    "\"incr_next_at\" = EXCLUDED.\"incr_next_at\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2765,7 +3479,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0xfffff}
+		n := Ins{row: *r, set: 0x3fffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2778,7 +3492,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 20)
+	args := make([]any, 0, 30)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -2799,6 +3513,16 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.TestNextAt.Arg())
 	args = append(args, r.TestChecks.OrNull())
 	args = append(args, r.TestOverdueAt.Arg())
+	args = append(args, r.DiffEvery)
+	args = append(args, r.DiffHour)
+	args = append(args, r.DiffMinute)
+	args = append(args, r.DiffWeekday)
+	args = append(args, r.DiffNextAt.Arg())
+	args = append(args, r.IncrEvery)
+	args = append(args, r.IncrHour)
+	args = append(args, r.IncrMinute)
+	args = append(args, r.IncrWeekday)
+	args = append(args, r.IncrNextAt.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2845,13 +3569,23 @@ var copyCols = []string{
 	"test_next_at",
 	"test_checks",
 	"test_overdue_at",
+	"diff_every",
+	"diff_hour",
+	"diff_minute",
+	"diff_weekday",
+	"diff_next_at",
+	"incr_every",
+	"incr_hour",
+	"incr_minute",
+	"incr_weekday",
+	"incr_next_at",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [20]any
+	buf  [30]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2883,6 +3617,16 @@ func (s *rowSource) Values() []any {
 	s.buf[17] = r.TestNextAt.Ptr()
 	s.buf[18] = &r.TestChecks
 	s.buf[19] = r.TestOverdueAt.Ptr()
+	s.buf[20] = &r.DiffEvery
+	s.buf[21] = &r.DiffHour
+	s.buf[22] = &r.DiffMinute
+	s.buf[23] = &r.DiffWeekday
+	s.buf[24] = r.DiffNextAt.Ptr()
+	s.buf[25] = &r.IncrEvery
+	s.buf[26] = &r.IncrHour
+	s.buf[27] = &r.IncrMinute
+	s.buf[28] = &r.IncrWeekday
+	s.buf[29] = r.IncrNextAt.Ptr()
 	return s.buf[:]
 }
 
@@ -2903,7 +3647,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 20)
+	args := make([]any, 0, 30)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -2924,6 +3668,16 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.TestNextAt.Arg())
 	args = append(args, r.TestChecks.OrNull())
 	args = append(args, r.TestOverdueAt.Arg())
+	args = append(args, r.DiffEvery)
+	args = append(args, r.DiffHour)
+	args = append(args, r.DiffMinute)
+	args = append(args, r.DiffWeekday)
+	args = append(args, r.DiffNextAt.Arg())
+	args = append(args, r.IncrEvery)
+	args = append(args, r.IncrHour)
+	args = append(args, r.IncrMinute)
+	args = append(args, r.IncrWeekday)
+	args = append(args, r.IncrNextAt.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3201,6 +3955,26 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.TestChecks.OrNull())
 		case 18:
 			args = append(args, m.row.TestOverdueAt.Arg())
+		case 19:
+			args = append(args, m.row.DiffEvery)
+		case 20:
+			args = append(args, m.row.DiffHour)
+		case 21:
+			args = append(args, m.row.DiffMinute)
+		case 22:
+			args = append(args, m.row.DiffWeekday)
+		case 23:
+			args = append(args, m.row.DiffNextAt.Arg())
+		case 24:
+			args = append(args, m.row.IncrEvery)
+		case 25:
+			args = append(args, m.row.IncrHour)
+		case 26:
+			args = append(args, m.row.IncrMinute)
+		case 27:
+			args = append(args, m.row.IncrWeekday)
+		case 28:
+			args = append(args, m.row.IncrNextAt.Arg())
 		}
 	}
 	return args

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { SummaryTiles, type SummaryTile } from '~/components/DatabaseShell'
 import {
   ActionIcon, Alert, Anchor, Badge, Box, Button, Code, Group, Loader, Menu, Modal, NumberInput, Progress, Radio,
-  ScrollArea, SegmentedControl, Stack, Switch, Table, Text, TextInput, Textarea, Tooltip,
+  ScrollArea, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput, Textarea, Tooltip,
 } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
@@ -23,9 +23,13 @@ import {
   usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useTestBackup, useTryBackupChecks, useUndoRestore,
 } from '~/lib/queries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
+import {
+  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, kindOf, partsBars, restoreSentence, wholeServer,
+} from '~/components/BackupKinds'
 import { FS, SP, INK } from '~/theme'
 import type {
-  BackupDestination, BackupSchedule, BackupTest, BackupsView, CheckResult, DBLevel, Database, DatabaseBackup, DatabaseRestore, TestCheck,
+  BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupTest, BackupsView, CheckResult, DBLevel, Database,
+  DatabaseBackup, DatabaseRestore, TestCheck,
 } from '~/types/domain'
 
 /*
@@ -600,7 +604,9 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
   const canRestore = atLeast(level, 'owner')
   const rows = view.backups.filter((b) => b.state !== 'running')
   const onDelete = async (b: DatabaseBackup) => {
-    if (!window.confirm(`Delete the backup of ${absTime(b.startedAt)} (${bytes(b.bytes)}) everywhere it is kept? This is audited and cannot be undone.`)) return
+    const deps = view.backups.filter((x) => x.state === 'done' && x.id !== b.id && chainOf(view.backups, x).parts.some((p) => p.id === b.id))
+    const also = deps.length > 0 ? ` ${deps.length} backup${deps.length === 1 ? '' : 's'} that build${deps.length === 1 ? 's' : ''} on it ${deps.length === 1 ? 'goes' : 'go'} with it, since they cannot be restored without it.` : ''
+    if (!window.confirm(`Delete the backup of ${absTime(b.startedAt)} (${bytes(b.bytes)}) everywhere it is kept?${also} This is audited and cannot be undone.`)) return
     try {
       await del.mutateAsync({ id: database.id, backupId: b.id })
       notifyOk('Deleted', 'The file is gone from the server and the control plane.')
@@ -628,18 +634,26 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
   return (
     <Table verticalSpacing="xs" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
       <Table.Thead><Table.Tr>
-        <Table.Th>Backup</Table.Th><Table.Th>State</Table.Th><Table.Th>Size</Table.Th><Table.Th>Where</Table.Th><Table.Th>Tested</Table.Th><Table.Th></Table.Th>
+        <Table.Th>Backup</Table.Th><Table.Th>Type</Table.Th><Table.Th>State</Table.Th><Table.Th>Size</Table.Th><Table.Th>Where</Table.Th><Table.Th>Tested</Table.Th><Table.Th></Table.Th>
       </Table.Tr></Table.Thead>
       <Table.Tbody>
         {rows.map((b) => (
           <Table.Tr key={b.id} className="argus-backup">
-            <Table.Td>
+            <Table.Td style={b.baseId ? { paddingLeft: 24 } : undefined}>
               <Group gap={4} wrap="nowrap">
+                {b.baseId && <Text size={FS.meta} c="dimmed" aria-hidden>↳</Text>}
                 <Text fw={600} size={FS.body}>{absTime(b.startedAt)}</Text>
                 {b.pinned && <Tooltip label="Pinned: retention skips it" withArrow><IconPin size={12} /></Tooltip>}
               </Group>
               <Text size={FS.micro} c="dimmed" lineClamp={1}>{startedBy(b)}{b.reason ? ` · ${b.reason}` : ''}</Text>
               {b.error && <Text size={FS.micro} c="rose" lineClamp={2}>{b.error}</Text>}
+              {b.note && <Text size={FS.micro} c="amber" lineClamp={2}>{b.note}</Text>}
+            </Table.Td>
+            <Table.Td>
+              <Stack gap={2}>
+                <KindBadge kind={kindOf(b)} />
+                {wholeServer(b) && <Text size={FS.micro} c="dimmed">whole server</Text>}
+              </Stack>
             </Table.Td>
             <Table.Td><StateBadge state={b.state} /></Table.Td>
             <Table.Td><Text size={FS.meta}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
@@ -681,38 +695,125 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
   )
 }
 
+const KINDS: BackupKind[] = ['full', 'differential', 'incremental']
+
+/** The base the next backup of kind builds on, as the control plane picks it. */
+function baseFor(backups: DatabaseBackup[], kind: BackupKind): DatabaseBackup | undefined {
+  const done = backups.filter((b) => b.state === 'done' && wholeServer(b))
+  return kind === 'differential' ? done.find((b) => kindOf(b) === 'full') : done[0]
+}
+
+/** About how long and how big the last backup of this kind was. */
+function lastOf(backups: DatabaseBackup[], kind: BackupKind, format?: BackupFormat): string {
+  const b = backups.find((x) => x.state === 'done' && kindOf(x) === kind && (!format || (x.format ?? 'logical') === format))
+  if (!b) return 'no backup of this type yet'
+  const s = b.finishedAt ? Math.max(1, Math.round((Date.parse(b.finishedAt) - Date.parse(b.startedAt)) / 60000)) : 0
+  return `last one: ${s ? `about ${s} min · ` : ''}${bytes(b.bytes)}`
+}
+
 function StartModal({ database, opened, onClose, view }: { database: Database; opened: boolean; onClose: () => void; view?: BackupsView }) {
   const start = useStartBackup()
+  const { data: cat } = useQuery({ ...backupCatalogQuery(database.id), enabled: opened && !isMS(database) })
   const [reason, setReason] = useState('')
   const [dest, setDest] = useState<BackupDestination | ''>('')
+  const [kind, setKind] = useState<BackupKind>('full')
+  const [server, setServer] = useState(false)
+  const [guide, showGuide] = useDisclosure(false)
   const dflt = view?.schedule.destination ?? 'server'
+  const ms = isMS(database)
+  const backups = view?.backups ?? []
+  const physical = !ms && Boolean(cat?.catalog.physical)
+  const why = ms ? 'SQL Server takes full backups only, for now'
+    : cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
+  const base = kind === 'full' ? undefined : baseFor(backups, kind)
+  const format: BackupFormat = kind !== 'full' || server ? 'physical' : 'logical'
+  const label = kind === 'full' ? 'Back up everything now'
+    : base ? `Back up changes since ${absTime((kind === 'differential' ? base : base).startedAt)}` : 'Back up everything now (nothing to build on yet)'
   const submit = async () => {
     try {
-      await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination })
-      notifyOk('Backing up', `${isMS(database) ? 'BACKUP DATABASE' : 'pg_dump'} is running on ${database.hostname}. The list shows its progress.`)
+      await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
+        ...(ms ? {} : { kind, format }) })
+      notifyOk('Backing up', ms ? `BACKUP DATABASE is running on ${database.hostname}. The list shows its progress.`
+        : format === 'physical' ? `pg_basebackup is copying ${kind === 'full' ? 'the whole server' : 'what changed'} on ${database.hostname}. The list shows its progress.`
+          : `pg_dump is running on ${database.hostname}. The list shows its progress.`)
       onClose(); setReason('')
     } catch (err) {
       notifyError('Not started', err)
     }
   }
+  const lastDone = backups.find((b) => b.state === 'done')
+  const lastFull = backups.find((b) => b.state === 'done' && kindOf(b) === 'full')
   return (
-    <Modal opened={opened} onClose={onClose} title={`Back up ${database.dbname} now`} centered>
+    <Modal opened={opened} onClose={onClose} title={`Back up ${database.dbname} now`} centered size={ms ? 'md' : 'xl'}>
+      <BackupTypesGuide opened={guide} onClose={showGuide.close} />
       <Stack gap="sm">
-        <Text size={FS.meta} c="dimmed">
-          {isMS(database)
-            ? <>SQL Server backs it up on {database.hostname} as a copy-only backup, so the backups you already take are not affected. The agent checks it, encrypts it and deletes SQL Server’s file. Sessions keep running.</>
-            : <>pg_dump runs on {database.hostname} as the local admin account; the file is encrypted as it is written. Sessions keep running.</>}
-        </Text>
-        <TextInput label="Reason" placeholder="before the price import" value={reason} onChange={(e) => setReason(e.currentTarget.value)} maxLength={200}
-          description="Optional; shown next to the backup and in the audit log." />
-        <Box>
-          <Text size={FS.micro} c="dimmed" mb={4}>Keep it</Text>
-          <SegmentedControl value={dest || dflt} onChange={(v) => setDest(v as BackupDestination)}
-            data={[{ label: 'On the server', value: 'server' }, { label: 'Control plane', value: 'control', disabled: !view?.storage }, { label: 'Both', value: 'both', disabled: !view?.storage }]} />
-        </Box>
-        <Group justify="flex-end">
-          <Button variant="default" onClick={onClose}>Cancel</Button>
-          <Button onClick={() => void submit()} loading={start.isPending}>Back up now</Button>
+        {ms
+          ? <Text size={FS.meta} c="dimmed">SQL Server backs it up on {database.hostname} as a copy-only backup, so the backups you already take are not affected. The agent checks it, encrypts it and deletes SQL Server’s file. Sessions keep running.</Text>
+          : <>
+            {lastDone && <Text size={FS.meta} c="dimmed">Last backup: {absTime(lastDone.startedAt)} ({kindOf(lastDone)}).{lastFull ? ` Last full backup: ${absTime(lastFull.startedAt)}.` : ''}</Text>}
+            <Group justify="space-between"><Text size={FS.meta} fw={600}>What to back up</Text><GuideLink onOpen={showGuide.open} /></Group>
+            <Radio.Group value={kind} onChange={(v) => setKind(v as BackupKind)}>
+              <Group grow align="stretch" gap="xs">
+                {KINDS.map((k) => {
+                  const off = k !== 'full' && !physical
+                  const kb = k === 'full' ? undefined : baseFor(backups, k)
+                  return (
+                    <Box key={k} p="sm" component="label" style={{
+                      border: `1px solid ${kind === k ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8,
+                      opacity: off ? .55 : 1, cursor: off ? 'not-allowed' : 'pointer', background: kind === k ? 'var(--mantine-color-azure-light)' : undefined,
+                    }}>
+                      <Group justify="space-between" wrap="nowrap" mb={4}>
+                        <KindBadge kind={k} />
+                        <Radio value={k} disabled={off} aria-label={KIND_PLAIN[k]} />
+                      </Group>
+                      <Text fw={600} size={FS.body}>{KIND_PLAIN[k]}</Text>
+                      <Text size={FS.micro} c="dimmed" mb="xs">
+                        {k === 'full' ? 'A complete copy. Restores on its own.'
+                          : k === 'differential' ? (kb ? `Since ${absTime(kb.startedAt)}. A restore needs that full and this.` : 'Needs a whole-server full first; without one this run is a full.')
+                            : (kb ? `Since ${absTime(kb.startedAt)}. The smallest and fastest.` : 'Needs a whole-server full first; without one this run is a full.')}
+                      </Text>
+                      <WeekPicture bars={EXAMPLE_WEEK[k]} height={22} />
+                      <Text size={FS.micro} c="dimmed" mt={6}>{off ? why : lastOf(backups, k, k === 'full' ? (server ? 'physical' : 'logical') : undefined)}</Text>
+                    </Box>
+                  )
+                })}
+              </Group>
+            </Radio.Group>
+            <Alert color="azure" variant="light" icon={<IconInfoCircle size={14} />} p="xs">
+              You never put backups together yourself. To restore, you pick the moment to go back to, and Argus reads every backup that moment needs.
+            </Alert>
+          </>}
+        <Group align="flex-end" gap="md" grow>
+          <TextInput label="Reason" placeholder="before the price import" value={reason} onChange={(e) => setReason(e.currentTarget.value)} maxLength={200}
+            description="Optional; shown next to the backup and in the audit log." />
+          <Box>
+            <Text size={FS.micro} c="dimmed" mb={4}>Keep it</Text>
+            <SegmentedControl value={dest || dflt} onChange={(v) => setDest(v as BackupDestination)}
+              data={[{ label: 'On the server', value: 'server' }, { label: 'Control plane', value: 'control', disabled: !view?.storage }, { label: 'Both', value: 'both', disabled: !view?.storage }]} />
+          </Box>
+        </Group>
+        {!ms && (
+          <Box p="xs" style={{ border: '1px dashed var(--color-line)', borderRadius: 8 }}>
+            <Text size={FS.micro} c="dimmed">
+              Details: {format === 'physical'
+                ? <>the whole Postgres server, every database on it (pg_basebackup{kind !== 'full' ? ' --incremental' : ''}) · zstd · encrypted. A restore rebuilds it beside the live server and copies out {database.dbname}.</>
+                : <>this database only (pg_dump) · {cat?.catalog.compression ?? 'zstd'} · encrypted. Restores into any Postgres version.</>}
+            </Text>
+            {kind === 'full' && physical && (
+              <SegmentedControl mt={6} size="xs" value={server ? 'server' : 'db'} onChange={(v) => setServer(v === 'server')}
+                data={[{ label: 'This database', value: 'db' }, { label: 'Whole server (incrementals can build on it)', value: 'server' }]} />
+            )}
+            {format === 'physical' && cat && !cat.catalog.summarizeWal && (
+              <Text size={FS.micro} c="amber" mt={6}>WAL summaries are off on {database.hostname}; this backup turns them on (summarize_wal = on, a reload, no restart), and the audit log records it.</Text>
+            )}
+          </Box>
+        )}
+        <Group justify="space-between">
+          <Group gap="xs">
+            <Button onClick={() => void submit()} loading={start.isPending}>{ms ? 'Back up now' : label}</Button>
+            <Button variant="default" onClick={onClose}>Cancel</Button>
+          </Group>
+          <Text size={FS.micro} c="dimmed">One backup at a time on {database.hostname}</Text>
         </Group>
       </Stack>
     </Modal>
@@ -741,6 +842,13 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
 }) {
   const restore = useRestoreBackup()
   const { data: cat } = useQuery({ ...backupCatalogQuery(database.id), enabled: opened })
+  const { data: list } = useQuery({ ...databaseBackupsQuery(database.id), enabled: opened })
+  const moments = (list?.backups ?? [b]).filter((x) => x.state === 'done')
+  const [pickedId, setPicked] = useState(b.id)
+  const picked = moments.find((x) => x.id === pickedId) ?? b
+  const chain = chainOf(list?.backups ?? [b], picked)
+  const gone = chain.parts.filter((p) => !p.onServer && !p.onControl)
+  const broken = chain.missing || gone.length > 0
   const dba = level === 'dba'
   const [mode, setMode] = useState<'new' | 'replace'>('new')
   const ms = isMS(database)
@@ -748,11 +856,11 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const [confirm, setConfirm] = useState('')
   const [why, setWhy] = useState('')
   const nameOk = restoreNameOk(name, ms) && name !== database.dbname
-  const canSubmit = mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10
+  const canSubmit = !broken && (mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10)
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', 'T')
   const submit = async () => {
     try {
-      const r = await restore.mutateAsync({ id: database.id, backupId: b.id, mode, newName: name, reason: why.trim(), confirm })
+      const r = await restore.mutateAsync({ id: database.id, backupId: picked.id, mode, newName: name, reason: why.trim(), confirm })
       if (mode === 'new') notifyOk('Restoring', `${name} is being created on ${database.hostname}. It is added to Argus with nobody assigned when it finishes.`)
       else notifyOk('Sent to approvers', `An approver has ${r.state === 'pending' ? '30 minutes to decide' : 'it'}. Nothing changes until they say yes.`)
       onClose()
@@ -760,14 +868,33 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
       notifyError('Not started', err)
     }
   }
-  const compatible = cat ? cat.catalog.restoreVersion : null
+  const compatible = cat && !wholeServer(picked) ? cat.catalog.restoreVersion : null
   return (
     <Modal opened={opened} onClose={onClose} title={`Restore ${database.dbname}`} centered size="lg">
       <Stack gap="sm">
-        <Text size={FS.meta} c="dimmed">
-          From the backup of <b>{absTime(b.startedAt)}</b> · {bytes(b.bytes)} · {startedBy(b)}{b.reason ? ` · “${b.reason}”` : ''}
-          {b.serverVersion ? ` · ${ms ? 'SQL Server' : 'Postgres'} ${b.serverVersion}` : ''} · {b.verified ? 'verified' : 'not verified'}
+        <Text size={FS.meta}>Every backup is a moment you can go back to. Pick the moment; Argus reads every backup it needs.</Text>
+        <Select label="1 · Go back to" value={picked.id} onChange={(v) => v && setPicked(v)} allowDeselect={false} searchable
+          data={moments.map((x) => ({ value: x.id, label: `${absTime(x.startedAt)} · ${kindOf(x)}${x.reason ? ` · ${x.reason}` : ''}` }))} />
+        <Text size={FS.micro} c="dimmed" mt={-6}>
+          {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${ms ? 'SQL Server' : 'Postgres'} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
         </Text>
+        {(chain.parts.length > 1 || wholeServer(picked) || broken) && (
+          <Box p="sm" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
+            <Text size={FS.meta} fw={600} mb={6}>2 · Argus puts these together for you</Text>
+            <WeekPicture bars={partsBars(chain.parts, chain.missing)} height={26} />
+            <Text size={FS.meta} mt={6}>{restoreSentence(chain.parts, database.dbname)}</Text>
+            {broken
+              ? <Alert color="rose" variant="light" p="xs" mt={6} icon={<IconAlertTriangle size={14} />}>
+                {chain.missing ? 'A backup this moment builds on has been deleted, so it cannot be restored. Pick another moment.'
+                  : `The backup of ${absTime(gone[0]!.startedAt)} is no longer kept anywhere, so this moment cannot be restored. Pick another.`}
+              </Alert>
+              : <Text size={FS.micro} c="dimmed" mt={4}>
+                Each of the {chain.parts.length} backup{chain.parts.length === 1 ? '' : 's'} is checked against its recorded hash before anything starts.
+                {wholeServer(picked) ? ` On ${database.hostname} the server is rebuilt beside the live one (pg_combinebackup), started on a private socket, and ${database.dbname} is copied out of it; there must be room for the whole server under the postgres account's home.` : ''}
+              </Text>}
+          </Box>
+        )}
+        <Text size={FS.meta} fw={600}>{chain.parts.length > 1 || wholeServer(picked) || broken ? '3' : '2'} · Restore it</Text>
         <Radio.Group value={mode} onChange={(v) => setMode(v as 'new' | 'replace')}>
           <Stack gap="xs">
             <Box p="sm" style={{ border: `1px solid ${mode === 'new' ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8 }}>
@@ -796,7 +923,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
           <Alert color="teal" variant="light" icon={<IconCheck size={14} />} p="xs">
             {ms
               ? <>{compatible} on {database.hostname} restores it with RESTORE DATABASE, into new files beside the current ones.</>
-              : <>pg_restore {compatible} on {database.hostname} can read this backup{b.serverVersion ? ` (Postgres ${b.serverVersion})` : ''}.</>}
+              : <>pg_restore {compatible} on {database.hostname} can read this backup{picked.serverVersion ? ` (Postgres ${picked.serverVersion})` : ''}.</>}
           </Alert>
         )}
         {!database.tunnelConnected && <Alert color={AGENT_LINK_COLOR[agentLinkOf(database)]} variant="light" p="xs">{agentDownSentence(database)}</Alert>}
@@ -839,48 +966,65 @@ export function BackupSettings({ db }: { db: Database }) {
       notifyError('Not saved', err)
     }
   }
-  const at = `${String(s.atHour).padStart(2, '0')}:${String(s.atMinute).padStart(2, '0')}`
   return (
     <Group align="flex-start" gap="md" wrap="wrap">
       <Stack gap="md" style={{ flex: 1, minWidth: 320 }}>
         <SectionCard title="Schedule" action={<Switch checked={s.enabled} onChange={(e) => patch({ enabled: e.currentTarget.checked })} aria-label="Scheduled backups" />}>
-          <Group align="flex-end" gap="md">
-            <Box>
-              <Text size={FS.micro} c="dimmed" mb={4}>Every</Text>
-              <SegmentedControl value={s.every} onChange={(v) => patch({ every: v as BackupSchedule['every'], ...(v === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
-                data={[{ label: 'hour', value: 'hourly' }, { label: 'day', value: 'daily' }, { label: 'week', value: 'weekly' }]} disabled={!s.enabled} />
-            </Box>
-            {s.every === 'weekly' && (
-              <Box>
-                <Text size={FS.micro} c="dimmed" mb={4}>On</Text>
-                <SegmentedControl value={String(s.weekday)} onChange={(v) => patch({ weekday: Number(v) })} disabled={!s.enabled}
-                  data={['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => ({ label: d, value: String(i) }))} />
-              </Box>
-            )}
-            <TextInput label={s.every === 'hourly' ? 'At minute' : 'At'} w={110} ff="monospace" disabled={!s.enabled}
-              value={s.every === 'hourly' ? String(s.atMinute).padStart(2, '0') : at}
-              onChange={(e) => {
-                const v = e.currentTarget.value
-                if (s.every === 'hourly') { const m = Number(v); if (Number.isInteger(m) && m >= 0 && m < 60) patch({ atMinute: m }); return }
-                const m = /^(\d{1,2}):(\d{2})$/.exec(v)
-                if (m && Number(m[1]) < 24 && Number(m[2]) < 60) patch({ atHour: Number(m[1]), atMinute: Number(m[2]) })
-              }} />
-            <Text size={FS.micro} c="dimmed" pb={8}>control plane time</Text>
-          </Group>
+          {!isMS(db) && (
+            <Group gap="xs" mb="sm">
+              {PRESETS.map((p) => (
+                <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
+                  variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
+                  rightSection={p.hint ? <Text size={FS.micro} c="teal">{p.hint}</Text> : undefined}>
+                  {p.label}
+                </Button>
+              ))}
+              <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
+            </Group>
+          )}
+          <Stack gap={0}>
+            <RhythmRow kind="full" db={db} on={s.enabled} fixed
+              r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
+              onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
+                ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
+              chains={chainsOn(s)} />
+            {!isMS(db) && <>
+              <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
+                r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
+                onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
+              <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
+                r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
+                onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
+            </>}
+          </Stack>
+          {chainsOn(s) && cat && !cat.catalog.physical && (
+            <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
+              Differentials and incrementals need whole-server backups, which this server cannot take: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.
+            </Alert>
+          )}
+          {chainsOn(s) && cat?.catalog.physical && !cat.catalog.summarizeWal && (
+            <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
+              The first run turns WAL summaries on (summarize_wal = on): a reload, no restart, recorded in the audit log. Incrementals need them.
+            </Alert>
+          )}
           <Text size={FS.micro} c="dimmed" mt="sm">
-            {s.enabled && saved?.nextRunAt && !dirty ? `Next run ${absTime(saved.nextRunAt)}. ` : ''}
+            Control plane time. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}. ` : ''}
+            {chainsOn(s) ? 'When two fall at the same time the full runs. If a chain is broken (a backup was deleted, or WAL summaries have a gap) the next run is a full and says why. ' : ''}
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
         </SectionCard>
         {!isMS(db) && <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} />}
         <SectionCard title="Keep">
           <Group align="flex-end" gap="md">
-            <NumberInput label="Last" value={s.keepLast} onChange={(v) => patch({ keepLast: Number(v) || 1 })} min={1} max={1000} w={120} suffix=" runs" />
+            <NumberInput label="The last" value={s.keepLast} onChange={(v) => patch({ keepLast: Number(v) || 1 })} min={1} max={1000} w={120}
+              suffix={chainsOn(s) ? ' fulls' : ' runs'} description={chainsOn(s) ? 'and everything that builds on them' : undefined} />
             <NumberInput label="And anything newer than" value={s.keepDays} onChange={(v) => patch({ keepDays: Number(v) || 0 })} min={0} max={3650} w={150} suffix=" days"
               description="0 keeps by count only" />
           </Group>
           <Text size={FS.micro} c="dimmed" mt="sm">
-            Older backups are deleted after each successful run, each deletion audited. Pinned backups are never deleted. Manual backups count.
+            {chainsOn(s)
+              ? 'A full is never deleted while a backup you keep still needs it: whole chains go together, oldest first, each deletion audited. Pinning any backup keeps its chain. Manual backups count.'
+              : 'Older backups are deleted after each successful run, each deletion audited. Pinned backups are never deleted. Manual backups count.'}
           </Text>
         </SectionCard>
         <SectionCard title="Where">
@@ -937,7 +1081,86 @@ function pick(s: BackupSchedule) {
     enabled: s.enabled, every: s.every, atHour: s.atHour, atMinute: s.atMinute, weekday: s.weekday, destination: s.destination, keepLast: s.keepLast, keepDays: s.keepDays,
     testEvery: s.testEvery, testHour: s.testHour, testMinute: s.testMinute, testWeekday: s.testWeekday,
     testChecks: (s.testChecks ?? []).map((c) => ({ name: c.name, sql: c.sql })),
+    diffEvery: s.diffEvery ?? 'off', diffHour: s.diffHour ?? 2, diffMinute: s.diffMinute ?? 0, diffWeekday: s.diffWeekday ?? 0,
+    incrEvery: s.incrEvery ?? 'off', incrHour: s.incrHour ?? 2, incrMinute: s.incrMinute ?? 0, incrWeekday: s.incrWeekday ?? 0,
   }
+}
+
+/* ── Settings: one row per backup type ──────────────────────────────────── */
+
+const chainsOn = (s: BackupSchedule) => (s.diffEvery ?? 'off') !== 'off' || (s.incrEvery ?? 'off') !== 'off'
+
+interface Rhythm { every: BackupRhythm; hour: number; minute: number; weekday: number }
+
+const PRESETS: { id: string; label: string; hint?: string; apply: (s: BackupSchedule) => Partial<BackupSchedule> }[] = [
+  { id: 'daily-full', label: 'Full every day', apply: () => ({ every: 'daily', diffEvery: 'off', incrEvery: 'off' }) },
+  { id: 'weekly-incr', label: 'Weekly full, daily incremental', hint: 'for big databases',
+    apply: (s) => ({ every: 'weekly', diffEvery: 'off', incrEvery: 'daily', incrHour: s.atHour, incrMinute: s.atMinute }) },
+  { id: 'weekly-diff', label: 'Weekly full, daily differential',
+    apply: (s) => ({ every: 'weekly', incrEvery: 'off', diffEvery: 'daily', diffHour: s.atHour, diffMinute: s.atMinute }) },
+]
+
+/** Which preset the schedule is, or custom. */
+export function presetOf(s: BackupSchedule): string {
+  const d = s.diffEvery ?? 'off', i = s.incrEvery ?? 'off'
+  if (s.every === 'daily' && d === 'off' && i === 'off') return 'daily-full'
+  if (s.every === 'weekly' && d === 'off' && i === 'daily') return 'weekly-incr'
+  if (s.every === 'weekly' && d === 'daily' && i === 'off') return 'weekly-diff'
+  return 'custom'
+}
+
+function describeRhythm(r: Rhythm): string {
+  const at = `${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')}`
+  switch (r.every) {
+    case 'off': return 'Off'
+    case 'hourly': return `Every hour at :${String(r.minute).padStart(2, '0')}`
+    case 'weekly': return `Every ${DAYS[r.weekday]} at ${at}`
+  }
+  return `Every day at ${at}`
+}
+
+const ROW_WHAT: Record<BackupKind, (chains: boolean) => string> = {
+  full: (chains) => chains ? 'Whole server. Starts a new chain.' : 'This database (pg_dump). Restores into any Postgres version.',
+  differential: () => 'Changes since the last full.',
+  incremental: () => 'Changes since the last backup. Skipped when a full or differential runs.',
+}
+
+function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
+  kind: BackupKind; r: Rhythm; onChange: (r: Rhythm) => void; on: boolean; fixed?: boolean; chains: boolean; db: Database
+}) {
+  const active = fixed || r.every !== 'off'
+  const at = `${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')}`
+  return (
+    <Group gap="md" py="xs" wrap="wrap" align="center" style={{ borderTop: kind === 'full' ? undefined : '1px solid var(--color-line)' }}>
+      {!isMS(db) && (fixed
+        ? <Box w={36} />
+        : <Switch checked={active} disabled={!on} aria-label={`${kind} backups`}
+          onChange={(e) => onChange({ ...r, every: e.currentTarget.checked ? 'daily' : 'off' })} />)}
+      {!isMS(db) && <Box w={100}><KindBadge kind={kind} /></Box>}
+      <Box style={{ flex: 1, minWidth: 180 }}>
+        <Text size={FS.body} fw={active ? 600 : 400} c={active ? undefined : 'dimmed'}>{describeRhythm({ ...r, every: active ? r.every : 'off' })}</Text>
+        <Text size={FS.micro} c="dimmed">{ROW_WHAT[kind](chains)}</Text>
+      </Box>
+      {active && (
+        <Group gap="xs" align="flex-end" wrap="wrap">
+          <SegmentedControl size="xs" value={r.every} disabled={!on} onChange={(v) => onChange({ ...r, every: v as BackupRhythm })}
+            data={[{ label: 'hour', value: 'hourly' }, { label: 'day', value: 'daily' }, { label: 'week', value: 'weekly' }]} />
+          {r.every === 'weekly' && (
+            <SegmentedControl size="xs" value={String(r.weekday)} disabled={!on} onChange={(v) => onChange({ ...r, weekday: Number(v) })}
+              data={['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => ({ label: d, value: String(i) }))} />
+          )}
+          <TextInput size="xs" w={80} ff="monospace" disabled={!on} aria-label={`${kind} time`}
+            value={r.every === 'hourly' ? String(r.minute).padStart(2, '0') : at}
+            onChange={(e) => {
+              const v = e.currentTarget.value
+              if (r.every === 'hourly') { const m = Number(v); if (Number.isInteger(m) && m >= 0 && m < 60) onChange({ ...r, minute: m }); return }
+              const m = /^(\d{1,2}):(\d{2})$/.exec(v)
+              if (m && Number(m[1]) < 24 && Number(m[2]) < 60) onChange({ ...r, hour: Number(m[1]), minute: Number(m[2]) })
+            }} />
+        </Group>
+      )}
+    </Group>
+  )
 }
 
 const MAX_CHECKS = 20

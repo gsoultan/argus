@@ -187,3 +187,41 @@ cluster and stops unless it is healthy. `a.upgrading` (sync.Map) marks the
 ones this process runs, so the watch ends one a restart left
 (`abandonedUpgrade`). `clusterAllows` refuses `postgres_upgrade` (major) on
 a cluster member. Starting one needs org admin/owner plus DBA.
+
+## Backup types and chains (2026-12)
+
+Full, differential, incremental. Design: `plans/backup-types`. Postgres
+first; SQL Server, MySQL and MongoDB stay logical full only (the routes
+refuse anything else).
+
+- Formats: `logical` (pg_dump of one database, any version) and `physical`
+  (whole server, `pg_basebackup -F tar -X fetch`, PG >= `tunnel.PhysicalMinMajor`
+  17). Differentials and incrementals are always physical. Physical needs
+  `summarize_wal=on`; the grant's `Summaries` lets the agent turn it on (a
+  reload, audited `db.backup_summaries_on`).
+- Rows (migration 123): `kind`, `format`, `base_id` (what it builds on: the
+  previous backup for an incremental, the full for a differential),
+  `chain_id` (the full's id), `note`. Schedules have `diff_*` and `incr_*`
+  rhythms beside the full's; when two fall due together the bigger kind runs
+  (`DueKind`), and each due rhythm advances.
+- Agent (`backup_physical.go`, helper ops `physical-*` in
+  `backup_physical_helper.go`, run as postgres): holds a temporary physical
+  slot for the run, compresses zstd in the daemon, and keeps the
+  `backup_manifest` beside the archive (`<id>.manifest`) because the next
+  incremental passes it to `--incremental`. A missing base manifest, a WAL
+  summary gap or a too-old server becomes a full with a `Note`.
+- Restore of a chain: the grant lists `Parts` (full first, at most
+  `MaxBackupParts`); each part is hashed, decrypted and unpacked
+  (`untarSafe`: only regular files and dirs), then `pg_combinebackup` →
+  `pg_ctl start` on a socket in `~postgres/argus-restore/r-<id>` → `pg_dump
+  | pg_restore` of the one database → drop. Needs room for the whole server
+  under the postgres home (`physicalRoomFactor`). Control: `readGrant`,
+  `streamParts` in `backup_chain.go`.
+- Retention counts whole chains; deleting a backup cascades to dependents
+  and is refused while one runs or is pinned.
+- Console: `BackupKinds.tsx` (badges, week picture, "How backup types work"
+  guide, `restoreSentence`), kind cards in the start modal, restore modal
+  "Go back to / Argus puts these together / Restore it", schedule presets.
+- Tests: `TestPhysicalChainBacksUpAndRestoresEachMoment` (PG17+, not as
+  root: pg_ctl refuses), control `backup_chain_test.go`,
+  `web/src/components/__tests__/backupKinds.test.tsx`.
