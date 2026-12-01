@@ -90,9 +90,9 @@ func (a *API) backupKeyFor(ctx context.Context) (*ecdh.PrivateKey, error) {
 func (a *API) backupGrant(ctx context.Context, email string, db Database, b tunnel.GrantBackup) (string, tunnel.Grant, error) {
 	b.DatabaseID, b.Name, b.Host, b.Port, b.AdminUser = db.ID, db.Name, db.Host, db.Port, db.AdminUser
 	switch db.Engine {
-	case tunnel.EngineMSSQL, tunnel.EngineMySQL:
-		// SQL Server and MySQL sign in with an admin or option file (or
-		// MySQL's root over its socket), not as an OS account.
+	case tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineMongoDB:
+		// SQL Server, MySQL and MongoDB sign in with an admin or option file
+		// (or MySQL's root over its socket), not as an OS account.
 		b.Engine, b.ConfigPath, b.AdminUser = db.Engine, db.ConfigPath, ""
 	}
 	b.Organization = tenantIDOf(ctx)

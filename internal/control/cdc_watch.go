@@ -158,7 +158,7 @@ type cdcKey struct {
 	Port    int
 }
 
-// RunCDCWatch watches every organization's Postgres servers until ctx ends.
+// RunCDCWatch watches every organization's servers until ctx ends.
 func (a *API) RunCDCWatch(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -177,7 +177,7 @@ func (a *API) RunCDCWatch(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// WatchCDC reads every Postgres server once, for the organization on ctx.
+// WatchCDC reads every server once, for the organization on ctx.
 func (a *API) WatchCDC(ctx context.Context, now time.Time) {
 	dbs, err := a.store.Databases(ctx, "")
 	if err != nil {
@@ -188,6 +188,12 @@ func (a *API) WatchCDC(ctx context.Context, now time.Time) {
 		mu := cdcLock(tenantIDOf(ctx), key)
 		mu.Lock()
 		a.watchCDCServer(ctx, key, group, now)
+		mu.Unlock()
+	}
+	for key, group := range cdcLogGroups(dbs) {
+		mu := cdcLock(tenantIDOf(ctx), key)
+		mu.Lock()
+		a.watchCDCLog(ctx, key, group, now)
 		mu.Unlock()
 	}
 	for _, db := range dbs {
@@ -229,6 +235,10 @@ func (a *API) WatchCDCOf(ctx context.Context, db Database) error {
 		return err
 	}
 	k := cdcKey{db.AssetID, db.Port}
+	if db.Engine == tunnel.EngineMySQL || db.Engine == tunnel.EngineMongoDB {
+		a.watchCDCLog(ctx, k, cdcLogGroups(dbs)[k], time.Now().UTC())
+		return nil
+	}
 	a.watchCDCServer(ctx, k, cdcGroups(dbs)[k], time.Now().UTC())
 	return nil
 }

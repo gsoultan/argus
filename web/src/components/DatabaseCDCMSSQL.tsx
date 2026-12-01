@@ -241,25 +241,27 @@ function MSBody({ v, narrow, dba, onOpenSql, onReadNow, reading, onAskForAccess 
   )
 }
 
-function SqlButton({ sql, name, dba, onOpenSql, compact }: { sql: string; name: string; dba: boolean; onOpenSql?: (sql: string, name: string) => void; compact?: boolean }) {
+export function SqlButton({ sql, name, dba, onOpenSql, compact, copyLabel = 'Copy SQL' }: {
+  sql: string; name: string; dba: boolean; onOpenSql?: (sql: string, name: string) => void; compact?: boolean; copyLabel?: string
+}) {
   const size = compact ? 'compact-xs' : 'xs'
   return dba && onOpenSql
     ? <Button size={size} mt={compact ? undefined : 'sm'} variant="default" onClick={() => onOpenSql(sql, name)}>Open in editor</Button>
-    : <CopyButton value={sql}>{({ copied, copy }) => <Button size={size} mt={compact ? undefined : 'sm'} variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy SQL'}</Button>}</CopyButton>
+    : <CopyButton value={sql}>{({ copied, copy }) => <Button size={size} mt={compact ? undefined : 'sm'} variant="default" onClick={copy}>{copied ? 'Copied' : copyLabel}</Button>}</CopyButton>
 }
 
-function MSProblemRow({ p, first, dba, narrow, onOpenSql }: {
-  p: CDCMSProblem; first: boolean; dba: boolean; narrow: boolean; onOpenSql?: (sql: string, name: string) => void
+export function MSProblemRow({ p, first, dba, narrow, onOpenSql, copyLabel }: {
+  p: CDCMSProblem; first: boolean; dba: boolean; narrow: boolean; onOpenSql?: (sql: string, name: string) => void; copyLabel?: string
 }) {
   return (
     <Group px="md" py="sm" gap={narrow ? 'xs' : 'md'} wrap={narrow ? 'wrap' : 'nowrap'} justify="space-between" style={{ borderTop: first ? undefined : '1px solid var(--color-line)' }}>
       <Box style={{ minWidth: 0 }}>
-        <Text size={FS.body} fw={600} c={p.severity === 'critical' ? 'rose' : undefined}>{p.title}</Text>
+        <Text size={FS.body} fw={600} c={p.severity === 'critical' ? 'rose' : p.severity === 'info' ? 'dimmed' : undefined}>{p.title}</Text>
         <Text size={FS.meta} c="dimmed">{p.detail}</Text>
       </Box>
       <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
         {p.fix && <FixBadge fix={p.fix} />}
-        {p.sql && <SqlButton sql={p.sql} name="Change capture" dba={dba} onOpenSql={onOpenSql} compact />}
+        {p.sql && <SqlButton sql={p.sql} name="Change capture" dba={dba} onOpenSql={onOpenSql} compact copyLabel={copyLabel} />}
       </Group>
     </Group>
   )

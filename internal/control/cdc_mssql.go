@@ -84,8 +84,8 @@ type CDCMSDatabase struct {
 	Alerted    []string            `json:"alerted"`
 }
 
-// cdcMSProblem is something wrong that rings the bell while it lasts.
-type cdcMSProblem struct {
+// cdcProblem is something wrong that rings the bell while it lasts.
+type cdcProblem struct {
 	Kind     string `json:"kind"`
 	Severity string `json:"severity"`
 	Title    string `json:"title"`
@@ -98,8 +98,8 @@ type cdcMSProblem struct {
 	SQL string `json:"sql,omitempty"`
 }
 
-func msProblem(kind, severity, title, detail string) cdcMSProblem {
-	return cdcMSProblem{Kind: kind, Severity: severity, Title: title, Detail: detail}
+func newCDCProblem(kind, severity, title, detail string) cdcProblem {
+	return cdcProblem{Kind: kind, Severity: severity, Title: title, Detail: detail}
 }
 
 // cdcMSJob finds a job of the reading.
@@ -175,42 +175,42 @@ func cdcMSFixes(st *tunnel.MSCDCStatus) []string {
 	return out
 }
 
-// cdcMSProblems is what is wrong with a reading, given the readers Argus
+// cdcProblems is what is wrong with a reading, given the readers Argus
 // remembers and the server's settings.
-func cdcMSProblems(db Database, st *tunnel.MSCDCStatus, readers []CDCMSReader, set CDCSettings, now time.Time) []cdcMSProblem {
+func cdcProblems(db Database, st *tunnel.MSCDCStatus, readers []CDCMSReader, set CDCSettings, now time.Time) []cdcProblem {
 	if st == nil || !st.Enabled {
 		return nil
 	}
-	var out []cdcMSProblem
+	var out []cdcProblem
 	agentDown := st.AgentState == "Stopped"
 	if agentDown {
 		how := "Start the SQL Server Agent service."
 		if !strings.EqualFold(st.Platform, "Windows") {
 			how = "On Linux, run mssql-conf set sqlagent.enabled true and restart SQL Server."
 		}
-		out = append(out, msProblem("agent", "critical",
+		out = append(out, newCDCProblem("agent", "critical",
 			fmt.Sprintf("SQL Server Agent is stopped on %s, so change data capture is not running", db.Hostname),
 			"The capture job runs under Agent. Until it runs again no change is captured, and the log of every database with change data capture keeps growing. "+how))
 	}
 	if j := cdcMSJob(st, "capture"); j != nil && !agentDown {
 		switch {
 		case !j.Enabled:
-			out = append(out, msProblem("capture-off", "warning",
+			out = append(out, newCDCProblem("capture-off", "warning",
 				fmt.Sprintf("The capture job of %s is turned off", db.Name),
 				fmt.Sprintf("%s is disabled, so no change is captured and the log cannot be reused. Argus does not turn a job on; enable it in SQL Server Agent, or run sys.sp_cdc_start_job.", j.Name)))
 		case !j.Running:
-			out = append(out, msProblem("capture", "warning",
+			out = append(out, newCDCProblem("capture", "warning",
 				fmt.Sprintf("The capture job of %s is not running", db.Name),
 				fmt.Sprintf("%s stopped. No change is captured until it runs again, and the log keeps growing.", j.Name)))
 		}
 	}
 	if j := cdcMSJob(st, "cleanup"); j != nil && !agentDown && j.LastOutcome == "failed" && !j.Running {
-		out = append(out, msProblem("cleanup", "warning",
+		out = append(out, newCDCProblem("cleanup", "warning",
 			fmt.Sprintf("The cleanup job of %s failed", db.Name),
 			fmt.Sprintf("%s's last run failed, so change tables keep growing past their retention. Its history in SQL Server Agent says why.", j.Name)))
 	}
 	if st.LogReuseWait == "REPLICATION" && st.LogUsedPct >= 80 {
-		out = append(out, msProblem("log", "critical",
+		out = append(out, newCDCProblem("log", "critical",
 			fmt.Sprintf("The log of %s is %.0f%% full and waits for change data capture", db.Name, st.LogUsedPct),
 			"SQL Server cannot reuse the log until the capture job has read it. When the log cannot grow, the database stops taking writes."))
 	}
@@ -226,7 +226,7 @@ func cdcMSProblems(db Database, st *tunnel.MSCDCStatus, readers []CDCMSReader, s
 			if left > 0 {
 				leftWords = fmt.Sprintf("In about %s the cleanup job deletes changes it has not read yet", durationWords(left))
 			}
-			out = append(out, msProblem("away:"+r.key(), "warning",
+			out = append(out, newCDCProblem("away:"+r.key(), "warning",
 				fmt.Sprintf("%s has not read changes from %s for %s", r.words(), db.Name, durationWords(away)),
 				fmt.Sprintf("%s, and it must then take a new snapshot. The retention is %s. Bring the reader back, or keep changes longer.", leftWords, durationWords(time.Duration(ret)*time.Minute))))
 		}
@@ -244,8 +244,8 @@ func cdcMSRetention(st *tunnel.MSCDCStatus) int {
 
 // cdcMSPanelProblems is the problems as the panel shows them: each with
 // who fixes it, and the statement where one does.
-func cdcMSPanelProblems(db Database, st *tunnel.MSCDCStatus, d CDCMSDatabase, set CDCSettings, now time.Time) []cdcMSProblem {
-	ps := cdcMSProblems(db, st, d.Readers, set, now)
+func cdcMSPanelProblems(db Database, st *tunnel.MSCDCStatus, d CDCMSDatabase, set CDCSettings, now time.Time) []cdcProblem {
+	ps := cdcProblems(db, st, d.Readers, set, now)
 	auto := map[string]bool{}
 	if set.Autofix {
 		for _, k := range cdcMSFixes(st) {
@@ -273,7 +273,7 @@ func cdcMSPanelProblems(db Database, st *tunnel.MSCDCStatus, d CDCMSDatabase, se
 		}
 	}
 	if ps == nil {
-		ps = []cdcMSProblem{}
+		ps = []cdcProblem{}
 	}
 	return ps
 }
@@ -375,7 +375,7 @@ func (a *API) watchCDCMS(ctx context.Context, db Database, now time.Time) {
 	}
 
 	readers := cdcMSMergeReaders(prev.Readers, st.Readers, now)
-	problems := cdcMSProblems(db, st, readers, srv.Settings, now)
+	problems := cdcProblems(db, st, readers, srv.Settings, now)
 	open := map[string]bool{}
 	for _, k := range prev.Alerted {
 		open[k] = true

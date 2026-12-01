@@ -289,6 +289,8 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.msRun(ctx, data)
 	case tunnel.EngineMySQL:
 		return j.myRun(ctx, data)
+	case tunnel.EngineMongoDB:
+		return j.mongoCDC(ctx)
 	}
 	switch j.b.Job {
 	case tunnel.BackupJobCatalog:

@@ -318,6 +318,9 @@ func _assertCDCServerShape(m m0.CDCServer) {
 		m.FullAlerted,
 		m.Autofix,
 		m.AwayPct,
+		m.LogReading,
+		m.LogReaders,
+		m.LogAlerted,
 	}
 }
 

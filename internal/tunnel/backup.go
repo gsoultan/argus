@@ -420,6 +420,9 @@ type BackupResult struct {
 	CDC *PGCDCStatus `json:"cdc,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
+	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
+	MyCDC    *MyCDCStatus    `json:"myCdc,omitempty"`
+	MongoCDC *MongoCDCStatus `json:"mongoCdc,omitempty"`
 	// For a dump: what was written, which can differ from what was asked
 	// (a full when an incremental could not build on its base), and why.
 	Kind   string `json:"kind,omitempty"`
@@ -471,6 +474,8 @@ func ValidBackupDBName(engine, name string) bool {
 		return ValidMSSQLDB(name)
 	case EngineMySQL:
 		return ValidMySQLDB(name)
+	case EngineMongoDB:
+		return ValidMongoDB(name)
 	}
 	return ValidDBName.MatchString(name)
 }
@@ -516,7 +521,7 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("MySQL backups are full backups only, for now")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobCDC:
 		default:
 			return fmt.Errorf("MySQL has no %s job", b.Job)
 		}
@@ -525,6 +530,18 @@ func (b *GrantBackup) Validate() error {
 		}
 		if b.ConfigPath != "" && !ValidMySQLOptionFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an option file the agent will read", b.ConfigPath)
+		}
+	case EngineMongoDB:
+		// Only the change capture watch's reading: MongoDB backups are not
+		// in Argus.
+		if b.Job != BackupJobCDC {
+			return fmt.Errorf("MongoDB has no %s job", b.Job)
+		}
+		if b.Kind != "" || b.Format != "" || len(b.Parts) > 0 || b.Restore != nil {
+			return errors.New("a MongoDB change capture reading is not a backup")
+		}
+		if b.ConfigPath != "" && !ValidMongoAdminFile(b.ConfigPath) {
+			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
 		}
 	default:
 		return fmt.Errorf("backups are not for %s", b.Engine)
@@ -557,6 +574,9 @@ func (b *GrantBackup) Validate() error {
 		}
 		if b.Engine != EngineMSSQL && (b.CDC.Op == CDCStartJob || b.CDC.Op == CDCStartAgent) {
 			return errors.New("starting a capture job is for SQL Server")
+		}
+		if (b.Engine == EngineMySQL || b.Engine == EngineMongoDB) && b.CDC.Op != CDCStatus {
+			return fmt.Errorf("%s change capture is read only", b.Engine)
 		}
 	case BackupJobDump:
 		if !ValidBackupID.MatchString(b.BackupID) {
