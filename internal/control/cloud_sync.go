@@ -74,7 +74,18 @@ func (a *API) runCloudSync(ctx context.Context, interval, settle time.Duration) 
 // syncCloudAccountSoon reads an account in the background, on a context
 // that keeps the request's organization but not its deadline.
 func (a *API) syncCloudAccountSoon(ctx context.Context, c CloudAccount) {
-	go a.SyncCloudAccount(context.WithoutCancel(ctx), c)
+	ctx = context.WithoutCancel(ctx)
+	a.cloudReadLater(func() { a.SyncCloudAccount(ctx, c) })
+}
+
+// cloudReadLater runs a cloud read in the background, or at once when
+// cloud.readsInline is set.
+func (a *API) cloudReadLater(read func()) {
+	if a.cloud.readsInline {
+		read()
+		return
+	}
+	go read()
 }
 
 // cloudFollowReads is how many reads of a region follow a change made in
@@ -106,12 +117,12 @@ func (a *API) syncCloudAfterChange(ctx context.Context, c CloudAccount, region s
 	if regional {
 		a.followRegion(tenantIDOf(ctx)+"/"+c.ID, region)
 	}
-	go func() {
+	a.cloudReadLater(func() {
 		if regional {
 			a.readWhenFree(func() bool { return a.syncCloudRegions(ctx, c, []string{region}) })
 		}
 		a.readWhenFree(func() bool { return a.SyncCloudAccount(ctx, c) })
-	}()
+	})
 }
 
 func (a *API) readWhenFree(read func() bool) {

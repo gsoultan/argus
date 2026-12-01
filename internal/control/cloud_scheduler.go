@@ -472,7 +472,7 @@ func (a *API) act(ctx context.Context, s CloudSchedule, run *CloudScheduleRun, w
 	// instances before they were started or stopped.
 	for _, c := range touched {
 		bg := context.WithoutCancel(ctx)
-		go a.readWhenFree(func() bool { return a.SyncCloudAccount(bg, c) })
+		a.cloudReadLater(func() { a.readWhenFree(func() bool { return a.SyncCloudAccount(bg, c) }) })
 	}
 }
 

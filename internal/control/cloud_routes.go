@@ -48,6 +48,12 @@ type cloudState struct {
 	// bases caches each identity's answer from its provider for a few
 	// minutes, by provider and identity id; bounded like identities.
 	bases map[string]cachedBase
+	// readsInline has the reads a connection, a change or a schedule asks
+	// for run before the call that asked returns, rather than in the
+	// background. Tests set it, once, before the API serves anything: their
+	// provider is an in-memory fake they change between requests, and a
+	// read still running in the background would race with that change.
+	readsInline bool
 }
 
 type cachedBase struct {
