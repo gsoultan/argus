@@ -44,9 +44,11 @@ type Row struct {
 	WalDisk     int64
 	Unkeyed     []string
 	FullAlerted bool
+	Autofix     bool
+	AwayPct     int32
 }
 
-const nCols = 22
+const nCols = 24
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -158,6 +160,10 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.WalDisk))
 	case 21:
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.FullAlerted)
+	case 22:
+		ok = runtime.Stash(q.bools[:], &q.nbo, r.Autofix)
+	case 23:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.AwayPct))
 	}
 	q.over = q.over || !ok
 }
@@ -337,6 +343,8 @@ var (
 	WalDisk     = Int64Col{19}
 	Unkeyed     = TextArrayCol{20}
 	FullAlerted = BoolCol{21}
+	Autofix     = BoolCol{22}
+	AwayPct     = Int32Col{23}
 )
 
 // UUIDCol addresses a uuid column.
@@ -609,7 +617,7 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 1, 2, 3, 4, 6, 7, 14, 16:
+		case 1, 2, 3, 4, 6, 7, 14, 16, 23:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		case 8, 11, 12, 13, 20:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
@@ -620,9 +628,9 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 1, 2, 3, 4, 6, 7, 14, 15, 16, 18, 19:
+		case 1, 2, 3, 4, 6, 7, 14, 15, 16, 18, 19, 23:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 5, 17, 21:
+		case 5, 17, 21, 22:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		case 8, 11, 12, 13:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
@@ -811,8 +819,18 @@ func (q Query) UnkeyedContainedBy(v ...string) Query { return q.Where(Unkeyed.Co
 func (q Query) UnkeyedOverlaps(v ...string) Query    { return q.Where(Unkeyed.Overlaps(v...)) }
 func (q Query) FullAlertedEq(v bool) Query           { return q.Where(FullAlerted.Eq(v)) }
 func (q Query) FullAlertedNotEq(v bool) Query        { return q.Where(FullAlerted.NotEq(v)) }
+func (q Query) AutofixEq(v bool) Query               { return q.Where(Autofix.Eq(v)) }
+func (q Query) AutofixNotEq(v bool) Query            { return q.Where(Autofix.NotEq(v)) }
+func (q Query) AwayPctEq(v int32) Query              { return q.Where(AwayPct.Eq(v)) }
+func (q Query) AwayPctNotEq(v int32) Query           { return q.Where(AwayPct.NotEq(v)) }
+func (q Query) AwayPctGt(v int32) Query              { return q.Where(AwayPct.Gt(v)) }
+func (q Query) AwayPctGte(v int32) Query             { return q.Where(AwayPct.Gte(v)) }
+func (q Query) AwayPctLt(v int32) Query              { return q.Where(AwayPct.Lt(v)) }
+func (q Query) AwayPctLte(v int32) Query             { return q.Where(AwayPct.Lte(v)) }
+func (q Query) AwayPctIn(v ...int32) Query           { return q.Where(AwayPct.In(v...)) }
+func (q Query) AwayPctNotIn(v ...int32) Query        { return q.Where(AwayPct.NotIn(v...)) }
 
-const selectPrefix = `SELECT "asset_id", "port", "idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted" FROM "cdc_servers"`
+const selectPrefix = `SELECT "asset_id", "port", "idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted", "autofix", "away_pct" FROM "cdc_servers"`
 const countPrefix = `SELECT count(*) FROM "cdc_servers"`
 const existsPrefix = `SELECT 1 FROM "cdc_servers"`
 const existsSuffix = ` LIMIT 1`
@@ -869,6 +887,8 @@ var orderTable = [nCols][4]string{
 	{"\"wal_disk\"", "\"wal_disk\" DESC", "\"wal_disk\" ASC NULLS FIRST", "\"wal_disk\" DESC NULLS LAST"},
 	{"\"unkeyed\"", "\"unkeyed\" DESC", "\"unkeyed\" ASC NULLS FIRST", "\"unkeyed\" DESC NULLS LAST"},
 	{"\"full_alerted\"", "\"full_alerted\" DESC", "\"full_alerted\" ASC NULLS FIRST", "\"full_alerted\" DESC NULLS LAST"},
+	{"\"autofix\"", "\"autofix\" DESC", "\"autofix\" ASC NULLS FIRST", "\"autofix\" DESC NULLS LAST"},
+	{"\"away_pct\"", "\"away_pct\" DESC", "\"away_pct\" ASC NULLS FIRST", "\"away_pct\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -896,6 +916,8 @@ var identTable = [nCols]string{
 	"\"wal_disk\"",
 	"\"unkeyed\"",
 	"\"full_alerted\"",
+	"\"autofix\"",
+	"\"away_pct\"",
 }
 
 var lowering = runtime.Lowering{
@@ -918,7 +940,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [22][34]runtime.Frag{
+var fragTable = [24][34]runtime.Frag{
 	{ // asset_id
 		runtime.OpEq:    {A: "\"asset_id\" = $"},
 		runtime.OpNotEq: {A: "\"asset_id\" <> $"},
@@ -1136,6 +1158,20 @@ var fragTable = [22][34]runtime.Frag{
 		runtime.OpEq:    {A: "\"full_alerted\" = $"},
 		runtime.OpNotEq: {A: "\"full_alerted\" <> $"},
 	},
+	{ // autofix
+		runtime.OpEq:    {A: "\"autofix\" = $"},
+		runtime.OpNotEq: {A: "\"autofix\" <> $"},
+	},
+	{ // away_pct
+		runtime.OpEq:    {A: "\"away_pct\" = $"},
+		runtime.OpNotEq: {A: "\"away_pct\" <> $"},
+		runtime.OpGt:    {A: "\"away_pct\" > $"},
+		runtime.OpGte:   {A: "\"away_pct\" >= $"},
+		runtime.OpLt:    {A: "\"away_pct\" < $"},
+		runtime.OpLte:   {A: "\"away_pct\" <= $"},
+		runtime.OpIn:    {A: "\"away_pct\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"away_pct\" <> ALL($", B: ")"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1218,7 +1254,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"asset_id\", \"port\", \"idle_min\", \"keep_gb\", \"full_h\", \"guard\", \"guard_full_h\", \"guard_idle_h\", \"settings_by\", \"settings_at\", \"watched_at\", \"watch_error\", \"version\", \"wal_level\", \"max_slots\", \"keep_limit\", \"standbys\", \"in_recovery\", \"wal_free\", \"wal_disk\", \"unkeyed\", \"full_alerted\" FROM \"cdc_servers\""
+	distinctTail = ") \"asset_id\", \"port\", \"idle_min\", \"keep_gb\", \"full_h\", \"guard\", \"guard_full_h\", \"guard_idle_h\", \"settings_by\", \"settings_at\", \"watched_at\", \"watch_error\", \"version\", \"wal_level\", \"max_slots\", \"keep_limit\", \"standbys\", \"in_recovery\", \"wal_free\", \"wal_disk\", \"unkeyed\", \"full_alerted\", \"autofix\", \"away_pct\" FROM \"cdc_servers\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1452,6 +1488,14 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("full_alerted", "bool", 1, rv[21])
 	}
 	r.FullAlerted = runtime.Bool(rv[21])
+	if len(rv[22]) != 1 {
+		return runtime.ShapeErr("autofix", "bool", 1, rv[22])
+	}
+	r.Autofix = runtime.Bool(rv[22])
+	if len(rv[23]) != 4 {
+		return runtime.ShapeErr("away_pct", "int4", 4, rv[23])
+	}
+	r.AwayPct = runtime.Int4(rv[23])
 	return decErr
 }
 
@@ -1508,7 +1552,7 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 1, 2, 3, 4, 6, 7, 14, 16:
+			case 1, 2, 3, 4, 6, 7, 14, 16, 23:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
 			case 8, 11, 12, 13, 20:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
@@ -1520,9 +1564,9 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 1, 2, 3, 4, 6, 7, 14, 15, 16, 18, 19:
+		case 1, 2, 3, 4, 6, 7, 14, 15, 16, 18, 19, 23:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 5, 17, 21:
+		case 5, 17, 21, 22:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		case 8, 11, 12, 13:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
@@ -1735,7 +1779,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "cdc_servers" ("asset_id", "port", "idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING "asset_id", "port", "idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted"`
+const insertSQL = `INSERT INTO "cdc_servers" ("asset_id", "port", "idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted", "autofix", "away_pct") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING "asset_id", "port", "idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted", "autofix", "away_pct"`
 
 const updatePrefix = `UPDATE "cdc_servers" SET `
 const deletePrefix = `DELETE FROM "cdc_servers"`
@@ -1763,9 +1807,11 @@ const (
 	dWalDisk     uint64 = 1 << 17
 	dUnkeyed     uint64 = 1 << 18
 	dFullAlerted uint64 = 1 << 19
+	dAutofix     uint64 = 1 << 20
+	dAwayPct     uint64 = 1 << 21
 )
 
-const nUpdatable = 20
+const nUpdatable = 22
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1789,6 +1835,8 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"wal_disk\" = $", B: ""},     // wal_disk
 	{A: "\"unkeyed\" = $", B: ""},      // unkeyed
 	{A: "\"full_alerted\" = $", B: ""}, // full_alerted
+	{A: "\"autofix\" = $", B: ""},      // autofix
+	{A: "\"away_pct\" = $", B: ""},     // away_pct
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1815,6 +1863,8 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"wal_disk\" = \"wal_disk\" + 1", B: ""}, // wal_disk = its own value plus one
 	{}, // unkeyed has no server-side form
 	{}, // full_alerted has no server-side form
+	{}, // autofix has no server-side form
+	{A: "\"away_pct\" = \"away_pct\" + 1", B: ""}, // away_pct = its own value plus one
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1843,6 +1893,8 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{A: "\"wal_disk\" = \"wal_disk\" + $", B: ""}, // wal_disk = its own value plus an amount
 	{}, // unkeyed cannot be added to
 	{}, // full_alerted cannot be added to
+	{}, // autofix cannot be added to
+	{A: "\"away_pct\" = \"away_pct\" + $", B: ""}, // away_pct = its own value plus an amount
 }
 
 // pkFrags addresses one row.
@@ -1877,9 +1929,11 @@ const (
 	iWalDisk     uint64 = 1 << 19
 	iUnkeyed     uint64 = 1 << 20
 	iFullAlerted uint64 = 1 << 21
+	iAutofix     uint64 = 1 << 22
+	iAwayPct     uint64 = 1 << 23
 )
 
-const nInsertable = 22
+const nInsertable = 24
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1905,6 +1959,8 @@ var insCols = [nInsertable]string{
 	"\"wal_disk\"",
 	"\"unkeyed\"",
 	"\"full_alerted\"",
+	"\"autofix\"",
+	"\"away_pct\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1913,7 +1969,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"cdc_servers\""
-const insReturning = " RETURNING \"asset_id\", \"port\", \"idle_min\", \"keep_gb\", \"full_h\", \"guard\", \"guard_full_h\", \"guard_idle_h\", \"settings_by\", \"settings_at\", \"watched_at\", \"watch_error\", \"version\", \"wal_level\", \"max_slots\", \"keep_limit\", \"standbys\", \"in_recovery\", \"wal_free\", \"wal_disk\", \"unkeyed\", \"full_alerted\""
+const insReturning = " RETURNING \"asset_id\", \"port\", \"idle_min\", \"keep_gb\", \"full_h\", \"guard\", \"guard_full_h\", \"guard_idle_h\", \"settings_by\", \"settings_at\", \"watched_at\", \"watch_error\", \"version\", \"wal_level\", \"max_slots\", \"keep_limit\", \"standbys\", \"in_recovery\", \"wal_free\", \"wal_disk\", \"unkeyed\", \"full_alerted\", \"autofix\", \"away_pct\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -1932,7 +1988,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"asset_id\", \"port\", \"idle_min\", \"keep_gb\", \"full_h\", \"guard\", \"guard_full_h\", \"guard_idle_h\", \"settings_by\", \"settings_at\", \"watched_at\", \"watch_error\", \"version\", \"wal_level\", \"max_slots\", \"keep_limit\", \"standbys\", \"in_recovery\", \"wal_free\", \"wal_disk\", \"unkeyed\", \"full_alerted\""
+const updReturning = " RETURNING \"asset_id\", \"port\", \"idle_min\", \"keep_gb\", \"full_h\", \"guard\", \"guard_full_h\", \"guard_idle_h\", \"settings_by\", \"settings_at\", \"watched_at\", \"watch_error\", \"version\", \"wal_level\", \"max_slots\", \"keep_limit\", \"standbys\", \"in_recovery\", \"wal_free\", \"wal_disk\", \"unkeyed\", \"full_alerted\", \"autofix\", \"away_pct\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2304,6 +2360,35 @@ func (m *Mut) SetFullAlerted(v bool) {
 	m.expr &^= dFullAlerted
 }
 
+func (m *Mut) SetAutofix(v bool) {
+	m.row.Autofix = v
+	m.dirty |= dAutofix
+	m.expr &^= dAutofix
+}
+
+func (m *Mut) SetAwayPct(v int32) {
+	m.row.AwayPct = v
+	m.dirty |= dAwayPct
+	m.expr &^= dAwayPct
+}
+
+// IncAwayPct adds one to the column's own value, in the database.
+func (m *Mut) IncAwayPct() {
+	m.expr |= dAwayPct
+	m.dirty &^= dAwayPct
+}
+
+// AddAwayPct adds n to the column's OWN value, in the database, for
+// the same reason IncAwayPct does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddAwayPct(n int32) {
+	m.row.AwayPct = n
+	m.dirty |= dAwayPct
+	m.expr |= dAwayPct
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2379,6 +2464,10 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.Unkeyed)
 		case 21:
 			args = append(args, n.row.FullAlerted)
+		case 22:
+			args = append(args, n.row.Autofix)
+		case 23:
+			args = append(args, n.row.AwayPct)
 		}
 	}
 	return args
@@ -2608,6 +2697,26 @@ func (n *Ins) SetFullAlerted(v bool) {
 	n.set |= iFullAlerted
 }
 
+func (n *Ins) SetAutofix(v bool) {
+	n.row.Autofix = v
+	n.set |= iAutofix
+}
+
+func (n *Ins) SetAwayPct(v int32) {
+	n.row.AwayPct = v
+	n.set |= iAwayPct
+	n.add &^= iAwayPct
+}
+
+// AddAwayPctOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetAwayPct.
+func (n *Ins) AddAwayPctOnConflict(v int32) {
+	n.row.AwayPct = v
+	n.set |= iAwayPct
+	n.add |= iAwayPct
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2643,7 +2752,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 20)
+	set := make([]string, 0, 22)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2656,11 +2765,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21},
+	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
 }
 
 var assignNames = [1][]string{
-	{"idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted"},
+	{"idle_min", "keep_gb", "full_h", "guard", "guard_full_h", "guard_idle_h", "settings_by", "settings_at", "watched_at", "watch_error", "version", "wal_level", "max_slots", "keep_limit", "standbys", "in_recovery", "wal_free", "wal_disk", "unkeyed", "full_alerted", "autofix", "away_pct"},
 }
 
 // OnConflictAssetIDPort upserts on the unique index over (asset_id, port).
@@ -2725,6 +2834,8 @@ func assignAdded(c string, add uint64) (string, bool) {
 		return "\"wal_free\" = \"cdc_servers\".\"wal_free\" + EXCLUDED.\"wal_free\"", add&iWalFree != 0
 	case "wal_disk":
 		return "\"wal_disk\" = \"cdc_servers\".\"wal_disk\" + EXCLUDED.\"wal_disk\"", add&iWalDisk != 0
+	case "away_pct":
+		return "\"away_pct\" = \"cdc_servers\".\"away_pct\" + EXCLUDED.\"away_pct\"", add&iAwayPct != 0
 	}
 	return "", false
 }
@@ -2750,6 +2861,8 @@ var assignFor = map[string]string{
 	"wal_disk":     "\"wal_disk\" = EXCLUDED.\"wal_disk\"",
 	"unkeyed":      "\"unkeyed\" = EXCLUDED.\"unkeyed\"",
 	"full_alerted": "\"full_alerted\" = EXCLUDED.\"full_alerted\"",
+	"autofix":      "\"autofix\" = EXCLUDED.\"autofix\"",
+	"away_pct":     "\"away_pct\" = EXCLUDED.\"away_pct\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2837,7 +2950,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3fffff}
+		n := Ins{row: *r, set: 0xffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2850,7 +2963,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 22)
+	args := make([]any, 0, 24)
 	args = append(args, r.AssetID)
 	args = append(args, r.Port)
 	args = append(args, r.IdleMin)
@@ -2873,6 +2986,8 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.WalDisk)
 	args = append(args, r.Unkeyed)
 	args = append(args, r.FullAlerted)
+	args = append(args, r.Autofix)
+	args = append(args, r.AwayPct)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2921,13 +3036,15 @@ var copyCols = []string{
 	"wal_disk",
 	"unkeyed",
 	"full_alerted",
+	"autofix",
+	"away_pct",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [22]any
+	buf  [24]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2961,6 +3078,8 @@ func (s *rowSource) Values() []any {
 	s.buf[19] = &r.WalDisk
 	s.buf[20] = &r.Unkeyed
 	s.buf[21] = &r.FullAlerted
+	s.buf[22] = &r.Autofix
+	s.buf[23] = &r.AwayPct
 	return s.buf[:]
 }
 
@@ -2981,7 +3100,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 22)
+	args := make([]any, 0, 24)
 	args = append(args, r.AssetID)
 	args = append(args, r.Port)
 	args = append(args, r.IdleMin)
@@ -3004,6 +3123,8 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.WalDisk)
 	args = append(args, r.Unkeyed)
 	args = append(args, r.FullAlerted)
+	args = append(args, r.Autofix)
+	args = append(args, r.AwayPct)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3285,6 +3406,10 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.Unkeyed)
 		case 19:
 			args = append(args, m.row.FullAlerted)
+		case 20:
+			args = append(args, m.row.Autofix)
+		case 21:
+			args = append(args, m.row.AwayPct)
 		}
 	}
 	return args

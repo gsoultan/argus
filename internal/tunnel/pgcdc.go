@@ -35,6 +35,14 @@ const (
 	// CDCDropSlot drops one slot nobody reads, for the disk guard. Postgres
 	// refuses it while the slot is in use.
 	CDCDropSlot = "drop-slot"
+	// CDCStartJob starts a SQL Server database's change data capture job
+	// (Job: capture or cleanup) that was set up and has stopped. It starts
+	// what is there; it never enables, creates or changes a job.
+	CDCStartJob = "start-job"
+	// CDCStartAgent starts SQL Server Agent on Windows, where the capture
+	// jobs run. On Linux Agent is part of the server and cannot be started
+	// alone.
+	CDCStartAgent = "start-agent"
 )
 
 // AdminSlotDrop drops a replication slot, as the server's postgres account,
@@ -46,6 +54,8 @@ type GrantCDC struct {
 	Op string `json:"op"`
 	// Slot is the slot drop-slot drops.
 	Slot string `json:"slot,omitempty"`
+	// Job is the job start-job starts: capture or cleanup.
+	Job string `json:"job,omitempty"`
 }
 
 // slotName is a replication slot name as Postgres allows it: lower-case
@@ -61,13 +71,17 @@ func (g *GrantCDC) Validate() error {
 		return errors.New("the grant does not say which change capture step")
 	}
 	switch g.Op {
-	case CDCStatus:
-		if g.Slot != "" {
-			return errors.New("a status names no slot")
+	case CDCStatus, CDCStartAgent:
+		if g.Slot != "" || g.Job != "" {
+			return fmt.Errorf("a %s step names no slot or job", g.Op)
 		}
 	case CDCDropSlot:
-		if !ValidSlotName(g.Slot) {
+		if !ValidSlotName(g.Slot) || g.Job != "" {
 			return fmt.Errorf("%q is not a replication slot name", g.Slot)
+		}
+	case CDCStartJob:
+		if g.Job != "capture" && g.Job != "cleanup" || g.Slot != "" {
+			return fmt.Errorf("%q is not a change data capture job; capture or cleanup", g.Job)
 		}
 	default:
 		return fmt.Errorf("unknown change capture step %q", g.Op)
@@ -161,3 +175,66 @@ const MaxCDCSlots = 500
 
 // MaxCDCUnkeyed bounds the unkeyed tables one status reports.
 const MaxCDCUnkeyed = 50
+
+// MSCDCJob is one of a SQL Server database's two change data capture jobs.
+type MSCDCJob struct {
+	// Type is capture or cleanup; Name the SQL Agent job's name.
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Running bool   `json:"running"`
+	// LastOutcome is the last finished run: succeeded, failed, cancelled,
+	// or empty when it never finished one (a capture job runs for ever).
+	LastOutcome string `json:"lastOutcome,omitempty"`
+	LastRunAt   string `json:"lastRunAt,omitempty"`
+	// RetentionMin is how long the cleanup job keeps changes, in minutes.
+	RetentionMin int `json:"retentionMin,omitempty"`
+}
+
+// MSCDCInstance is one capture instance: the change table of one source
+// table.
+type MSCDCInstance struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	// Missing counts the source table's columns the instance does not
+	// capture: added after it was made, so no reader ever sees them.
+	Missing    int    `json:"missing"`
+	MissingCol string `json:"missingCol,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+}
+
+// MSCDCReader is a session reading change data now: signed in to the
+// database, and whose last statement read the cdc schema.
+type MSCDCReader struct {
+	App   string `json:"app,omitempty"`
+	Host  string `json:"host,omitempty"`
+	Login string `json:"login,omitempty"`
+	// LastAt is when its last statement ended.
+	LastAt string `json:"lastAt,omitempty"`
+}
+
+// MSCDCStatus is what a status step found on a SQL Server database.
+type MSCDCStatus struct {
+	Version  string `json:"version"`
+	Platform string `json:"platform"`
+	Enabled  bool   `json:"enabled"`
+	// AgentState is SQL Server Agent's: Running, Stopped, or empty when it
+	// could not be read.
+	AgentState string `json:"agentState"`
+	// LogReuseWait is sys.databases.log_reuse_wait_desc: REPLICATION means
+	// the log waits for the capture job.
+	LogReuseWait string          `json:"logReuseWait"`
+	Recovery     string          `json:"recovery"`
+	Jobs         []MSCDCJob      `json:"jobs"`
+	Instances    []MSCDCInstance `json:"instances"`
+	Readers      []MSCDCReader   `json:"readers"`
+	// LatencyS is the last log scan's latency; -1 when none ran.
+	LatencyS     int    `json:"latencyS"`
+	LastScanAt   string `json:"lastScanAt,omitempty"`
+	ScanErrors   int    `json:"scanErrors"`
+	LastChangeAt string `json:"lastChangeAt,omitempty"`
+	// LogUsedPct is how full the database's log is.
+	LogUsedPct float64 `json:"logUsedPct"`
+	// Started names what a start step started.
+	Started string `json:"started,omitempty"`
+}

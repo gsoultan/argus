@@ -153,11 +153,11 @@ describe('SQL Server workspace', () => {
     await waitFor(() => expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'objects' && r.schema === 'dbo')).toBe(true))
     expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'objects' && r.schema === 'sales')).toBe(false)
 
-    // SQL Server's own panels, no Diagram; each but Backups at DBA only.
+    // SQL Server's own panels, no Diagram; each but Change capture and Backups at DBA only.
     const rail = () => screen.getByRole('navigation', { name: 'Database' })
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
-      'Query', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Backups',
+      'Query', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups',
       'Agent jobs', 'Replication', 'Logins & access', 'Settings',
     ])
     expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(8)

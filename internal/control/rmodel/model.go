@@ -1598,6 +1598,8 @@ type CDCServer struct {
 	WalDisk     int64
 	Unkeyed     []string
 	FullAlerted bool
+	Autofix     bool
+	AwayPct     int32
 }
 
 func (m *CDCServer) Schema(t *storm.Table) {
@@ -1624,12 +1626,40 @@ func (m *CDCServer) Schema(t *storm.Table) {
 	t.Col(&m.WalDisk).Default("0")
 	t.Col(&m.Unkeyed).Default("'{}'::text[]")
 	t.Col(&m.FullAlerted).Default("false")
+	t.Col(&m.Autofix).Default("true")
+	t.Col(&m.AwayPct).Default("50")
+	t.CheckNamed("cdc_servers_away_pct_check", "((away_pct >= 10) AND (away_pct <= 100))")
 	t.CheckNamed("cdc_servers_full_h_check", "((full_h >= 1) AND (full_h <= 720))")
 	t.CheckNamed("cdc_servers_guard_full_h_check", "((guard_full_h >= 1) AND (guard_full_h <= 48))")
 	t.CheckNamed("cdc_servers_guard_idle_h_check", "((guard_idle_h >= 1) AND (guard_idle_h <= 720))")
 	t.CheckNamed("cdc_servers_idle_min_check", "((idle_min >= 5) AND (idle_min <= 10080))")
 	t.CheckNamed("cdc_servers_keep_gb_check", "((keep_gb >= 1) AND (keep_gb <= 100000))")
 	t.CheckNamed("cdc_servers_port_check", "((port > 0) AND (port <= 65535))")
+}
+
+// CDCMSDB is table cdc_ms_dbs: the change capture watch's last reading of
+// one SQL Server database, its readers and what Argus restarted (migration 126).
+type CDCMSDB struct {
+	Database   Database
+	WatchedAt  *time.Time
+	WatchError string
+	Reading    storm.JSON
+	Readers    storm.JSON
+	Restarts   storm.JSON
+	Alerted    []string
+}
+
+func (m *CDCMSDB) Schema(t *storm.Table) {
+	t.Name("cdc_ms_dbs")
+	t.PrimaryKey(&m.Database)
+	t.Col(&m.Database).ConstraintName("cdc_ms_dbs_database_id_fkey")
+	t.Col(&m.Database).OnDelete(storm.Cascade)
+	t.Col(&m.Database).NoIndex()
+	t.Col(&m.WatchError).Default("''::text")
+	t.Col(&m.Reading).Default("'{}'::jsonb")
+	t.Col(&m.Readers).Default("'[]'::jsonb")
+	t.Col(&m.Restarts).Default("'[]'::jsonb")
+	t.Col(&m.Alerted).Default("'{}'::text[]")
 }
 
 // CDCSlot is table cdc_slots: one replication slot the change capture
@@ -1717,6 +1747,7 @@ func All() []any {
 		&DatabaseReplica{},
 		&CDCServer{},
 		&CDCSlot{},
+		&CDCMSDB{},
 		&DatabaseReadEndpoint{},
 		&DatabaseCluster{},
 		&DatabaseClusterMember{},

@@ -274,6 +274,21 @@ func _assertAuditEventShape(m m0.AuditEvent) {
 	}
 }
 
+// _assertCDCMSDBShape fails to compile if m0.CDCMSDB gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertCDCMSDBShape(m m0.CDCMSDB) {
+	type shape m0.CDCMSDB
+	_ = shape{
+		m.Database,
+		m.WatchedAt,
+		m.WatchError,
+		m.Reading,
+		m.Readers,
+		m.Restarts,
+		m.Alerted,
+	}
+}
+
 // _assertCDCServerShape fails to compile if m0.CDCServer gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertCDCServerShape(m m0.CDCServer) {
@@ -301,6 +316,8 @@ func _assertCDCServerShape(m m0.CDCServer) {
 		m.WalDisk,
 		m.Unkeyed,
 		m.FullAlerted,
+		m.Autofix,
+		m.AwayPct,
 	}
 }
 

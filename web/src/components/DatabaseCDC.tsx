@@ -4,7 +4,7 @@ import {
   Stack, Switch, Table, Text, Tooltip,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconAlertTriangle, IconChevronRight, IconClock, IconHandFinger, IconRefresh, IconSettings, IconShieldCheck, IconTrash } from '@tabler/icons-react'
+import { IconAlertTriangle, IconBolt, IconChevronRight, IconClock, IconHandFinger, IconRefresh, IconSettings, IconShieldCheck, IconTrash } from '@tabler/icons-react'
 import { SummaryTiles, type SummaryTile } from '~/components/DatabaseShell'
 import { PanelFrame, type Admin } from '~/components/DatabaseAdmin'
 import { bytes, relTime } from '~/components/primitives'
@@ -14,7 +14,7 @@ import {
   durationWords, hoursWords, idleMs, quieted, readerWords, serverProblems, slotStatus, trendWords, worstSlot, type FixKind, type Problem,
 } from '~/lib/cdc'
 import { FS } from '~/theme'
-import type { CDCServer, CDCSettings, CDCSlot, Database, DBLevel } from '~/types/domain'
+import { isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type Database, type DBLevel } from '~/types/domain'
 
 /*
 Change capture (plans/cdc-watch/design.md, picture 01): every replication
@@ -38,6 +38,7 @@ export interface CDCPanelProps {
 }
 
 const FIX: Record<FixKind, { label: string; color: string; icon: typeof IconShieldCheck; hint: string }> = {
+  argus: { label: 'Argus fixes', color: 'teal', icon: IconBolt, hint: 'Argus does it by itself, loses nothing, and says so in Activity and the bell' },
   approval: { label: 'One click · approval', color: 'azure', icon: IconShieldCheck, hint: 'A button here does it, through this database’s approval' },
   you: { label: 'You fix', color: 'slate', icon: IconHandFinger, hint: 'Only the reader’s owner can fix it; Argus says when it is read again' },
 }
@@ -54,7 +55,8 @@ export function FixBadge({ fix }: { fix: FixKind }) {
 const dropSQL = (name: string) => `SELECT pg_drop_replication_slot('${name}');`
 
 export function CDCPanel({ database, admin, level, narrow, onBack, onOpenSql, onAskForAccess }: CDCPanelProps) {
-  const { data: srv, isLoading, error } = useQuery(databaseCDCQuery(database.id))
+  const { data, isLoading, error } = useQuery(databaseCDCQuery(database.id))
+  const srv = isMSCDC(data) ? undefined : data
   const refresh = useRefreshCDC()
   const [picked, setPicked] = useState<string | null>(null)
   const [settings, setSettings] = useState(false)

@@ -193,7 +193,7 @@ Postgres's own local socket.
   password in a 0600 option file, never on the command line. Differentials
   and incrementals of MySQL are not in Argus yet. MongoDB takes no backups
   in Argus yet.
-- **Change capture** (Postgres) lists every replication slot on the
+- **Change capture** (Postgres and SQL Server) lists every replication slot on the
   server, who reads it now or last read it (application, address, the Argus
   server there), the WAL each keeps and how fast it grows, and when the disk
   under `pg_wal` is full at that rate. Every 5 minutes the control plane reads
@@ -205,6 +205,16 @@ Postgres's own local socket.
   change the thresholds and turn on the disk guard (off by default): it drops
   the slot keeping the most WAL among those nobody has read for 24 hours, only
   once the disk is less than 2 hours from full, and records and announces it.
+  On SQL Server the same panel shows one database's change data capture: its
+  capture and cleanup jobs, the programs that read the change tables
+  (remembered for 30 days), and the columns each capture instance misses. The
+  bell rings when SQL Server Agent or the capture job stops, the cleanup job
+  fails, the log fills while it waits for capture, or a reader stays away for
+  more than half the retention. While *Fix what loses nothing* is on (the
+  default), Argus starts a stopped capture job, a failed cleanup job, and
+  Agent on Windows by itself, at most three times an hour per job, then stops
+  and rings. Everything else, such as a longer retention or a new capture
+  instance, opens in the editor and goes through the database's approval.
   Streaming replicas' slots that Argus made are shown but never alerted on or
   dropped here. The panel also flags tables a publication covers without a
   key, logical slots a failover would strand, and an unlimited

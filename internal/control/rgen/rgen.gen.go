@@ -16,6 +16,7 @@ import (
 	"github.com/gsoultan/argus/internal/control/rgen/asset"
 	"github.com/gsoultan/argus/internal/control/rgen/assetassignment"
 	"github.com/gsoultan/argus/internal/control/rgen/assetteamassignment"
+	"github.com/gsoultan/argus/internal/control/rgen/cdcmsdb"
 	"github.com/gsoultan/argus/internal/control/rgen/cdcserver"
 	"github.com/gsoultan/argus/internal/control/rgen/cdcslot"
 	"github.com/gsoultan/argus/internal/control/rgen/check"
@@ -157,33 +158,34 @@ var FlushOrder = map[string]int{
 	"agent_enrollment_tokens":   70,
 	"asset_assignments":         71,
 	"asset_team_assignments":    72,
-	"check_outages":             73,
-	"check_rounds":              74,
-	"check_viewers":             75,
-	"cloud_access":              76,
-	"cloud_schedule_runs":       77,
-	"console_alert_reads":       78,
-	"database_access_rules":     79,
-	"database_assignments":      80,
-	"database_backup_schedules": 81,
-	"database_backups":          82,
-	"database_changes":          83,
-	"database_clusters":         84,
-	"database_read_endpoints":   85,
-	"database_replicas":         86,
-	"database_restores":         87,
-	"database_statements":       88,
-	"firewall_changes":          89,
-	"recovery_codes":            90,
-	"scale_group_activity":      91,
-	"scale_group_members":       92,
-	"software_script_versions":  93,
-	"team_members":              94,
-	"wg_members":                95,
-	"agent_credentials":         96,
-	"database_backup_tests":     97,
-	"database_cluster_members":  98,
-	"database_statement_items":  99,
+	"cdc_ms_dbs":                73,
+	"check_outages":             74,
+	"check_rounds":              75,
+	"check_viewers":             76,
+	"cloud_access":              77,
+	"cloud_schedule_runs":       78,
+	"console_alert_reads":       79,
+	"database_access_rules":     80,
+	"database_assignments":      81,
+	"database_backup_schedules": 82,
+	"database_backups":          83,
+	"database_changes":          84,
+	"database_clusters":         85,
+	"database_read_endpoints":   86,
+	"database_replicas":         87,
+	"database_restores":         88,
+	"database_statements":       89,
+	"firewall_changes":          90,
+	"recovery_codes":            91,
+	"scale_group_activity":      92,
+	"scale_group_members":       93,
+	"software_script_versions":  94,
+	"team_members":              95,
+	"wg_members":                96,
+	"agent_credentials":         97,
+	"database_backup_tests":     98,
+	"database_cluster_members":  99,
+	"database_statement_items":  100,
 }
 
 // NewUnit stages writes across this context and flushes them in foreign-key
@@ -911,6 +913,123 @@ func (p AssetTeamAssignmentWithTeamQuery) All(ctx context.Context, ex runtime.Ex
 			return nil, fmt.Errorf("storm: %s references a missing %s row", "asset_team_assignments", "teams")
 		}
 		out[i].Team = targets[j]
+	}
+	return out, nil
+}
+
+// CDCMSDBWithDatabaseRow is cdc_ms_dbs with its Database loaded.
+type CDCMSDBWithDatabaseRow struct {
+	cdcmsdb.Row
+	Database database.Row
+}
+
+type CDCMSDBWithDatabaseQuery struct {
+	q cdcmsdb.Query
+}
+
+// CDCMSDBWithDatabase starts the plan.
+func CDCMSDBWithDatabase() CDCMSDBWithDatabaseQuery {
+	return CDCMSDBWithDatabaseQuery{q: cdcmsdb.New()}
+}
+
+func (p CDCMSDBWithDatabaseQuery) Where(ps ...cdcmsdb.Pred) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) WhereIf(cond bool, pr cdcmsdb.Pred) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) Any(ps ...cdcmsdb.Pred) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) Not(pr cdcmsdb.Pred) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) NotAny(ps ...cdcmsdb.Pred) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) Order(ts ...cdcmsdb.Sort) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) Limit(n int64) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p CDCMSDBWithDatabaseQuery) Offset(n int64) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p CDCMSDBWithDatabaseQuery) After(r CDCMSDBWithDatabaseRow) CDCMSDBWithDatabaseQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p CDCMSDBWithDatabaseQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p CDCMSDBWithDatabaseQuery) All(ctx context.Context, ex runtime.Executor) ([]CDCMSDBWithDatabaseRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]CDCMSDBWithDatabaseRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = CDCMSDBWithDatabaseRow{Row: r}
+		key := r.DatabaseID
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := database.New().Unordered().
+		Where(database.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key := out[i].Row.DatabaseID
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "cdc_ms_dbs", "databases")
+		}
+		out[i].Database = targets[j]
 	}
 	return out, nil
 }
