@@ -13,6 +13,7 @@ import {
   REPLICA_STATE_COLOR, endpointStatus, isIP, replicaHealth, replicaNameFor, replicaRefusal, replicaStage, serverAddresses, targetRefusal, validReplicaName,
 } from '~/lib/managedReplicas'
 import { assetName } from '~/lib/assetType'
+import { AGENT_LINK_COLOR, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import { FS } from '~/theme'
 import { TimeLeft } from '~/components/TimeLeft'
 import { expectFromRuns } from '~/lib/eta'
@@ -344,7 +345,7 @@ export function AskReplica({ database, replicas, onClose }: { database: Database
         <Alert color="amber" variant="light" p="xs" icon={<IconLock size={14} />}>
           <Text size={FS.meta}>Needs an approver: it changes {database.hostname} and replaces {target?.hostname ?? 'the replica server'}’s Postgres data. If it fails, the role, slot and pg_hba.conf line come off {database.hostname} again.</Text>
         </Alert>
-        {target && !target.tunnelConnected && <Alert color="rose" variant="light" p="xs">The agent on {target.hostname} is not connected.</Alert>}
+        {target && !target.tunnelConnected && <Alert color={AGENT_LINK_COLOR[agentLinkOf(target)]} variant="light" p="xs">{agentDownSentence(target)}</Alert>}
         <Group justify="space-between">
           <Group gap="xs">
             <Button onClick={() => void submit()} loading={ask.isPending} disabled={!ok}>Ask to add replica</Button>

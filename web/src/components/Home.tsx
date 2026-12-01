@@ -217,7 +217,7 @@ function FleetHome({ me }: { me: User }) {
 function FleetNeeds({ me }: { me: User }) {
   const admin = canSee(me.role, 'admin')
   const platform = Boolean(me.superAdmin) && isConfigured()
-  const { waiting, unreviewed, fullDisks, failed15m, down } = useLiveNeeds()
+  const { waiting, unreviewed, fullDisks, failed15m, down, reconnecting } = useLiveNeeds()
   const { data: status } = useQuery({ ...controlStatusQuery(), enabled: platform })
   if (!waiting) return <Skeleton h={48} radius="md" />
 
@@ -237,6 +237,14 @@ function FleetNeeds({ me }: { me: User }) {
       title: `${down} ${down === 1 ? 'server is' : 'servers are'} offline`,
       detail: 'Their agents went quiet, could not be reached, or never reported',
       action: <ButtonLink variant="subtle" size="compact-sm" style={{ flexShrink: 0 }} to="/assets" search={{ status: 'down' }}>See which ›</ButtonLink>,
+    })
+  }
+  if (reconnecting > 0) {
+    needs.push({
+      key: 'reconnecting', icon: IconServerOff, color: 'amber',
+      title: `${reconnecting} ${reconnecting === 1 ? 'server is' : 'servers are'} reconnecting`,
+      detail: 'Their agents check in, but nothing can open on them until the tunnel is back',
+      action: <ButtonLink variant="subtle" size="compact-sm" style={{ flexShrink: 0 }} to="/assets" search={{ status: 'reconnecting' }}>See which ›</ButtonLink>,
     })
   }
   for (const d of fullDisks.slice(0, 2)) {

@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api, type AssetQuery } from '~/lib/api'
 import { SERVICE_NAMES, services as liveServices, type ServiceName } from '~/lib/live'
 import {
@@ -59,7 +59,7 @@ import {
   checkControlUpdate as liveCheckControlUpdate,
   removeRecording as removeRecordingLive,
 } from '~/lib/live'
-import type { AccessRequest, AssetInput, BackupsView, DatabaseReplica, DirectSsh, PersonOwnSetting, Session, TeamAccess, User } from '~/types/domain'
+import type { AccessRequest, Asset, AssetInput, BackupsView, DatabaseReplica, DirectSsh, PersonOwnSetting, Session, TeamAccess, User } from '~/types/domain'
 
 export const qk = {
   me: ['me'] as const,
@@ -105,11 +105,46 @@ export const statsQuery = () =>
  */
 export const ASSETS_EVERY = 30_000
 
+/*
+ * A server's status is read from two caches: the list (cards, table, the
+ * Connect drawer) and the one asset (its page). Each polls on its own, so a
+ * server whose tunnel had just dropped could read Online on its page and
+ * offline in the drawer opened over it, both "just now". Whichever is fetched
+ * is written into the other, so every view of a server holds the newest
+ * reading and they cannot disagree.
+ */
+function shareAssets(client: QueryClient, fresh: Asset[]) {
+  const byId = new Map(fresh.map((a) => [a.id, a]))
+  client.setQueriesData<Asset[]>({ queryKey: ['assets'] }, (list) =>
+    list?.map((a) => byId.get(a.id) ?? a))
+  for (const a of fresh) {
+    if (client.getQueryData(qk.asset(a.id)) !== undefined) client.setQueryData(qk.asset(a.id), a)
+  }
+}
+
 export const assetsQuery = (q: AssetQuery = {}) =>
-  queryOptions({ queryKey: qk.assets(q), queryFn: () => api.assets(q), refetchInterval: ASSETS_EVERY })
+  queryOptions({
+    queryKey: qk.assets(q),
+    queryFn: async ({ client }) => {
+      const list = await api.assets(q)
+      for (const a of list) {
+        if (client.getQueryData(qk.asset(a.id)) !== undefined) client.setQueryData(qk.asset(a.id), a)
+      }
+      return list
+    },
+    refetchInterval: ASSETS_EVERY,
+  })
 
 export const assetQuery = (id: string) =>
-  queryOptions({ queryKey: qk.asset(id), queryFn: () => api.asset(id), refetchInterval: ASSETS_EVERY })
+  queryOptions({
+    queryKey: qk.asset(id),
+    queryFn: async ({ client }) => {
+      const a = await api.asset(id)
+      if (a) shareAssets(client, [a])
+      return a
+    },
+    refetchInterval: ASSETS_EVERY,
+  })
 
 /** Who can log in to a server directly; whoever sees the whole fleet. */
 export const loginAccountsQuery = (id: string) =>

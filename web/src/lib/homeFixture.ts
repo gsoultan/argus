@@ -23,11 +23,13 @@ export function computeHome(db: FixtureDb, st: FleetStats): HomeSnapshot {
   const live = db.sessions.filter((s) => s.state === 'active' && !s.silent)
   const admin = (p: string) => p === 'root' || p.toLowerCase() === 'administrator'
   const stale = db.assets.filter((a) => a.agentState === 'stale' && a.health !== 'unreachable').length
+  // Checks in with its tunnel down: Reconnecting, as the Assets list says (lib/reach.ts).
+  const reconnecting = db.assets.filter((a) => a.agentState === 'healthy' && a.tunnelConnected === false && a.health !== 'unreachable').length
   const busy = db.assets.slice(0, 5).map((a, i) => ({ assetId: a.id, name: a.hostname, busy: [88, 62, 54, 37, 21][i]! }))
   const wave = (n: number, f: (i: number) => number) => Array.from({ length: n }, (_, i) => f(i))
   const pending = db.requests.filter((r) => r.state === 'pending')
   return {
-    servers: { total: st.assetsTotal, down: st.assetsUnreachable, quiet: stale, answering: st.assetsTotal - st.assetsUnreachable - stale },
+    servers: { total: st.assetsTotal, down: st.assetsUnreachable, quiet: stale, reconnecting, answering: st.assetsTotal - st.assetsUnreachable - stale - reconnecting },
     live: { count: live.length, root: live.filter((s) => admin(s.principal)).length, database: live.filter((s) => s.protocol === 'postgres').length, silent: st.sessionsSilent },
     sessions: { last24h: kinds[0] + kinds[1] + kinds[2], weekAgo: Math.round((kinds[0] + kinds[1] + kinds[2]) * 0.88), hours, kinds },
     waiting: { count: pending.length, oldestAt: pending.map((r) => r.createdAt).sort()[0] ?? null },

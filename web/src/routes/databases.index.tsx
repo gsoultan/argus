@@ -17,6 +17,7 @@ import { isConfigured } from '~/lib/live'
 import { canSee } from '~/lib/roles'
 import { engineOf, isBroker } from '~/lib/engines'
 import { FS, INK } from '~/theme'
+import { AGENT_LINK_COLOR, AGENT_LINK_LABEL, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import { EngineMark } from '~/components/EngineMark'
 import { loadRecentDatabases } from '~/lib/recentDatabases'
 import { GiveAccessMany, RemoveAccessMany, SelectionBar, TickAll } from '~/components/BulkDBAccess'
@@ -294,9 +295,9 @@ function Databases() {
                       </Table.Td>
                       <Table.Td>
                         <Group gap={6} wrap="nowrap">
-                          <Box w={7} h={7} style={{ borderRadius: 4, flexShrink: 0, background: d.tunnelConnected ? 'var(--mantine-color-teal-6)' : 'var(--mantine-color-rose-6)' }} />
-                          <Text size={FS.meta} c={d.tunnelConnected ? 'dimmed' : INK.denied}>
-                            {d.tunnelConnected ? 'connected' : 'offline'}
+                          <Box w={7} h={7} style={{ borderRadius: 4, flexShrink: 0, background: `var(--mantine-color-${AGENT_LINK_COLOR[agentLinkOf(d)]}-6)` }} />
+                          <Text size={FS.meta} c={d.tunnelConnected ? 'dimmed' : AGENT_LINK_COLOR[agentLinkOf(d)]} title={agentDownSentence(d)}>
+                            {AGENT_LINK_LABEL[agentLinkOf(d)]}
                           </Text>
                         </Group>
                       </Table.Td>
@@ -310,7 +311,7 @@ function Databases() {
                           size="xs"
                           variant={acc?.level ? 'filled' : 'default'}
                           disabled={!canOpen && Boolean(acc?.level)}
-                          title={!acc?.level ? 'Ask for access from the database page' : !d.tunnelConnected ? 'The agent is offline' : undefined}
+                          title={!acc?.level ? 'Ask for access from the database page' : agentDownSentence(d)}
                           onClick={() => open(d)}
                         >
                           {acc?.level ? 'Open' : 'Ask'}
@@ -350,7 +351,7 @@ function DatabaseCard({ d, acc, backup, onOpen }: { d: Database; acc?: DBAccess;
           <Text size={FS.micro} c="dimmed" ff="monospace" truncate>{d.hostname} · {engineOf(d.engine).label}</Text>
         </Box>
         {acc?.level && !d.tunnelConnected
-          ? <Text size={FS.meta} c={INK.denied}>offline</Text>
+          ? <Text size={FS.meta} c={AGENT_LINK_COLOR[agentLinkOf(d)]} title={agentDownSentence(d)}>{AGENT_LINK_LABEL[agentLinkOf(d)]}</Text>
           : <Button size="xs" variant={acc?.level ? 'filled' : 'default'} disabled={!canOpen && Boolean(acc?.level)} onClick={onOpen}>
               {acc?.level ? 'Open' : 'Ask'}
             </Button>}

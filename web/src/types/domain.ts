@@ -1219,6 +1219,13 @@ export interface Database {
   createdBy: string
   createdAt: string
   tunnelConnected: boolean
+  /**
+   * Its server's agent heartbeat, as the asset carries it: with the tunnel,
+   * what makes a database read "reconnecting" rather than "offline", the
+   * word its server shows (lib/reach.ts agentLinkOf). Absent from an older
+   * control plane.
+   */
+  agentState?: AgentState
 }
 
 /** The one-time PgBouncer setup for a database, from the control plane. */
@@ -1493,7 +1500,11 @@ export interface BackupsView {
  * HomeSnapshot in internal/control/home_snapshot.go.
  */
 export interface HomeSnapshot {
-  servers: { total: number; answering: number; quiet: number; down: number }
+  /**
+   * Reconnecting: the agent checks in but holds no tunnel, so nothing opens
+   * yet (lib/reach.ts). Absent from an older control plane.
+   */
+  servers: { total: number; answering: number; reconnecting?: number; quiet: number; down: number }
   live: { count: number; root: number; database: number; broker?: number; silent: number }
   /** The last 24 hours. `hours` is oldest first, each [terminal, desktop, database]. */
   sessions: { last24h: number; weekAgo: number; hours: [number, number, number][]; kinds: [number, number, number] }

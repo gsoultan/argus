@@ -14,9 +14,12 @@ import type { AssetUsageRow } from '~/lib/assetsUsage'
  */
 
 const base = seed.find((a) => a.protocol !== 'rdp')!
-const make = (over: Partial<Asset>): Asset => ({
-  ...base, agentState: 'healthy', hostKeyState: 'pinned', health: 'reachable', tunnelConnected: false, tags: [], principals: ['ops'], ...over,
-})
+// An agent that checks in holds its tunnel unless a test says otherwise:
+// a heartbeat with the tunnel down is Reconnecting, not Online.
+const make = (over: Partial<Asset>): Asset => {
+  const a: Asset = { ...base, agentState: 'healthy', hostKeyState: 'pinned', health: 'reachable', tags: [], principals: ['ops'], ...over }
+  return { ...a, tunnelConnected: 'tunnelConnected' in over ? over.tunnelConnected : a.agentState === 'healthy' && a.health !== 'unreachable' }
+}
 
 const core4 = make({ id: 'a1', hostname: 'core-04.core.northwind.id', alias: '', address: '10.50.5.197', os: 'Amazon Linux 2023', tags: ['production'], principals: ['deploy', 'ops'] })
 const pay7 = make({ id: 'a2', hostname: 'pay-07.payments.northwind.id', alias: '', address: '10.20.3.7', os: 'Ubuntu 22.04', agentState: 'stale', agentLastSeenAt: new Date(Date.now() - 12 * 60_000).toISOString() })

@@ -430,11 +430,13 @@ button.argus-navsection:hover {
   pointer-events: none;
 }
 .argus-server[data-answer='online']::before { background: var(--mantine-color-teal-5); }
+.argus-server[data-answer='reconnecting']::before { background: var(--mantine-color-amber-5); }
 .argus-server[data-answer='down']::before,
 .argus-server[data-answer='blocked']::before { background: var(--mantine-color-rose-5); }
 
 .argus-assettable-row > td:first-child { box-shadow: inset 4px 0 transparent; }
 .argus-assettable-row[data-answer='online'] > td:first-child { box-shadow: inset 4px 0 var(--mantine-color-teal-5); }
+.argus-assettable-row[data-answer='reconnecting'] > td:first-child { box-shadow: inset 4px 0 var(--mantine-color-amber-5); }
 .argus-assettable-row[data-answer='down'] > td:first-child,
 .argus-assettable-row[data-answer='blocked'] > td:first-child { box-shadow: inset 4px 0 var(--mantine-color-rose-5); }
 .argus-assettable-row:hover > td { background: var(--color-raised, var(--mantine-color-default-hover)); }

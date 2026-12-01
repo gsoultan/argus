@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { IconHistory } from '@tabler/icons-react'
 import { reachOf } from '~/components/myservers'
+import { REACH_LABEL, agentLinkOf } from '~/lib/reach'
 import { EmptyState, SectionCard } from '~/components/page'
 import {
   HostKeyBadge, Mono, SessionDuration, SessionStateBadge, Stat, absTime, relTime, rowNav,
@@ -60,9 +61,9 @@ export function OverviewTab({ asset, sessions, onTab, canFreeSpace = false }: {
       <SimpleGrid cols={{ base: 2, md: 4 }} spacing={{ base: 'xs', sm: 'sm' }}>
         <Stat
           label="Status"
-          value={reachLabel(asset)}
-          sub={lastHeard(asset)}
-          tone={reachLabel(asset) === 'Online' ? 'ok' : 'warn'}
+          value={REACH_LABEL[reachOf(asset)]}
+          sub={statusSub(asset)}
+          tone={reachOf(asset) === 'online' ? 'ok' : 'warn'}
         />
         <Stat
           label="Sessions this week"
@@ -87,7 +88,7 @@ export function OverviewTab({ asset, sessions, onTab, canFreeSpace = false }: {
           sub={agent?.agentVersion
             ? agent.latest && agent.latest !== agent.agentVersion ? `${agent.latest} available` : 'Up to date'
             : asset.agentState === 'absent' ? 'Not installed' : 'Version not reported yet'}
-          tone={asset.agentState === 'healthy' ? 'ok' : 'warn'}
+          tone={agentLinkOf(asset) === 'connected' ? 'ok' : 'warn'}
           onClick={() => onTab('agent')}
         />
       </SimpleGrid>
@@ -228,8 +229,16 @@ export function connectsBy(a: Asset): string {
   return a.desktopMode === 'screen' ? 'SSH, and screen sharing' : 'SSH'
 }
 
-function reachLabel(a: Asset): string {
-  return { online: 'Online', slow: 'Slow', offline: 'Offline', blocked: 'Blocked', unknown: 'Offline' }[reachOf(a)]
+/**
+ * The line under the Status tile. Reconnecting says why in the same breath
+ * as when, so "heard from just now" never sits under a status that cannot
+ * connect without the reason beside it.
+ */
+function statusSub(a: Asset): string {
+  if (reachOf(a) === 'reconnecting') {
+    return a.agentLastSeenAt ? `Heard from ${relTime(a.agentLastSeenAt)} · tunnel down` : 'Tunnel down'
+  }
+  return lastHeard(a)
 }
 
 /**
@@ -243,8 +252,15 @@ export function lastHeard(a: Asset): string {
   return 'Never heard from'
 }
 
+/**
+ * The agent's own state, in the words its server's status uses: Connected
+ * when sessions can open through it, Reconnecting when it checks in but its
+ * tunnel is down, Offline when it went silent. It used to say Connected for
+ * any recent heartbeat, beside a Tunnel row saying it was not connected.
+ */
 export function agentStateLabel(a: Asset): string {
-  return { healthy: 'Connected', stale: 'Quiet', absent: 'None' }[a.agentState]
+  if (a.agentState === 'absent') return 'Not installed'
+  return { connected: 'Connected', reconnecting: 'Reconnecting', offline: 'Offline' }[agentLinkOf(a)]
 }
 
 function plural(n: number, one: string, many = `${one}s`): string {

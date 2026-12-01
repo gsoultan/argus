@@ -100,18 +100,26 @@ func TestHomeLeavesOutStaleUsage(t *testing.T) {
 	}
 }
 
-// A server counts as answering only on a live signal from its agent. The
-// health column is "reachable" from the moment an asset is added and nothing
-// probes it after, so a switched-off server must not answer through it.
+// A server counts as answering only when its agent holds the tunnel every
+// session opens through. The health column is "reachable" from the moment an
+// asset is added and nothing probes it after, so a switched-off server must
+// not answer through it; and a heartbeat with no tunnel is Reconnecting, the
+// word the Assets list and the Connect drawer use, not Online.
+//
+// Regression: a server whose tunnel had dropped while its agent still sent
+// heartbeats was counted as answering here and shown Online on its page,
+// while the Connect drawer said it was offline. And a renamed server's tunnel,
+// held under the name its agent goes by, was never found, so it was never
+// counted as answering at all.
 func TestHomeCountsOnlineFromTheAgentNotTheDefaultHealth(t *testing.T) {
-	s, _, _ := reportAPI(t)
+	s, h, _ := reportAPI(t)
 	ctx := context.Background()
 	before := homeNow(t, s)
 
-	add := func(state string) {
+	add := func(hostname, state string) Asset {
 		t.Helper()
 		a, err := s.CreateAsset(ctx, AssetInput{
-			Hostname: unique("reach") + ".example", Address: "192.0.2.20",
+			Hostname: hostname, Address: "192.0.2.20",
 			Principals: []string{"ops"}, CredentialRef: "injected",
 		})
 		if err != nil {
@@ -123,14 +131,34 @@ func TestHomeCountsOnlineFromTheAgentNotTheDefaultHealth(t *testing.T) {
 		if _, err := s.db(ctx).Exec(ctx, `UPDATE assets SET agent_state = $2 WHERE id = $1`, a.ID, state); err != nil {
 			t.Fatal(err)
 		}
+		return a
 	}
-	add("healthy")
-	add("stale")
-	add("absent")
+	add(unique("reach")+".example", "healthy") // heartbeats, no tunnel
+	add(unique("reach")+".example", "stale")
+	add(unique("reach")+".example", "absent")
+
+	// Heartbeats and holds its tunnel, under the short name its agent was
+	// enrolled as rather than the hostname Argus calls it.
+	short := unique("reachtun")
+	enrolled(t, s, h, short)
+	renamed := add(short+".example", "healthy")
+	if _, err := s.db(ctx).Exec(ctx, `UPDATE assets SET agent_hostname = $2 WHERE id = $1`, renamed.ID, short); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db(ctx).Exec(ctx, `UPDATE agent_credentials SET tunnel_seen_at = now()
+		 WHERE lower(hostname) = lower($1) AND revoked_at IS NULL`, short); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.AssetByID(ctx, renamed.ID); err != nil || !got.TunnelConnected {
+		t.Fatalf("the asset list does not see the renamed server's tunnel (%v): the test's setup is wrong", err)
+	}
 
 	after := homeNow(t, s)
 	if after.Servers.Answering != before.Servers.Answering+1 {
-		t.Errorf("answering %d, before %d: only the heartbeating server answers", after.Servers.Answering, before.Servers.Answering)
+		t.Errorf("answering %d, before %d: only the server holding its tunnel answers", after.Servers.Answering, before.Servers.Answering)
+	}
+	if after.Servers.Reconnecting != before.Servers.Reconnecting+1 {
+		t.Errorf("reconnecting %d, before %d: the heartbeating server with no tunnel is reconnecting", after.Servers.Reconnecting, before.Servers.Reconnecting)
 	}
 	if after.Servers.Down != before.Servers.Down+1 {
 		t.Errorf("down %d, before %d: the stale agent's server is down", after.Servers.Down, before.Servers.Down)

@@ -12,6 +12,7 @@ import { databasesQuery, meQuery } from '~/lib/queries'
 import { isConfigured } from '~/lib/live'
 import { canSee } from '~/lib/roles'
 import { FS } from '~/theme'
+import { AGENT_LINK_COLOR, AGENT_LINK_LABEL, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import type { DBLabel } from '~/types/domain'
 import { LevelBadge } from '~/components/LevelBadge'
 import { LABEL_COLOR } from '~/components/StoreChrome'
@@ -134,13 +135,13 @@ function Brokers() {
                   </Group></Table.Td>
                   <Table.Td><LevelBadge level={acc?.level} engine={d.engine} />
                     {!acc?.level && acc?.approvable && <Text span size={FS.micro} c="dimmed" ml={6}>{levelName(acc.approvable, d.engine)} needs approval</Text>}</Table.Td>
-                  <Table.Td><Text size={FS.meta} c={d.tunnelConnected ? 'dimmed' : 'rose'}>{d.tunnelConnected ? 'connected' : 'offline'}</Text></Table.Td>
+                  <Table.Td><Text size={FS.meta} c={d.tunnelConnected ? 'dimmed' : AGENT_LINK_COLOR[agentLinkOf(d)]} title={agentDownSentence(d)}>{AGENT_LINK_LABEL[agentLinkOf(d)]}</Text></Table.Td>
                   <Table.Td><Group justify="flex-end" gap="xs" wrap="nowrap">
                     {admin && (
                       <ButtonLink to="/brokers/$brokerId/settings" params={{ brokerId: d.id }} size="xs" variant="subtle">Who can connect</ButtonLink>
                     )}
                     <Button size="xs" disabled={!canOpen && Boolean(acc?.level)}
-                      title={!acc?.level ? 'Ask for access from the broker page' : !d.tunnelConnected ? 'The agent is offline' : undefined}
+                      title={!acc?.level ? 'Ask for access from the broker page' : agentDownSentence(d)}
                       onClick={() => void navigate({ to: '/brokers/$brokerId', params: { brokerId: d.id } })}>
                       {acc?.level ? 'Open' : 'Ask'}
                     </Button>
