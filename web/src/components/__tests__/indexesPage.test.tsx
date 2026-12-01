@@ -4,6 +4,7 @@ import { renderWithProviders as ui } from '~/test/render'
 import { IndexesPage } from '~/components/indexes/IndexesPage'
 import { analyzePgIndexes } from '~/lib/indexes/postgres'
 import { mongoShallow } from '~/lib/indexes/mongo'
+import { explainUnused } from '~/lib/indexes/model'
 
 /*
 The Indexes page is the one place indexes are shown on every engine, table
@@ -71,5 +72,19 @@ describe('Indexes page', () => {
     await waitFor(() => expect(screen.getByText('customers_pkey')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'All tables' }))
     expect(screen.getByLabelText('Find a table or index')).toBeInTheDocument()
+  })
+  it('shows why a never-read index may still be needed, and the answer, on its note', () => {
+    // Before, the note said only "never read" and offered a DROP.
+    const r = analyzePgIndexes(
+      [['public', 'orders', '1200', '81920']],
+      [['public', 'orders', 'orders_note_idx', 'btree', 'false', 'false', 'true', '', '8192', '0', 'note', 'false', 'CREATE INDEX orders_note_idx ON public.orders USING btree (note)']],
+      [], 41 * 86400,
+    )
+    ui(<IndexesPage {...base} report={explainUnused(r, { replicas: 1, replicaWord: 'standby', foreignKeys: [] })} />)
+    expect(screen.getByText('never read in 41 days')).toBeInTheDocument()
+    const box = screen.getByRole('group', { name: 'Why orders_note_idx may still be needed' })
+    expect(within(box).getByText(/1 standby read a copy of this server/)).toBeInTheDocument()
+    expect(within(box).getByText('No foreign key relies on it.')).toBeInTheDocument()
+    expect(within(box).getByText('Check the point marked before dropping it.')).toBeInTheDocument()
   })
 })

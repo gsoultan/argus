@@ -5,7 +5,7 @@ old Indexes & statistics panel did. The fragmentation advice and the
 statistics' staleness rule are the ones that panel used.
 */
 
-import { commonNotes, sortNotes, type Ix, type IxNote, type IxReport, type IxTable } from '~/lib/indexes/model'
+import { commonNotes, explainUnused, sortNotes, type Ix, type IxNote, type IxReport, type IxTable } from '~/lib/indexes/model'
 import { count } from '~/lib/pgPerformance'
 
 export interface MSIndexRow {
@@ -90,16 +90,16 @@ export function analyzeMsIndexes(d: MSIndexes): IxReport {
   for (const t of ts) for (const i of t.indexes) {
     if (i.primary || i.unique || i.disabled || i.reads !== 0 || !i.writes) continue
     unused.push({
-      id: `unused:${t.key}:${i.name}`, table: t.key, index: i.name, severity: 'low', title: `${i.name} was never read`,
+      id: `unused:${t.key}:${i.name}`, table: t.key, index: i.name, severity: 'low', title: `${i.name} was never read`, badge: 'written, never read',
       why: `${count(i.writes)} writes kept it up to date since SQL Server started, and no query read it. Check that no monthly job needs it before dropping it.`,
       sql: msDrop(t, i),
     })
   }
   const common = commonNotes(ts, { drop: msDrop })
   const covered = new Set(common.map((x) => `${x.table}:${x.index}`))
-  return {
+  return explainUnused({
     engine: 'mssql', tables: ts, truncated: d.truncated,
     notes: sortNotes([...msNotes(d, ts), ...common, ...unused.filter((x) => !covered.has(`${x.table}:${x.index}`))]),
     readsNote: 'Reads and writes since SQL Server started.',
-  }
+  }, { countedSince: 'since SQL Server started' })
 }

@@ -7,8 +7,8 @@ agent's mysql.perf at DBA only (performance_schema is the administrator's).
 A number that was not read stays undefined and the page says why.
 */
 
-import { myIdent, type MySQLPerf } from '~/lib/mysqlPerformance'
-import { commonNotes, sortNotes, type Ix, type IxReport, type IxTable } from '~/lib/indexes/model'
+import { digests, myIdent, type MySQLPerf } from '~/lib/mysqlPerformance'
+import { commonNotes, explainUnused, sortNotes, type Ix, type IxReport, type IxTable, type UnusedFacts } from '~/lib/indexes/model'
 
 type Row = (string | null)[]
 
@@ -20,6 +20,27 @@ FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
 ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX LIMIT 10000`,
   sizes: `SELECT table_name, index_name, stat_value * @@innodb_page_size FROM mysql.innodb_index_stats
 WHERE database_name = DATABASE() AND stat_name = 'size' LIMIT 5000`,
+  /** Every foreign key's columns, in order: InnoDB refuses to drop the index one needs. */
+  foreignKeys: `SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL
+ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT 5000`,
+}
+
+/** What the never-read checks need: foreign keys from the catalog, statements from performance_schema's digests. */
+export function myUnusedFacts(fks: Row[] | undefined, perf: MySQLPerf | null): UnusedFacts {
+  const out: UnusedFacts = { fkRefuses: true, countedSince: 'since MySQL started' }
+  if (fks) {
+    const by = new Map<string, { table: string; name: string; columns: string[] }>()
+    for (const r of fks) {
+      const k = `${r[0]}\u0000${r[1]}`
+      let f = by.get(k)
+      if (!f) { f = { table: r[0] ?? '', name: r[1] ?? '', columns: [] }; by.set(k, f) }
+      f.columns.push(r[2] ?? '')
+    }
+    out.foreignKeys = [...by.values()]
+  }
+  if (perf?.digests) out.statements = digests(perf).map((d) => ({ text: d.text, calls: d.calls })).sort((a, b) => b.calls - a.calls)
+  return out
 }
 
 const n = (v: string | null | undefined) => Number(v ?? 0) || 0
@@ -85,5 +106,8 @@ export async function readMyIndexes(collect: Collect, admin: AdminRead | null): 
     const r = await admin({ kind: 'mysql.perf' })
     if (r.data) perf = r.data as MySQLPerf
   }
-  return analyzeMyIndexes(tables.error ? [] : tables.rows, ix.rows, sizes.error ? undefined : sizes.rows, perf)
+  const r = analyzeMyIndexes(tables.error ? [] : tables.rows, ix.rows, sizes.error ? undefined : sizes.rows, perf)
+  if (!r.notes.some((x) => x.id.startsWith('unused:'))) return r
+  const fks = await collect(MY_IX_SQL.foreignKeys, 5000)
+  return explainUnused(r, myUnusedFacts(fks.error ? undefined : fks.rows, perf))
 }

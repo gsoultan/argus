@@ -3,7 +3,7 @@ import {
   ActionIcon, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, SegmentedControl, Stack, Table, Text, TextInput,
   Tooltip, UnstyledButton,
 } from '@mantine/core'
-import { IconArrowLeft, IconCode, IconRefresh, IconSearch } from '@tabler/icons-react'
+import { IconAlertTriangle, IconArrowLeft, IconCircleCheck, IconCode, IconInfoCircle, IconRefresh, IconSearch } from '@tabler/icons-react'
 import { FS, INK, SP } from '~/theme'
 import { PanelFrame } from '~/components/DatabaseAdmin'
 import { bytes, count } from '~/lib/pgPerformance'
@@ -282,8 +282,35 @@ function NoteCard({ n, t, onOpenFix, fixLabel = 'Open in Query', noteAction }: I
           {n.sql && onOpenFix && <Button size="compact-xs" variant="light" onClick={() => onOpenFix(n.sql!, n.title.slice(0, 40))}>{fixLabel}</Button>}
         </Group>
       </Group>
+      {n.checks && <Checks n={n} />}
       {show && n.sql && <Code block mt={6} style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{n.sql}</Code>}
     </Paper>
+  )
+}
+
+const CHECK = {
+  ok: { Icon: IconCircleCheck, color: INK.verified, label: 'Fine' },
+  warn: { Icon: IconAlertTriangle, color: INK.pending, label: 'Check' },
+  info: { Icon: IconInfoCircle, color: 'var(--mantine-color-slate-5)', label: 'Note' },
+}
+
+/** What was checked before calling a never-read index safe to drop, and the answer. */
+function Checks({ n }: { n: IxNote }) {
+  return (
+    <Box mt={8} aria-label={`Why ${n.index} may still be needed`} role="group">
+      <Stack gap={4}>
+        {n.checks!.map((c, k) => {
+          const { Icon, color, label } = CHECK[c.tone]
+          return (
+            <Group key={k} gap={6} wrap="nowrap" align="flex-start">
+              <Icon size={14} color={color} aria-label={label} style={{ flex: 'none', marginTop: 2 }} />
+              <Text size={FS.meta}>{c.text}</Text>
+            </Group>
+          )
+        })}
+      </Stack>
+      {n.verdict && <Text size={FS.meta} fw={600} mt={6} c={n.verdict.safe ? INK.verified : INK.pending}>{n.verdict.text}</Text>}
+    </Box>
   )
 }
 
@@ -297,7 +324,7 @@ function IndexName({ i, note }: { i: Ix; note?: IxNote }) {
   if (i.hidden) badges.push(['hidden', 'sky'])
   if (i.disabled) badges.push(['disabled', 'amber'])
   if (i.invalid) badges.push(['invalid', 'rose'])
-  if (note) badges.push([note.id.startsWith('unused') ? 'never read' : note.id.startsWith('frag') ? 'fragmented' : note.id.startsWith('dup') ? 'duplicate' : note.id.startsWith('covered') ? 'covered' : 'look', 'amber'])
+  if (note) badges.push([note.badge ?? (note.id.startsWith('unused') ? 'never read' : note.id.startsWith('frag') ? 'fragmented' : note.id.startsWith('dup') ? 'duplicate' : note.id.startsWith('covered') ? 'covered' : 'look'), 'amber'])
   const sub = [i.kind, i.where && i.where !== 'partial' ? `WHERE ${i.where}` : '', i.ttlS ? `expires after ${count(i.ttlS)} s` : ''].filter(Boolean).join(' · ')
   return (
     <Box>

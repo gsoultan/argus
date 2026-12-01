@@ -8,8 +8,9 @@ Fixes are mongosh commands for the command line, never run from the page.
 */
 
 import { coll, type MongoPerf } from '~/lib/mongoPerformance'
-import { commonNotes, sortNotes, type Ix, type IxColumn, type IxReport, type IxTable } from '~/lib/indexes/model'
+import { commonNotes, explainUnused, sortNotes, type Ix, type IxColumn, type IxReport, type IxTable } from '~/lib/indexes/model'
 import { bytes } from '~/lib/pgPerformance'
+import type { UnusedFacts } from '~/lib/indexes/model'
 
 type Doc = Record<string, unknown>
 
@@ -100,7 +101,10 @@ export function analyzeMongoIndexes(p: MongoPerf, now = Date.now()): IxReport {
       })
     }
   }
-  return { engine: 'mongodb', tables: ts, notes: sortNotes(notes), countingS: counting, readsNote: 'Uses since mongod started, or since the index was made.' }
+  return explainUnused(
+    { engine: 'mongodb', tables: ts, notes: sortNotes(notes), countingS: counting, readsNote: 'Uses since mongod started, or since the index was made.' },
+    mongoUnusedFacts(p),
+  )
 }
 
 /** Below DBA: the collections are known, each one's indexes once opened. */
@@ -110,4 +114,12 @@ export function mongoShallow(names: { name: string; count?: number }[]): IxRepor
     tables: names.map((c) => ({ key: c.name, name: c.name, rows: c.count, indexes: [] })),
     readsNote: 'Sizes and uses need DBA; each collection’s indexes are read when you open it.',
   }
+}
+
+/** $indexStats counts on each member: a secondary that serves reads keeps its own. */
+export function mongoUnusedFacts(p: MongoPerf): UnusedFacts {
+  const repl = (p.server as { repl?: { hosts?: unknown[]; secondary?: boolean } } | undefined)?.repl
+  if (p.server && !repl) return { replicaWord: 'secondary', countedSince: 'since mongod started', replicas: 0 }
+  if (!repl || !Array.isArray(repl.hosts)) return { replicaWord: 'secondary', countedSince: 'since mongod started' }
+  return { replicaWord: 'secondary', countedSince: 'since mongod started', isReplica: repl.secondary === true, replicas: Math.max(0, repl.hosts.length - 1) }
 }

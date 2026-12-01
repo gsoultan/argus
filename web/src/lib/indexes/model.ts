@@ -78,7 +78,16 @@ export interface IxNote {
   why: string
   /** A statement that carries out the fix, for a query tab or the command line. */
   sql?: string
+  /** The short word on the index's row: "never read in 41 days". */
+  badge?: string
+  /** For a never-read index: what was checked before calling it safe to drop. */
+  checks?: IxCheck[]
+  /** The one-line answer the checks add up to. */
+  verdict?: { safe: boolean; text: string }
 }
+
+/** One thing checked about an index: fine, worth a look, or just so. */
+export interface IxCheck { tone: 'ok' | 'warn' | 'info'; text: string }
 
 export interface IxReport {
   engine: IxEngine
@@ -155,7 +164,7 @@ export function commonNotes(tables: IxTable[], s: IxStatements, countingS?: numb
       if (i.writes === 0) continue
       out.push({
         id: `unused:${t.key}:${i.name}`, table: t.key, index: i.name, severity: (i.bytes ?? 0) >= 1024 ** 3 ? 'medium' : 'low',
-        title: `${i.name} was never read`,
+        title: `${i.name} was never read`, badge: `never read in ${days(countingS!)}`,
         why: `No query used it in ${days(countingS!)}${i.writes ? `, while ${count(i.writes)} writes kept it up to date` : ''}.${i.bytes ? ` It takes ${bytes(i.bytes)}.` : ''} Check that no monthly job or replica needs it before dropping it.`,
         sql: s.drop(t, i),
       })
@@ -199,3 +208,108 @@ export function tableLine(t: IxTable, rowWord = 'rows'): string {
 
 /** Where to open the page: a table, and an index on it to point at. */
 export interface IxFocus { table: string; index?: string }
+
+/*
+Why a never-read index may still be needed, checked before the page calls it
+safe to drop. A read counter only says no query here used it while it was
+counting; each check below is a way that can be true and the index still
+matter. Each engine passes what it knows; a check with no facts is left out
+rather than guessed.
+*/
+export interface UnusedFacts {
+  /** Seconds the reads were counted over; undefined when the engine does not say. */
+  countingS?: number
+  /** Words for an unknown counting window: "since SQL Server started". */
+  countedSince?: string
+  /** Servers that read a copy of this one and count their reads there. */
+  replicas?: number
+  replicaWord?: string
+  /** This server is itself a copy: its counts are only its own reads. */
+  isReplica?: boolean
+  /** Every foreign key, by table key, with its columns in order. */
+  foreignKeys?: { table: string; name: string; columns: string[] }[]
+  /** The engine refuses to drop an index a foreign key needs (MySQL). */
+  fkRefuses?: boolean
+  /** Recorded statements, most called first. */
+  statements?: { text: string; calls: number }[]
+}
+
+const PLAIN = /^[A-Za-z_][\w$]*$/
+const bare = (c: string) => c.replace(/^[`"[]|[`"\]]$/g, '')
+
+/** An index whose leading columns are the foreign key's, and no other index that serves it. */
+function fkNeeding(t: IxTable, i: Ix, f: UnusedFacts): { name: string; columns: string[] } | undefined {
+  const key = (x: Ix) => keyCols(x).map((c) => bare(c.name).toLowerCase())
+  const serves = (x: Ix, cols: string[]) => { const k = key(x); return cols.length <= k.length && cols.every((c, n) => k[n] === c.toLowerCase()) }
+  for (const fk of f.foreignKeys ?? []) {
+    if (fk.table !== t.key && fk.table !== t.name) continue
+    const cols = fk.columns.map(bare)
+    if (!serves(i, cols)) continue
+    if (!t.indexes.some((o) => o !== i && !o.disabled && !o.invalid && !o.where && serves(o, cols))) return { name: fk.name, columns: cols }
+  }
+  return undefined
+}
+
+/** Recorded statements that name both the table and the index's first column. */
+function statementsOn(t: IxTable, i: Ix, f: UnusedFacts): { text: string; calls: number }[] | undefined {
+  if (!f.statements) return undefined
+  const first = bare(keyCols(i)[0]?.name ?? '')
+  if (!PLAIN.test(first)) return undefined
+  const word = (w: string) => new RegExp(`(^|[^\\w$])${w.replace(/\$/g, '\\$')}($|[^\\w$])`, 'i')
+  const tw = word(t.name), cw = word(first)
+  return f.statements.filter((s) => tw.test(s.text) && cw.test(s.text))
+}
+
+export function unusedChecks(t: IxTable, i: Ix, f: UnusedFacts, sql?: string): { checks: IxCheck[]; verdict: { safe: boolean; text: string } } {
+  const checks: IxCheck[] = []
+  const s = f.countingS
+  if (s === undefined) checks.push({ tone: 'warn', text: `Reads are counted ${f.countedSince ?? 'since the server started'}, and when that was is not known here. A short window can miss a monthly job.` })
+  else if (s >= 30 * 86400) checks.push({ tone: 'ok', text: `Reads were counted over ${days(s)}, long enough to see a job that runs once a month.` })
+  else checks.push({ tone: 'warn', text: `Reads were counted over only ${days(s)}. A job that runs monthly or at quarter end may not have run yet.` })
+
+  const cost = [i.bytes ? `takes ${bytes(i.bytes)}` : '', i.writes ? `was updated by ${count(i.writes)} writes` : ''].filter(Boolean)
+  if (cost.length) checks.push({ tone: 'info', text: `What it costs: it ${cost.join(' and ')}${i.writes ? '' : ', and every insert, and every update of its columns, updates it'}.` })
+
+  if (f.foreignKeys) {
+    const fk = fkNeeding(t, i, f)
+    if (fk) checks.push({ tone: 'warn', text: f.fkRefuses
+      ? `Foreign key ${fk.name} (${fk.columns.join(', ')}) needs it, and the server will refuse the drop until another index leads with those columns.`
+      : `Foreign key ${fk.name} (${fk.columns.join(', ')}) relies on it. It went unread because no row it points at was deleted or changed; when one is, the check reads this whole table without it.` })
+    else checks.push({ tone: 'ok', text: 'No foreign key relies on it.' })
+  }
+
+  const st = statementsOn(t, i, f)
+  if (st) {
+    const first = bare(keyCols(i)[0]!.name)
+    if (!st.length) checks.push({ tone: 'ok', text: `No recorded statement filters on ${first}, so nothing is even asking for it.` })
+    else checks.push({ tone: 'info', text: `${count(st.length)} recorded ${st.length === 1 ? 'statement uses' : 'statements use'} ${first} on ${t.name} and chose another index or a scan, so dropping it leaves their plans as they are. Most called: ${st[0]!.text.replace(/\s+/g, ' ').slice(0, 120)}` })
+  }
+
+  if (f.isReplica) checks.push({ tone: 'warn', text: 'This server is a copy of another one: these counts are only its own reads. Check the primary, where the drop would be run.' })
+  else if (f.replicas !== undefined && f.replicas > 0) checks.push({ tone: 'warn', text: `${f.replicas} ${f.replicaWord ?? 'replica'}${f.replicas === 1 ? '' : 's'} read a copy of this server and count their reads there, not here. The drop reaches them too, so check each one first.` })
+  else if (f.replicas === 0) checks.push({ tone: 'ok', text: `No ${f.replicaWord ?? 'replica'}s read from a copy, so these counts are every read.` })
+
+  if (sql?.startsWith('-- ')) checks.push({ tone: 'ok', text: 'Easy to undo: the statement keeps its definition on the first line, to create it again if something slows down.' })
+
+  const warns = checks.filter((c) => c.tone === 'warn').length
+  return {
+    checks,
+    verdict: warns
+      ? { safe: false, text: `Check ${warns === 1 ? 'the point marked' : `the ${warns} points marked`} before dropping it.` }
+      : { safe: true, text: 'Looks safe to drop: nothing found that still needs it.' },
+  }
+}
+
+/** Adds the checks to every never-read note in a report. */
+export function explainUnused(r: IxReport, f: UnusedFacts): IxReport {
+  const by = new Map(r.tables.map((t) => [t.key, t]))
+  return {
+    ...r,
+    notes: r.notes.map((n) => {
+      if (!n.id.startsWith('unused:') || !n.index) return n
+      const t = by.get(n.table)
+      const i = t?.indexes.find((x) => x.name === n.index)
+      return t && i ? { ...n, ...unusedChecks(t, i, { countingS: r.countingS, ...f }, n.sql) } : n
+    }),
+  }
+}

@@ -6,7 +6,7 @@ put in a query tab, where they are checked, approved and recorded like
 anything typed.
 */
 
-import { commonNotes, sortNotes, type Ix, type IxColumn, type IxNote, type IxReport, type IxTable } from '~/lib/indexes/model'
+import { commonNotes, explainUnused, sortNotes, type Ix, type IxColumn, type IxNote, type IxReport, type IxTable, type UnusedFacts } from '~/lib/indexes/model'
 
 type Row = (string | null)[]
 
@@ -49,6 +49,22 @@ WHERE c.contype = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid
     AND (string_to_array(i.indkey::text, ' ')::int2[])[1:cardinality(c.conkey)] @> c.conkey)
 LIMIT 200`,
+
+  /** Every foreign key, for whether a never-read index still backs one. */
+  allForeignKeys: `SELECT n.nspname || '.' || t.relname, c.conname,
+  (SELECT string_agg(a.attname, E'\\x1f' ORDER BY x.n) FROM unnest(c.conkey) WITH ORDINALITY x(k, n)
+     JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = x.k)
+FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+WHERE c.contype = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+LIMIT 2000`,
+
+  /** Whether this server is a standby, and how many standbys read from it. */
+  replicas: `SELECT pg_is_in_recovery()::text, (SELECT count(*) FROM pg_stat_replication)::text`,
+
+  /** This database's recorded statements, most called first; fails when pg_stat_statements is not installed. */
+  statements: `SELECT query, calls::text FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+ORDER BY calls DESC LIMIT 1000`,
 
   /** Since when the scan counts run, in seconds. */
   counting: `SELECT extract(epoch FROM now() - coalesce(d.stats_reset, pg_postmaster_start_time()))::bigint::text
@@ -139,5 +155,21 @@ export async function readPgIndexes(collect: Collect): Promise<IxReport> {
   const fks = await collect(PG_IX_SQL.foreignKeys, 200)
   const c = await collect(PG_IX_SQL.counting, 1)
   const countingS = c.error || !c.rows[0] ? undefined : n(c.rows[0][0])
-  return analyzePgIndexes(tables.error ? [] : tables.rows, ix.rows, fks.error ? [] : fks.rows, countingS)
+  const r = analyzePgIndexes(tables.error ? [] : tables.rows, ix.rows, fks.error ? [] : fks.rows, countingS)
+  if (!r.notes.some((x) => x.id.startsWith('unused:'))) return r
+  return explainUnused(r, pgUnusedFacts(
+    await collect(PG_IX_SQL.allForeignKeys, 2000), await collect(PG_IX_SQL.replicas, 1), await collect(PG_IX_SQL.statements, 1000)))
+}
+
+type Answer = { rows: Row[]; error?: unknown }
+
+/** What the never-read checks need, from three reads; a read that failed is left out, not guessed. */
+export function pgUnusedFacts(fks: Answer, rep: Answer, st: Answer): UnusedFacts {
+  const r = rep.error ? undefined : rep.rows[0]
+  return {
+    replicaWord: 'standby',
+    ...(fks.error ? {} : { foreignKeys: fks.rows.map((x) => ({ table: x[0] ?? '', name: x[1] ?? '', columns: (x[2] ?? '').split(SEP).filter(Boolean) })) }),
+    ...(r ? { isReplica: b(r[0]), replicas: n(r[1]) } : {}),
+    ...(st.error ? {} : { statements: st.rows.filter((x) => x[0] && !x[0].startsWith('<insufficient')).map((x) => ({ text: x[0]!, calls: n(x[1]) })) }),
+  }
 }
