@@ -1667,3 +1667,74 @@ export interface ReadEndpointAsk {
   requestedAt: ISOTime
   environment: string
 }
+
+/* ── Change capture watch (internal/control/cdc_watch.go) ───────────────── */
+
+/** When the change capture watch rings for one server, and whether it may drop a slot by itself. */
+export interface CDCSettings {
+  idleMin: number
+  keepGb: number
+  fullH: number
+  /** The disk guard: off by default, an admin's to turn on. */
+  guard: boolean
+  guardFullH: number
+  guardIdleH: number
+  by?: string
+  at?: string
+}
+
+/** One replication slot, with the reader Argus last saw on it. */
+export interface CDCSlot {
+  name: string
+  type: string
+  plugin?: string
+  database?: string
+  active: boolean
+  /** reserved, extended, unreserved or lost; empty before Postgres 13. */
+  walStatus?: string
+  retainedBytes: number
+  /** How far the reader's confirmed position is behind; -1 when not known. */
+  lagBytes: number
+  failover?: boolean
+  spillBytes?: number
+  readerApp?: string
+  readerAddr?: string
+  readerUser?: string
+  /** The Argus server at readerAddr, when there is one. */
+  readerHost?: string
+  firstSeen: string
+  lastReadAt?: string
+  idleSince?: string
+  growthBph: number
+  alerted?: '' | 'idle' | 'lost'
+  quietUntil?: string
+  quietBy?: string
+  goneAt?: string
+  /** A streaming replica's slot Argus made; the replica watch looks after it. */
+  replica?: boolean
+}
+
+/** A Postgres server's change capture, as the panel reads it. */
+export interface CDCServer {
+  assetId: string
+  port: number
+  hostname: string
+  settings: CDCSettings
+  watchedAt?: string
+  watchError?: string
+  version?: string
+  walLevel?: string
+  maxSlots: number
+  keepLimitBytes: number
+  standbys: number
+  inRecovery: boolean
+  walFreeBytes: number
+  walDiskBytes: number
+  /** Tables a publication covers that UPDATE and DELETE fail on, as "database: schema.table". */
+  unkeyed: string[]
+  hoursLeft?: number
+  slots: CDCSlot[]
+  /** The database the panel is open on. */
+  database: string
+  canSettings: boolean
+}

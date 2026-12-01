@@ -16,6 +16,8 @@ import (
 	"github.com/gsoultan/argus/internal/control/rgen/asset"
 	"github.com/gsoultan/argus/internal/control/rgen/assetassignment"
 	"github.com/gsoultan/argus/internal/control/rgen/assetteamassignment"
+	"github.com/gsoultan/argus/internal/control/rgen/cdcserver"
+	"github.com/gsoultan/argus/internal/control/rgen/cdcslot"
 	"github.com/gsoultan/argus/internal/control/rgen/check"
 	"github.com/gsoultan/argus/internal/control/rgen/checkgroup"
 	"github.com/gsoultan/argus/internal/control/rgen/checkoutage"
@@ -88,98 +90,100 @@ var FlushOrder = map[string]int{
 	"approval_policy_settings":  3,
 	"assets":                    4,
 	"audit_events":              5,
-	"check_groups":              6,
-	"checks":                    7,
-	"cloud_accounts":            8,
-	"cloud_budgets":             9,
-	"cloud_changes":             10,
-	"cloud_costs":               11,
-	"cloud_finding_keeps":       12,
-	"cloud_keep_running":        13,
-	"cloud_resources":           14,
-	"cloud_schedules":           15,
-	"cloudflare_accounts":       16,
-	"console_alert_prefs":       17,
-	"console_alerts":            18,
-	"databases":                 19,
-	"direct_login_requests":     20,
-	"disk_grow_rules":           21,
-	"disk_grow_runs":            22,
-	"firewall_policies":         23,
-	"firewall_policy_targets":   24,
-	"firewall_policy_versions":  25,
-	"firewall_rollouts":         26,
-	"firewall_servers":          27,
-	"gateway_policy":            28,
-	"host_key_pins":             29,
-	"ipsec_links":               30,
-	"log_cleanup_rules":         31,
-	"log_cleanup_runs":          32,
-	"package_runs":              33,
-	"package_update_rules":      34,
-	"recording_policies":        35,
-	"recording_storages":        36,
-	"redeemed_tickets":          37,
-	"revoked_sessions":          38,
-	"saved_queries":             39,
-	"scale_groups":              40,
-	"schema_migrations":         41,
-	"secret_apps":               42,
-	"secret_read_requests":      43,
-	"secret_rules":              44,
-	"secrets_servers":           45,
-	"server_logins":             46,
-	"sessions":                  47,
-	"sign_in_devices":           48,
-	"software_files":            49,
-	"software_previews":         50,
-	"software_scripts":          51,
-	"teams":                     52,
-	"telegram_bots":             53,
-	"telegram_routes":           54,
-	"ui_preferences":            55,
-	"usage_history":             56,
-	"usage_hourly":              57,
-	"users":                     58,
-	"website_alert_settings":    59,
-	"website_checks":            60,
-	"website_outages":           61,
-	"website_rounds":            62,
-	"wg_networks":               63,
-	"wg_staff_devices":          64,
-	"wg_staff_grants":           65,
-	"wg_staff_modes":            66,
-	"access_requests":           67,
-	"agent_enrollment_tokens":   68,
-	"asset_assignments":         69,
-	"asset_team_assignments":    70,
-	"check_outages":             71,
-	"check_rounds":              72,
-	"check_viewers":             73,
-	"cloud_access":              74,
-	"cloud_schedule_runs":       75,
-	"console_alert_reads":       76,
-	"database_access_rules":     77,
-	"database_assignments":      78,
-	"database_backup_schedules": 79,
-	"database_backups":          80,
-	"database_changes":          81,
-	"database_clusters":         82,
-	"database_read_endpoints":   83,
-	"database_replicas":         84,
-	"database_restores":         85,
-	"database_statements":       86,
-	"firewall_changes":          87,
-	"recovery_codes":            88,
-	"scale_group_activity":      89,
-	"scale_group_members":       90,
-	"software_script_versions":  91,
-	"team_members":              92,
-	"wg_members":                93,
-	"agent_credentials":         94,
-	"database_backup_tests":     95,
-	"database_cluster_members":  96,
-	"database_statement_items":  97,
+	"cdc_servers":               6,
+	"cdc_slots":                 7,
+	"check_groups":              8,
+	"checks":                    9,
+	"cloud_accounts":            10,
+	"cloud_budgets":             11,
+	"cloud_changes":             12,
+	"cloud_costs":               13,
+	"cloud_finding_keeps":       14,
+	"cloud_keep_running":        15,
+	"cloud_resources":           16,
+	"cloud_schedules":           17,
+	"cloudflare_accounts":       18,
+	"console_alert_prefs":       19,
+	"console_alerts":            20,
+	"databases":                 21,
+	"direct_login_requests":     22,
+	"disk_grow_rules":           23,
+	"disk_grow_runs":            24,
+	"firewall_policies":         25,
+	"firewall_policy_targets":   26,
+	"firewall_policy_versions":  27,
+	"firewall_rollouts":         28,
+	"firewall_servers":          29,
+	"gateway_policy":            30,
+	"host_key_pins":             31,
+	"ipsec_links":               32,
+	"log_cleanup_rules":         33,
+	"log_cleanup_runs":          34,
+	"package_runs":              35,
+	"package_update_rules":      36,
+	"recording_policies":        37,
+	"recording_storages":        38,
+	"redeemed_tickets":          39,
+	"revoked_sessions":          40,
+	"saved_queries":             41,
+	"scale_groups":              42,
+	"schema_migrations":         43,
+	"secret_apps":               44,
+	"secret_read_requests":      45,
+	"secret_rules":              46,
+	"secrets_servers":           47,
+	"server_logins":             48,
+	"sessions":                  49,
+	"sign_in_devices":           50,
+	"software_files":            51,
+	"software_previews":         52,
+	"software_scripts":          53,
+	"teams":                     54,
+	"telegram_bots":             55,
+	"telegram_routes":           56,
+	"ui_preferences":            57,
+	"usage_history":             58,
+	"usage_hourly":              59,
+	"users":                     60,
+	"website_alert_settings":    61,
+	"website_checks":            62,
+	"website_outages":           63,
+	"website_rounds":            64,
+	"wg_networks":               65,
+	"wg_staff_devices":          66,
+	"wg_staff_grants":           67,
+	"wg_staff_modes":            68,
+	"access_requests":           69,
+	"agent_enrollment_tokens":   70,
+	"asset_assignments":         71,
+	"asset_team_assignments":    72,
+	"check_outages":             73,
+	"check_rounds":              74,
+	"check_viewers":             75,
+	"cloud_access":              76,
+	"cloud_schedule_runs":       77,
+	"console_alert_reads":       78,
+	"database_access_rules":     79,
+	"database_assignments":      80,
+	"database_backup_schedules": 81,
+	"database_backups":          82,
+	"database_changes":          83,
+	"database_clusters":         84,
+	"database_read_endpoints":   85,
+	"database_replicas":         86,
+	"database_restores":         87,
+	"database_statements":       88,
+	"firewall_changes":          89,
+	"recovery_codes":            90,
+	"scale_group_activity":      91,
+	"scale_group_members":       92,
+	"software_script_versions":  93,
+	"team_members":              94,
+	"wg_members":                95,
+	"agent_credentials":         96,
+	"database_backup_tests":     97,
+	"database_cluster_members":  98,
+	"database_statement_items":  99,
 }
 
 // NewUnit stages writes across this context and flushes them in foreign-key
@@ -907,6 +911,236 @@ func (p AssetTeamAssignmentWithTeamQuery) All(ctx context.Context, ex runtime.Ex
 			return nil, fmt.Errorf("storm: %s references a missing %s row", "asset_team_assignments", "teams")
 		}
 		out[i].Team = targets[j]
+	}
+	return out, nil
+}
+
+// CDCServerWithAssetRow is cdc_servers with its Asset loaded.
+type CDCServerWithAssetRow struct {
+	cdcserver.Row
+	Asset asset.Row
+}
+
+type CDCServerWithAssetQuery struct {
+	q cdcserver.Query
+}
+
+// CDCServerWithAsset starts the plan.
+func CDCServerWithAsset() CDCServerWithAssetQuery { return CDCServerWithAssetQuery{q: cdcserver.New()} }
+
+func (p CDCServerWithAssetQuery) Where(ps ...cdcserver.Pred) CDCServerWithAssetQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) WhereIf(cond bool, pr cdcserver.Pred) CDCServerWithAssetQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) Any(ps ...cdcserver.Pred) CDCServerWithAssetQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) Not(pr cdcserver.Pred) CDCServerWithAssetQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) NotAny(ps ...cdcserver.Pred) CDCServerWithAssetQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) Order(ts ...cdcserver.Sort) CDCServerWithAssetQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) Limit(n int64) CDCServerWithAssetQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p CDCServerWithAssetQuery) Offset(n int64) CDCServerWithAssetQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p CDCServerWithAssetQuery) After(r CDCServerWithAssetRow) CDCServerWithAssetQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p CDCServerWithAssetQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p CDCServerWithAssetQuery) All(ctx context.Context, ex runtime.Executor) ([]CDCServerWithAssetRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]CDCServerWithAssetRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = CDCServerWithAssetRow{Row: r}
+		key := r.AssetID
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := asset.New().Unordered().
+		Where(asset.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key := out[i].Row.AssetID
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "cdc_servers", "assets")
+		}
+		out[i].Asset = targets[j]
+	}
+	return out, nil
+}
+
+// CDCSlotWithAssetRow is cdc_slots with its Asset loaded.
+type CDCSlotWithAssetRow struct {
+	cdcslot.Row
+	Asset asset.Row
+}
+
+type CDCSlotWithAssetQuery struct {
+	q cdcslot.Query
+}
+
+// CDCSlotWithAsset starts the plan.
+func CDCSlotWithAsset() CDCSlotWithAssetQuery { return CDCSlotWithAssetQuery{q: cdcslot.New()} }
+
+func (p CDCSlotWithAssetQuery) Where(ps ...cdcslot.Pred) CDCSlotWithAssetQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) WhereIf(cond bool, pr cdcslot.Pred) CDCSlotWithAssetQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) Any(ps ...cdcslot.Pred) CDCSlotWithAssetQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) Not(pr cdcslot.Pred) CDCSlotWithAssetQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) NotAny(ps ...cdcslot.Pred) CDCSlotWithAssetQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) Order(ts ...cdcslot.Sort) CDCSlotWithAssetQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) Limit(n int64) CDCSlotWithAssetQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p CDCSlotWithAssetQuery) Offset(n int64) CDCSlotWithAssetQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p CDCSlotWithAssetQuery) After(r CDCSlotWithAssetRow) CDCSlotWithAssetQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p CDCSlotWithAssetQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p CDCSlotWithAssetQuery) All(ctx context.Context, ex runtime.Executor) ([]CDCSlotWithAssetRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]CDCSlotWithAssetRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = CDCSlotWithAssetRow{Row: r}
+		key := r.AssetID
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := asset.New().Unordered().
+		Where(asset.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key := out[i].Row.AssetID
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "cdc_slots", "assets")
+		}
+		out[i].Asset = targets[j]
 	}
 	return out, nil
 }

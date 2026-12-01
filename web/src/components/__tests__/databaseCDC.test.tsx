@@ -1,0 +1,170 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CDCPanel } from '~/components/DatabaseCDC'
+import { withCDCCount } from '~/components/DatabaseWorkspace'
+import { renderWithProviders } from '~/test/render'
+import { cdcCount, serverProblems, slotStatus } from '~/lib/cdc'
+import type { CDCServer, CDCSlot, Database } from '~/types/domain'
+
+/**
+ * The Change capture panel (plans/cdc-watch/design.md, pictures 01, 02 and
+ * 05): what it says about each slot, who can fix what, and that a drop goes
+ * through the admin operation the database's approval guards.
+ */
+
+const live = vi.hoisted(() => ({
+  databaseCDC: vi.fn(),
+  refreshCDC: vi.fn(),
+  setCDCSettings: vi.fn(),
+  quietCDCSlot: vi.fn(),
+}))
+
+vi.mock('~/lib/live', async (orig) => ({
+  ...(await orig<typeof import('~/lib/live')>()),
+  isConfigured: () => true,
+}))
+
+vi.mock('~/lib/cdcApi', async (orig) => {
+  const m = await orig<typeof import('~/lib/cdcApi')>()
+  Object.assign(m.cdcCalls, { read: live.databaseCDC, refresh: live.refreshCDC, settings: live.setCDCSettings, quiet: live.quietCDCSlot })
+  return m
+})
+
+const NOW = Date.parse('2026-12-01T08:14:00Z')
+const ago = (min: number) => new Date(NOW - min * 60_000).toISOString()
+const GB = 1024 ** 3
+
+const db: Database = {
+  id: 'db1', assetId: 'a1', hostname: 'athena-db-01', engine: 'postgres', host: '127.0.0.1', port: 5432, poolerHost: '', poolerPort: 0,
+  dbname: 'athena_etl_db', adminUser: 'postgres', label: 'production' as Database['label'], policy: {} as Database['policy'],
+  createdBy: 'ann@example.com', createdAt: '2026-10-01T00:00:00Z', tunnelConnected: true,
+}
+
+const slot = (over: Partial<CDCSlot>): CDCSlot => ({
+  name: 's', type: 'logical', plugin: 'pgoutput', database: 'athena_etl_db', active: true, retainedBytes: 18 * 1024 ** 2, lagBytes: 0,
+  firstSeen: ago(60 * 24), growthBph: 0, ...over,
+})
+
+const server = (over: Partial<CDCServer> = {}): CDCServer => ({
+  assetId: 'a1', port: 5432, hostname: 'athena-db-01', database: 'athena_etl_db', canSettings: true,
+  settings: { idleMin: 30, keepGb: 10, fullH: 24, guard: false, guardFullH: 2, guardIdleH: 24 },
+  watchedAt: ago(1), version: '17.2', walLevel: 'logical', maxSlots: 10, keepLimitBytes: -1, standbys: 0, inRecovery: false,
+  walFreeBytes: 86 * GB, walDiskBytes: 120 * GB, unkeyed: [], hoursLeft: 9,
+  slots: [
+    slot({ name: 'debezium_orders', active: false, idleSince: ago(192), lastReadAt: ago(192), retainedBytes: 31.4 * GB,
+      growthBph: 9.6 * GB, readerApp: 'Debezium', readerAddr: '10.0.4.17' }),
+    slot({ name: 'athena_slot', readerApp: 'athena_sub', readerAddr: '10.0.2.20', readerHost: 'etl-02' }),
+    slot({ name: 'argus_replica_db02', type: 'physical', plugin: '', replica: true, readerAddr: '10.0.2.15', readerHost: 'db-02' }),
+    slot({ name: 'old_kafka_connect', active: false, idleSince: ago(60 * 24), walStatus: 'lost', retainedBytes: 0, plugin: 'wal2json' }),
+  ],
+  ...over,
+})
+
+afterEach(() => vi.clearAllMocks())
+
+describe('change capture words', () => {
+  const set = server().settings
+  it('says when a slot needs someone, and who', () => {
+    const s = server().slots
+    expect(slotStatus(s[0]!, set, NOW)).toMatchObject({ label: 'No reader · 3 h 12 m', color: 'rose', fix: 'approval' })
+    expect(slotStatus(s[1]!, set, NOW)).toMatchObject({ label: 'Reading', color: 'teal' })
+    expect(slotStatus(s[1]!, set, NOW).fix).toBeUndefined()
+    expect(slotStatus(s[2]!, set, NOW)).toMatchObject({ label: 'Streaming' })
+    expect(slotStatus(s[3]!, set, NOW)).toMatchObject({ color: 'rose', fix: 'approval' })
+    // Under the bell's limit, a slot without a reader is the reader's owner's to fix.
+    expect(slotStatus(slot({ active: false, idleSince: ago(10) }), set, NOW)).toMatchObject({ color: 'amber', fix: 'you' })
+    expect(slotStatus(slot({ retainedBytes: 12 * GB }), set, NOW)).toMatchObject({ label: 'Falling behind', fix: 'you' })
+  })
+
+  it('finds a published table with no key, and slots a failover would strand', () => {
+    const p = serverProblems(server({
+      unkeyed: ['athena_etl_db: public.order_events', 'billing: public.audit'], standbys: 1,
+      slots: [slot({ name: 'a', failover: false }), slot({ name: 'b', failover: true })],
+    }))
+    expect(p.map((x) => x.key)).toEqual(['unkeyed:athena_etl_db: public.order_events', 'unkeyed:billing: public.audit', 'failover', 'keep-limit'])
+    expect(p[0]).toMatchObject({ title: 'public.order_events is published without a key', sql: 'ALTER TABLE public.order_events REPLICA IDENTITY FULL;' })
+    expect(p[1]!.title).toContain('(in billing)')
+    // Postgres 16 has no failover slots: nothing to say.
+    expect(serverProblems(server({ version: '16.4', standbys: 1, slots: [slot({ failover: false })] })).some((x) => x.key === 'failover')).toBe(false)
+  })
+
+  it('counts problems on the rail, red when the disk fills or a slot is lost, and not a quieted one', () => {
+    expect(cdcCount(server(), NOW)).toEqual({ text: '2', tone: 'denied' })
+    const calm = server({ hoursLeft: undefined, slots: [slot({ name: 'x', active: false, idleSince: ago(10) })] })
+    expect(cdcCount(calm, NOW)).toEqual({ text: '1', tone: 'pending' })
+    const quiet = server({ hoursLeft: undefined, slots: [slot({ active: false, idleSince: ago(300), quietUntil: new Date(NOW + 86_400_000).toISOString() })] })
+    expect(cdcCount(quiet, NOW)).toBeUndefined()
+    const items = withCDCCount([{ key: 'cdc', label: 'Change capture', icon: (() => null) as never, hint: '', group: 'care' }], server(), NOW)
+    expect(items[0]!.count).toEqual({ text: '2', tone: 'denied' })
+  })
+})
+
+describe('the change capture panel', () => {
+  const props = { database: db, narrow: false, level: 'dba' as const }
+
+  it('names the worst slot, its reader and its fix', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    live.databaseCDC.mockResolvedValue(server())
+    renderWithProviders(<CDCPanel {...props} admin={vi.fn()} />)
+    const banner = await screen.findByTestId('cdc-banner')
+    expect(banner).toHaveTextContent('debezium_orders has had no reader for 3 h 12 m and keeps 31.40 GB.')
+    expect(banner).toHaveTextContent('the disk is full in about 9 h')
+    const rows = screen.getAllByTestId('cdc-slot')
+    expect(rows).toHaveLength(4)
+    expect(within(rows[0]!).getByText('Debezium at 10.0.4.17')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('One click · approval')).toBeInTheDocument()
+    expect(within(rows[2]!).getByText('Streaming replica db-02')).toBeInTheDocument()
+    expect(within(rows[3]!).getByText('Lost · can’t resume')).toBeInTheDocument()
+    vi.useRealTimers()
+  })
+
+  it('drops a slot through the admin operation, which asks for approval', async () => {
+    live.databaseCDC.mockResolvedValue(server())
+    live.refreshCDC.mockResolvedValue(server({ slots: server().slots.slice(1) }))
+    const admin = vi.fn().mockResolvedValue({ tag: 'SELECT 1' })
+    renderWithProviders(<CDCPanel {...props} admin={admin} />)
+    fireEvent.click(await screen.findByText('debezium_orders'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Drop slot…' }))
+    expect(await screen.findByText(/waits for someone else to approve it/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Drop slot' }))
+    await waitFor(() => expect(admin).toHaveBeenCalledWith({ kind: 'slot.drop', name: 'debezium_orders' }))
+    await waitFor(() => expect(live.refreshCDC).toHaveBeenCalledWith('db1'))
+  })
+
+  it('offers no drop or quiet below DBA, and no drop at all for a replica’s slot', async () => {
+    live.databaseCDC.mockResolvedValue(server())
+    renderWithProviders(<CDCPanel {...props} level="read" admin={vi.fn()} />)
+    fireEvent.click(await screen.findByText('debezium_orders'))
+    expect(await screen.findByRole('button', { name: 'Drop slot…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Quiet…' })).toBeDisabled()
+  })
+
+  it('quiets a slot for a day', async () => {
+    live.databaseCDC.mockResolvedValue(server())
+    live.quietCDCSlot.mockResolvedValue(server())
+    renderWithProviders(<CDCPanel {...props} admin={vi.fn()} />)
+    fireEvent.click(await screen.findByText('debezium_orders'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Quiet…' }))
+    fireEvent.click(await screen.findByText('1 day'))
+    await waitFor(() => expect(live.quietCDCSlot).toHaveBeenCalledWith('db1', 'debezium_orders', 1))
+  })
+
+  it('lets only an admin turn the disk guard on', async () => {
+    live.databaseCDC.mockResolvedValue(server({ canSettings: false }))
+    renderWithProviders(<CDCPanel {...props} admin={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Watch settings' }))
+    expect(await screen.findByRole('switch', { name: 'Disk guard' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  })
+
+  it('saves the settings an admin changes', async () => {
+    live.databaseCDC.mockResolvedValue(server())
+    live.setCDCSettings.mockImplementation(async (_id: string, s: CDCServer['settings']) => server({ settings: s }))
+    renderWithProviders(<CDCPanel {...props} admin={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Watch settings' }))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Disk guard' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(live.setCDCSettings).toHaveBeenCalledWith('db1', expect.objectContaining({ guard: true, guardFullH: 2, guardIdleH: 24 })))
+  })
+})

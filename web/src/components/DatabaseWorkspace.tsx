@@ -1,6 +1,7 @@
 import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { databasesQuery, meQuery } from '~/lib/queries'
+import { databaseCDCQuery } from '~/lib/cdcApi'
 import {
   ActionIcon, Badge, Box, Button, CloseButton, Drawer, Group, Loader, Menu, ScrollArea, Stack, Tabs, Text,
   TextInput, Tooltip, UnstyledButton,
@@ -9,13 +10,13 @@ import { useDisclosure, useMediaQuery } from '@mantine/hooks'
 import {
   IconChevronDown, IconChevronRight, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
-  IconArrowsExchange, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
+  IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
   IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
 import { factsTitle, objectFacts, ownerApart, serverTime } from '~/lib/objectFacts'
-import type { DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
+import type { CDCServer, DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
 import { ResultsGrid } from '~/components/ResultsGrid'
 import type { SaveResult } from '~/components/RowEdits'
 import type { Stmt } from '~/lib/rowEdit'
@@ -32,6 +33,8 @@ import { ExtensionsPanel } from '~/components/DatabaseExtensions'
 import { RolesManager } from '~/components/DatabaseRoles'
 import { NetworkPanel } from '~/components/DatabaseNetwork'
 import { ReplicationPanel } from '~/components/DatabaseReplication'
+import { CDCPanel } from '~/components/DatabaseCDC'
+import { cdcCount } from '~/lib/cdc'
 import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
 import { TuningPanel } from '~/components/DatabaseTuning'
@@ -156,7 +159,7 @@ interface PGAnswer {
   trash?: TrashItem[]
 }
 
-type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'network' | 'backups' | 'trash' | 'changes'
+type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'backups' | 'trash' | 'changes'
   | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
 type ManagePanel = Exclude<Panel, 'query'>
 
@@ -1547,7 +1550,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     })()
     return () => { live = false }
   }, [status, dialect, level, railKeyForCounts, collectWithId])
-  const railItems = withCounts(withBackupAge(railFor(dialect), all?.lastBackups?.[database.id]), counts)
+  const { data: cdc } = useQuery({ ...databaseCDCQuery(database.id, dialect === 'postgres'), refetchInterval: 300_000 })
+  const railItems = withCounts(withCDCCount(withBackupAge(railFor(dialect), all?.lastBackups?.[database.id]), cdc), counts)
   const railKey = view === 'diagram' ? 'diagram' : panel
   const onWork = railKey === 'query' || railKey === 'diagram'
   const [railOpen, toggleRail] = useRailFold(onWork)
@@ -1642,6 +1646,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           : <NeedsDBA what="Logins & access" onAskForAccess={onAskForAccess} />)}
         {view === 'query' && panel === 'roles' && dialect !== 'mssql' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
+        {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'replication' && dialect !== 'mssql' && <ReplicationPanel {...adminProps} database={database}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
         {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} />}
@@ -2077,6 +2082,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
+  { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
   { key: 'pitr', label: 'Point-in-time', icon: IconClockHour4, hint: 'Restore this Postgres server as it was at any moment, as a copy beside the live one', dba: true, group: 'care', only: 'postgres' },
   { key: 'changes', label: 'Data changes', icon: IconHistory, hint: 'Who inserted, updated or deleted what, from the console', group: 'care' },
@@ -2167,6 +2173,12 @@ export function isRailCount(sql: string): boolean {
 
 export function withCounts(items: RailItem[], counts: RailCounts): RailItem[] {
   return items.map((i) => (counts[i.key] && !i.count ? { ...i, count: counts[i.key] } : i))
+}
+
+/** Puts the change capture watch's problem count beside Change capture. */
+export function withCDCCount(items: RailItem[], srv: CDCServer | undefined, now = Date.now()): RailItem[] {
+  const count = cdcCount(srv, now)
+  return count ? items.map((i) => (i.key === 'cdc' ? { ...i, count } : i)) : items
 }
 
 /** Puts the newest backup's age beside Backups; a failed or day-old one is flagged. */

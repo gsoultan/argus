@@ -186,6 +186,22 @@ Postgres's own local socket.
   makes the next run a full, and Argus leaves the log alone while another
   tool backs it up. A restore applies the full and then each backup after
   it, in order. Other engines take fulls for now.
+- **Change capture** (Postgres) lists every replication slot on the
+  server, who reads it now or last read it (application, address, the Argus
+  server there), the WAL each keeps and how fast it grows, and when the disk
+  under `pg_wal` is full at that rate. Every 5 minutes the control plane reads
+  each Postgres server through its agent and rings the bell, for admins, when
+  a slot has had no reader for 30 minutes, keeps more than 10 GB, is lost, or
+  the disk is less than 24 hours from full; it closes the alert when the
+  reader is back. A DBA can quiet a slot for up to 30 days, or drop it, which
+  goes through the database's approval like any other change. An admin can
+  change the thresholds and turn on the disk guard (off by default): it drops
+  the slot keeping the most WAL among those nobody has read for 24 hours, only
+  once the disk is less than 2 hours from full, and records and announces it.
+  Streaming replicas' slots that Argus made are shown but never alerted on or
+  dropped here. The panel also flags tables a publication covers without a
+  key, logical slots a failover would strand, and an unlimited
+  `max_slot_wal_keep_size`.
 - **Point-in-time** (DBA, Linux servers) restores the Postgres server as it
   was at any moment since its oldest base backup, to the minute. Postgres
   archives its write-ahead log on its own server with a plain `cp`, so

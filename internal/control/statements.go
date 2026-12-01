@@ -366,6 +366,9 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSettingsSet {
 		return a.pgSettingsGate(ctx, email, db, req)
 	}
+	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSlotDrop {
+		return a.pgSlotDropGate(ctx, email, db, req)
+	}
 	if req.Op != "run" || !db.WritesNeedApproval() || level == "" || level == tunnel.LevelRead {
 		return nil
 	}
@@ -536,6 +539,37 @@ func (a *API) pgSkipGate(ctx context.Context, email string, db Database, req *tu
 			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
 		}
 		a.log.Error("checking a subscription skip approval failed", "database", db.Name, "email", email, "error", err)
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
+	}
+	return nil
+}
+
+// pgSlotDropGate decides whether dropping a replication slot may pass:
+// after approval of its statement where the database's changes wait for
+// it. Dropping a slot loses its reader's place, so it is never quiet.
+func (a *API) pgSlotDropGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+	op := req.Admin
+	if op.Preview {
+		return nil
+	}
+	text, err := tunnel.PGSlotDropText(op)
+	if err != nil {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
+	}
+	if !db.WritesNeedApproval() {
+		req.Approval = ""
+		return nil
+	}
+	if req.Approval == "" {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
+			Error: db.Name + approvalWhy(db) + ": dropping a replication slot runs once someone else approves it", Approve: text}
+	}
+	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
+		var why errNoApproval
+		if errors.As(err, &why) {
+			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
+		}
+		a.log.Error("checking a slot drop approval failed", "database", db.Name, "email", email, "error", err)
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
 	}
 	return nil

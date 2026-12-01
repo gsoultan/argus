@@ -310,6 +310,8 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.replicaClone(ctx)
 	case tunnel.BackupJobCluster:
 		return j.cluster(ctx)
+	case tunnel.BackupJobCDC:
+		return j.cdc(ctx)
 	}
 	return j.fail("start", errors.New("unknown job"))
 }
