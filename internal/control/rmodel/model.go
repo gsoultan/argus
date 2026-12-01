@@ -1573,6 +1573,119 @@ func (m *User) Schema(t *storm.Table) {
 		"(login_name IS NULL) OR (login_name ~ '^[a-z_][a-z0-9._-]{0,31}$'::text)")
 }
 
+// CDCServer is table cdc_servers: a Postgres server the change capture
+// watch reads, its settings and its last reading (migration 125).
+type CDCServer struct {
+	Asset       Asset
+	Port        int32
+	IdleMin     int32
+	KeepGb      int32
+	FullH       int32
+	Guard       bool
+	GuardFullH  int32
+	GuardIdleH  int32
+	SettingsBy  string
+	SettingsAt  *time.Time
+	WatchedAt   *time.Time
+	WatchError  string
+	Version     string
+	WalLevel    string
+	MaxSlots    int32
+	KeepLimit   int64
+	Standbys    int32
+	InRecovery  bool
+	WalFree     int64
+	WalDisk     int64
+	Unkeyed     []string
+	FullAlerted bool
+}
+
+func (m *CDCServer) Schema(t *storm.Table) {
+	t.Name("cdc_servers")
+	t.PrimaryKey(&m.Asset, &m.Port)
+	t.Col(&m.Asset).ConstraintName("cdc_servers_asset_id_fkey")
+	t.Col(&m.Asset).OnDelete(storm.Cascade)
+	t.Col(&m.Asset).NoIndex()
+	t.Col(&m.IdleMin).Default("30")
+	t.Col(&m.KeepGb).Default("10")
+	t.Col(&m.FullH).Default("24")
+	t.Col(&m.Guard).Default("false")
+	t.Col(&m.GuardFullH).Default("2")
+	t.Col(&m.GuardIdleH).Default("24")
+	t.Col(&m.SettingsBy).Default("''::text")
+	t.Col(&m.WatchError).Default("''::text")
+	t.Col(&m.Version).Default("''::text")
+	t.Col(&m.WalLevel).Default("''::text")
+	t.Col(&m.MaxSlots).Default("0")
+	t.Col(&m.KeepLimit).Default("'-1'::integer")
+	t.Col(&m.Standbys).Default("0")
+	t.Col(&m.InRecovery).Default("false")
+	t.Col(&m.WalFree).Default("0")
+	t.Col(&m.WalDisk).Default("0")
+	t.Col(&m.Unkeyed).Default("'{}'::text[]")
+	t.Col(&m.FullAlerted).Default("false")
+	t.CheckNamed("cdc_servers_full_h_check", "((full_h >= 1) AND (full_h <= 720))")
+	t.CheckNamed("cdc_servers_guard_full_h_check", "((guard_full_h >= 1) AND (guard_full_h <= 48))")
+	t.CheckNamed("cdc_servers_guard_idle_h_check", "((guard_idle_h >= 1) AND (guard_idle_h <= 720))")
+	t.CheckNamed("cdc_servers_idle_min_check", "((idle_min >= 5) AND (idle_min <= 10080))")
+	t.CheckNamed("cdc_servers_keep_gb_check", "((keep_gb >= 1) AND (keep_gb <= 100000))")
+	t.CheckNamed("cdc_servers_port_check", "((port > 0) AND (port <= 65535))")
+}
+
+// CDCSlot is table cdc_slots: one replication slot the change capture
+// watch has seen on a server, with its last reader (migration 125).
+type CDCSlot struct {
+	Asset         Asset
+	Port          int32
+	Name          string
+	SlotType      string
+	Plugin        string
+	Database      string
+	Active        bool
+	WalStatus     string
+	RetainedBytes int64
+	LagBytes      int64
+	Failover      *bool
+	SpillBytes    int64
+	ReaderApp     string
+	ReaderAddr    string
+	ReaderUser    string
+	FirstSeen     time.Time
+	LastReadAt    *time.Time
+	IdleSince     *time.Time
+	PrevRetained  *int64
+	PrevAt        *time.Time
+	GrowthBph     int64
+	Alerted       string
+	QuietUntil    *time.Time
+	QuietBy       string
+	GoneAt        *time.Time
+}
+
+func (m *CDCSlot) Schema(t *storm.Table) {
+	t.Name("cdc_slots")
+	t.PrimaryKey(&m.Asset, &m.Port, &m.Name)
+	t.Col(&m.Asset).ConstraintName("cdc_slots_asset_id_fkey")
+	t.Col(&m.Asset).OnDelete(storm.Cascade)
+	t.Col(&m.Asset).NoIndex()
+	t.Col(&m.SlotType).Default("''::text")
+	t.Col(&m.Plugin).Default("''::text")
+	t.Col(&m.Database).Default("''::text")
+	t.Col(&m.Active).Default("false")
+	t.Col(&m.WalStatus).Default("''::text")
+	t.Col(&m.RetainedBytes).Default("0")
+	t.Col(&m.LagBytes).Default("'-1'::integer")
+	t.Col(&m.SpillBytes).Default("0")
+	t.Col(&m.ReaderApp).Default("''::text")
+	t.Col(&m.ReaderAddr).Default("''::text")
+	t.Col(&m.ReaderUser).Default("''::text")
+	t.Col(&m.FirstSeen).Default("now()")
+	t.Col(&m.GrowthBph).Default("0")
+	t.Col(&m.Alerted).Default("''::text")
+	t.Col(&m.QuietBy).Default("''::text")
+	t.CheckNamed("cdc_slots_alerted_check", "(alerted = ANY (ARRAY[''::text, 'idle'::text, 'lost'::text]))")
+}
+
 // All is what you pass to storm.Build.
 func All() []any {
 	return []any{
@@ -1602,6 +1715,8 @@ func All() []any {
 		&DatabaseBackupTest{},
 		&DatabaseChange{},
 		&DatabaseReplica{},
+		&CDCServer{},
+		&CDCSlot{},
 		&DatabaseReadEndpoint{},
 		&DatabaseCluster{},
 		&DatabaseClusterMember{},

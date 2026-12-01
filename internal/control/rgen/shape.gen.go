@@ -274,6 +274,69 @@ func _assertAuditEventShape(m m0.AuditEvent) {
 	}
 }
 
+// _assertCDCServerShape fails to compile if m0.CDCServer gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertCDCServerShape(m m0.CDCServer) {
+	type shape m0.CDCServer
+	_ = shape{
+		m.Asset,
+		m.Port,
+		m.IdleMin,
+		m.KeepGb,
+		m.FullH,
+		m.Guard,
+		m.GuardFullH,
+		m.GuardIdleH,
+		m.SettingsBy,
+		m.SettingsAt,
+		m.WatchedAt,
+		m.WatchError,
+		m.Version,
+		m.WalLevel,
+		m.MaxSlots,
+		m.KeepLimit,
+		m.Standbys,
+		m.InRecovery,
+		m.WalFree,
+		m.WalDisk,
+		m.Unkeyed,
+		m.FullAlerted,
+	}
+}
+
+// _assertCDCSlotShape fails to compile if m0.CDCSlot gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertCDCSlotShape(m m0.CDCSlot) {
+	type shape m0.CDCSlot
+	_ = shape{
+		m.Asset,
+		m.Port,
+		m.Name,
+		m.SlotType,
+		m.Plugin,
+		m.Database,
+		m.Active,
+		m.WalStatus,
+		m.RetainedBytes,
+		m.LagBytes,
+		m.Failover,
+		m.SpillBytes,
+		m.ReaderApp,
+		m.ReaderAddr,
+		m.ReaderUser,
+		m.FirstSeen,
+		m.LastReadAt,
+		m.IdleSince,
+		m.PrevRetained,
+		m.PrevAt,
+		m.GrowthBph,
+		m.Alerted,
+		m.QuietUntil,
+		m.QuietBy,
+		m.GoneAt,
+	}
+}
+
 // _assertCheckShape fails to compile if m0.Check gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertCheckShape(m m0.Check) {

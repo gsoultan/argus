@@ -286,6 +286,8 @@ type GrantBackup struct {
 	Replica *GrantReplica `json:"replica,omitempty"`
 	// Cluster is what a cluster job acts on (pgcluster.go).
 	Cluster *GrantCluster `json:"cluster,omitempty"`
+	// CDC is what a change capture job acts on (pgcdc.go).
+	CDC *GrantCDC `json:"cdc,omitempty"`
 	// Reason is why, shown in the agent's log and the archive header.
 	Reason string `json:"reason,omitempty"`
 	// Kind and Format are what a dump writes: empty is a logical full
@@ -414,6 +416,8 @@ type BackupResult struct {
 	Replica json.RawMessage `json:"replica,omitempty"`
 	// Cluster is a cluster job's answer: the server after the step.
 	Cluster *PGClusterProbe `json:"cluster,omitempty"`
+	// CDC is a change capture job's answer (pgcdc.go).
+	CDC *PGCDCStatus `json:"cdc,omitempty"`
 	// For a dump: what was written, which can differ from what was asked
 	// (a full when an incremental could not build on its base), and why.
 	Kind   string `json:"kind,omitempty"`
@@ -477,7 +481,8 @@ func (b *GrantBackup) Validate() error {
 	}
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,
-		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster:
+		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster,
+		BackupJobCDC:
 	default:
 		return fmt.Errorf("unknown backup job %q", b.Job)
 	}
@@ -521,6 +526,10 @@ func (b *GrantBackup) Validate() error {
 		}
 	case BackupJobCluster:
 		if err := b.Cluster.Validate(time.Now()); err != nil {
+			return err
+		}
+	case BackupJobCDC:
+		if err := b.CDC.Validate(); err != nil {
 			return err
 		}
 	case BackupJobDump:

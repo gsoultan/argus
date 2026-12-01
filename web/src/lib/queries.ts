@@ -45,6 +45,10 @@ import {
   cancelBackupTest as liveCancelBackupTest,
   tryBackupChecks as liveTryBackupChecks,
   databaseReplicas as liveDatabaseReplicas,
+  databaseCDC as liveDatabaseCDC,
+  refreshCDC as liveRefreshCDC,
+  setCDCSettings as liveSetCDCSettings,
+  quietCDCSlot as liveQuietCDCSlot,
   askReplica as liveAskReplica,
   readEndpoint as liveReadEndpoint,
   setReadEndpoint as liveSetReadEndpoint,
@@ -59,7 +63,7 @@ import {
   checkControlUpdate as liveCheckControlUpdate,
   removeRecording as removeRecordingLive,
 } from '~/lib/live'
-import type { AccessRequest, Asset, AssetInput, BackupsView, DatabaseReplica, DirectSsh, PersonOwnSetting, Session, TeamAccess, User } from '~/types/domain'
+import type { AccessRequest, Asset, AssetInput, BackupsView, CDCServer, CDCSettings, DatabaseReplica, DirectSsh, PersonOwnSetting, Session, TeamAccess, User } from '~/types/domain'
 
 export const qk = {
   me: ['me'] as const,
@@ -957,6 +961,29 @@ export function useAskReplica() {
     },
   })
 }
+
+/** The change capture watch's reading of a database's Postgres server; the watch reads every 5 minutes. */
+export const databaseCDCQuery = (id: string, enabled = true) =>
+  queryOptions({
+    queryKey: ['database', id, 'cdc'] as const,
+    queryFn: () => liveDatabaseCDC(id),
+    enabled: isConfigured() && enabled,
+    refetchInterval: 60_000,
+  })
+
+function useCDCMutation<V extends { id: string }>(fn: (v: V) => Promise<CDCServer>) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (srv, v) => qc.setQueryData(['database', v.id, 'cdc'], srv),
+  })
+}
+
+export const useRefreshCDC = () => useCDCMutation((v: { id: string }) => liveRefreshCDC(v.id))
+export const useSetCDCSettings = () =>
+  useCDCMutation((v: { id: string; settings: CDCSettings }) => liveSetCDCSettings(v.id, v.settings))
+export const useQuietCDCSlot = () =>
+  useCDCMutation((v: { id: string; slot: string; days: number }) => liveQuietCDCSlot(v.id, v.slot, v.days))
 
 /** A database's read endpoint and the target groups it could be; it follows the replicas' 30 s rhythm. */
 export const readEndpointQuery = (id: string, enabled = true) =>

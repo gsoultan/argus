@@ -231,6 +231,16 @@ func buildAdminSQL(op *tunnel.PGAdminOp, actor string) (adminSQL, error) {
 		}
 		return adminSQL{run: stmts, redacted: stmts}, nil
 
+	case tunnel.AdminSlotDrop:
+		if strings.HasPrefix(op.Name, cdcReplicaSlot) {
+			return adminSQL{}, errors.New(op.Name + " belongs to a streaming replica Argus made; remove the replica instead")
+		}
+		stmt, err := tunnel.PGSlotDropSQL(op.Name)
+		if err != nil {
+			return adminSQL{}, err
+		}
+		return one(stmt), nil
+
 	case tunnel.AdminSubscriptionSkip:
 		stmts, err := tunnel.PGSubscriptionSkipSQL(op.Name, op.LSN)
 		if err != nil {

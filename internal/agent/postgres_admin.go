@@ -84,6 +84,8 @@ type PGAdminRequest struct {
 	// Cluster is what cluster-follow and cluster-slot act on; see
 	// pgcluster.go.
 	Cluster *tunnel.GrantCluster `json:"cluster,omitempty"`
+	// CDC is what cdc-status and cdc-drop-slot act on; see pgcdc.go.
+	CDC *tunnel.GrantCDC `json:"cdc,omitempty"`
 }
 
 // PGAdminResult is the answer.
@@ -170,6 +172,8 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgReplicaOp(ctx, conn, req)
 	case "replica-local":
 		return pgReplicaLocal(ctx, conn)
+	case "cdc-status", "cdc-drop-slot":
+		return pgCDCOp(ctx, conn, req)
 	case "cluster-probe", "cluster-promote", "cluster-follow", "cluster-slot":
 		return pgClusterOp(ctx, conn, req)
 	}

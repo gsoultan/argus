@@ -84,7 +84,7 @@ describe('Workspace layout', () => {
     await open('owner', db, 'backups')
     const names = within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
     expect(names).toEqual([
-      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
+      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
       'Tuning', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Cluster', 'Network',
     ])
     // Below DBA the DBA section says so once, and each of its items carries a lock.

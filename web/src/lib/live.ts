@@ -1,6 +1,6 @@
 import type { ChainInput } from '~/workers/chain.worker'
 import { NetworkError, errorText, humanizeError, noteResponse } from '~/lib/apiError'
-import type { MyServer,
+import type { MyServer, CDCServer, CDCSettings,
   AccessRequest,
   Asset,
   AssetAssignment,
@@ -2192,6 +2192,26 @@ export async function setReadEndpoint(id: string, input: {
 /** Takes out what Argus put in and stops keeping the target group. */
 export async function removeReadEndpoint(id: string): Promise<void> {
   await send('DELETE', `${dbPath(id)}/read-endpoint`)
+}
+
+/** The change capture watch's last reading of the database's Postgres server. */
+export async function databaseCDC(id: string): Promise<CDCServer> {
+  return get(`${dbPath(id)}/cdc`)
+}
+
+/** Reads the server's slots now instead of at the next round. */
+export async function refreshCDC(id: string): Promise<CDCServer> {
+  return post<CDCServer>(`${dbPath(id)}/cdc/refresh`, {})
+}
+
+/** When the watch rings, and the disk guard; an admin's. */
+export async function setCDCSettings(id: string, settings: CDCSettings): Promise<CDCServer> {
+  return send<CDCServer>('PUT', `${dbPath(id)}/cdc/settings`, settings)
+}
+
+/** Stops the bell for one slot for some days; 0 lets it ring again. */
+export async function quietCDCSlot(id: string, slot: string, days: number): Promise<CDCServer> {
+  return post<CDCServer>(`${dbPath(id)}/cdc/slots/${encodeURIComponent(slot)}/quiet`, { days })
 }
 
 export async function backupSchedule(id: string): Promise<BackupSchedule> {
