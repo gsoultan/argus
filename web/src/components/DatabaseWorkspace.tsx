@@ -117,6 +117,8 @@ export interface WorkspaceProps {
   orgAdmin?: boolean
   /** A panel to open on, from a link: changes, trash or backups. */
   initialPanel?: string
+  /** A Change capture slot to open, with initialPanel 'cdc'. */
+  initialSlot?: string
 }
 
 type Col = { name: string; type: string; table?: number; attnum?: number }
@@ -296,7 +298,7 @@ brackets on SQL Server.
 type Dialect = 'postgres' | 'mysql' | 'mssql'
 const SQLDialect = createContext<Dialect>('postgres')
 
-export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAskForAccess, orgAdmin, initialPanel }: WorkspaceProps) {
+export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAskForAccess, orgAdmin, initialPanel, initialSlot }: WorkspaceProps) {
   const dialect: Dialect = database.engine === 'mysql' ? 'mysql' : database.engine === 'mssql' ? 'mssql' : 'postgres'
   // notPg: an engine without Postgres's own parts of the workspace.
   const notPg = dialect !== 'postgres'
@@ -1647,7 +1649,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           : <NeedsDBA what="Logins & access" onAskForAccess={onAskForAccess} />)}
         {view === 'query' && panel === 'roles' && dialect !== 'mssql' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
-        {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} />}
+        {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} initialSlot={initialSlot} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'replication' && dialect !== 'mssql' && <ReplicationPanel {...adminProps} database={database}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}

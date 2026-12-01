@@ -132,6 +132,14 @@ describe('the change capture panel', () => {
     await waitFor(() => expect(live.refreshCDC).toHaveBeenCalledWith('db1'))
   })
 
+  // The PostgreSQL upgrade card links here with ?slot= for each slot in its way.
+  it('opens the slot it was linked to', async () => {
+    live.databaseCDC.mockResolvedValue(server())
+    renderWithProviders(<CDCPanel {...props} admin={vi.fn()} initialSlot="debezium_orders" />)
+    expect(await screen.findByRole('button', { name: 'Drop slot…' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveTextContent('debezium_orders')
+  })
+
   it('offers no drop or quiet below DBA, and no drop at all for a replica’s slot', async () => {
     live.databaseCDC.mockResolvedValue(server())
     renderWithProviders(<CDCPanel {...props} level="read" admin={vi.fn()} />)
