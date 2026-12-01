@@ -176,7 +176,16 @@ Postgres's own local socket.
   with `pg_combinebackup` beside the live one, under the postgres account's
   home, on a private socket, copies the one database out, and removes the
   copy. A full of just one database (`pg_dump`) restores into any version.
-  Other engines take fulls for now.
+  On SQL Server, a differential is `BACKUP DATABASE … WITH DIFFERENTIAL` and
+  an incremental is a log backup (`BACKUP LOG`), which needs the FULL
+  recovery model: Argus switches a SIMPLE database to FULL only when
+  incrementals are asked for, says so first, and audits it. The full they
+  build on is an ordinary (not copy-only) full; a full on its own stays
+  copy-only, so other backup tools are not affected. Before each run Argus
+  checks that the chain is still its own: another tool's full or log backup
+  makes the next run a full, and Argus leaves the log alone while another
+  tool backs it up. A restore applies the full and then each backup after
+  it, in order. Other engines take fulls for now.
 - **Point-in-time** (DBA, Linux servers) restores the Postgres server as it
   was at any moment since its oldest base backup, to the minute. Postgres
   archives its write-ahead log on its own server with a plain `cp`, so

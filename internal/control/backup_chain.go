@@ -18,7 +18,7 @@ import (
 // and the backups the control plane streams down after the agent accepts,
 // in order.
 func (a *API) readGrant(ctx context.Context, b DatabaseBackup, g *tunnel.GrantBackup) (string, []DatabaseBackup, error) {
-	if b.Format != tunnel.BackupFormatPhysical {
+	if !tunnel.Chained(b.Format) {
 		key, err := unwrapDataKey(ctx, a, b)
 		if err != nil {
 			return "", nil, err

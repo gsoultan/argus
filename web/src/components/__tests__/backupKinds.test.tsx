@@ -128,3 +128,47 @@ describe('backup types', () => {
       expect.objectContaining({ every: 'weekly', incrEvery: 'daily', diffEvery: 'off' })))
   })
 })
+
+describe('SQL Server backup types', () => {
+  const ms: Database = { ...db, engine: 'mssql', port: 1433, dbname: 'Sales', adminUser: '', configPath: '' }
+  const native = (b: DatabaseBackup) => ({ ...b, format: 'native' as const, serverVersion: '16.0' })
+  const msCatalog = (over: Partial<BackupCatalog> = {}) => catalog({ serverMajor: undefined, summarizeWal: false, recoveryModel: 'FULL', ...over })
+
+  it('takes a log backup as the incremental, on the chain', async () => {
+    live.databaseBackups.mockResolvedValue(view({ backups: [native(sat), native(fri), native(full)] }))
+    live.backupCatalog.mockResolvedValue(msCatalog())
+    live.startBackup.mockResolvedValue(backup('n', '2026-11-08T02:00:00Z', { state: 'running', kind: 'incremental' }))
+    renderWithProviders(<BackupsPanel database={ms} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    fireEvent.click(await screen.findByLabelText('Changes since the last backup'))
+    expect(await screen.findByText(/BACKUP LOG: what happened since the last backup/)).toBeTruthy()
+    const go = await screen.findByText(/^Back up changes since/)
+    await waitFor(() => expect((go.closest('button') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(go)
+    await waitFor(() => expect(live.startBackup).toHaveBeenCalledWith('db1',
+      expect.objectContaining({ kind: 'incremental', format: 'native' })))
+  })
+
+  it('says when another tool owns the log, and greys the incremental', async () => {
+    live.databaseBackups.mockResolvedValue(view({ backups: [native(full)] }))
+    live.backupCatalog.mockResolvedValue(msCatalog({ logWhy: 'another tool backed up its log on 30 Nov 23:00' }))
+    renderWithProviders(<BackupsPanel database={ms} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    expect(await screen.findByText(/Not here: another tool backed up its log/)).toBeTruthy()
+    expect((screen.getByLabelText('Changes since the last backup') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Changes since the last full') as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('warns that incrementals put a SIMPLE database in FULL', async () => {
+    live.databaseBackups.mockResolvedValue(view({ backups: [], schedule: schedule() }))
+    live.backupCatalog.mockResolvedValue(msCatalog({ recoveryModel: 'SIMPLE' }))
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
+    renderWithProviders(<BackupSettings db={ms} />)
+    fireEvent.click(await screen.findByText('Weekly full, daily incremental'))
+    expect(await screen.findByText(/is in the SIMPLE recovery model/)).toBeTruthy()
+    expect(screen.queryByText(/WAL summaries/)).toBeNull()
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
+      expect.objectContaining({ every: 'weekly', incrEvery: 'daily' })))
+  })
+})

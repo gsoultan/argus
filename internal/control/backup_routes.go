@@ -302,9 +302,11 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		writeErr(w, http.StatusBadRequest, "a backup is a full, differential or incremental one, logical or physical")
 		return
 	}
-	plan := BackupPlan{Kind: in.Kind, Format: in.Format}.normal()
-	if db.Engine != tunnel.EnginePostgres && (plan.Kind != tunnel.BackupKindFull || plan.Format != tunnel.BackupFormatLogical) {
-		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, for now; this database takes full backups")
+	plan := BackupPlan{Kind: in.Kind, Format: in.Format}.normalFor(db.Engine)
+	chains := db.Engine == tunnel.EnginePostgres || db.Engine == tunnel.EngineMSSQL
+	if (!chains && (plan.Kind != tunnel.BackupKindFull || plan.Format != tunnel.BackupFormatLogical)) ||
+		(chains && plan.Format != tunnel.BackupFormatLogical && plan.Format != tunnel.ChainFormat(db.Engine)) {
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later and SQL Server, for now; this database takes full backups")
 		return
 	}
 	if in.Destination == "" {
@@ -531,8 +533,8 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	if in.IncrEvery != nil {
 		next.IncrEvery = *in.IncrEvery
 	}
-	if next.Chains() && db.Engine != tunnel.EnginePostgres {
-		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, for now; "+db.Name+" is "+engineName(db.Engine))
+	if next.Chains() && db.Engine != tunnel.EnginePostgres && db.Engine != tunnel.EngineMSSQL {
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later and SQL Server, for now; "+db.Name+" is "+engineName(db.Engine))
 		return
 	}
 	if !before.Exists && in.TestEvery == nil {

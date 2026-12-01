@@ -54,10 +54,10 @@ func TestBackupChainsAreRecordedAndWalked(t *testing.T) {
 		t.Fatalf("a restore of the second incremental reads the full and both incrementals: %v %+v", err, chain)
 	}
 	// The next incremental builds on the newest, a differential on the full.
-	if b, _ := s.BackupBase(ctx, db.ID, tunnel.BackupKindIncremental); b != i2.ID {
+	if b, _ := s.BackupBase(ctx, db.ID, tunnel.BackupKindIncremental, tunnel.BackupFormatPhysical); b != i2.ID {
 		t.Fatalf("incremental base %s, want the newest backup %s", b, i2.ID)
 	}
-	if b, _ := s.BackupBase(ctx, db.ID, tunnel.BackupKindDifferential); b != full.ID {
+	if b, _ := s.BackupBase(ctx, db.ID, tunnel.BackupKindDifferential, tunnel.BackupFormatPhysical); b != full.ID {
 		t.Fatalf("differential base %s, want the full %s", b, full.ID)
 	}
 	// Deleting the first incremental takes the second with it.
@@ -135,7 +135,7 @@ func TestScheduleRunsEachKindOnItsRhythm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sched.Chains() || sched.FullPlan().Format != tunnel.BackupFormatPhysical || sched.IncrNextAt == nil || sched.DiffNextAt != nil {
+	if !sched.Chains() || sched.FullPlan(tunnel.EnginePostgres).Format != tunnel.BackupFormatPhysical || sched.IncrNextAt == nil || sched.DiffNextAt != nil {
 		t.Fatalf("weekly full, daily incremental: %+v", sched)
 	}
 	if d := sched.Describe(); d != "full every Sunday at 02:00, incremental every day at 02:00" {
@@ -156,7 +156,7 @@ func TestScheduleRunsEachKindOnItsRhythm(t *testing.T) {
 	// A schedule saved before backup types is a full on its rhythm.
 	plain, _ := s.SetBackupSchedule(ctx, BackupSchedule{DatabaseID: db.ID, Enabled: true, Every: "daily", AtHour: 2,
 		Destination: "server", KeepLast: 14}, admin)
-	if plain.Chains() || plain.DiffEvery != "off" || plain.IncrEvery != "off" || plain.FullPlan().Format != tunnel.BackupFormatLogical {
+	if plain.Chains() || plain.DiffEvery != "off" || plain.IncrEvery != "off" || plain.FullPlan(tunnel.EnginePostgres).Format != tunnel.BackupFormatLogical {
 		t.Fatalf("a daily full: %+v", plain)
 	}
 }

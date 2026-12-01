@@ -24,7 +24,7 @@ import {
 } from '~/lib/queries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
 import {
-  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, kindOf, partsBars, restoreSentence, wholeServer,
+  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence, wholeServer,
 } from '~/components/BackupKinds'
 import { FS, SP, INK } from '~/theme'
 import type {
@@ -699,7 +699,7 @@ const KINDS: BackupKind[] = ['full', 'differential', 'incremental']
 
 /** The base the next backup of kind builds on, as the control plane picks it. */
 function baseFor(backups: DatabaseBackup[], kind: BackupKind): DatabaseBackup | undefined {
-  const done = backups.filter((b) => b.state === 'done' && wholeServer(b))
+  const done = backups.filter((b) => b.state === 'done' && chained(b))
   return kind === 'differential' ? done.find((b) => kindOf(b) === 'full') : done[0]
 }
 
@@ -713,7 +713,7 @@ function lastOf(backups: DatabaseBackup[], kind: BackupKind, format?: BackupForm
 
 function StartModal({ database, opened, onClose, view }: { database: Database; opened: boolean; onClose: () => void; view?: BackupsView }) {
   const start = useStartBackup()
-  const { data: cat } = useQuery({ ...backupCatalogQuery(database.id), enabled: opened && !isMS(database) })
+  const { data: cat } = useQuery({ ...backupCatalogQuery(database.id), enabled: opened })
   const [reason, setReason] = useState('')
   const [dest, setDest] = useState<BackupDestination | ''>('')
   const [kind, setKind] = useState<BackupKind>('full')
@@ -722,18 +722,22 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const dflt = view?.schedule.destination ?? 'server'
   const ms = isMS(database)
   const backups = view?.backups ?? []
-  const physical = !ms && Boolean(cat?.catalog.physical)
-  const why = ms ? 'SQL Server takes full backups only, for now'
-    : cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
+  const chainFmt: BackupFormat = ms ? 'native' : 'physical'
+  const physical = Boolean(cat?.catalog.physical)
+  const logWhy = ms ? cat?.catalog.logWhy : undefined
+  const simple = ms && cat?.catalog.recoveryModel === 'SIMPLE'
+  const why = cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
+  const offWhy = (k: BackupKind) => k === 'full' ? '' : !physical ? why : k === 'incremental' && logWhy ? `Not here: ${logWhy}` : ''
   const base = kind === 'full' ? undefined : baseFor(backups, kind)
-  const format: BackupFormat = kind !== 'full' || server ? 'physical' : 'logical'
+  const format: BackupFormat = kind !== 'full' || server ? chainFmt : 'logical'
+  const needsFull = ms ? 'Needs a full in SQL Server’s backup chain first; without one this run is a full.' : 'Needs a whole-server full first; without one this run is a full.'
   const label = kind === 'full' ? 'Back up everything now'
     : base ? `Back up changes since ${absTime((kind === 'differential' ? base : base).startedAt)}` : 'Back up everything now (nothing to build on yet)'
   const submit = async () => {
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
-        ...(ms ? {} : { kind, format }) })
-      notifyOk('Backing up', ms ? `BACKUP DATABASE is running on ${database.hostname}. The list shows its progress.`
+        kind, format })
+      notifyOk('Backing up', ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
         : format === 'physical' ? `pg_basebackup is copying ${kind === 'full' ? 'the whole server' : 'what changed'} on ${database.hostname}. The list shows its progress.`
           : `pg_dump is running on ${database.hostname}. The list shows its progress.`)
       onClose(); setReason('')
@@ -744,18 +748,16 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const lastDone = backups.find((b) => b.state === 'done')
   const lastFull = backups.find((b) => b.state === 'done' && kindOf(b) === 'full')
   return (
-    <Modal opened={opened} onClose={onClose} title={`Back up ${database.dbname} now`} centered size={ms ? 'md' : 'xl'}>
+    <Modal opened={opened} onClose={onClose} title={`Back up ${database.dbname} now`} centered size="xl">
       <BackupTypesGuide opened={guide} onClose={showGuide.close} />
       <Stack gap="sm">
-        {ms
-          ? <Text size={FS.meta} c="dimmed">SQL Server backs it up on {database.hostname} as a copy-only backup, so the backups you already take are not affected. The agent checks it, encrypts it and deletes SQL Server’s file. Sessions keep running.</Text>
-          : <>
+        <>
             {lastDone && <Text size={FS.meta} c="dimmed">Last backup: {absTime(lastDone.startedAt)} ({kindOf(lastDone)}).{lastFull ? ` Last full backup: ${absTime(lastFull.startedAt)}.` : ''}</Text>}
             <Group justify="space-between"><Text size={FS.meta} fw={600}>What to back up</Text><GuideLink onOpen={showGuide.open} /></Group>
             <Radio.Group value={kind} onChange={(v) => setKind(v as BackupKind)}>
               <Group grow align="stretch" gap="xs">
                 {KINDS.map((k) => {
-                  const off = k !== 'full' && !physical
+                  const off = offWhy(k) !== ''
                   const kb = k === 'full' ? undefined : baseFor(backups, k)
                   return (
                     <Box key={k} p="sm" component="label" style={{
@@ -769,11 +771,11 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
                       <Text fw={600} size={FS.body}>{KIND_PLAIN[k]}</Text>
                       <Text size={FS.micro} c="dimmed" mb="xs">
                         {k === 'full' ? 'A complete copy. Restores on its own.'
-                          : k === 'differential' ? (kb ? `Since ${absTime(kb.startedAt)}. A restore needs that full and this.` : 'Needs a whole-server full first; without one this run is a full.')
-                            : (kb ? `Since ${absTime(kb.startedAt)}. The smallest and fastest.` : 'Needs a whole-server full first; without one this run is a full.')}
+                          : k === 'differential' ? (kb ? `Since ${absTime(kb.startedAt)}. A restore needs that full and this.` : needsFull)
+                            : (kb ? `Since ${absTime(kb.startedAt)}. The smallest and fastest.` : needsFull)}
                       </Text>
                       <WeekPicture bars={EXAMPLE_WEEK[k]} height={22} />
-                      <Text size={FS.micro} c="dimmed" mt={6}>{off ? why : lastOf(backups, k, k === 'full' ? (server ? 'physical' : 'logical') : undefined)}</Text>
+                      <Text size={FS.micro} c="dimmed" mt={6}>{off ? offWhy(k) : lastOf(backups, k, k === 'full' ? (server ? chainFmt : 'logical') : undefined)}</Text>
                     </Box>
                   )
                 })}
@@ -782,7 +784,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
             <Alert color="azure" variant="light" icon={<IconInfoCircle size={14} />} p="xs">
               You never put backups together yourself. To restore, you pick the moment to go back to, and Argus reads every backup that moment needs.
             </Alert>
-          </>}
+          </>
         <Group align="flex-end" gap="md" grow>
           <TextInput label="Reason" placeholder="before the price import" value={reason} onChange={(e) => setReason(e.currentTarget.value)} maxLength={200}
             description="Optional; shown next to the backup and in the audit log." />
@@ -792,25 +794,24 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
               data={[{ label: 'On the server', value: 'server' }, { label: 'Control plane', value: 'control', disabled: !view?.storage }, { label: 'Both', value: 'both', disabled: !view?.storage }]} />
           </Box>
         </Group>
-        {!ms && (
-          <Box p="xs" style={{ border: '1px dashed var(--color-line)', borderRadius: 8 }}>
-            <Text size={FS.micro} c="dimmed">
-              Details: {format === 'physical'
-                ? <>the whole Postgres server, every database on it (pg_basebackup{kind !== 'full' ? ' --incremental' : ''}) · zstd · encrypted. A restore rebuilds it beside the live server and copies out {database.dbname}.</>
-                : <>this database only (pg_dump) · {cat?.catalog.compression ?? 'zstd'} · encrypted. Restores into any Postgres version.</>}
-            </Text>
-            {kind === 'full' && physical && (
-              <SegmentedControl mt={6} size="xs" value={server ? 'server' : 'db'} onChange={(v) => setServer(v === 'server')}
-                data={[{ label: 'This database', value: 'db' }, { label: 'Whole server (incrementals can build on it)', value: 'server' }]} />
-            )}
-            {format === 'physical' && cat && !cat.catalog.summarizeWal && (
-              <Text size={FS.micro} c="amber" mt={6}>WAL summaries are off on {database.hostname}; this backup turns them on (summarize_wal = on, a reload, no restart), and the audit log records it.</Text>
-            )}
-          </Box>
-        )}
+        <Box p="xs" style={{ border: '1px dashed var(--color-line)', borderRadius: 8 }}>
+          <Text size={FS.micro} c="dimmed">Details: {details(ms, kind, format, database, cat?.catalog.compression)}</Text>
+          {kind === 'full' && physical && (
+            <SegmentedControl mt={6} size="xs" value={server ? 'server' : 'db'} onChange={(v) => setServer(v === 'server')}
+              data={ms
+                ? [{ label: 'Copy only', value: 'db' }, { label: 'In the backup chain (differentials and incrementals build on it)', value: 'server' }]
+                : [{ label: 'This database', value: 'db' }, { label: 'Whole server (incrementals can build on it)', value: 'server' }]} />
+          )}
+          {format === 'physical' && cat && !cat.catalog.summarizeWal && (
+            <Text size={FS.micro} c="amber" mt={6}>WAL summaries are off on {database.hostname}; this backup turns them on (summarize_wal = on, a reload, no restart), and the audit log records it.</Text>
+          )}
+          {kind === 'incremental' && simple && (
+            <Text size={FS.micro} c="amber" mt={6}>{database.dbname} is in the SIMPLE recovery model, which keeps no log to back up. This run puts it in FULL (recorded in the audit log) and takes a full backup for the log backups to start from. From then on its log grows until each incremental backs it up.</Text>
+          )}
+        </Box>
         <Group justify="space-between">
           <Group gap="xs">
-            <Button onClick={() => void submit()} loading={start.isPending}>{ms ? 'Back up now' : label}</Button>
+            <Button onClick={() => void submit()} loading={start.isPending}>{label}</Button>
             <Button variant="default" onClick={onClose}>Cancel</Button>
           </Group>
           <Text size={FS.micro} c="dimmed">One backup at a time on {database.hostname}</Text>
@@ -818,6 +819,19 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
       </Stack>
     </Modal>
   )
+}
+
+/** What a backup of this kind and format is, in a line. */
+function details(ms: boolean, kind: BackupKind, format: BackupFormat, database: Database, compression?: string): React.ReactNode {
+  if (ms) {
+    if (format !== 'native') return <>a copy-only BACKUP DATABASE, so the backups you already take are not affected · checked, encrypted, SQL Server’s file deleted. Sessions keep running.</>
+    if (kind === 'incremental') return <>BACKUP LOG: what happened since the last backup. It truncates the log, so Argus takes log backups only when no other tool does · encrypted.</>
+    if (kind === 'differential') return <>BACKUP DATABASE WITH DIFFERENTIAL: what changed since the last full in the chain · encrypted. A restore applies that full, then this.</>
+    return <>an ordinary BACKUP DATABASE that differentials and log backups build on. If another tool takes differentials of {database.dbname}, they build on this full from now on · encrypted.</>
+  }
+  return format === 'physical'
+    ? <>the whole Postgres server, every database on it (pg_basebackup{kind !== 'full' ? ' --incremental' : ''}) · zstd · encrypted. A restore rebuilds it beside the live server and copies out {database.dbname}.</>
+    : <>this database only (pg_dump) · {compression ?? 'zstd'} · encrypted. Restores into any Postgres version.</>
 }
 
 /* ── Restore ────────────────────────────────────────────────────────────── */
@@ -891,6 +905,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
               : <Text size={FS.micro} c="dimmed" mt={4}>
                 Each of the {chain.parts.length} backup{chain.parts.length === 1 ? '' : 's'} is checked against its recorded hash before anything starts.
                 {wholeServer(picked) ? ` On ${database.hostname} the server is rebuilt beside the live one (pg_combinebackup), started on a private socket, and ${database.dbname} is copied out of it; there must be room for the whole server under the postgres account's home.` : ''}
+                {ms && chain.parts.length > 1 ? ` SQL Server restores the full, then each backup after it in order, one at a time; only the last brings the database online.` : ''}
               </Text>}
           </Box>
         )}
@@ -970,8 +985,7 @@ export function BackupSettings({ db }: { db: Database }) {
     <Group align="flex-start" gap="md" wrap="wrap">
       <Stack gap="md" style={{ flex: 1, minWidth: 320 }}>
         <SectionCard title="Schedule" action={<Switch checked={s.enabled} onChange={(e) => patch({ enabled: e.currentTarget.checked })} aria-label="Scheduled backups" />}>
-          {!isMS(db) && (
-            <Group gap="xs" mb="sm">
+          <Group gap="xs" mb="sm">
               {PRESETS.map((p) => (
                 <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
                   variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
@@ -980,36 +994,50 @@ export function BackupSettings({ db }: { db: Database }) {
                 </Button>
               ))}
               <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
-            </Group>
-          )}
+          </Group>
           <Stack gap={0}>
             <RhythmRow kind="full" db={db} on={s.enabled} fixed
               r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
               onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
                 ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
               chains={chainsOn(s)} />
-            {!isMS(db) && <>
+            <>
               <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
                 onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
               <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
                 onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
-            </>}
+            </>
           </Stack>
           {chainsOn(s) && cat && !cat.catalog.physical && (
             <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
               Differentials and incrementals need whole-server backups, which this server cannot take: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.
             </Alert>
           )}
-          {chainsOn(s) && cat?.catalog.physical && !cat.catalog.summarizeWal && (
+          {!isMS(db) && chainsOn(s) && cat?.catalog.physical && !cat.catalog.summarizeWal && (
             <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
               The first run turns WAL summaries on (summarize_wal = on): a reload, no restart, recorded in the audit log. Incrementals need them.
             </Alert>
           )}
+          {isMS(db) && (s.incrEvery ?? 'off') !== 'off' && cat?.catalog.recoveryModel === 'SIMPLE' && (
+            <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
+              {db.dbname} is in the SIMPLE recovery model, which keeps no log to back up. The first run puts it in FULL, recorded in the audit log, and takes a full backup for the log backups to start from. From then on its log grows until each incremental backs it up, so keep incrementals on.
+            </Alert>
+          )}
+          {isMS(db) && (s.incrEvery ?? 'off') !== 'off' && cat?.catalog.logWhy && (
+            <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
+              Incrementals would not run here: {cat.catalog.logWhy}. Until that stops, each incremental run is a full backup and says why. Differentials are not affected.
+            </Alert>
+          )}
+          {isMS(db) && chainsOn(s) && (
+            <Text size={FS.micro} c="dimmed" mt="sm">
+              With differentials or incrementals on, the full is an ordinary SQL Server full backup (not copy-only), so differentials anyone takes of {db.dbname} build on it.
+            </Text>
+          )}
           <Text size={FS.micro} c="dimmed" mt="sm">
             Control plane time. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}. ` : ''}
-            {chainsOn(s) ? 'When two fall at the same time the full runs. If a chain is broken (a backup was deleted, or WAL summaries have a gap) the next run is a full and says why. ' : ''}
+            {chainsOn(s) ? `When two fall at the same time the full runs. If a chain is broken (a backup was deleted, ${isMS(db) ? 'or another tool took a full or log backup' : 'or WAL summaries have a gap'}) the next run is a full and says why. ` : ''}
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
         </SectionCard>
@@ -1119,10 +1147,13 @@ function describeRhythm(r: Rhythm): string {
   return `Every day at ${at}`
 }
 
-const ROW_WHAT: Record<BackupKind, (chains: boolean) => string> = {
-  full: (chains) => chains ? 'Whole server. Starts a new chain.' : 'This database (pg_dump). Restores into any Postgres version.',
+const ROW_WHAT: Record<BackupKind, (chains: boolean, ms: boolean) => string> = {
+  full: (chains, ms) => ms
+    ? (chains ? 'BACKUP DATABASE. Starts a new chain.' : 'A copy-only BACKUP DATABASE. Backups you already take are not affected.')
+    : (chains ? 'Whole server. Starts a new chain.' : 'This database (pg_dump). Restores into any Postgres version.'),
   differential: () => 'Changes since the last full.',
-  incremental: () => 'Changes since the last backup. Skipped when a full or differential runs.',
+  incremental: (_, ms) => ms ? 'A log backup: changes since the last backup. Skipped when a full or differential runs.'
+    : 'Changes since the last backup. Skipped when a full or differential runs.',
 }
 
 function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
@@ -1132,14 +1163,14 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
   const at = `${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')}`
   return (
     <Group gap="md" py="xs" wrap="wrap" align="center" style={{ borderTop: kind === 'full' ? undefined : '1px solid var(--color-line)' }}>
-      {!isMS(db) && (fixed
+      {(fixed
         ? <Box w={36} />
         : <Switch checked={active} disabled={!on} aria-label={`${kind} backups`}
           onChange={(e) => onChange({ ...r, every: e.currentTarget.checked ? 'daily' : 'off' })} />)}
-      {!isMS(db) && <Box w={100}><KindBadge kind={kind} /></Box>}
+      <Box w={100}><KindBadge kind={kind} /></Box>
       <Box style={{ flex: 1, minWidth: 180 }}>
         <Text size={FS.body} fw={active ? 600 : 400} c={active ? undefined : 'dimmed'}>{describeRhythm({ ...r, every: active ? r.every : 'off' })}</Text>
-        <Text size={FS.micro} c="dimmed">{ROW_WHAT[kind](chains)}</Text>
+        <Text size={FS.micro} c="dimmed">{ROW_WHAT[kind](chains, isMS(db))}</Text>
       </Box>
       {active && (
         <Group gap="xs" align="flex-end" wrap="wrap">

@@ -147,7 +147,7 @@ describe('SQL Server backups', () => {
     expect(screen.queryByText('never test-restored on a schedule')).toBeNull()
     expect(screen.queryByText(/passed a test restore/)).toBeNull()
     fireEvent.click(screen.getByText('Back up now'))
-    expect(await screen.findByText(/copy-only backup/)).toBeTruthy()
+    expect(await screen.findByText(/a copy-only BACKUP DATABASE, so the backups you already take/)).toBeTruthy()
   })
 
   it('saves a schedule with test restores off and shows no test settings', async () => {

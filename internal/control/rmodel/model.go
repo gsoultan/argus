@@ -1291,7 +1291,7 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 	t.Col(&m.Note).Default("''::text")
 	t.CheckNamed("database_backups_kind_check",
 		"kind = ANY (ARRAY['full'::text, 'differential'::text, 'incremental'::text])")
-	t.CheckNamed("database_backups_format_check", "format = ANY (ARRAY['logical'::text, 'physical'::text])")
+	t.CheckNamed("database_backups_format_check", "format = ANY (ARRAY['logical'::text, 'physical'::text, 'native'::text])")
 	t.Index(&m.ChainID).Where("chain_id IS NOT NULL").Named("database_backups_chain_idx")
 }
 

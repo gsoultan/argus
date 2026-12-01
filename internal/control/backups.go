@@ -78,15 +78,20 @@ func DefaultBackupSchedule(dbID string) BackupSchedule {
 }
 
 // Chains says the schedule takes differentials or incrementals, and so
-// whole-server fulls for them to build on.
+// fulls they can build on: whole-server on Postgres, ordinary (not
+// copy-only) on SQL Server.
 func (b BackupSchedule) Chains() bool {
 	return (b.DiffEvery != "" && b.DiffEvery != "off") || (b.IncrEvery != "" && b.IncrEvery != "off")
 }
 
-// FullPlan is what a scheduled full is.
-func (b BackupSchedule) FullPlan() BackupPlan {
+// TakesLog says the schedule takes incrementals, which on SQL Server are
+// log backups.
+func (b BackupSchedule) TakesLog() bool { return b.IncrEvery != "" && b.IncrEvery != "off" }
+
+// FullPlan is what a scheduled full of an engine's database is.
+func (b BackupSchedule) FullPlan(engine string) BackupPlan {
 	if b.Chains() {
-		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatPhysical}
+		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.ChainFormat(engine)}
 	}
 	return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
 }
@@ -791,15 +796,15 @@ func (s *Store) BackupDependents(ctx context.Context, id string) ([]DatabaseBack
 // BackupBase is what a new backup of kind builds on: for an incremental the
 // newest done physical backup, for a differential the full that starts
 // the newest chain. Empty when there is nothing to build on yet.
-func (s *Store) BackupBase(ctx context.Context, dbID, kind string) (string, error) {
+func (s *Store) BackupBase(ctx context.Context, dbID, kind, format string) (string, error) {
 	q := `SELECT id::text FROM database_backups WHERE database_id = $1::uuid AND state = 'done'
-		AND format = 'physical' ORDER BY started_at DESC LIMIT 1`
+		AND format = $2 ORDER BY started_at DESC LIMIT 1`
 	if kind == tunnel.BackupKindDifferential {
 		q = `SELECT id::text FROM database_backups WHERE database_id = $1::uuid AND state = 'done'
-			AND format = 'physical' AND kind = 'full' ORDER BY started_at DESC LIMIT 1`
+			AND format = $2 AND kind = 'full' ORDER BY started_at DESC LIMIT 1`
 	}
 	var id string
-	err := s.db(ctx).QueryRow(ctx, q, dbID).Scan(&id)
+	err := s.db(ctx).QueryRow(ctx, q, dbID, format).Scan(&id)
 	if errors.Is(err, caduceus.ErrNoRows) {
 		return "", nil
 	}
@@ -992,8 +997,18 @@ func (p BackupPlan) normal() BackupPlan {
 	if p.Format == "" {
 		p.Format = tunnel.BackupFormatLogical
 	}
-	if p.Kind != tunnel.BackupKindFull {
+	if p.Kind != tunnel.BackupKindFull && !tunnel.Chained(p.Format) {
 		p.Format = tunnel.BackupFormatPhysical
+	}
+	return p
+}
+
+// normalFor is normal for an engine's database: its differentials and
+// incrementals are in its chain format.
+func (p BackupPlan) normalFor(engine string) BackupPlan {
+	p = p.normal()
+	if p.Kind != tunnel.BackupKindFull {
+		p.Format = tunnel.ChainFormat(engine)
 	}
 	return p
 }

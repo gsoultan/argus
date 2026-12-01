@@ -27,6 +27,10 @@ export const kindOf = (b: Pick<DatabaseBackup, 'kind'>): BackupKind => b.kind ??
 /** Whether the backup is of the whole server (pg_basebackup) rather than the one database. */
 export const wholeServer = (b: Pick<DatabaseBackup, 'format'>) => b.format === 'physical'
 
+/** Whether later backups can build on it: a whole-server Postgres backup, or
+ *  one in SQL Server's own backup chain. */
+export const chained = (b: Pick<DatabaseBackup, 'format'>) => b.format === 'physical' || b.format === 'native'
+
 export function KindBadge({ kind, size = 'xs' }: { kind: BackupKind; size?: 'xs' | 'sm' }) {
   return (
     <Badge size={size} radius="sm" variant={kind === 'full' ? 'filled' : 'light'} color={KIND_COLOR[kind]}>
@@ -161,6 +165,10 @@ export function BackupTypesGuide({ opened, onClose }: { opened: boolean; onClose
           On Postgres, differentials and incrementals need Postgres 17 or later and back up the whole server (every database on it), because
           that is how Postgres takes them. A restore rebuilds the server beside the live one and copies out just this database. A full can
           also be of this database alone, which restores into any Postgres version.
+        </Text>
+        <Text size={FS.meta} c="dimmed">
+          On SQL Server, a differential is BACKUP DATABASE WITH DIFFERENTIAL and an incremental is a log backup (BACKUP LOG), which needs the
+          FULL recovery model. A restore applies the full and then each backup after it, in order.
         </Text>
       </Stack>
     </Modal>
