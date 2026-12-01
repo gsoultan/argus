@@ -1288,8 +1288,10 @@ const (
 	  CASE WHEN o.type = 'U' THEN ISNULL((SELECT CAST(SUM(a.used_pages) AS bigint) FROM sys.partitions p
 	        JOIN sys.allocation_units a ON a.container_id = p.partition_id WHERE p.object_id = o.object_id), -1)
 	       ELSE -1 END,
-	  ISNULL((SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)), 0)
-	FROM sys.objects o
+	  ISNULL((SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)), 0),
+	  ISNULL(USER_NAME(ISNULL(o.principal_id, s.principal_id)), ''), CASE WHEN o.principal_id IS NULL THEN 1 ELSE 0 END,
+	  CONVERT(varchar(19), o.create_date, 126), CONVERT(varchar(19), o.modify_date, 126)
+	FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
 	WHERE o.schema_id = SCHEMA_ID(@p1) AND o.is_ms_shipped = 0
 	  AND o.type IN ('U', 'V', 'P', 'PC', 'FN', 'IF', 'TF', 'FS', 'FT', 'SO', 'SN')
 	ORDER BY CASE WHEN o.type IN ('U', 'V') THEN 0 ELSE 1 END, 2, 1`
@@ -1354,8 +1356,9 @@ func (s *mssqlSession) schema(ctx context.Context, req tunnel.PGRequest) error {
 				out = append(out, tunnel.PGObject{Name: a, Kind: b, Detail: c})
 			default:
 				var pages int64
-				err = rows.Scan(&a, &b, &pages, &d)
-				o := tunnel.PGObject{Name: a, Kind: b, Count: d}
+				o := tunnel.PGObject{}
+				err = rows.Scan(&a, &b, &pages, &d, &o.Owner, &o.OwnerViaSchema, &o.Created, &o.Altered)
+				o.Name, o.Kind, o.Count = a, b, d
 				if pages >= 0 && b == "table" {
 					o.Detail = prettyBytes(pages * 8192)
 				}

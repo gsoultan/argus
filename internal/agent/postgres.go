@@ -1014,14 +1014,14 @@ const (
 	    WHEN 'm' THEN pg_size_pretty(pg_total_relation_size(c.oid))
 	    WHEN 'S' THEN pg_size_pretty(pg_total_relation_size(c.oid))
 	    ELSE '' END,
-	  greatest(c.reltuples, 0)::bigint
+	  greatest(c.reltuples, 0)::bigint, pg_get_userbyid(c.relowner)
 	FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 	WHERE n.nspname = $1 AND c.relkind IN ('r','p','v','m','S','f')
 	  AND (has_table_privilege(c.oid, 'SELECT') OR has_any_column_privilege(c.oid, 'SELECT')
 	       OR (c.relkind = 'S' AND has_sequence_privilege(c.oid, 'USAGE')))
 	UNION ALL
 	SELECT p.proname, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END,
-	  pg_get_function_identity_arguments(p.oid), 0
+	  pg_get_function_identity_arguments(p.oid), 0, pg_get_userbyid(p.proowner)
 	FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 	WHERE n.nspname = $1 AND p.prokind IN ('f','p') AND has_function_privilege(p.oid, 'EXECUTE')
 	ORDER BY 2, 1 LIMIT 5000`
@@ -1114,6 +1114,9 @@ func (s *pgSession) schema(ctx context.Context, req tunnel.PGRequest) error {
 			o.Kind, o.Detail = string(r[1]), string(r[2])
 			if req.Kind != "columns" {
 				o.Count, _ = strconv.ParseInt(string(r[3]), 10, 64)
+			}
+			if req.Kind == "objects" {
+				o.Owner = string(r[4])
 			}
 		}
 		out = append(out, o)

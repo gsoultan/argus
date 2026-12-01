@@ -401,6 +401,10 @@ func TestMSSQLRowLimitAndSchema(t *testing.T) {
 	if a.Type != "schema" || len(a.Objects) != 1 || a.Objects[0].Name != "items" || a.Objects[0].Kind != "table" || a.Objects[0].Count != 3 {
 		t.Fatalf("objects: %+v", a)
 	}
+	// A table with no owner of its own is its schema's, and says so.
+	if o := a.Objects[0]; o.Owner != "dbo" || !o.OwnerViaSchema || len(o.Created) != 19 || len(o.Altered) != 19 {
+		t.Fatalf("objects with owner and dates: %+v", o)
+	}
 	_, _, a = h.do(tunnel.PGRequest{ID: 5, Op: "schema", Kind: "columns", Schema: "dbo", Object: "items"})
 	if a.Type != "schema" || len(a.Objects) != 8 || !strings.Contains(a.Objects[0].Detail, "primary key") ||
 		a.Objects[1].Detail != "nvarchar(40)" || a.Objects[3].Detail != "decimal(10,2)" {

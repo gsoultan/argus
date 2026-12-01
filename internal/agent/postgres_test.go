@@ -289,6 +289,11 @@ func TestPostgresReadSession(t *testing.T) {
 		if orders == nil || orders.Kind != "table" || !strings.HasSuffix(orders.Detail, " kB") && !strings.HasSuffix(orders.Detail, " MB") {
 			t.Fatalf("orders table with its size: %+v", a.Objects)
 		}
+		// Its owner comes with it; the tree had no way to show one before.
+		// Postgres records no creation time, so none is sent.
+		if orders.Owner == "" || orders.Created != "" {
+			t.Fatalf("orders table with its owner and no date: %+v", orders)
+		}
 	}
 	h.send(tunnel.PGRequest{ID: 7, Op: "schema", Kind: "columns", Schema: "public", Object: "argus_t_orders"})
 	if a := h.answer(); a.Type != "schema" || len(a.Objects) != 4 || a.Objects[0].Name != "id" ||
