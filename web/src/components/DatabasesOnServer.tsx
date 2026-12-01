@@ -10,6 +10,7 @@ import { ButtonLink } from '~/components/links'
 import { EmptyState, SectionCard } from '~/components/page'
 import { discoverDatabases, isConfigured, type DiscoverAnswer } from '~/lib/live'
 import { bytes } from '~/components/primitives'
+import { agentLinkOf } from '~/lib/reach'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { databasesOnAssetQuery, useCreateDatabase, usersQuery } from '~/lib/queries'
 import { assetDBAccessQuery } from '~/lib/dbAccessQueries'
@@ -338,7 +339,7 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
       configPath.trim() ? ` · ${configPath.trim()}` : engine === 'rabbitmq' ? ' · signs in with rabbitmqctl' : info.defaults.configPath ? ` · ${info.defaults.configPath}` : ''}`
   const why = found.isError ? (found.error as Error).message
     : remote.length > 0 && ans?.error ? `${ans.error}.`
-    : ans?.state === 'offline' ? `The agent on ${asset.hostname} is offline, so it can't look. You can still add by name; it will connect once the agent is back.`
+    : ans?.state === 'offline' ? `The agent on ${asset.hostname} is ${agentLinkOf(asset) === 'reconnecting' ? 'reconnecting' : 'offline'}, so it can't look. You can still add by name; it will connect once the agent is back.`
     : ans?.state === 'unsupported' ? `This server's agent is too old to list databases. Update the agent from the server's page, or type the name below.`
     : ans?.error && scoped ? `${ans.error}. Check the port and the admin file; you can still add the topics.`
     : ans?.error ? `${ans.error}. Check the ${engine === 'rabbitmq' ? 'management port' : 'port'}, or type the name.`

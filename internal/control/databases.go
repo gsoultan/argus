@@ -52,6 +52,11 @@ type Database struct {
 	// TunnelConnected says the server's agent is reachable, so the database
 	// can be opened now.
 	TunnelConnected bool `json:"tunnelConnected"`
+	// AgentState is the server's agent heartbeat state, the same field the
+	// asset carries, so a database whose tunnel is down while its agent still
+	// checks in reads "reconnecting" in the console, as its server does,
+	// rather than "offline" beside a server shown Online.
+	AgentState string `json:"agentState"`
 	// AgentHost is the name the server's agent goes by, which its grants
 	// name and its tunnel is found under; Hostname is what Argus calls the
 	// server. They differ once a server is renamed. See Store.AgentNameFor.
@@ -494,7 +499,7 @@ const databaseCols = `d.id::text, d.asset_id::text, a.hostname, d.engine, d.host
 	EXISTS (SELECT 1 FROM agent_credentials c
 	         WHERE lower(c.hostname) IN (lower(a.hostname), lower(a.agent_hostname))
 	           AND c.revoked_at IS NULL AND c.tunnel_seen_at > now() - $1::interval),
-	` + agentNameSQL
+	a.agent_state, ` + agentNameSQL
 
 // agent is the name db's server's agent goes by: the one a grant names and
 // its tunnel is found under.
@@ -509,7 +514,7 @@ func scanDatabase(row rowScanner) (Database, error) {
 	var d Database
 	var policy []byte
 	if err := row.Scan(&d.ID, &d.AssetID, &d.Hostname, &d.Engine, &d.Host, &d.Port, &d.PoolerHost, &d.PoolerPort, &d.ConfigPath, &d.Name,
-		&d.AdminUser, &d.Label, &policy, &d.CreatedBy, &d.CreatedAt, &d.TunnelConnected, &d.AgentHost); err != nil {
+		&d.AdminUser, &d.Label, &policy, &d.CreatedBy, &d.CreatedAt, &d.TunnelConnected, &d.AgentState, &d.AgentHost); err != nil {
 		return d, err
 	}
 	_ = json.Unmarshal(policy, &d.Policy)

@@ -121,6 +121,21 @@ describe('Home for whoever sees the whole fleet', () => {
     expect(within(needs).getByRole('link', { name: /See which/ })).toHaveAttribute('href', '/assets?status=down')
   }, 15_000)
 
+  // A server whose agent checks in with its tunnel down used to count as
+  // answering here while the Connect drawer called it offline. It is
+  // Reconnecting, the Assets list's word, and is not counted as online.
+  it('counts reconnecting servers apart from online and offline', async () => {
+    fleetHome('admin', snapshot({ servers: { total: 41, answering: 33, reconnecting: 1, quiet: 2, down: 5 } }))
+    await renderRoute('/')
+    const tile = await screen.findByTestId('tile-servers', {}, { timeout: 5_000 })
+    expect(tile).toHaveTextContent('33of 41')
+    expect(tile).toHaveTextContent('7 offline')
+    expect(tile).toHaveTextContent('1 reconnecting')
+    expect(screen.getByTestId('fleet-health')).toHaveTextContent('1 reconnecting')
+    const needs = screen.getByTestId('needs-you')
+    expect(within(needs).getByText('1 server is reconnecting')).toBeInTheDocument()
+  }, 15_000)
+
   it('says what happened in words, not "ok"', async () => {
     const at = new Date().toISOString()
     const ev = (seq: number, action: string, detail: string, target = 'pay-03.payments.northwind.id') =>

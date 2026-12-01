@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderRoute } from '~/test/renderRoute'
 import { api } from '~/lib/api'
 import { EPOCH, assets, currentUser } from '~/lib/seed'
-import { reachOf } from '~/components/myservers'
+import { answerOf, isUp, reachOf } from '~/components/myservers'
 import type { AccessRequest, Asset, User } from '~/types/domain'
 
 /**
@@ -16,17 +16,21 @@ import type { AccessRequest, Asset, User } from '~/types/domain'
  */
 
 const ssh = assets.find((a) => a.protocol !== 'rdp')!
-const host = (name: string, o: Partial<Asset> = {}): Asset => ({
-  ...ssh,
-  id: `id-${name}`,
-  hostname: `${name}.prod.northwind.id`,
-  health: 'reachable',
-  hostKeyState: 'pinned',
-  agentState: 'healthy',
-  tunnelConnected: false,
-  principals: ['ops', 'deploy'],
-  ...o,
-})
+// An agent that checks in holds its tunnel unless a test says otherwise:
+// a heartbeat with the tunnel down is Reconnecting, not Online.
+const host = (name: string, o: Partial<Asset> = {}): Asset => {
+  const a: Asset = {
+    ...ssh,
+    id: `id-${name}`,
+    hostname: `${name}.prod.northwind.id`,
+    health: 'reachable',
+    hostKeyState: 'pinned',
+    agentState: 'healthy',
+    principals: ['ops', 'deploy'],
+    ...o,
+  }
+  return { ...a, tunnelConnected: 'tunnelConnected' in o ? o.tunnelConnected : a.agentState === 'healthy' && a.health !== 'unreachable' }
+}
 
 const MINE = [
   host('web-01'),
@@ -325,9 +329,20 @@ describe('reachOf', () => {
   it('does not guess for a server with no agent', () => {
     expect(reachOf(host('x', { agentState: 'absent', health: 'reachable' }))).toBe('unknown')
   })
-  it('counts a heartbeating agent as online, and slow when it was seen degraded', () => {
-    expect(reachOf(host('x', { agentState: 'healthy' }))).toBe('online')
-    expect(reachOf(host('x', { agentState: 'healthy', health: 'degraded' }))).toBe('slow')
+  // From a control plane too old to say whether the tunnel is held, the
+  // heartbeat is all there is.
+  it('counts a heartbeating agent as online on an older control plane, and slow when it was seen degraded', () => {
+    expect(reachOf(host('x', { agentState: 'healthy', tunnelConnected: undefined }))).toBe('online')
+    expect(reachOf(host('x', { agentState: 'healthy', health: 'degraded', tunnelConnected: undefined }))).toBe('slow')
+  })
+  // Regression: a server whose agent kept checking in while its tunnel was
+  // down read Online on its page and in the list, while the Connect drawer
+  // said it was offline "since just now". Both are wrong: it is reconnecting.
+  it('calls a heartbeating agent with its tunnel down reconnecting, never online', () => {
+    const a = host('x', { agentState: 'healthy', tunnelConnected: false })
+    expect(reachOf(a)).toBe('reconnecting')
+    expect(answerOf(a)).toBe('reconnecting')
+    expect(isUp(reachOf(a))).toBe(false)
   })
   it('lists a silent server and one no agent ever reported from as Offline, never Online', async () => {
     signedInAs('operator', [

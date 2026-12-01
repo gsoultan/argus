@@ -86,13 +86,17 @@ describe('streaming replica words', () => {
     expect(replicaRefusal({ ...db, host: '/var/run/postgresql' })).toBeNull()
     expect(replicaRefusal({ ...db, host: '10.0.3.4' })).toMatch(/PgBouncer/)
     expect(replicaRefusal({ ...db, engine: 'mysql' as Database['engine'] })).toMatch(/Postgres/)
-    expect(replicaRefusal({ ...db, tunnelConnected: false })).toMatch(/not connected/)
+    // The same word as the server's badge: offline when its agent went
+    // silent, reconnecting when it checks in with its tunnel down.
+    expect(replicaRefusal({ ...db, tunnelConnected: false })).toMatch(/is offline/)
+    expect(replicaRefusal({ ...db, tunnelConnected: false, agentState: 'healthy' })).toMatch(/is reconnecting/)
   })
 
   it('says which servers cannot take a replica', () => {
     const busy = [replica({ assetId: 'a3', state: 'done' }), replica({ assetId: 'a4', state: 'failed' })]
     expect(targetRefusal(asset('a1', 'p', '10.0.0.1'), db, busy)).toMatch(/primary/)
-    expect(targetRefusal(asset('a2', 'x', '10.0.0.2', { tunnelConnected: false }), db, busy)).toMatch(/not connected/)
+    expect(targetRefusal(asset('a2', 'x', '10.0.0.2', { tunnelConnected: false }), db, busy)).toMatch(/agent offline/)
+    expect(targetRefusal(asset('a2', 'x', '10.0.0.2', { tunnelConnected: false, agentState: 'healthy' }), db, busy)).toMatch(/agent reconnecting/)
     expect(targetRefusal(asset('a3', 'x', '10.0.0.3'), db, busy)).toMatch(/already/)
     expect(targetRefusal(asset('a4', 'x', '10.0.0.4'), db, busy)).toBeNull()
   })
@@ -243,7 +247,7 @@ describe('asking for a streaming replica', () => {
     await waitFor(() => expect(live.assets).toHaveBeenCalled())
     fireEvent.click(pick)
     const two = await screen.findByRole('option', { name: 'orders-db-02', hidden: true })
-    expect(screen.getByRole('option', { name: 'orders-db-03 · agent not connected', hidden: true })).toHaveAttribute('data-combobox-disabled')
+    expect(screen.getByRole('option', { name: 'orders-db-03 · agent offline', hidden: true })).toHaveAttribute('data-combobox-disabled')
     fireEvent.click(two)
     await waitFor(() => expect(screen.getByDisplayValue('orders_db_02')).toBeInTheDocument())
     expect(screen.getByDisplayValue('10.0.2.15')).toBeInTheDocument()

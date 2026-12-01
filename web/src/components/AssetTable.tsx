@@ -10,7 +10,7 @@ import { relTime } from '~/components/primitives'
 import { ReachBadge, UpdatesLine, updateChips, updatesChecked } from '~/components/myservers'
 import { needsUpdates, type UpdatesWaitingRow } from '~/lib/updatesWaiting'
 import { usageTone, type AssetUsageRow } from '~/lib/assetsUsage'
-import { answerOf, kindOf, offlineReason, reachOf } from '~/lib/reach'
+import { ANSWER_LABEL, answerOf, kindOf, offlineReason, reachOf } from '~/lib/reach'
 import { assetHostnameAside, assetShortName } from '~/lib/assetType'
 import type { Asset, MyServer } from '~/types/domain'
 import { FS, INK, SP } from '~/theme'
@@ -39,11 +39,12 @@ interface Props {
   updates?: { latest: string }
 }
 
-export type GroupKey = 'blocked' | 'offline' | 'updates' | 'low' | 'fine'
+export type GroupKey = 'blocked' | 'offline' | 'reconnecting' | 'updates' | 'low' | 'fine'
 
 const GROUP_LABEL: Record<GroupKey, string> = {
   blocked: 'Blocked',
-  offline: 'Offline',
+  offline: ANSWER_LABEL.down,
+  reconnecting: ANSWER_LABEL.reconnecting,
   updates: 'Needs updates',
   low: 'Running low',
   fine: 'Online, nothing waiting',
@@ -54,6 +55,7 @@ export function groupOf(a: Asset, waiting: UpdatesWaitingRow | undefined, usage:
   const ans = answerOf(a)
   if (ans === 'blocked') return 'blocked'
   if (ans === 'down') return 'offline'
+  if (ans === 'reconnecting') return 'reconnecting'
   if (needsUpdates(waiting)) return 'updates'
   if (usage && usage.warnings.length > 0) return 'low'
   return 'fine'
@@ -68,9 +70,9 @@ export function AssetTable({ assets, groupBy = 'needs', admin, mineBy, waitingBy
   if (groupBy === 'none') {
     groups.push({ key: 'all', rows: assets })
   } else {
-    const by: Record<GroupKey, Asset[]> = { blocked: [], offline: [], updates: [], low: [], fine: [] }
+    const by: Record<GroupKey, Asset[]> = { blocked: [], offline: [], reconnecting: [], updates: [], low: [], fine: [] }
     for (const a of assets) by[groupOf(a, waitingBy.get(a.id), usageBy.get(a.id))].push(a)
-    for (const k of ['blocked', 'offline', 'updates', 'low', 'fine'] as GroupKey[]) {
+    for (const k of ['blocked', 'offline', 'reconnecting', 'updates', 'low', 'fine'] as GroupKey[]) {
       if (by[k].length > 0) groups.push({ key: k, rows: by[k] })
     }
   }

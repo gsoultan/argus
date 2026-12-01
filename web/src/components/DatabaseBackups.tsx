@@ -17,6 +17,7 @@ import { backupDownloadUrl } from '~/lib/live'
 import { backupEta, previousBackup, restoreExpect, testExpect } from '~/lib/backupEta'
 import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
+import { AGENT_LINK_COLOR, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import {
   backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelRestore, useDeleteBackup,
   usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useTestBackup, useTryBackupChecks, useUndoRestore,
@@ -127,7 +128,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
         </Tooltip>
         {canBackup && (
           <Button size="xs" onClick={startNow.open} disabled={Boolean(data?.running) || !database.tunnelConnected}
-            title={!database.tunnelConnected ? 'The agent is offline' : undefined}>
+            title={agentDownSentence(database)}>
             Back up now
           </Button>
         )}
@@ -798,7 +799,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
               : <>pg_restore {compatible} on {database.hostname} can read this backup{b.serverVersion ? ` (Postgres ${b.serverVersion})` : ''}.</>}
           </Alert>
         )}
-        {!database.tunnelConnected && <Alert color="rose" variant="light" p="xs">The agent on {database.hostname} is offline, so nothing can run there.</Alert>}
+        {!database.tunnelConnected && <Alert color={AGENT_LINK_COLOR[agentLinkOf(database)]} variant="light" p="xs">{agentDownSentence(database)}</Alert>}
         <Group justify="space-between">
           <Group gap="xs">
             <Button color={mode === 'replace' ? 'rose' : undefined} onClick={() => void submit()} loading={restore.isPending} disabled={!canSubmit || !database.tunnelConnected}>

@@ -3,12 +3,11 @@ import { AgentUpdateCard } from '~/components/AgentUpdate'
 import { absTime, relTime } from '~/components/primitives'
 import { SettingsSection, SettingsSections } from '~/components/server/layout'
 import { DeviceSecurity, agentStateLabel } from '~/components/server/OverviewTab'
+import { AGENT_LINK_COLOR, agentLinkOf } from '~/lib/reach'
 import { assetNoun, assetTypeOf } from '~/lib/assetType'
 import { isConfigured } from '~/lib/live'
 import { FS } from '~/theme'
 import type { Asset } from '~/types/domain'
-
-const TONE = { healthy: 'teal', stale: 'amber', absent: 'slate' } as const
 
 /**
  * The Argus agent on this asset, or the Argus app on a device: whether it
@@ -30,7 +29,7 @@ export function AgentTab({ asset, canEdit }: { asset: Asset; canEdit: boolean })
         <Card padding="md">
           <Stack gap="sm">
             <Row label="State">
-              <Badge color={TONE[asset.agentState]} variant="light" size="sm" radius="sm" tt="none">
+              <Badge color={asset.agentState === 'absent' ? 'slate' : AGENT_LINK_COLOR[agentLinkOf(asset)]} variant="light" size="sm" radius="sm" tt="none">
                 {agentStateLabel(asset)}
               </Badge>
             </Row>

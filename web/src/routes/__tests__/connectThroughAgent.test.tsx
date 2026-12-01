@@ -17,9 +17,12 @@ import { desktopEndpoint, terminalEndpoint } from '~/lib/live'
 const ssh = assets.find((a) => a.protocol !== 'rdp')!
 const rdp = assets.find((a) => a.protocol === 'rdp')!
 
+// Not connected here means its agent went silent too; a heartbeat with the
+// tunnel down is Reconnecting, which has a test of its own below.
 function withHost(tunnelConnected: boolean, host = ssh) {
   vi.spyOn(api, 'me').mockResolvedValue({ ...currentUser, role: 'admin' })
-  vi.spyOn(api, 'assets').mockResolvedValue([{ ...host, tunnelConnected }])
+  vi.spyOn(api, 'assets').mockResolvedValue([{ ...host, tunnelConnected,
+    ...(tunnelConnected ? {} : { agentState: 'stale' as const, agentLastSeenAt: new Date(Date.now() - 20 * 60_000).toISOString() }) }])
 }
 
 afterEach(() => {
@@ -42,6 +45,22 @@ describe('opening a terminal', () => {
     expect(screen.queryByRole('button', { name: /^open (terminal|desktop)$/i })).not.toBeInTheDocument()
     expect(screen.queryByText(/through the gateway/i)).not.toBeInTheDocument()
     expect(screen.queryByText('Gateway endpoint')).not.toBeInTheDocument()
+  })
+
+  // Regression: the server's page said Online, "last heard from just now",
+  // while this drawer said it was offline and "has not checked in since just
+  // now". Its agent was checking in; its tunnel was down. The drawer now says
+  // what the page says, and why nothing opens.
+  it('says a server whose agent checks in without its tunnel is reconnecting, not offline', async () => {
+    vi.spyOn(api, 'me').mockResolvedValue({ ...currentUser, role: 'admin' })
+    vi.spyOn(api, 'assets').mockResolvedValue([{ ...ssh, tunnelConnected: false, agentState: 'healthy',
+      health: 'reachable', hostKeyState: 'pinned', agentLastSeenAt: new Date().toISOString() }])
+    await renderRoute(`/connect?host=${encodeURIComponent(ssh.hostname)}`)
+    expect(await screen.findByRole('heading', { name: /is reconnecting/i })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /is offline/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/not checked in since/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/the connection sessions open through is down/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^open (terminal|desktop)$/i })).not.toBeInTheDocument()
   })
 
   it('connects to the control plane, which relays to the agent', () => {

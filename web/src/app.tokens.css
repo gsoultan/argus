@@ -420,7 +420,7 @@ button.argus-navsection:hover {
 }
 
 /* Online or offline at a glance: a coloured edge down the left of every card
-   and table row, green online, red offline or blocked. The badge says it in
+   and table row, green online, amber reconnecting, red offline or blocked. The badge says it in
    words; the edge lets a long list be scanned without reading. */
 .argus-server[data-answer]::before {
   content: '';
@@ -428,15 +428,15 @@ button.argus-navsection:hover {
   inset: 0 auto 0 0;
   width: 4px;
   pointer-events: none;
+  background: var(--edge);
 }
-.argus-server[data-answer='online']::before { background: var(--mantine-color-teal-5); }
-.argus-server[data-answer='down']::before,
-.argus-server[data-answer='blocked']::before { background: var(--mantine-color-rose-5); }
+/* One colour per answer, read by the card edge and the table row alike.
+   data-answer is set only on those two (myservers.tsx, AssetTable.tsx). */
+[data-answer='online'] { --edge: var(--mantine-color-teal-5); }
+[data-answer='reconnecting'] { --edge: var(--mantine-color-amber-5); }
+[data-answer='down'], [data-answer='blocked'] { --edge: var(--mantine-color-rose-5); }
 
-.argus-assettable-row > td:first-child { box-shadow: inset 4px 0 transparent; }
-.argus-assettable-row[data-answer='online'] > td:first-child { box-shadow: inset 4px 0 var(--mantine-color-teal-5); }
-.argus-assettable-row[data-answer='down'] > td:first-child,
-.argus-assettable-row[data-answer='blocked'] > td:first-child { box-shadow: inset 4px 0 var(--mantine-color-rose-5); }
+.argus-assettable-row > td:first-child { box-shadow: inset 4px 0 var(--edge, transparent); }
 .argus-assettable-row:hover > td { background: var(--color-raised, var(--mantine-color-default-hover)); }
 .argus-assettable-group > td { background: var(--color-raised, var(--mantine-color-default-hover)); }
 .argus-assettable-detail > td { background: var(--color-raised, var(--mantine-color-default-hover)); }

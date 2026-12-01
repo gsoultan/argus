@@ -1,3 +1,4 @@
+import { AGENT_LINK_LABEL, agentLinkOf } from '~/lib/reach'
 import type { Asset, Database, DatabaseReplica, ReadEndpoint } from '~/types/domain'
 
 /*
@@ -26,10 +27,10 @@ export function localPostgres(db: Pick<Database, 'host'>): boolean {
 }
 
 /** Why Argus cannot make a streaming replica of this database's server, or null. */
-export function replicaRefusal(db: Pick<Database, 'engine' | 'host' | 'hostname' | 'tunnelConnected'>): string | null {
+export function replicaRefusal(db: Pick<Database, 'engine' | 'host' | 'hostname' | 'tunnelConnected' | 'agentState'>): string | null {
   if (db.engine !== 'postgres') return 'Argus makes streaming replicas of Postgres'
   if (!localPostgres(db)) return 'This database is reached through another server’s PgBouncer; Argus copies only a Postgres it reaches on its own server'
-  if (!db.tunnelConnected) return `The agent on ${db.hostname} is not connected`
+  if (!db.tunnelConnected) return `The agent on ${db.hostname} is ${AGENT_LINK_LABEL[agentLinkOf(db)]}`
   return null
 }
 
@@ -39,7 +40,7 @@ const BUSY = new Set<DatabaseReplica['state']>(['pending', 'running', 'done'])
 export function targetRefusal(a: Asset, db: Pick<Database, 'assetId'>, replicas: DatabaseReplica[]): string | null {
   if (a.id === db.assetId) return 'the primary’s own server'
   if (a.kind && a.kind !== 'server') return 'not a server'
-  if (!a.tunnelConnected) return 'agent not connected'
+  if (!a.tunnelConnected) return `agent ${AGENT_LINK_LABEL[agentLinkOf(a)]}`
   if (replicas.some((r) => r.assetId === a.id && BUSY.has(r.state))) return 'already a replica'
   return null
 }

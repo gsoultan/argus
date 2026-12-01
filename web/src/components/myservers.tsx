@@ -21,7 +21,7 @@ import { assetsQuery, meQuery, myServersQuery, requestsQuery } from '~/lib/queri
 import { seesWholeFleet } from '~/lib/roles'
 import { useSessions } from '~/lib/sessions'
 import type { Asset, MyServer } from '~/types/domain'
-import { ANSWER_LABEL, answerOf, isUp, kindOf, offlineReason, reachOf, shortName, type Answer, type Reach } from '~/lib/reach'
+import { ANSWER_COLOR, ANSWER_LABEL, REACH_LABEL, answerOf, canOpenNow, isUp, kindOf, offlineReason, reachOf, shortName, type Answer, type Reach } from '~/lib/reach'
 import { ASSET_TYPES, ASSET_TYPE_LABEL, assetHostnameAside, assetShortName, assetTypeOf, type AssetType } from '~/lib/assetType'
 import { needsUpdates, updatesWaitingQuery, type UpdatesWaitingRow } from '~/lib/updatesWaiting'
 import { warningBadge, warningText, warningTone } from '~/lib/resourcesLow'
@@ -40,7 +40,7 @@ type Show = 'all' | Answer
 type Kind = 'all' | 'linux' | 'windows' | 'android'
 type TypeFilter = 'all' | AssetType
 
-const SHOWN: Answer[] = ['online', 'down', 'blocked']
+const SHOWN: Answer[] = ['online', 'reconnecting', 'down', 'blocked']
 
 /** What the Connect button opens: a phone's screen, a desktop or a terminal. */
 function OpenIcon({ kind, rdp }: { kind: ReturnType<typeof kindOf>; rdp: boolean }) {
@@ -50,28 +50,33 @@ function OpenIcon({ kind, rdp }: { kind: ReturnType<typeof kindOf>; rdp: boolean
 
 const REACH: Record<Reach, { label: string; color: string; hint: string }> = {
   online: {
-    label: 'Online',
-    color: 'teal',
-    hint: 'Its Argus agent is checking in.',
+    label: REACH_LABEL.online,
+    color: ANSWER_COLOR.online,
+    hint: 'Its Argus agent is connected, so sessions can open now.',
   },
   slow: {
-    label: 'Slow',
+    label: REACH_LABEL.slow,
     color: 'amber',
     hint: 'Answered at the last check, but slowly. Connecting may take a moment.',
   },
+  reconnecting: {
+    label: REACH_LABEL.reconnecting,
+    color: ANSWER_COLOR.reconnecting,
+    hint: 'Its Argus agent is checking in, but the connection sessions open through is down, so nothing can open yet. It usually comes back within a minute; if it stays like this, the agent may be restarting over and over.',
+  },
   offline: {
-    label: ANSWER_LABEL.down,
-    color: 'rose',
+    label: REACH_LABEL.offline,
+    color: ANSWER_COLOR.down,
     hint: 'Its Argus agent has stopped checking in: the server may be off or cut off. You can still try; it may be back.',
   },
   unknown: {
-    label: ANSWER_LABEL.down,
-    color: 'rose',
+    label: REACH_LABEL.unknown,
+    color: ANSWER_COLOR.down,
     hint: 'No Argus agent has ever reported from it, so Argus cannot see it. Install the agent from its page. You can still try to connect.',
   },
   blocked: {
-    label: 'Blocked',
-    color: 'rose',
+    label: REACH_LABEL.blocked,
+    color: ANSWER_COLOR.blocked,
     hint: 'This server’s identity changed, so Argus will not connect to it until an admin checks it.',
   },
 }
@@ -325,7 +330,7 @@ export function ServerCard({ asset: a, admin = false, mine, waiting, usage, upda
                 search={{ host: a.hostname, as: a.principals[0], open: true }}
                 size="sm"
                 className="argus-stretch"
-                variant={reach === 'offline' ? 'default' : 'filled'}
+                variant={canOpenNow(a) ? 'filled' : 'default'}
                 leftSection={<OpenIcon kind={kind} rdp={rdp} />}
                 aria-label={`Connect to ${name}`}
                 data-split={!rdp || undefined}
@@ -335,7 +340,7 @@ export function ServerCard({ asset: a, admin = false, mine, waiting, usage, upda
               {!rdp && (
                 <Menu position="bottom-end" width={280} shadow="md" withinPortal>
                   <Menu.Target>
-                    <ActionIcon size={36} variant={reach === 'offline' ? 'default' : 'filled'}
+                    <ActionIcon size={36} variant={canOpenNow(a) ? 'filled' : 'default'}
                       className="argus-above argus-splitbtn-more" aria-label={`More ways onto ${name}`}>
                       <IconChevronDown size={16} />
                     </ActionIcon>
@@ -547,9 +552,9 @@ export function filterAssets(assets: Asset[], f: AssetFilter): Asset[] {
   })
 }
 
-/** Blocked, then offline, then the rest; by name within each. */
+/** Blocked, then offline, then reconnecting, then the rest; by name within each. */
 export function sortAssets(assets: Asset[]): Asset[] {
-  const rank: Record<Answer, number> = { blocked: 0, down: 1, online: 2 }
+  const rank: Record<Answer, number> = { blocked: 0, down: 1, reconnecting: 2, online: 3 }
   return [...assets].sort((x, y) => rank[answerOf(x)] - rank[answerOf(y)] || assetShortName(x).localeCompare(assetShortName(y)))
 }
 
@@ -628,7 +633,7 @@ export function ServerCards({ initialShow = 'all' }: { initialShow?: Show } = {}
 
   const counts = useMemo(() => {
     if (!assets) return undefined
-    const c: Record<Answer, number> = { online: 0, down: 0, blocked: 0 }
+    const c: Record<Answer, number> = { online: 0, reconnecting: 0, down: 0, blocked: 0 }
     for (const a of assets) c[answerOf(a)]++
     return { all: assets.length, ...c }
   }, [assets])
@@ -734,10 +739,10 @@ export function ServerCards({ initialShow = 'all' }: { initialShow?: Show } = {}
           <Group className="argus-filterbar-pills" gap="xs" wrap="wrap" align="center" justify="space-between">
             <Group gap={6} wrap="wrap" role="group" aria-label="Status">
               <Pill pressed={show === 'all'} onClick={() => setShow('all')} label="All" count={counts?.all} />
-              {/* Blocked is rare, so it is offered only while a server is. */}
-              {SHOWN.filter((k) => k !== 'blocked' || (counts?.blocked ?? 0) > 0 || show === 'blocked').map((k) => (
+              {/* Reconnecting and Blocked are rare, so each is offered only while a server is. */}
+              {SHOWN.filter((k) => (k !== 'blocked' && k !== 'reconnecting') || (counts?.[k] ?? 0) > 0 || show === k).map((k) => (
                 <Pill key={k} pressed={show === k} onClick={() => setShow(show === k ? 'all' : k)}
-                  label={ANSWER_LABEL[k]} count={counts?.[k]} dot={k === 'online' ? 'teal' : 'rose'} />
+                  label={ANSWER_LABEL[k]} count={counts?.[k]} dot={ANSWER_COLOR[k]} />
               ))}
               {(needCount > 0 || needs || lowCount > 0 || lowOnly) && (
                 <Box aria-hidden w={1} h={18} mx={4} style={{ background: 'var(--color-line)' }} />

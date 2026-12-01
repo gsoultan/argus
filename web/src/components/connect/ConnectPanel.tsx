@@ -16,6 +16,7 @@ import { SignedIn } from '~/components/connect/SignedIn'
 import { ButtonLink } from '~/components/links'
 import { ReachBadge, kindOf, reachOf } from '~/components/myservers'
 import { relTime } from '~/components/primitives'
+import { canOpenNow } from '~/lib/reach'
 import { assetsQuery } from '~/lib/queries'
 import { isElevatedAccount, principalLabel } from '~/lib/roles'
 import {
@@ -94,7 +95,7 @@ export function ConnectPanel({ hostname, initialPrincipal, initialWay, autoOpen 
         />
       )}
       {target && !asset && <Text size={FS.meta} c="dimmed">Loading your accounts…</Text>}
-      {asset && (asset.tunnelConnected !== true
+      {asset && (!canOpenNow(asset)
         ? <Offline asset={asset} refetch={() => void refetch()} loading={isFetching} />
         : <Choose key={asset.id} asset={asset} initialPrincipal={initialPrincipal} initialWay={initialWay}
           autoOpen={autoOpen} phone={phone}
@@ -371,12 +372,32 @@ function NoAccess({ hostname }: { hostname: string }) {
   )
 }
 
-function Offline({ asset, refetch, loading }: { asset: Asset; refetch: () => void; loading: boolean }) {
+/**
+ * Why a session cannot open here now, in the same word the server's badge
+ * uses everywhere else (reachOf). Reconnecting is its own card: the agent
+ * was heard from moments ago, so "has not checked in since just now" would
+ * contradict itself; what is down is the tunnel sessions open through.
+ */
+export function offlineWords(asset: Asset): { title: string; body: string } {
   const name = assetShortName(asset)
   const device = asset.kind === 'android'
+  const who = `The Argus ${device ? 'app' : 'agent'} on it`
+  if (reachOf(asset) === 'reconnecting') {
+    return {
+      title: `${name} is reconnecting`,
+      body: `${who} checked in${asset.agentLastSeenAt ? ` ${relTime(asset.agentLastSeenAt)}` : ''}, but the connection sessions open through is down, so nothing can open yet. It usually comes back within a minute. If it keeps happening, the ${device ? 'app' : 'agent'} may be restarting over and over: tell an admin.`,
+    }
+  }
+  return {
+    title: `${name} is offline`,
+    body: `${who} ${asset.agentLastSeenAt ? `was last heard from ${relTime(asset.agentLastSeenAt)}` : 'has never checked in'}. It may be ${device ? 'off or out of coverage' : 'off or restarting'}. Try again in a minute, or tell an admin if it stays offline.`,
+  }
+}
+
+function Offline({ asset, refetch, loading }: { asset: Asset; refetch: () => void; loading: boolean }) {
+  const { title, body } = offlineWords(asset)
   return (
-    <StateCard icon={<IconPlugConnectedX size={26} />} tone="amber" title={`${name} is offline`}
-      body={`The Argus ${device ? 'app' : 'agent'} on it has not checked in${asset.agentLastSeenAt ? ` since ${relTime(asset.agentLastSeenAt)}` : ''}. It may be ${device ? 'off or out of coverage' : 'restarting'}. Try again in a minute, or tell an admin if it stays offline.`}>
+    <StateCard icon={<IconPlugConnectedX size={26} />} tone="amber" title={title} body={body}>
       <Button size="md" loading={loading} onClick={refetch}>Try again</Button>
       <ButtonLink size="md" variant="default" to="/assets">Back to assets</ButtonLink>
     </StateCard>

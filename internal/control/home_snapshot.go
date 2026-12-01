@@ -39,17 +39,26 @@ type HomeSnapshot struct {
 
 // HomeServers counts every server in the inventory by whether it answers.
 //
-// Answering needs a live signal: the agent's tunnel, or a heartbeat not yet
-// marked stale. Down is a server whose agent has gone silent, or that was
-// recorded unreachable. Quiet has no agent at all, so nothing reports on it
-// and Argus cannot say either way. The asset's health column is not a signal
-// on its own: it is written "reachable" when the asset is added and nothing
-// probes it after, so counting it made every switched-off server answer.
+// The buckets are web/src/lib/reach.ts's, so Home and the Assets list give
+// the same count under the same word. Answering holds the agent's tunnel,
+// which is what every session opens through. Reconnecting still sends
+// heartbeats but holds no tunnel, so nothing can open on it yet: it used to
+// count as answering, while the Connect drawer called it offline. Down is a
+// server whose agent has gone silent, or that was recorded unreachable.
+// Quiet has no agent at all, so nothing reports on it and Argus cannot say
+// either way. The asset's health column is not a signal on its own: it is
+// written "reachable" when the asset is added and nothing probes it after,
+// so counting it made every switched-off server answer.
+//
+// A tunnel is found under the server's hostname or the name its agent goes
+// by (agent_hostname), as the asset list finds it: matching the hostname
+// alone counted every renamed server as not answering.
 type HomeServers struct {
-	Total     int `json:"total"`
-	Answering int `json:"answering"`
-	Quiet     int `json:"quiet"`
-	Down      int `json:"down"`
+	Total        int `json:"total"`
+	Answering    int `json:"answering"`
+	Reconnecting int `json:"reconnecting"`
+	Quiet        int `json:"quiet"`
+	Down         int `json:"down"`
 }
 
 // HomeLive counts sessions a reporter still speaks for.
@@ -160,7 +169,8 @@ func (s *Store) homeFast(ctx context.Context, h *HomeSnapshot) error {
 		WITH fleet AS (
 		  SELECT a.health, a.agent_state,
 		         EXISTS (SELECT 1 FROM agent_credentials c
-		                  WHERE lower(c.hostname) = lower(a.hostname) AND c.revoked_at IS NULL
+		                  WHERE lower(c.hostname) IN (lower(a.hostname), lower(a.agent_hostname))
+		                    AND c.revoked_at IS NULL
 		                    AND c.tunnel_seen_at > now() - $2::interval) AS tunnel
 		    FROM assets a WHERE a.archived_at IS NULL
 		)
@@ -168,13 +178,14 @@ func (s *Store) homeFast(ctx context.Context, h *HomeSnapshot) error {
 		  (SELECT count(*) FROM fleet),
 		  (SELECT count(*) FROM fleet WHERE NOT tunnel AND (health = 'unreachable' OR agent_state = 'stale')),
 		  (SELECT count(*) FROM fleet WHERE NOT tunnel AND health <> 'unreachable' AND agent_state = 'absent'),
+		  (SELECT count(*) FROM fleet WHERE NOT tunnel AND health <> 'unreachable' AND agent_state = 'healthy'),
 		  (SELECT count(*) FROM sessions WHERE state = 'active' AND last_reported_at <= now() - $1::interval),
 		  (SELECT count(*) FROM access_requests WHERE state = 'pending'),
 		  (SELECT min(created_at) FROM access_requests WHERE state = 'pending'),
 		  (SELECT count(*) FROM direct_login_requests WHERE state = 'pending' AND expires_at > now()),
 		  (SELECT min(created_at) FROM direct_login_requests WHERE state = 'pending' AND expires_at > now()),
 		  (SELECT count(*) FROM agents WHERE matched_asset = false AND enrollment_state = 'unreviewed')`,
-		silence, fmt.Sprintf("%d seconds", int(tunnelFreshFor.Seconds()))).Scan(&h.Servers.Total, &h.Servers.Down, &h.Servers.Quiet, &h.Live.Silent,
+		silence, fmt.Sprintf("%d seconds", int(tunnelFreshFor.Seconds()))).Scan(&h.Servers.Total, &h.Servers.Down, &h.Servers.Quiet, &h.Servers.Reconnecting, &h.Live.Silent,
 		&h.Waiting.Count, &h.Waiting.OldestAt, &held, &heldAt, &h.Unreviewed)
 	if err != nil {
 		return err
@@ -185,7 +196,7 @@ func (s *Store) homeFast(ctx context.Context, h *HomeSnapshot) error {
 	if heldAt != nil && (h.Waiting.OldestAt == nil || heldAt.Before(*h.Waiting.OldestAt)) {
 		h.Waiting.OldestAt = heldAt
 	}
-	h.Servers.Answering = max(0, h.Servers.Total-h.Servers.Down-h.Servers.Quiet)
+	h.Servers.Answering = max(0, h.Servers.Total-h.Servers.Down-h.Servers.Quiet-h.Servers.Reconnecting)
 
 	rows, err := s.db(ctx).Query(ctx, `
 		SELECT id::text, user_email, principal, asset_hostname,

@@ -149,11 +149,16 @@ export function HomeTiles() {
         label="Servers online"
         value={servers ? servers.answering : undefined}
         small={servers ? `of ${servers.total}` : undefined}
-        tone={servers && servers.down + servers.quiet > 0 ? 'denied' : 'calm'}
-        sub={servers ? (servers.down + servers.quiet === 0 ? 'Every server answers' : (
-          // The same word and count as the Assets list: a server whose agent
-          // went silent and one no agent ever reported from are both Offline.
-          <Text span inherit c={INK.denied} fw={600}>{servers.down + servers.quiet} offline</Text>
+        tone={servers && servers.down + servers.quiet > 0 ? 'denied' : servers && (servers.reconnecting ?? 0) > 0 ? 'pending' : 'calm'}
+        sub={servers ? (servers.down + servers.quiet + (servers.reconnecting ?? 0) === 0 ? 'Every server answers' : (
+          // The same words and counts as the Assets list: a server whose agent
+          // went silent and one no agent ever reported from are both Offline;
+          // one whose agent checks in with its tunnel down is Reconnecting.
+          <>
+            {servers.down + servers.quiet > 0 && <Text span inherit c={INK.denied} fw={600}>{servers.down + servers.quiet} offline</Text>}
+            {servers.down + servers.quiet > 0 && (servers.reconnecting ?? 0) > 0 && ' · '}
+            {(servers.reconnecting ?? 0) > 0 && <Text span inherit c={INK.pending} fw={600}>{servers.reconnecting} reconnecting</Text>}
+          </>
         )) : undefined}
         viz={<Line values={trends?.answering} max={servers?.total} color={servers && servers.down > 0 ? 'var(--color-denied)' : 'var(--color-verified)'} label="Servers answering, last hour" />}
         to={() => void navigate({ to: '/assets' })}
@@ -363,12 +368,18 @@ export function FleetHealth() {
       ) : (
         <Box className="argus-health" data-testid="fleet-health">
           <Box>
-            <Box className="argus-stack" role="img" aria-label={`${servers.answering} online, ${servers.down + servers.quiet} offline`}>
+            <Box className="argus-stack" role="img" aria-label={`${servers.answering} online, ${servers.reconnecting ?? 0} reconnecting, ${servers.down + servers.quiet} offline`}>
               <i data-tone="calm" style={{ width: `${(servers.answering / total) * 100}%` }} />
+              <i data-tone="pending" style={{ width: `${((servers.reconnecting ?? 0) / total) * 100}%` }} />
               <i data-tone="denied" style={{ width: `${((servers.down + servers.quiet) / total) * 100}%` }} />
             </Box>
             <Group gap="md" mt={8}>
               <Text size={FS.meta} c="dimmed"><Text span inherit fw={600} c="var(--mantine-color-text)">{servers.answering}</Text> online</Text>
+              {(servers.reconnecting ?? 0) > 0 && (
+                <AnchorLink to="/assets" search={{ status: 'reconnecting' }} size={FS.meta} c={INK.pending}>
+                  <Text span inherit fw={600}>{servers.reconnecting}</Text> reconnecting
+                </AnchorLink>
+              )}
               {servers.down + servers.quiet > 0 && (
                 <AnchorLink to="/assets" search={{ status: 'down' }} size={FS.meta} c={INK.denied}>
                   <Text span inherit fw={600}>{servers.down + servers.quiet}</Text> offline
@@ -450,6 +461,8 @@ export function useLiveNeeds(): {
   failed15m: number
   /** Servers whose agent went silent or that were found unreachable. */
   down: number
+  /** Servers whose agent checks in but holds no tunnel, so nothing opens. */
+  reconnecting: number
 } {
   const servers = useHome((s) => s.servers)
   const waiting = useHome((s) => s.waiting)
@@ -463,6 +476,7 @@ export function useLiveNeeds(): {
     failed15m: signIns?.failed15m ?? 0,
     // Offline: an agent gone quiet and one that never reported alike.
     down: (servers?.down ?? 0) + (servers?.quiet ?? 0),
+    reconnecting: servers?.reconnecting ?? 0,
   }
 }
 
