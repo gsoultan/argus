@@ -975,8 +975,11 @@ func (s *Store) MarkKeptDropped(ctx context.Context, id string, undone bool) err
 
 // restoreNameRule says what a new database's name may be, on engine.
 func restoreNameRule(engine string) string {
-	if engine == tunnel.EngineMSSQL {
+	switch engine {
+	case tunnel.EngineMSSQL:
 		return "the new database's name must be up to 63 characters, not a system database's"
+	case tunnel.EngineMySQL:
+		return "the new database's name must be up to 64 characters, with no . / or \\, not a system database's"
 	}
 	return "the new database's name must be lower-case letters, digits and underscores, up to 63"
 }

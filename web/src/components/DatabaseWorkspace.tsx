@@ -2203,7 +2203,7 @@ export function railFor(dialect: Dialect): RailItem[] {
   const manage = dialect === 'mssql'
     ? MSSQL_MANAGE
     : dialect === 'mysql'
-      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network' || m.key === 'indexes')
+      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network' || m.key === 'indexes' || m.key === 'backups')
       : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,

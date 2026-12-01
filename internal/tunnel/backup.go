@@ -462,10 +462,13 @@ var ValidDBName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 // ValidBackupDBName is a database name Argus backs up, restores into or
 // keeps a copy under, on engine: ValidDBName for Postgres, ValidMSSQLDB for
-// SQL Server.
+// SQL Server, ValidMySQLDB for MySQL.
 func ValidBackupDBName(engine, name string) bool {
-	if engine == EngineMSSQL {
+	switch engine {
+	case EngineMSSQL:
 		return ValidMSSQLDB(name)
+	case EngineMySQL:
+		return ValidMySQLDB(name)
 	}
 	return ValidDBName.MatchString(name)
 }
@@ -502,6 +505,21 @@ func (b *GrantBackup) Validate() error {
 		}
 		if b.ConfigPath != "" && !ValidMSSQLAdminFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
+		}
+	case EngineMySQL:
+		if (b.Kind != "" && b.Kind != BackupKindFull) || (b.Format != "" && b.Format != BackupFormatLogical) || len(b.Parts) > 0 {
+			return errors.New("MySQL backups are full backups only, for now")
+		}
+		switch b.Job {
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune:
+		default:
+			return fmt.Errorf("MySQL has no %s job", b.Job)
+		}
+		if b.Restore != nil && b.Restore.Mode != RestoreNew {
+			return errors.New("a MySQL restore goes into a new database, for now")
+		}
+		if b.ConfigPath != "" && !ValidMySQLOptionFile(b.ConfigPath) {
+			return fmt.Errorf("%s is not an option file the agent will read", b.ConfigPath)
 		}
 	default:
 		return fmt.Errorf("backups are not for %s", b.Engine)

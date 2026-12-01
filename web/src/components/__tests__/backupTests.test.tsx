@@ -132,12 +132,12 @@ describe('SQL Server backups', () => {
   const ms: Database = { ...db, engine: 'mssql', port: 1433, dbname: 'Sales', adminUser: '', configPath: '' }
 
   it('names a restored database as SQL Server allows', () => {
-    expect(restoreNameOk('Sales Copy', true)).toBe(true)
-    expect(restoreNameOk('Sales Copy', false)).toBe(false)
-    expect(restoreNameOk('msdb', true)).toBe(false)
-    expect(restoreNameOk(' padded', true)).toBe(false)
-    expect(restoreNameOk('x'.repeat(64), true)).toBe(false)
-    expect(suggestName('Sales DB', true)).toMatch(/^Sales DB_\d{4}_\d{2}_\d{2}$/)
+    expect(restoreNameOk('Sales Copy', 'mssql')).toBe(true)
+    expect(restoreNameOk('Sales Copy', 'postgres')).toBe(false)
+    expect(restoreNameOk('msdb', 'mssql')).toBe(false)
+    expect(restoreNameOk(' padded', 'mssql')).toBe(false)
+    expect(restoreNameOk('x'.repeat(64), 'mssql')).toBe(false)
+    expect(suggestName('Sales DB', 'mssql')).toMatch(/^Sales DB_\d{4}_\d{2}_\d{2}$/)
   })
 
   it('has no test restores, and words the backup as SQL Server', async () => {
@@ -157,6 +157,54 @@ describe('SQL Server backups', () => {
     live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
     renderWithProviders(<BackupSettings db={ms} />)
     expect(await screen.findByText('16.0.4135.4 · compressed')).toBeTruthy()
+    expect(screen.queryByText('Test restores')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Scheduled backups'))
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalled())
+    expect(live.setBackupSchedule.mock.calls[0]?.[1]).toMatchObject({ testEvery: 'off' })
+  })
+})
+
+describe('MySQL backups', () => {
+  const my: Database = { ...db, engine: 'mysql', port: 3306, dbname: 'Shop', adminUser: '', configPath: '' }
+
+  it('names a restored database as MySQL allows', () => {
+    expect(restoreNameOk('Shop_Copy', 'mysql')).toBe(true)
+    expect(restoreNameOk('mysql', 'mysql')).toBe(false)
+    expect(restoreNameOk('shop.copy', 'mysql')).toBe(false)
+    expect(restoreNameOk('trailing ', 'mysql')).toBe(false)
+    expect(restoreNameOk('x'.repeat(64), 'mysql')).toBe(true)
+    expect(restoreNameOk('x'.repeat(65), 'mysql')).toBe(false)
+    expect(suggestName('Shop', 'mysql')).toMatch(/^Shop_\d{4}_\d{2}_\d{2}$/)
+  })
+
+  it('takes full backups only, with mysqldump, and no test restores', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
+    renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findAllByText('Restore')).toBeTruthy()
+    expect(screen.queryByText('never test-restored on a schedule')).toBeNull()
+    fireEvent.click(screen.getByText('Back up now'))
+    expect(await screen.findByText(/mysqldump --single-transaction/)).toBeTruthy()
+    expect((await screen.findAllByText('MySQL takes full backups only in Argus, for now.')).length).toBe(2)
+  })
+
+  it('restores into a new database only', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
+    renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click((await screen.findAllByText('Restore'))[0]!)
+    expect(await screen.findByText(/MySQL cannot rename a database/)).toBeTruthy()
+    expect(screen.queryByText(/Replace Shop/)).toBeNull()
+  })
+
+  it('saves a schedule without differentials, incrementals or test restores', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }) }))
+    live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'mysqldump  Ver 8.4.13', restoreVersion: '8.4.13',
+      serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd' } })
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
+    renderWithProviders(<BackupSettings db={my} />)
+    expect(await screen.findByText('root · socket auth')).toBeTruthy()
+    expect(screen.getByText(/MySQL takes full backups only in Argus, for now. Each one/)).toBeTruthy()
+    expect(screen.queryByLabelText('differential backups')).toBeNull()
     expect(screen.queryByText('Test restores')).toBeNull()
     fireEvent.click(screen.getByLabelText('Scheduled backups'))
     fireEvent.click(screen.getByText('Save'))

@@ -46,8 +46,9 @@ func engineProduct(engine string) string {
 }
 
 // backupEngines are the engines Argus backs up: Postgres with pg_dump, SQL
-// Server with BACKUP DATABASE. Test restores are Postgres's only.
-var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL}
+// Server with BACKUP DATABASE, MySQL and MariaDB with mysqldump. Test
+// restores are Postgres's only; MySQL restores into a new database only.
+var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL}
 
 // withPostgres is withDatabase for a feature named what, which only a
 // Postgres database has.
@@ -636,6 +637,10 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 	}
 	if b.State != "done" {
 		writeErr(w, http.StatusConflict, "only a finished backup can be restored")
+		return
+	}
+	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineMySQL {
+		writeErr(w, http.StatusBadRequest, "MySQL cannot rename a database, so a restore goes into a new database for now; restore into a new one and point the application at it")
 		return
 	}
 	if !db.TunnelConnected {

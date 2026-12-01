@@ -185,7 +185,14 @@ Postgres's own local socket.
   checks that the chain is still its own: another tool's full or log backup
   makes the next run a full, and Argus leaves the log alone while another
   tool backs it up. A restore applies the full and then each backup after
-  it, in order. Other engines take fulls for now.
+  it, in order. On MySQL, a backup is a full of one database with
+  `mysqldump --single-transaction` (writes keep going), compressed with zstd
+  and encrypted; it is verified by reading it back to mysqldump's closing
+  line. MySQL cannot rename a database, so a MySQL backup restores into a
+  new database only, loaded with the `mysql` client; the agent passes the
+  password in a 0600 option file, never on the command line. Differentials
+  and incrementals of MySQL are not in Argus yet. MongoDB takes no backups
+  in Argus yet.
 - **Change capture** (Postgres) lists every replication slot on the
   server, who reads it now or last read it (application, address, the Argus
   server there), the WAL each keeps and how fast it grows, and when the disk

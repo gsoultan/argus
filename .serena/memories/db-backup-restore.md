@@ -253,3 +253,27 @@ backup is restored from parts.
 - Test: `TestMSSQLChainBacksUpAndRestoresEachMoment` (SQL Server 2022 in
   docker; the staging folder must belong to uid 10001; it clears this
   database's msdb history first or an earlier run reads as another tool).
+
+## MySQL fulls (2026-12)
+
+`agent/backup_mysql.go`, format `mysql-sql` in the archive header, kind full,
+format logical only (tunnel `Validate` refuses anything else for MySQL).
+
+- Dump: `mysqldump --defaults-file=<0600 file in a 0700 temp dir>
+  --single-transaction --quick --routines --triggers --events --hex-blob
+  --no-tablespaces`; MySQL's mysqldump also gets `--set-gtid-purged=OFF`,
+  and `--column-statistics=0` against a MariaDB server. Piped through zstd
+  SpeedFastest into the encrypted writer. Verified = the decompressed tail
+  holds `-- Dump completed`.
+- Restore: new database only (MySQL has no RENAME DATABASE, so no safe
+  replace; control refuses it before the tunnel check). Checks the hash,
+  that the name is free, CREATE DATABASE, `mysql --binary-mode
+  --database=<new>`; on failure DROP DATABASE IF EXISTS.
+- Credentials: the grant's ConfigPath option file, else root over the
+  socket (`adminConn`). Never on argv.
+- No test restores, presets, or diff/incr rows in the console (`isPG`,
+  `isMy` in DatabaseBackups.tsx); `restoreNameOk(name, engine)` mirrors
+  `tunnel.ValidMySQLDB`.
+- Tests: agent `TestMySQLBackupAndRestore` (needs
+  `ARGUS_TEST_MYSQL_SOCKET`), control `mysql_backup_test.go`, vitest
+  "MySQL backups" in backupTests.test.tsx.
