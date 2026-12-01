@@ -390,6 +390,17 @@ type PGObject struct {
 	// Schema is the object's schema, set only in a completion answer, which
 	// spans schemas. Its "path" entries name the role's search_path in order.
 	Schema string `json:"schema,omitempty"`
+	// Owner is who owns a table, view, sequence or function, in an objects
+	// answer. Empty where the engine has no owners (MySQL).
+	Owner string `json:"owner,omitempty"`
+	// OwnerViaSchema says the owner is the schema's, the object having
+	// none of its own (SQL Server).
+	OwnerViaSchema bool `json:"ownerViaSchema,omitempty"`
+	// Created and Altered are when the object was made and its definition
+	// last changed, in the server's local time as YYYY-MM-DDTHH:MM:SS.
+	// Empty where the engine does not record it: Postgres never does.
+	Created string `json:"created,omitempty"`
+	Altered string `json:"altered,omitempty"`
 }
 
 // PGAnswer is the agent's reply to a request, or news about the session.

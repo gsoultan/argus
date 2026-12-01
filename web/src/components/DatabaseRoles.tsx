@@ -222,6 +222,7 @@ export function RolesManager(props: AdminPanelProps) {
           w={narrow ? '100%' : 240} aria-label="Filter roles" />
         {!narrow && <Text size={FS.micro} c="dimmed">Levels here:</Text>}
         {!narrow && LEVEL_ORDER.map((l) => levels[l] && <Badge key={l} size="xs" variant="light" color="slate" radius="sm" ff="monospace" tt="none">{levels[l]}</Badge>)}
+        <Text size={FS.micro} c="dimmed" ml={narrow ? undefined : 'auto'}>Postgres does not record when a role was made.</Text>
       </Group>
       {failure ? <Box p="md"><AdminRefused error={failure} /></Box> : !roles ? <Loader size={16} m="md" /> : (
         <ScrollArea style={{ flex: 1 }} type="auto">
@@ -230,7 +231,8 @@ export function RolesManager(props: AdminPanelProps) {
               <Table.Tr>
                 <Table.Th>Role</Table.Th><Table.Th>Kind</Table.Th><Table.Th>Can log in</Table.Th>
                 {!narrow && <Table.Th>Member of</Table.Th>}
-                <Table.Th>Level here</Table.Th>{!narrow && <Table.Th>Connections</Table.Th>}<Table.Th></Table.Th>
+                <Table.Th>Level here</Table.Th>{!narrow && <Table.Th>Connections</Table.Th>}
+                {!narrow && <Table.Th>Owns here</Table.Th>}{!narrow && <Table.Th>Created</Table.Th>}<Table.Th></Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -270,6 +272,8 @@ export function RolesManager(props: AdminPanelProps) {
                       </Group>
                     </Table.Td>
                     {!narrow && <Table.Td>{r.connections || <span style={{ color: 'var(--mantine-color-dimmed)' }}>0</span>}</Table.Td>}
+                    {!narrow && <Table.Td>{r.owns ? `${r.owns} object${r.owns === 1 ? '' : 's'}` : <span style={{ color: 'var(--mantine-color-dimmed)' }}>—</span>}</Table.Td>}
+                    {!narrow && <Table.Td><Text size={FS.micro} c="dimmed" fs="italic">not recorded</Text></Table.Td>}
                     <Table.Td ta="right">
                       <RowActions role={r} app={k.kind === 'app' && !r.superuser} levels={levels} held={held} run={runLevel}
                         onOpen={() => setView({ mode: 'role', name: r.name })}

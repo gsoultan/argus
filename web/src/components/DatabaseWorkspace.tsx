@@ -14,6 +14,7 @@ import {
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
+import { factsTitle, objectFacts, ownerApart, serverTime } from '~/lib/objectFacts'
 import type { DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
 import { ResultsGrid } from '~/components/ResultsGrid'
 import type { SaveResult } from '~/components/RowEdits'
@@ -116,7 +117,7 @@ export interface WorkspaceProps {
 
 type Col = { name: string; type: string; table?: number; attnum?: number }
 type Cell = string | null
-type Obj = { name: string; kind: string; detail?: string; count?: number; schema?: string }
+type Obj = { name: string; kind: string; detail?: string; count?: number; schema?: string; owner?: string; ownerViaSchema?: boolean; created?: string; altered?: string }
 
 interface PGAnswer {
   /** The next piece of a value a row batch cut, for a run sent with whole. */
@@ -1910,7 +1911,11 @@ function SchemaNode({ s, schema, onPick, onRun }: {
         <UnstyledButton onClick={() => setOpen((o) => !o)} px={4} py={3} style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, borderRadius: 6 }}>
           {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
           <Text size={FS.body}>{s.name}</Text>
-          {s.count ? <Text size={FS.micro} c="dimmed" ml="auto">{s.count}</Text> : null}
+          {(s.detail || s.count) ? (
+            <Text size={FS.micro} c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {[s.detail && `owner ${s.detail}`, s.count].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
         </UnstyledButton>
         <NewTableButton schema={s.name} />
       </Group>
@@ -1918,7 +1923,7 @@ function SchemaNode({ s, schema, onPick, onRun }: {
         <Box pl="md">
           {objs === null && <Loader size={12} ml="sm" />}
           {order.filter((k) => groups.has(k)).map((k) => (
-            <KindGroup key={k} label={plural[k] ?? k} items={groups.get(k)!} schemaName={s.name} schema={schema} onPick={onPick} onRun={onRun} />
+            <KindGroup key={k} label={plural[k] ?? k} items={groups.get(k)!} schemaName={s.name} schemaOwner={s.detail} schema={schema} onPick={onPick} onRun={onRun} />
           ))}
           {objs?.length === 0 && <Text size={FS.micro} c="dimmed" px={4}>empty, or nothing you may see</Text>}
         </Box>
@@ -1927,8 +1932,8 @@ function SchemaNode({ s, schema, onPick, onRun }: {
   )
 }
 
-function KindGroup({ label, items, schemaName, schema, onPick, onRun }: {
-  label: string; items: Obj[]; schemaName: string
+function KindGroup({ label, items, schemaName, schemaOwner, schema, onPick, onRun }: {
+  label: string; items: Obj[]; schemaName: string; schemaOwner?: string
   schema: (kind: string, schemaName?: string, object?: string) => Promise<Obj[]>
   onPick: (t: string) => void; onRun: (q: string) => void
 }) {
@@ -1944,7 +1949,7 @@ function KindGroup({ label, items, schemaName, schema, onPick, onRun }: {
       {open && (
         <Box pl="sm">
           {items.slice(0, limit).map((o) => (
-            <ObjectNode key={o.name} o={o} schemaName={schemaName} schema={schema} onPick={onPick} onRun={onRun} />
+            <ObjectNode key={o.name} o={o} schemaName={schemaName} schemaOwner={schemaOwner} schema={schema} onPick={onPick} onRun={onRun} />
           ))}
           {items.length > limit && (
             <UnstyledButton onClick={() => setLimit((l) => l + 200)} px={4} py={2}>
@@ -1966,16 +1971,35 @@ export function compactCount(n: number): string {
 }
 
 /** The hover text for an object: its size and estimated rows for a table. */
-function objectTitle(o: Obj, qualified: string): string {
-  if (o.kind === 'function' || o.kind === 'procedure') return o.detail ? `${o.name}(${o.detail})` : qualified
+function objectTitle(o: Obj, qualified: string, dialect: Dialect): string {
+  const facts = factsTitle(dialect, o)
+  if (o.kind === 'function' || o.kind === 'procedure') return [o.detail ? `${o.name}(${o.detail})` : qualified, facts].join(' · ')
   const parts = [qualified]
   if (o.detail) parts.push(o.detail)
   if (o.count && (o.kind === 'table' || o.kind === 'matview')) parts.push(`about ${o.count.toLocaleString()} rows`)
+  parts.push(facts)
   return parts.join(' · ')
 }
 
-function ObjectNode({ o, schemaName, schema, onPick, onRun }: {
-  o: Obj; schemaName: string
+/** Owner, Created and Last altered, under an opened object before its columns. */
+function ObjectFacts({ o, dialect }: { o: Obj; dialect: Dialect }) {
+  return (
+    <Box mx={4} my={4} px={8} py={5} style={{ borderRadius: 6, background: 'var(--color-raised)', border: '1px solid var(--color-line)' }}>
+      {objectFacts(dialect, o).map((f) => (
+        <Text key={f.label} size={FS.micro} style={{ lineHeight: 1.6 }}>
+          <Text span c="dimmed" inherit>{f.label} </Text>
+          {f.missing
+            ? <Text span c="dimmed" fs="italic" inherit>{f.value}</Text>
+            : <Text span ff={f.label === 'Owner' ? 'monospace' : undefined} fw={500} inherit>{f.value}</Text>}
+          {f.note && <Text span c="dimmed" inherit> · {f.note}</Text>}
+        </Text>
+      ))}
+    </Box>
+  )
+}
+
+function ObjectNode({ o, schemaName, schemaOwner, schema, onPick, onRun }: {
+  o: Obj; schemaName: string; schemaOwner?: string
   schema: (kind: string, schemaName?: string, object?: string) => Promise<Obj[]>
   onPick: (t: string) => void; onRun: (q: string) => void
 }) {
@@ -1990,6 +2014,7 @@ function ObjectNode({ o, schemaName, schema, onPick, onRun }: {
   // A MySQL session is in its database already; the name alone is enough.
   const qualified = dialect === 'mysql' ? q(o.name) : `${q(schemaName)}.${q(o.name)}`
   const expandable = o.kind === 'table' || o.kind === 'view' || o.kind === 'matview'
+  const apart = ownerApart(o, schemaOwner)
   useEffect(() => {
     if (open && expandable && cols === null) void schema('columns', schemaName, o.name).then(setCols)
   }, [open, expandable, cols, schemaName, o.name, schema])
@@ -1997,16 +2022,21 @@ function ObjectNode({ o, schemaName, schema, onPick, onRun }: {
     <Box>
       <Group gap={4} wrap="nowrap" px={4} py={2} style={{ borderRadius: 6 }}>
         <UnstyledButton onClick={() => expandable && setOpen((v) => !v)} style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 }}
-          onDoubleClick={() => onPick(qualified)} title={objectTitle(o, qualified)}>
+          onDoubleClick={() => onPick(qualified)} title={objectTitle(o, qualified, dialect)}>
           {expandable ? (open ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />) : <span style={{ width: 11 }} />}
           <Icon size={12} style={{ color: 'var(--mantine-color-dimmed)', flexShrink: 0 }} />
           <Text size={FS.meta} ff="monospace" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.name}</Text>
-          {(o.kind === 'table' || o.kind === 'matview') && o.count && o.count > 0 ? (
+          {apart ? (
+            <Text size={FS.micro} c={INK.pending} ff="monospace" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              aria-label={`owned by ${apart}, not the schema's owner`}>owner {apart}</Text>
+          ) : (o.kind === 'table' || o.kind === 'matview') && o.count && o.count > 0 ? (
             <Text size={FS.micro} c="dimmed" ff="monospace" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
               aria-label={`about ${o.count.toLocaleString()} rows`}>≈{compactCount(o.count)}</Text>
-          ) : o.detail && o.kind !== 'function' && o.kind !== 'procedure' && (
+          ) : o.detail && o.kind !== 'function' && o.kind !== 'procedure' ? (
             <Text size={FS.micro} c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{o.detail}</Text>
-          )}
+          ) : (o.kind === 'function' || o.kind === 'procedure') && o.created ? (
+            <Text size={FS.micro} c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>made {serverTime(o.created, false)}</Text>
+          ) : null}
         </UnstyledButton>
         {expandable && (
           <Tooltip label="Select the first 100 rows" withArrow>
@@ -2020,6 +2050,7 @@ function ObjectNode({ o, schemaName, schema, onPick, onRun }: {
       </Group>
       {open && (
         <Box pl="lg">
+          <ObjectFacts o={o} dialect={dialect} />
           {cols === null && <Loader size={10} />}
           {cols?.map((c) => (
             <UnstyledButton key={c.name} onClick={() => onPick(q(c.name))} px={4} py={1} style={{ display: 'block', width: '100%' }} title={c.detail}>

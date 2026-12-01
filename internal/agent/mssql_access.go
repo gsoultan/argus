@@ -43,6 +43,9 @@ type MSPrincipal struct {
 	Members       int      `json:"members,omitempty"`
 	Owns          int      `json:"owns,omitempty"`
 	Created       string   `json:"created,omitempty"`
+	// Altered is when it was last changed, as Created, in the server's
+	// local time.
+	Altered string `json:"altered,omitempty"`
 }
 
 // MSPrincipals answers ms.principals.
@@ -355,7 +358,7 @@ func msPrincipals(ctx context.Context, c *sql.Conn) (MSPrincipals, error) {
 	  ISNULL(sp.name, ''), ISNULL(sp.is_disabled, 0), ISNULL(dp.default_schema_name, ''), dp.is_fixed_role,
 	  (SELECT COUNT(*) FROM sys.schemas s WHERE s.principal_id = dp.principal_id),
 	  (SELECT COUNT(*) FROM sys.database_role_members m WHERE m.role_principal_id = dp.principal_id),
-	  CONVERT(varchar(19), dp.create_date, 126)
+	  CONVERT(varchar(19), dp.create_date, 126), CONVERT(varchar(19), dp.modify_date, 126)
 	  FROM sys.database_principals dp LEFT JOIN sys.server_principals sp ON sp.sid = dp.sid
 	  WHERE dp.type IN ('S','U','G','R','E','X','C','K','A') AND dp.name NOT IN ('sys', 'INFORMATION_SCHEMA')
 	  ORDER BY CASE WHEN dp.type = 'R' THEN 1 ELSE 0 END, dp.name`)
@@ -368,7 +371,7 @@ func msPrincipals(ctx context.Context, c *sql.Conn) (MSPrincipals, error) {
 		var typ, auth string
 		var owns, members int
 		if err := rows.Scan(&p.Name, &typ, &auth, &p.Login, &p.LoginDisabled, &p.DefaultSchema, &p.Fixed,
-			&owns, &members, &p.Created); err != nil {
+			&owns, &members, &p.Created, &p.Altered); err != nil {
 			_ = rows.Close()
 			return out, err
 		}

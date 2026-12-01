@@ -381,6 +381,10 @@ func TestMySQLRowLimitAndSchema(t *testing.T) {
 	if a.Type != "schema" || len(a.Objects) != 1 || a.Objects[0].Name != "items" || a.Objects[0].Kind != "table" {
 		t.Fatalf("objects: %+v", a)
 	}
+	// MySQL records when a table was made, and has no owners.
+	if o := a.Objects[0]; len(o.Created) != 19 || o.Owner != "" {
+		t.Fatalf("objects with a creation time and no owner: %+v", o)
+	}
 	_, _, a = h.do(tunnel.PGRequest{ID: 4, Op: "schema", Kind: "columns", Schema: "argus_t_rows", Object: "items"})
 	if a.Type != "schema" || len(a.Objects) != 3 || !strings.Contains(a.Objects[0].Detail, "primary key") {
 		t.Fatalf("columns: %+v", a)

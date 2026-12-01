@@ -7,6 +7,7 @@ import { IconArrowLeft, IconKey, IconPlus, IconRefresh } from '@tabler/icons-rea
 import { FS, INK } from '~/theme'
 import { notifyOk } from '~/lib/notify'
 import { usePreview } from '~/components/DatabaseExtensions'
+import { serverTime } from '~/lib/objectFacts'
 import {
   AdminRefused, PanelFrame, type Admin, type AdminFailure, type AdminOp, type AdminPanelProps,
 } from '~/components/DatabaseAdmin'
@@ -40,6 +41,7 @@ export interface MSPrincipal {
   members?: number
   owns?: number
   created?: string
+  altered?: string
 }
 interface MSPrincipals { principals: MSPrincipal[]; logins: string[] }
 interface MSPermission {
@@ -218,6 +220,7 @@ export function MSSQLAccess(props: AdminPanelProps) {
               <Table.Tr>
                 <Table.Th>Name</Table.Th><Table.Th>Kind</Table.Th><Table.Th>Signs in as</Table.Th>
                 {!narrow && <Table.Th>Member of</Table.Th>}{!narrow && <Table.Th>Default schema</Table.Th>}
+                {!narrow && <Table.Th>Owns</Table.Th>}<Table.Th>Created</Table.Th>{!narrow && <Table.Th>Last altered</Table.Th>}
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -246,6 +249,9 @@ export function MSSQLAccess(props: AdminPanelProps) {
                       </Table.Td>
                     )}
                     {!narrow && <Table.Td><Text size={FS.meta} ff="monospace">{p.defaultSchema || ''}</Text></Table.Td>}
+                    {!narrow && <Table.Td>{p.owns ? `${p.owns} schema${p.owns === 1 ? '' : 's'}` : <span style={{ color: 'var(--mantine-color-dimmed)' }}>—</span>}</Table.Td>}
+                    <Table.Td style={{ whiteSpace: 'nowrap' }}>{serverTime(p.created, false) || <Text span size={FS.micro} c="dimmed" fs="italic">not recorded</Text>}</Table.Td>
+                    {!narrow && <Table.Td style={{ whiteSpace: 'nowrap' }}>{p.altered && p.altered !== p.created ? serverTime(p.altered, false) : <span style={{ color: 'var(--mantine-color-dimmed)' }}>—</span>}</Table.Td>}
                   </Table.Tr>
                 )
               })}

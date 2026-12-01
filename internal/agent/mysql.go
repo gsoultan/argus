@@ -1184,10 +1184,12 @@ const (
 	  (SELECT COUNT(*) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = s.SCHEMA_NAME AND t.TABLE_TYPE = 'BASE TABLE')
 	FROM information_schema.SCHEMATA s WHERE s.SCHEMA_NAME = ?`
 	myObjectsSQL = `SELECT TABLE_NAME, IF(TABLE_TYPE = 'VIEW', 'view', 'table'),
-	  IFNULL(DATA_LENGTH + INDEX_LENGTH, 0), IFNULL(TABLE_ROWS, 0)
+	  IFNULL(DATA_LENGTH + INDEX_LENGTH, 0), IFNULL(TABLE_ROWS, 0),
+	  IFNULL(DATE_FORMAT(CREATE_TIME, '%Y-%m-%dT%H:%i:%s'), ''), ''
 	FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?
 	UNION ALL
-	SELECT ROUTINE_NAME, LOWER(ROUTINE_TYPE), -1, 0
+	SELECT ROUTINE_NAME, LOWER(ROUTINE_TYPE), -1, 0,
+	  IFNULL(DATE_FORMAT(CREATED, '%Y-%m-%dT%H:%i:%s'), ''), IFNULL(DATE_FORMAT(LAST_ALTERED, '%Y-%m-%dT%H:%i:%s'), '')
 	FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?
 	ORDER BY 2, 1 LIMIT 5000`
 	myColumnsSQL = `SELECT COLUMN_NAME, 'column',
@@ -1233,8 +1235,9 @@ func (s *mysqlSession) schema(ctx context.Context, req tunnel.PGRequest) error {
 				out = append(out, tunnel.PGObject{Name: a, Kind: b, Detail: c})
 			default:
 				var size int64
-				err = rows.Scan(&a, &b, &size, &d)
-				o := tunnel.PGObject{Name: a, Kind: b, Count: d}
+				o := tunnel.PGObject{}
+				err = rows.Scan(&a, &b, &size, &d, &o.Created, &o.Altered)
+				o.Name, o.Kind, o.Count = a, b, d
 				if size >= 0 && b == "table" {
 					o.Detail = prettyBytes(size)
 				}
