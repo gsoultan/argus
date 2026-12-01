@@ -225,6 +225,9 @@ func cloudAPI(t *testing.T) cloudEnv {
 		Resources: map[string][]cloud.Resource{},
 	}
 	a.SetCloudProvider(fake)
+	// The fake is plain memory each test changes as it goes; a read left
+	// running in the background after a request would race with that.
+	a.cloud.readsInline = true
 	acct := fmt.Sprintf("%012d", time.Now().UnixNano()%1_000_000_000_000)
 	t.Cleanup(func() {
 		ctx := context.Background()

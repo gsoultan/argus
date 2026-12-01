@@ -132,6 +132,10 @@ func TestCloudReadAfterAChangeWaitsForTheReadInFlight(t *testing.T) {
 	}
 	old := cloudReadRetry.Swap(int64(5 * time.Millisecond))
 	t.Cleanup(func() { cloudReadRetry.Store(old) })
+	// The read after the change has to wait in the background here, for a
+	// read in flight this test ends; it touches the fake only through its
+	// locked methods.
+	e.a.cloud.readsInline = false
 
 	// A read is in flight.
 	key := tenantIDOf(ctx) + "/" + acct.ID
