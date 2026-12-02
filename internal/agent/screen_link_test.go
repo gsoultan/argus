@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -164,7 +165,7 @@ func TestScreenOnASlowLinkSharpensAFewTilesAFrame(t *testing.T) {
 		t.Fatalf("the first frame had %d tiles, want all 32", len(first.tiles))
 	}
 
-	if err := writeScreenMsg(inW, scrRate, encodeRate(linkRateMin)); err != nil {
+	if err := writeScreenMsg(inW, scrRate, encodeRate(linkVideoMin)); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -178,7 +179,7 @@ func TestScreenOnASlowLinkSharpensAFewTilesAFrame(t *testing.T) {
 	for exact < 32 && time.Now().Before(deadline) {
 		f := h.next()
 		if len(f.tiles) > linkRefineMin {
-			t.Fatalf("a frame sharpened %d tiles on the slowest link, want at most %d",
+			t.Fatalf("a frame sharpened %d tiles on the slowest link video is sent on, want at most %d",
 				len(f.tiles), linkRefineMin)
 		}
 		exact += len(f.tiles)
@@ -193,13 +194,66 @@ func TestScreenOnASlowLinkSharpensAFewTilesAFrame(t *testing.T) {
 	v.rmu.Lock()
 	rates := append([]int(nil), v.rates...)
 	v.rmu.Unlock()
-	if len(rates) == 0 || rates[len(rates)-1] != linkRateMin {
-		t.Fatalf("the encoder was told %v, want %d last", rates, linkRateMin)
+	if len(rates) == 0 || rates[len(rates)-1] != linkVideoMin {
+		t.Fatalf("the encoder was told %v, want %d last", rates, linkVideoMin)
 	}
 }
 
 // What the client sends toward the browser is what the gauge measures the
 // link by; without it a slow link reads as carrying nothing.
+// Below linkVideoMin motion goes as exact tiles for the helper's life, and
+// the agent is told why. Behind 500 kbit/s, H.264 ran at 1.3 frames a second
+// and 1.6 s behind while deflated tiles ran at 9.1 and 0.3 s: before this, a
+// whole screen changing still went as a picture on the slowest link.
+func TestScreenBelowTheVideoFloorSendsExactTiles(t *testing.T) {
+	screen := newFakeScreen(512, 256, 0)
+	screen.noise(1)
+	v := &ratedVideo{}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	served := make(chan struct{})
+	go func() {
+		_ = serveScreen(screen, func() screenInputer { return screen }, inR, outW, testPace, v.open)
+		_ = outW.Close()
+		close(served)
+	}()
+	h := helperOut{t: t, r: outR, in: inW}
+	defer func() {
+		_ = inW.Close()
+		go func() { _, _ = io.Copy(io.Discard, outR) }()
+		<-served
+	}()
+	readSize(t, h)
+	h.next()
+
+	if err := writeScreenMsg(inW, scrRate, encodeRate(linkVideoMin/2)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	var codecs []string
+	exact := 0
+	deadline := time.Now().Add(10 * time.Second)
+	for round := 2; round < 5; round++ {
+		screen.noise(int64(round))
+		for got := 0; got < 32 && time.Now().Before(deadline); {
+			f := h.next()
+			if len(f.videos) != 0 {
+				t.Fatalf("motion went as %d pictures under the video floor", len(f.videos))
+			}
+			codecs = append(codecs, f.codecs...)
+			got += len(f.tiles)
+			exact += len(f.tiles)
+		}
+	}
+	if exact < 3*32 {
+		t.Fatalf("%d tiles came exactly, want every changed one", exact)
+	}
+	if len(codecs) == 0 || !strings.HasPrefix(codecs[len(codecs)-1], "exact: the link carries 500 kbit/s") {
+		t.Fatalf("the agent was told %q", codecs)
+	}
+}
+
 func TestScreenClientCountsWhatItSends(t *testing.T) {
 	host := &fakeScreenHost{session: 1, account: `HOST\alice`,
 		screens: map[uint32]*fakeScreen{1: newFakeScreen(130, 70, 0x40)}}

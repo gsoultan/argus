@@ -586,6 +586,9 @@ func serveScreen(c screenCapturer, newInput func() screenInputer, in io.Reader, 
 		// costs no more, and sharpening is spread to fit.
 		budget.rate = int(linkRate.Load())
 		mo.setRate(budget.rate)
+		if err := mo.offBelow(budget.rate); err != nil {
+			return err
+		}
 		// A whole screen goes exactly where the link takes it in a moment.
 		// On a slow one that is seconds of nothing, so it goes as a key
 		// picture, there at once, and is sharpened as the link allows.
@@ -711,6 +714,19 @@ func (m *motion) setRate(bits int) {
 	if r, ok := m.video.(screenRater); ok {
 		r.SetBitrate(bits)
 	}
+}
+
+// offBelow turns motion off for the helper's life once the link is found to
+// carry less than linkVideoMin: exact tiles, which the control plane
+// deflates on the way to the browser, are then the faster of the two (see
+// linkVideoMin). It does not come back on: the rate measured while tiles
+// flow counts them before they are deflated, so it would overstate the link.
+func (m *motion) offBelow(bits int) error {
+	if bits == 0 || bits >= linkVideoMin || m.newVideo == nil || m.off {
+		return nil
+	}
+	return m.disable(fmt.Sprintf("the link carries %d kbit/s, under %d, where exact tiles are faster",
+		bits/1000, linkVideoMin/1000))
 }
 
 // wants says whether a frame of changed tiles is motion.

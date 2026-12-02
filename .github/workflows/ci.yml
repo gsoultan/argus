@@ -876,9 +876,6 @@ jobs:
           measure_link screen-link-1m-noscroll "Screen sharing, exact tiles, no moves," 1000
           measure_link screen-video-link-500k "Screen sharing, motion as H.264, scrolls as moves," 500 -rtt 100ms -video -scroll
           measure_link screen-link-500k "Screen sharing, exact tiles, scrolls as moves," 500 -rtt 100ms -scroll
-          # The same without WebSocket compression, as before the desktop
-          # stream was deflated, for the comparison.
-          measure_link screen-video-link-500k-plain "Screen sharing, motion as H.264, uncompressed," 500 -rtt 100ms -video -scroll -no-deflate
           # What the agent made of it: whether H.264 was asked for, what
           # motion went as (or why not), and how many pictures it sent. -a:
           # the log is searched as text whatever bytes are in it.
