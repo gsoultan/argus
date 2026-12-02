@@ -181,8 +181,10 @@ const BUDGET_KB = {
    * entry by living in components/SettingsPage rather than in a route file.
    * 331.2 kB with Services (330.5 before): which services the organization
    * has, read once, hiding the sidebar entries and routes of the rest.
+   * 331.53 kB (331.45 before) with the SectionCard levelling rule, which
+   * replaced cards' fixed height 100% so they stop clipping their content.
    */
-  overview: 331.5,
+  overview: 331.7,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
@@ -282,8 +284,13 @@ const BUDGET_KB = {
  * been missing from app.css (an Anchor took Text's colour and display): the
  * sidebar's folded rail, the asset cards' coloured edge and the Assets
  * table's rows.
+ *
+ * 34.1 kB on Home (34.08 before) with the one rule that levels a SectionCard
+ * alone in a Grid column, which replaced the card's fixed height 100%: that
+ * height made cards clip their own content wherever their box was shorter
+ * than it. A hair over the old ceiling, so the ceiling moves by 0.2 kB.
  */
-const CSS_BUDGET_KB = 34.1
+const CSS_BUDGET_KB = 34.3
 
 /**
  * The two self-hosted variable fonts, latin subsets.
