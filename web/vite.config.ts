@@ -55,10 +55,13 @@ export default defineConfig({
         // and the server cards' own (FileBrowser, myservers), and the Connect
         // drawer's and session workspace's (ConnectPanel, Workspace,
         // ConnectDrawer), which load with the drawer or the first session.
+        // The database workspace's object tree and rail (DatabaseShell, which
+        // TreeRow's tree.css lands in) load with the database page.
         globIgnores: [
           'assets/routes-*.css', 'assets/SplitView-*.css', 'assets/Rails-*.css', 'assets/brokers-*.css',
           'assets/FileBrowser-*.css', 'assets/myservers-*.css',
           'assets/ConnectPanel-*.css', 'assets/Workspace-*.css', 'assets/ConnectDrawer-*.css',
+          'assets/DatabaseShell-*.css', 'assets/TreeRow-*.css',
         ],
         // Anything the control plane serves must reach the control plane.
         //

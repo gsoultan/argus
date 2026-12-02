@@ -424,3 +424,16 @@ what earlier runs took it says "longer than usual" in amber, never a negative
 countdown. Work the control plane keeps no history of (SQL statements, Trash's
 copy rate, Argus's own updates, agent updates) is learned in the browser
 under `argus-durations`, keyed by a hash so no SQL text is stored.
+
+## Trees and the database rail (2026-12)
+
+A tree in the console is built from `components/TreeRow.tsx`: every row, at
+every depth, is the same grid (14px chevron slot, icon, name, a muted note
+that truncates first, a right-aligned tabular count, a fixed 40px action
+slot). Fixed slots are what keep counts and `+` buttons in one column; do not
+hand-roll a row with `ml="auto"`. Row actions show on hover or focus and
+always under `(hover: none)`. A value most rows share (a schema owner) is said
+once above the tree and named on a row only when it differs; the full value
+stays in the row's hover text. The folded database rail scrolls its icons and
+pins its toggle at the foot; the workspace frame measures its own top rather
+than subtracting a guessed header height. When its icons do not fit, the rest go under a "More" button rather than scroll, and the current panel always stays an icon.

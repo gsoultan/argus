@@ -1,4 +1,4 @@
-import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { databasesQuery, meQuery } from '~/lib/queries'
 import { databaseCDCQuery } from '~/lib/cdcApi'
@@ -8,7 +8,7 @@ import {
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
 import {
-  IconChevronDown, IconChevronRight, IconDownload, IconMenu2, IconPlayerPlay,
+  IconChevronDown, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
   IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
   IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
@@ -18,6 +18,7 @@ import { FS, SP, INK } from '~/theme'
 import { factsTitle, objectFacts, ownerApart, serverTime } from '~/lib/objectFacts'
 import type { CDCView, DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
 import { ResultsGrid } from '~/components/ResultsGrid'
+import { TREE_TRAIL, TreeChildren, TreeRow, treeGuide } from '~/components/TreeRow'
 import type { SaveResult } from '~/components/RowEdits'
 import type { Stmt } from '~/lib/rowEdit'
 import { TrashNotice, TrashPanel, type TrashItem } from '~/components/DatabaseTrash'
@@ -1561,6 +1562,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const railKey = view === 'diagram' ? 'diagram' : panel
   const onWork = railKey === 'query' || railKey === 'diagram'
   const [railOpen, toggleRail] = useRailFold(onWork)
+  // The frame fills the window below wherever it starts. A fixed allowance for
+  // the bar above it was 20px too much, which left a strip under the page that
+  // the folded rail's icons spilled into.
+  const frame = useRef<HTMLDivElement>(null)
+  const top = useFrameTop(frame, Boolean(narrow))
   const pick = (key: string) => {
     setIxFocus(null)
     if (key === 'diagram') { setView('diagram'); setPanel('query'); return }
@@ -1571,7 +1577,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const detail = [ready?.version ? engineVersion(database.engine, ready.version) : '', ready?.via === 'pgbouncer' ? 'via PgBouncer' : ''].filter(Boolean).join(' · ')
 
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', height: narrow ? 'auto' : 'calc(100dvh - var(--app-shell-header-offset, 60px) - 45px)', minHeight: 480 }}>
+    <Box ref={frame} style={{ display: 'flex', flexDirection: 'column', minHeight: 480,
+      height: narrow ? 'auto' : top !== null ? `calc(100dvh - ${top}px)` : 'calc(100dvh - var(--app-shell-header-offset, 60px) - 45px)' }}>
       <DatabaseHeader database={database} narrow={Boolean(narrow)} level={level} status={status} where={where} detail={detail || undefined}
         canAsk={Boolean((access.approvable || onAskForAccess) && level === 'read')} onAskForAccess={onAskForAccess}
         settings={orgAdmin}
@@ -1589,8 +1596,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <DatabaseRail items={railItems} active={railKey} level={level} open={railOpen} onPick={pick} onToggle={toggleRail}
             footer={orgAdmin ? <RailSettingsLink dbId={database.id} /> : undefined} />
           {railKey === 'query' && (
-            <Box w={280} style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', overflow: 'hidden', background: 'var(--color-surface)' }}>
-              <ScrollArea h="100%" type="auto">{bar}</ScrollArea>
+            <Box w={296} style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', overflow: 'hidden', background: 'var(--color-surface)' }}>
+              <ScrollArea h="100%" type="auto" scrollbarSize={6} offsetScrollbars="y">{bar}</ScrollArea>
             </Box>
           )}
         </>
@@ -1857,6 +1864,7 @@ function LeftBar({ database, schema, onPick, onRun, history, onOpenSaved, orgAdm
 }) {
   const [schemas, setSchemas] = useState<Obj[] | null>(null)
   useEffect(() => { void schema('schemas').then(setSchemas) }, [schema])
+  const usual = usualOwner(schemas)
   const [tab, setTab] = useState<string | null>('objects')
 
   return (
@@ -1871,14 +1879,21 @@ function LeftBar({ database, schema, onPick, onRun, history, onOpenSaved, orgAdm
       {tab === 'saved' && <SavedQueriesList databaseId={database.id} onOpen={onOpenSaved} admin={orgAdmin} />}
       {tab === 'objects' && (
         <Box>
-          <Group gap={2} wrap="nowrap" justify="space-between" pr={2}>
-            <Text size={FS.micro} c="dimmed" tt="uppercase" fw={600} px={4} py={4} style={{ letterSpacing: '.06em' }}>Schemas</Text>
-            <NewSchemaButton />
+          <Group gap={4} wrap="nowrap" pl={8} pr={2} pt={4} pb={usual ? 0 : 4}>
+            <Text size={FS.micro} c="dimmed" tt="uppercase" fw={650} style={{ letterSpacing: '.07em' }}>Schemas</Text>
+            {schemas && schemas.length > 0 && <Text size={FS.micro} c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>{schemas.length}</Text>}
+            <Box style={{ flex: 1 }} />
+            <Box w={TREE_TRAIL} style={{ display: 'flex', justifyContent: 'flex-end' }}><NewSchemaButton /></Box>
           </Group>
+          {usual && (
+            <Text size={FS.micro} c="dimmed" px={8} pb={6} truncate title={`Every schema is owned by ${usual} unless its row names another owner`}>
+              Owner <Text span ff="monospace" inherit>{usual}</Text> unless shown
+            </Text>
+          )}
           {schemas === null && <Loader size={14} ml="sm" />}
           {schemas?.length === 0 && <Text size={FS.meta} c="dimmed" px="xs">Nothing your access can see.</Text>}
           {schemas?.map((s) => (
-            <SchemaNode key={s.name} s={s} schema={schema} onPick={onPick} onRun={onRun} />
+            <SchemaNode key={s.name} s={s} usualOwner={usual} schema={schema} onPick={onPick} onRun={onRun} />
           ))}
         </Box>
       )}
@@ -1897,8 +1912,25 @@ function LeftBar({ database, schema, onPick, onRun, history, onOpenSaved, orgAdm
   )
 }
 
-function SchemaNode({ s, schema, onPick, onRun }: {
+/**
+ * The owner most schemas share, said once above the tree so that each row
+ * names an owner only when it is a different one. Undefined when no owner is
+ * known or no two schemas share one.
+ */
+export function usualOwner(schemas: Obj[] | null): string | undefined {
+  const n = new Map<string, number>()
+  for (const s of schemas ?? []) if (s.detail) n.set(s.detail, (n.get(s.detail) ?? 0) + 1)
+  let best: string | undefined
+  let most = 0
+  for (const [o, c] of n) if (c > most) { best = o; most = c }
+  return most >= 2 || (schemas?.length === 1 && best) ? best : undefined
+}
+
+function plural(n: number, one: string): string { return `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}` }
+
+function SchemaNode({ s, usualOwner, schema, onPick, onRun }: {
   s: Obj
+  usualOwner?: string
   schema: (kind: string, schemaName?: string, object?: string) => Promise<Obj[]>
   onPick: (t: string) => void
   onRun: (q: string) => void
@@ -1918,30 +1950,24 @@ function SchemaNode({ s, schema, onPick, onRun }: {
     return g
   }, [objs])
   const order = ['table', 'view', 'matview', 'function', 'sequence']
-  const plural: Record<string, string> = { table: 'Tables', view: 'Views', matview: 'Materialized views', function: 'Functions', sequence: 'Sequences' }
+  const names: Record<string, string> = { table: 'Tables', view: 'Views', matview: 'Materialized views', function: 'Functions', sequence: 'Sequences' }
+  const other = s.detail && s.detail !== usualOwner ? s.detail : undefined
 
   return (
     <Box>
-      <Group gap={2} wrap="nowrap">
-        <UnstyledButton onClick={() => setOpen((o) => !o)} px={4} py={3} style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, borderRadius: 6 }}>
-          {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-          <Text size={FS.body}>{s.name}</Text>
-          {(s.detail || s.count) ? (
-            <Text size={FS.micro} c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {[s.detail && `owner ${s.detail}`, s.count].filter(Boolean).join(' · ')}
-            </Text>
-          ) : null}
-        </UnstyledButton>
-        <NewTableButton schema={s.name} />
-      </Group>
+      <TreeRow depth={0} open={open} strong={open} label={s.name} onClick={() => setOpen((o) => !o)} ariaExpanded={open}
+        meta={other ? `owner ${other}` : undefined}
+        count={s.count || undefined} countLabel={s.count ? plural(s.count, 'table') : undefined}
+        title={[s.name, s.detail && `owner ${s.detail}`, s.count ? plural(s.count, 'table') : ''].filter(Boolean).join(' · ')}
+        actions={<NewTableButton schema={s.name} />} />
       {open && (
-        <Box pl="md">
-          {objs === null && <Loader size={12} ml="sm" />}
+        <TreeChildren depth={0}>
+          {objs === null && <Loader size={12} ml={treeGuide(1)} my={6} />}
           {order.filter((k) => groups.has(k)).map((k) => (
-            <KindGroup key={k} label={plural[k] ?? k} items={groups.get(k)!} schemaName={s.name} schemaOwner={s.detail} schema={schema} onPick={onPick} onRun={onRun} />
+            <KindGroup key={k} label={names[k] ?? k} items={groups.get(k)!} schemaName={s.name} schemaOwner={s.detail} schema={schema} onPick={onPick} onRun={onRun} />
           ))}
-          {objs?.length === 0 && <Text size={FS.micro} c="dimmed" px={4}>empty, or nothing you may see</Text>}
-        </Box>
+          {objs?.length === 0 && <TreeRow depth={1} label={<Text span c="dimmed" inherit>Empty, or nothing you may see</Text>} small />}
+        </TreeChildren>
       )}
     </Box>
   )
@@ -1956,22 +1982,19 @@ function KindGroup({ label, items, schemaName, schemaOwner, schema, onPick, onRu
   const [limit, setLimit] = useState(50)
   return (
     <Box>
-      <UnstyledButton onClick={() => setOpen((o) => !o)} px={4} py={3} style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
-        {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-        <Text size={FS.meta}>{label}</Text>
-        <Text size={FS.micro} c="dimmed" ml="auto">{items.length}</Text>
-      </UnstyledButton>
+      <TreeRow depth={1} open={open} label={<Text span c="var(--color-ink-soft)" fw={500} inherit>{label}</Text>}
+        onClick={() => setOpen((o) => !o)} ariaExpanded={open} count={items.length} />
       {open && (
-        <Box pl="sm">
+        <TreeChildren depth={1}>
           {items.slice(0, limit).map((o) => (
             <ObjectNode key={o.name} o={o} schemaName={schemaName} schemaOwner={schemaOwner} schema={schema} onPick={onPick} onRun={onRun} />
           ))}
           {items.length > limit && (
-            <UnstyledButton onClick={() => setLimit((l) => l + 200)} px={4} py={2}>
-              <Text size={FS.micro} c="dimmed">… {items.length - limit} more</Text>
-            </UnstyledButton>
+            <TreeRow depth={2} small onClick={() => setLimit((l) => l + 200)}
+              label={<Text span c="var(--color-brand)" inherit>Show {Math.min(200, items.length - limit)} more</Text>}
+              count={items.length - limit} countLabel={`${items.length - limit} not shown`} />
           )}
-        </Box>
+        </TreeChildren>
       )}
     </Box>
   )
@@ -2029,55 +2052,66 @@ function ObjectNode({ o, schemaName, schemaOwner, schema, onPick, onRun }: {
   // A MySQL session is in its database already; the name alone is enough.
   const qualified = dialect === 'mysql' ? q(o.name) : `${q(schemaName)}.${q(o.name)}`
   const expandable = o.kind === 'table' || o.kind === 'view' || o.kind === 'matview'
+  const routine = o.kind === 'function' || o.kind === 'procedure'
   const apart = ownerApart(o, schemaOwner)
+  const rows = (o.kind === 'table' || o.kind === 'matview') && o.count && o.count > 0 ? o.count : 0
   useEffect(() => {
     if (open && expandable && cols === null) void schema('columns', schemaName, o.name).then(setCols)
   }, [open, expandable, cols, schemaName, o.name, schema])
+  // A table's size and a routine's arguments are in the hover text; the row
+  // keeps to what differs from its neighbours.
+  const meta = apart
+    ? <span aria-label={`owned by ${apart}, not the schema's owner`}>owner {apart}</span>
+    : routine && o.created ? `made ${serverTime(o.created, false)}`
+      : !routine && !rows && o.detail ? o.detail : undefined
   return (
     <Box>
-      <Group gap={4} wrap="nowrap" px={4} py={2} style={{ borderRadius: 6 }}>
-        <UnstyledButton onClick={() => expandable && setOpen((v) => !v)} style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 }}
-          onDoubleClick={() => onPick(qualified)} title={objectTitle(o, qualified, dialect)}>
-          {expandable ? (open ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />) : <span style={{ width: 11 }} />}
-          <Icon size={12} style={{ color: 'var(--mantine-color-dimmed)', flexShrink: 0 }} />
-          <Text size={FS.meta} ff="monospace" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.name}</Text>
-          {apart ? (
-            <Text size={FS.micro} c={INK.pending} ff="monospace" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-              aria-label={`owned by ${apart}, not the schema's owner`}>owner {apart}</Text>
-          ) : (o.kind === 'table' || o.kind === 'matview') && o.count && o.count > 0 ? (
-            <Text size={FS.micro} c="dimmed" ff="monospace" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-              aria-label={`about ${o.count.toLocaleString()} rows`}>≈{compactCount(o.count)}</Text>
-          ) : o.detail && o.kind !== 'function' && o.kind !== 'procedure' ? (
-            <Text size={FS.micro} c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{o.detail}</Text>
-          ) : (o.kind === 'function' || o.kind === 'procedure') && o.created ? (
-            <Text size={FS.micro} c="dimmed" ml="auto" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>made {serverTime(o.created, false)}</Text>
-          ) : null}
-        </UnstyledButton>
-        {expandable && (
-          <Tooltip label="Select the first 100 rows" withArrow>
-            <ActionIcon size="xs" variant="subtle" aria-label={`Select from ${o.name}`}
-              onClick={() => onRun(`SELECT * FROM ${qualified} LIMIT 100;`)}>
-              <IconPlayerPlay size={11} />
-            </ActionIcon>
-          </Tooltip>
-        )}
-        <ObjectGenMenu kind={o.kind} schema={schemaName} name={o.name} />
-      </Group>
+      <TreeRow depth={2} open={expandable ? open : undefined} mono label={o.name}
+        icon={<Icon size={13} stroke={1.75} />}
+        onClick={() => expandable && setOpen((v) => !v)} onDoubleClick={() => onPick(qualified)}
+        ariaExpanded={expandable ? open : undefined} title={objectTitle(o, qualified, dialect)}
+        meta={meta} metaTone={apart ? 'pending' : undefined}
+        count={rows ? `≈${compactCount(rows)}` : undefined} countLabel={rows ? `about ${rows.toLocaleString()} rows` : undefined}
+        actions={(
+          <>
+            {expandable && (
+              <Tooltip label="Select the first 100 rows" withArrow>
+                <ActionIcon size="xs" variant="subtle" aria-label={`Select from ${o.name}`}
+                  onClick={() => onRun(`SELECT * FROM ${qualified} LIMIT 100;`)}>
+                  <IconPlayerPlay size={11} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+            <ObjectGenMenu kind={o.kind} schema={schemaName} name={o.name} />
+          </>
+        )} />
       {open && (
-        <Box pl="lg">
-          <ObjectFacts o={o} dialect={dialect} />
-          {cols === null && <Loader size={10} />}
+        <TreeChildren depth={2}>
+          <Box pl={treeGuide(2) + 10} pr={TREE_TRAIL}>
+            <ObjectFacts o={o} dialect={dialect} />
+          </Box>
+          {cols === null && <Loader size={10} ml={treeGuide(3)} my={4} />}
           {cols?.map((c) => (
-            <UnstyledButton key={c.name} onClick={() => onPick(q(c.name))} px={4} py={1} style={{ display: 'block', width: '100%' }} title={c.detail}>
-              <Text size={FS.micro} ff="monospace" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {c.name} <span style={{ color: 'var(--mantine-color-dimmed)' }}>{c.detail}</span>
-              </Text>
-            </UnstyledButton>
+            <TreeRow key={c.name} depth={3} small mono label={c.name} meta={c.detail} title={c.detail} onClick={() => onPick(q(c.name))} />
           ))}
-        </Box>
+        </TreeChildren>
       )}
     </Box>
   )
+}
+
+/** Where an element starts on the page, kept current as the window resizes; null until measured or when off. */
+function useFrameTop(ref: React.RefObject<HTMLDivElement | null>, off: boolean): number | null {
+  const [top, setTop] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (off || !el) return
+    const measure = () => setTop(Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)))
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [ref, off])
+  return top
 }
 
 /* ── The rail ───────────────────────────────────────────────────────────── */
