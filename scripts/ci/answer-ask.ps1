@@ -4,7 +4,7 @@
 # nobody there to click. Run it in the console's session; a box in another
 # session is not visible from here.
 # It stops after Seconds, or as soon as StopFile exists.
-param([int]$Seconds = 900, [string]$StopFile = '')
+param([int]$Seconds = 3600, [string]$StopFile = '')
 
 Add-Type @'
 using System;

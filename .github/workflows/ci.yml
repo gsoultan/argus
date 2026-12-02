@@ -832,7 +832,7 @@ jobs:
           # click. Something answers Yes for it, from this session, while the
           # screen is measured; at a sign-in screen nobody is asked at all.
           qwinsta || true
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/answer-ask.ps1 -Seconds 900 \
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/answer-ask.ps1 -Seconds 3600 \
             -StopFile "$tmp/answer-ask.stop" >"$tmp/answer-ask.log" 2>&1 &
           answerer=$!
           # Twice: as a browser without an H.264 decoder sees it (exact tiles
