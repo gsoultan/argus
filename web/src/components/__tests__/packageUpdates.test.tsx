@@ -149,6 +149,49 @@ describe('UpdatesTab', () => {
       { mode: 'apt_sources_fix', reboot: 'never', expect: 'f'.repeat(64) }))
   })
 
+  // The look that failed on a server upgraded to 26.04: its Redis entry
+  // named noble at https://redis.io, the website. Argus said to point it at
+  // resolute without asking; Redis's repository is packages.redis.io/deb.
+  it('says where a refused third-party source is served and offers to point it there', async () => {
+    const v = view()
+    v.report!.apt_sources = {
+      fingerprint: 'e'.repeat(64),
+      refused: [{
+        uri: 'https://redis.io', host: 'redis.io', suites: ['noble'], release: 'resolute',
+        file: 'sources.list.d/redis.list', address: 'https://packages.redis.io/deb', want: 'resolute',
+        asked: true, action: 'point',
+      }],
+    }
+    live.assetPackages.mockResolvedValue(v)
+    live.startPackageRun.mockResolvedValue(runOf({ mode: 'apt_sources_fix' as PackageRun['mode'] }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText('apt skipped redis.io')).toBeTruthy()
+    expect(screen.getByText(/which serves resolute, the release this server runs/)).toBeTruthy()
+    expect(screen.getByText('openssl')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Point redis.io at resolute…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/put back/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Point redis.io at resolute' }))
+    await waitFor(() => expect(live.startPackageRun).toHaveBeenCalledWith('a1',
+      { mode: 'apt_sources_fix', reboot: 'never', expect: 'e'.repeat(64) }))
+  })
+
+  it('says why a refused source is left to a person', async () => {
+    const v = view()
+    v.report!.apt_sources = {
+      fingerprint: 'e'.repeat(64),
+      refused: [{
+        uri: 'https://apt.example.com/repo', host: 'apt.example.com', suites: ['noble'], release: 'resolute',
+        file: 'sources.list', asked: true,
+        why_not: 'it is in /etc/apt/sources.list, beside the system\'s own sources; turn it off there by hand',
+      }],
+    }
+    live.assetPackages.mockResolvedValue(v)
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText(/Not offered here: it is in \/etc\/apt\/sources.list/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Point|Turn off|Fix/ })).toBeNull()
+  })
+
   it('does not call a server up to date when the last look failed', async () => {
     const v = view()
     v.report!.updates = []

@@ -192,7 +192,26 @@ type AptSourcesFix struct {
 	// Unreachable are sources apt could not reach on its last refresh; the
 	// check went on with the rest. Absent from an older agent.
 	Unreachable []AptUnreachable `json:"unreachable,omitempty"`
-	Fingerprint string           `json:"fingerprint"`
+	// Refused are third-party sources apt refused for naming a release
+	// their repository does not serve; absent from an older agent.
+	Refused     []AptRefused `json:"refused,omitempty"`
+	Fingerprint string       `json:"fingerprint"`
+}
+
+// AptRefused is a third-party source apt refused, what its repository
+// serves, and what a run does with it: "point" at Want (and Address),
+// "off", or "" with WhyNot (internal/agent/packages_refused.go).
+type AptRefused struct {
+	URI     string   `json:"uri"`
+	Host    string   `json:"host"`
+	Suites  []string `json:"suites"`
+	Release string   `json:"release,omitempty"`
+	File    string   `json:"file,omitempty"`
+	Address string   `json:"address,omitempty"`
+	Want    string   `json:"want,omitempty"`
+	Asked   bool     `json:"asked"`
+	Action  string   `json:"action,omitempty"`
+	WhyNot  string   `json:"why_not,omitempty"`
 }
 
 // AptUnreachable is a source apt could not reach, and whether a run can
@@ -401,6 +420,23 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 			clip(&u.Why, 500)
 			clip(&u.File, 300)
 			clip(&u.WhyNot, 300)
+		}
+		if len(a.Refused) > 20 {
+			a.Refused = a.Refused[:20]
+		}
+		for i := range a.Refused {
+			r := &a.Refused[i]
+			clip(&r.URI, 500)
+			clip(&r.Host, 255)
+			r.Suites = list(r.Suites, 10, 100)
+			clip(&r.Release, 64)
+			clip(&r.File, 300)
+			clip(&r.Address, 500)
+			clip(&r.Want, 100)
+			clip(&r.WhyNot, 300)
+			if r.Action != "point" && r.Action != "off" {
+				r.Action = ""
+			}
 		}
 		if p := a.PGDG; p != nil {
 			clip(&p.File, 300)

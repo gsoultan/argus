@@ -2632,7 +2632,32 @@ export interface AptSourcesFix {
   pgdg?: { file: string; disabled?: boolean; suites: string[]; want: string }
   /** The check went on with the rest; a run can turn off the movable ones. */
   unreachable?: AptUnreachable[]
+  /** Third-party sources apt refused; a run points or turns off those with an action. */
+  refused?: AptRefused[]
   fingerprint: string
+}
+
+/**
+ * A third-party source apt refused: its repository has no Release file for
+ * the suite the entry names, as after a release upgrade.
+ */
+export interface AptRefused {
+  uri: string
+  host: string
+  /** The suites apt refused: "noble", "noble-updates". */
+  suites: string[]
+  /** The codename the server runs: "resolute". */
+  release?: string
+  file?: string
+  /** Where the repository really is, when the entry names another place. */
+  address?: string
+  /** The suite the repository serves, to point the entry at. */
+  want?: string
+  /** The repository answered Argus at all. */
+  asked: boolean
+  /** What a run does: point it at want, turn it off, or neither (why_not). */
+  action?: 'point' | 'off'
+  why_not?: string
 }
 
 /** A source apt could not reach: a dead third-party repository, say. */

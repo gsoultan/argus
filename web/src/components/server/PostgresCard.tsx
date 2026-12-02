@@ -536,10 +536,14 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
   const { ask, pending } = useAsk(assetId, v, onClose)
   const movable = (src.leftovers ?? []).filter((l) => l.movable)
   const off = (src.unreachable ?? []).filter((u) => u.movable)
+  const refused = (src.refused ?? []).filter((r) => r.action)
   // Only turning off sources apt cannot reach: say that, not "fix".
-  const onlyOff = off.length > 0 && movable.length === 0 && !src.pgdg
+  const onlyOff = off.length > 0 && movable.length === 0 && !src.pgdg && refused.length === 0
   const offWhat = off.length === 1 ? off[0]?.host ?? '' : `${off.length} sources`
-  const verb = onlyOff ? `Turn off ${offWhat}` : "Fix apt's sources"
+  // Only pointing one refused source elsewhere: say where.
+  const onlyPoint = refused.length === 1 && refused[0]?.action === 'point' && off.length === 0 &&
+    movable.length === 0 && !src.pgdg ? refused[0] : undefined
+  const verb = onlyOff ? `Turn off ${offWhat}` : onlyPoint ? `Point ${onlyPoint.host} at ${onlyPoint.want}` : "Fix apt's sources"
   return (
     <Modal opened onClose={onClose} size="md"
       title={<AssetDialogTitle text={`${verb} on ${name}?`} name={name} hostname={v.hostname} />}>
@@ -550,6 +554,22 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
               Turns off {u.host} by moving <Code>/etc/apt/{u.file}</Code> aside, so apt stops trying it. Nothing
               {' '}installed from it is removed, but it gets no updates from there until the file is put back.
               {' '}Only if apt still cannot reach it; if it answers again, it is left on.
+            </List.Item>
+          ))}
+          {refused.map((r) => (
+            <List.Item key={r.uri}>
+              {r.action === 'point' ? (
+                <>
+                  Points <Code>{r.uri}</Code> at {r.address ? <><Code>{r.address}</Code> and </> : null}<Code>{r.want}</Code>
+                  {' '}in <Code>/etc/apt/{r.file}</Code>, then runs apt update. If apt still refuses it, the file is put back
+                  {' '}as it was.
+                </>
+              ) : (
+                <>
+                  Turns off {r.host} by moving <Code>/etc/apt/{r.file}</Code> aside. Nothing installed from it is removed,
+                  {' '}but it gets no updates from there until the file is put back.
+                </>
+              )}
             </List.Item>
           ))}
           {movable.length > 0 && (

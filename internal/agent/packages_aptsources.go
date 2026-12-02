@@ -41,6 +41,10 @@ type AptSourcesFix struct {
 	// Unreachable are sources apt could not reach on its last refresh
 	// (packages_unreachable.go); a run turns off the movable ones.
 	Unreachable []AptUnreachable `json:"unreachable,omitempty"`
+	// Refused are third-party sources apt refused for naming a release
+	// their repository does not serve (packages_refused.go); a run points
+	// them at one it does, or turns them off.
+	Refused []AptRefused `json:"refused,omitempty"`
 	// Fingerprint names what a run would change, so it changes nothing if
 	// the files moved on since the console showed them.
 	Fingerprint string `json:"fingerprint"`
@@ -82,14 +86,16 @@ var aptBackupDir = "/var/backups/argus-apt-sources"
 
 // aptSourcesFix reads sources.list.d. nil when there is nothing to fix.
 // pgdgUsed is whether anything installed came from apt.postgresql.org.
-// unreachable is what the last refresh could not reach.
-func aptSourcesFix(osr map[string]string, pgdgUsed bool, unreachable []AptUnreachable) *AptSourcesFix {
+// unreachable is what the last refresh could not reach, refused what it
+// refused.
+func aptSourcesFix(osr map[string]string, pgdgUsed bool, unreachable []AptUnreachable,
+	refused []AptRefused) *AptSourcesFix {
 	dir := filepath.Join(aptSourcesRoot, "sources.list.d")
 	ents, err := os.ReadDir(dir)
-	if err != nil && len(unreachable) == 0 {
+	if err != nil && len(unreachable) == 0 && len(refused) == 0 {
 		return nil
 	}
-	f := &AptSourcesFix{Unreachable: unreachable}
+	f := &AptSourcesFix{Unreachable: unreachable, Refused: refused}
 	real := map[string]bool{}
 	for _, e := range ents {
 		if e.Type().IsRegular() && (strings.HasSuffix(e.Name(), ".list") || strings.HasSuffix(e.Name(), ".sources")) {
@@ -121,7 +127,13 @@ func aptSourcesFix(osr map[string]string, pgdgUsed bool, unreachable []AptUnreac
 	if pgdgUsed {
 		f.PGDG = pgdgProblem(dir, osr["VERSION_CODENAME"])
 	}
-	if len(f.Leftovers) == 0 && f.PGDG == nil && len(f.Unreachable) == 0 {
+	if f.PGDG != nil {
+		f.Refused = withoutPGDG(f.Refused)
+	}
+	if len(f.Refused) == 0 {
+		f.Refused = nil
+	}
+	if len(f.Leftovers) == 0 && f.PGDG == nil && len(f.Unreachable) == 0 && len(f.Refused) == 0 {
 		return nil
 	}
 	f.Fingerprint = f.fingerprint()
@@ -142,6 +154,7 @@ func (f *AptSourcesFix) fingerprint() string {
 		h.Write([]byte("pgdg " + f.PGDG.File + " " + f.PGDG.Want + " " + hex.EncodeToString(s[:]) + "\n"))
 	}
 	unreachableFingerprint(h, f.Unreachable)
+	refusedFingerprint(h, f.Refused)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

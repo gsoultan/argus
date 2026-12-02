@@ -340,15 +340,16 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	// What apt cannot reach now, not when it was shown: a source that came
 	// back is left on.
 	var unreachable []AptUnreachable
+	var refused []AptRefused
 	if m := detectManager(a.Look); m != nil {
 		if _, apt := m.(aptManager); apt {
 			a.update(func(s *PackageRunStatus) { s.Message = "asking apt which sources it can reach" })
 			if err := a.refreshed(ctx, m, a.lw); err == nil {
-				unreachable = a.unreachable
+				unreachable, refused = a.unreachable, a.refused
 			}
 		}
 	}
-	f := aptSourcesFix(osr, pgdg, unreachable)
+	f := aptSourcesFix(osr, pgdg, unreachable, refused)
 	if f == nil {
 		a.writeReportNow(ctx)
 		return a.finish(RunDone, "apt's sources need nothing any more; nothing was changed", nil)
@@ -361,7 +362,7 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	if err := os.MkdirAll(keep, 0o700); err != nil {
 		return a.nothingChanged("could not make " + keep + ": " + err.Error() + "; nothing was changed")
 	}
-	var done []string
+	var done, failed []string
 	a.update(func(s *PackageRunStatus) { s.Step, s.Message = "move", "moving aside the files apt ignores to "+keep })
 	for _, l := range f.Leftovers {
 		if !l.Movable {
@@ -386,6 +387,18 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 		fmt.Fprintf(a.lw, "argus: turned off %s (%s could not be reached) by moving it to %s\n", u.File, u.Host, keep)
 		done = append(done, "turned off "+u.Host+" by moving "+name+" aside")
 		a.unreachable = removeUnreachable(a.unreachable, u.Host)
+	}
+	for _, r := range f.Refused {
+		if r.Action == "" {
+			continue
+		}
+		if what, err := a.fixRefused(ctx, r, keep); err != nil {
+			fmt.Fprintf(a.lw, "argus: %s: %v\n", r.URI, err)
+			failed = append(failed, err.Error())
+		} else {
+			done = append(done, what)
+			a.refused = removeRefused(a.refused, r.URI)
+		}
 	}
 	if p := f.PGDG; p != nil {
 		a.update(func(s *PackageRunStatus) {
@@ -425,6 +438,9 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 		}
 		done = append(done, "pointed apt.postgresql.org at "+p.Want+" and turned it on")
 	}
+	if len(done) == 0 && len(failed) > 0 {
+		return a.nothingChanged(strings.Join(failed, "; "))
+	}
 	if len(done) == 0 {
 		return a.nothingChanged("nothing could be moved; see the log below")
 	}
@@ -433,8 +449,11 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	}
 	a.writeReportNow(ctx)
 	msg := strings.Join(done, "; ")
+	if len(failed) > 0 {
+		msg += ". Not changed: " + strings.Join(failed, "; ")
+	}
 	return a.finish(RunDone, strings.ToUpper(msg[:1])+msg[1:]+". The files as they were are in "+keep+
-		"; to undo, copy them back to /etc/apt/sources.list.d.", nil)
+		"; to undo, copy them back to /etc/apt.", nil)
 }
 
 func changedIf(done []string) string {
