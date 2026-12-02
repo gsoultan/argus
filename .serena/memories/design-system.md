@@ -436,4 +436,4 @@ always under `(hover: none)`. A value most rows share (a schema owner) is said
 once above the tree and named on a row only when it differs; the full value
 stays in the row's hover text. The folded database rail scrolls its icons and
 pins its toggle at the foot; the workspace frame measures its own top rather
-than subtracting a guessed header height.
+than subtracting a guessed header height. When its icons do not fit, the rest go under a "More" button rather than scroll, and the current panel always stays an icon.

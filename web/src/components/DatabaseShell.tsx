@@ -1,11 +1,11 @@
 import './tree.css'
-import { ActionIcon, Badge, Box, Button, CopyButton, Drawer, Group, ScrollArea, Text, Tooltip, UnstyledButton } from '@mantine/core'
+import { ActionIcon, Badge, Box, Button, CopyButton, Drawer, Group, Menu, ScrollArea, Text, Tooltip, UnstyledButton } from '@mantine/core'
 import { Link } from '@tanstack/react-router'
 import {
-  IconCheck, IconCopy, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLock, IconSelector, IconSettings,
+  IconCheck, IconCopy, IconDots, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLock, IconSelector, IconSettings,
   IconShieldCheck, IconUser, type Icon,
 } from '@tabler/icons-react'
-import { useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { EngineMark } from '~/components/EngineMark'
 import { EnvBadge } from '~/components/ChangeImpact'
 import { writesNeedApproval } from '~/lib/changeApproval'
@@ -183,6 +183,114 @@ export function useRailFold(onWork: boolean): [boolean, () => void] {
 
 function lockedFor(item: RailItem, level: DBLevel | '') { return Boolean(item.dba) && level !== 'dba' }
 
+/** Height of one icon in the folded rail, with the gap under it. */
+const RAIL_SLOT = 38
+/** Height of the rule between two sections of the folded rail. */
+const RAIL_RULE = 13
+/** The folded rail's padding above and below its icons. */
+const RAIL_PAD = 16
+
+/**
+ * Which items the folded rail shows as icons in `height` pixels, and which go
+ * under its "More" button. Icons stay in their order; when they do not all
+ * fit, a slot is kept for the button, and the current panel is always one of
+ * the icons. A height of 0 (not measured yet, or a test) shows them all.
+ */
+export function railFit(items: RailItem[], active: string, height: number): { shown: RailItem[]; more: RailItem[] } {
+  const cost = (list: RailItem[]) => list.reduce((h, it, i) => h + RAIL_SLOT + (i > 0 && list[i - 1]!.group !== it.group ? RAIL_RULE : 0), RAIL_PAD)
+  if (height <= 0 || cost(items) <= height) return { shown: items, more: [] }
+  const room = height - RAIL_SLOT
+  let shown: RailItem[] = []
+  for (const it of items) {
+    if (cost([...shown, it]) > room) break
+    shown.push(it)
+  }
+  const current = items.find((i) => i.key === active)
+  if (current && !shown.includes(current) && shown.length > 0) {
+    shown = [...shown.slice(0, -1), current].sort((x, y) => items.indexOf(x) - items.indexOf(y))
+  }
+  return { shown, more: items.filter((i) => !shown.includes(i)) }
+}
+
+/**
+ * The rail folded to icons. A short window does not cut it off and does not
+ * hide panels in a scroll: the icons that fit are shown, the rest are one
+ * click away under "More", and the current panel is always an icon.
+ */
+function FoldedRail({ items, active, level, onPick, toggle }: {
+  items: RailItem[]; active: string; level: DBLevel | ''; onPick: (key: string) => void; toggle: ReactNode
+}) {
+  const list = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState(0)
+  const [moreOpen, setMoreOpen] = useState(false)
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el) return
+    const measure = () => setHeight(Math.floor(el.clientHeight))
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const { shown, more } = railFit(items, active, height)
+  const moreGroups = GROUPS.filter((g) => more.some((i) => i.group === g))
+  return (
+    <Box component="nav" aria-label="Database" w={56}
+      style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', background: 'var(--color-surface)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <Box ref={list} py={8} style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+        {shown.map((i, n) => {
+          const on = i.key === active
+          const Icon = i.icon
+          const rule = n > 0 && shown[n - 1]!.group !== i.group
+          return (
+            <Fragment key={i.key}>
+              {rule && <Box w={20} h={1} my={5} style={{ background: 'var(--color-line)', flexShrink: 0 }} />}
+              <Tooltip label={lockedFor(i, level) ? `${i.label} · needs DBA access` : i.label} withArrow position="right">
+                <UnstyledButton className="argus-rail-icon" onClick={() => onPick(i.key)} aria-label={i.label} aria-current={on ? 'page' : undefined}
+                  data-active={on || undefined} style={{ opacity: lockedFor(i, level) ? 0.55 : 1 }}>
+                  <Icon size={18} stroke={1.75} />
+                  {i.count?.tone && <Box aria-hidden style={{ position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 7, background: COUNT_INK[i.count.tone], boxShadow: '0 0 0 2px var(--color-surface)' }} />}
+                </UnstyledButton>
+              </Tooltip>
+            </Fragment>
+          )
+        })}
+        {more.length > 0 && (
+          <Menu position="right-start" withArrow shadow="md" width={220} opened={moreOpen} onChange={setMoreOpen}>
+            <Menu.Target>
+              <Tooltip label={`${more.length} more`} withArrow position="right" disabled={moreOpen}>
+                <UnstyledButton className="argus-rail-icon" aria-label={`${more.length} more panels`}>
+                  <IconDots size={18} stroke={1.75} />
+                  {more.some((i) => i.count?.tone) && <Box aria-hidden style={{ position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 7, background: COUNT_INK[more.some((i) => i.count?.tone === 'denied') ? 'denied' : 'pending'], boxShadow: '0 0 0 2px var(--color-surface)' }} />}
+                </UnstyledButton>
+              </Tooltip>
+            </Menu.Target>
+            <Menu.Dropdown>
+              {moreGroups.map((g, gi) => (
+                <Fragment key={g}>
+                  {gi > 0 && <Menu.Divider />}
+                  <Menu.Label>{GROUP_TITLE[g]}</Menu.Label>
+                  {more.filter((i) => i.group === g).map((i) => {
+                    const Icon = i.icon
+                    const locked = lockedFor(i, level)
+                    return (
+                      <Menu.Item key={i.key} onClick={() => onPick(i.key)} leftSection={<Icon size={15} />}
+                        rightSection={locked ? <IconLock size={12} aria-label="needs DBA access" /> : i.count ? <RailCount c={i.count} /> : undefined}>
+                        {i.label}
+                      </Menu.Item>
+                    )
+                  })}
+                </Fragment>
+              ))}
+            </Menu.Dropdown>
+          </Menu>
+        )}
+      </Box>
+      <Box py={6} style={{ display: 'flex', justifyContent: 'center', borderTop: '1px solid var(--color-line)', flexShrink: 0 }}>{toggle}</Box>
+    </Box>
+  )
+}
+
 /** The page's one menu, on a wide screen. */
 export function DatabaseRail({ items, active, level, open, onPick, onToggle, footer }: {
   items: RailItem[]
@@ -202,39 +310,7 @@ export function DatabaseRail({ items, active, level, open, onPick, onToggle, foo
       </ActionIcon>
     </Tooltip>
   )
-  if (!open) {
-    // The folded rail holds as many icons as the engine has panels, which is
-    // more than a short window fits: the icons scroll inside the rail, and the
-    // toggle stays pinned to its foot, so nothing is cut off below the page.
-    return (
-      <Box component="nav" aria-label="Database" w={56}
-        style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', background: 'var(--color-surface)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-        <ScrollArea style={{ flex: 1, minHeight: 0 }} type="hover" scrollbarSize={4}>
-          <Box py={8} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-            {groups.map((g, gi) => (
-              <Box key={g} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-                {gi > 0 && <Box w={20} h={1} my={6} style={{ background: 'var(--color-line)' }} />}
-                {items.filter((i) => i.group === g).map((i) => {
-                  const on = i.key === active
-                  const Icon = i.icon
-                  return (
-                    <Tooltip key={i.key} label={lockedFor(i, level) ? `${i.label} · needs DBA access` : i.label} withArrow position="right">
-                      <UnstyledButton className="argus-rail-icon" onClick={() => onPick(i.key)} aria-label={i.label} aria-current={on ? 'page' : undefined}
-                        data-active={on || undefined} style={{ opacity: lockedFor(i, level) ? 0.55 : 1 }}>
-                        <Icon size={18} stroke={1.75} />
-                        {i.count?.tone && <Box aria-hidden style={{ position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 7, background: COUNT_INK[i.count.tone], boxShadow: '0 0 0 2px var(--color-surface)' }} />}
-                      </UnstyledButton>
-                    </Tooltip>
-                  )
-                })}
-              </Box>
-            ))}
-          </Box>
-        </ScrollArea>
-        <Box py={6} style={{ display: 'flex', justifyContent: 'center', borderTop: '1px solid var(--color-line)', flexShrink: 0 }}>{toggle}</Box>
-      </Box>
-    )
-  }
+  if (!open) return <FoldedRail items={items} active={active} level={level} onPick={onPick} toggle={toggle} />
   return (
     <Box component="nav" aria-label="Database" w={232}
       style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', background: 'var(--color-surface)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>

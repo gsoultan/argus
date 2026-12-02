@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { railFit } from '~/components/DatabaseShell'
 import { DatabaseWorkspace, railCountQueries, railFor, usualOwner, withBackupAge, withCounts } from '~/components/DatabaseWorkspace'
 import { renderWithProviders } from '~/test/render'
 import type { DBLevel, Database, DatabaseBackup } from '~/types/domain'
@@ -118,6 +119,21 @@ describe('Workspace layout', () => {
     expect(usualOwner([s('a')])).toBe('a')
     expect(usualOwner([s(), s()])).toBeUndefined()
     expect(usualOwner(null)).toBeUndefined()
+  })
+
+  it('fits the folded rail to the window, the rest under More, the current panel always shown', () => {
+    // On a short window the folded rail ran its icons off the bottom of the
+    // page, and then scrolled them with the last one cut in half.
+    const items = railFor('postgres')
+    expect(railFit(items, 'query', 0).more).toEqual([])
+    expect(railFit(items, 'query', 2000).more).toEqual([])
+    const short = railFit(items, 'query', 420)
+    expect(short.more.length).toBeGreaterThan(0)
+    expect(short.shown.length + short.more.length).toBe(items.length)
+    expect(short.shown.map((i) => i.key)).toContain('query')
+    // A panel that would have gone under More stays on the rail while open.
+    const last = items[items.length - 1]!.key
+    expect(railFit(items, last, 420).shown.map((i) => i.key)).toContain(last)
   })
 
   it('opens on the panel a link names', async () => {
