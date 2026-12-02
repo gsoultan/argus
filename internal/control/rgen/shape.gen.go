@@ -354,6 +354,13 @@ func _assertCDCSlotShape(m m0.CDCSlot) {
 		m.QuietUntil,
 		m.QuietBy,
 		m.GoneAt,
+		m.SentBehind,
+		m.ReadBytes,
+		m.ReaderAgeS,
+		m.ReaderStart,
+		m.ConfirmedPos,
+		m.Restarts,
+		m.RestartsSince,
 	}
 }
 

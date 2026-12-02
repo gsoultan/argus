@@ -47,9 +47,16 @@ type Row struct {
 	QuietUntil    runtime.Null[time.Time]
 	QuietBy       string
 	GoneAt        runtime.Null[time.Time]
+	SentBehind    int64
+	ReadBytes     int64
+	ReaderAgeS    int64
+	ReaderStart   string
+	ConfirmedPos  int64
+	Restarts      int32
+	RestartsSince runtime.Null[time.Time]
 }
 
-const nCols = 25
+const nCols = 32
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -169,6 +176,20 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.strs[:], &q.ns, r.QuietBy)
 	case 24:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.GoneAt.V)
+	case 25:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.SentBehind))
+	case 26:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ReadBytes))
+	case 27:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ReaderAgeS))
+	case 28:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.ReaderStart)
+	case 29:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ConfirmedPos))
+	case 30:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.Restarts))
+	case 31:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.RestartsSince.V)
 	}
 	q.over = q.over || !ok
 }
@@ -351,6 +372,13 @@ var (
 	QuietUntil    = NullTimeCol{22}
 	QuietBy       = TextCol{23}
 	GoneAt        = NullTimeCol{24}
+	SentBehind    = Int64Col{25}
+	ReadBytes     = Int64Col{26}
+	ReaderAgeS    = Int64Col{27}
+	ReaderStart   = TextCol{28}
+	ConfirmedPos  = Int64Col{29}
+	Restarts      = Int32Col{30}
+	RestartsSince = NullTimeCol{31}
 )
 
 // UUIDCol addresses a uuid column.
@@ -651,24 +679,24 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 1:
+		case 1, 30:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
-		case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23:
+		case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23, 28:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
-		case 8, 9, 11, 18, 20:
+		case 8, 9, 11, 18, 20, 25, 26, 27, 29:
 			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
 		}
 	default:
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 1, 8, 9, 11, 18, 20:
+		case 1, 8, 9, 11, 18, 20, 25, 26, 27, 29, 30:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23:
+		case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23, 28:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 6, 10:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
-		case 15, 16, 17, 19, 22, 24:
+		case 15, 16, 17, 19, 22, 24, 31:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		}
 	}
@@ -680,254 +708,316 @@ func (q *Query) leaf(p Pred) {
 }
 
 // Chained predicate sugar. Identical to Where(Col.Op(v)).
-func (q Query) AssetIDEq(v [16]byte) Query          { return q.Where(AssetID.Eq(v)) }
-func (q Query) AssetIDNotEq(v [16]byte) Query       { return q.Where(AssetID.NotEq(v)) }
-func (q Query) AssetIDIn(v ...[16]byte) Query       { return q.Where(AssetID.In(v...)) }
-func (q Query) AssetIDNotIn(v ...[16]byte) Query    { return q.Where(AssetID.NotIn(v...)) }
-func (q Query) PortEq(v int32) Query                { return q.Where(Port.Eq(v)) }
-func (q Query) PortNotEq(v int32) Query             { return q.Where(Port.NotEq(v)) }
-func (q Query) PortGt(v int32) Query                { return q.Where(Port.Gt(v)) }
-func (q Query) PortGte(v int32) Query               { return q.Where(Port.Gte(v)) }
-func (q Query) PortLt(v int32) Query                { return q.Where(Port.Lt(v)) }
-func (q Query) PortLte(v int32) Query               { return q.Where(Port.Lte(v)) }
-func (q Query) PortIn(v ...int32) Query             { return q.Where(Port.In(v...)) }
-func (q Query) PortNotIn(v ...int32) Query          { return q.Where(Port.NotIn(v...)) }
-func (q Query) NameEq(v string) Query               { return q.Where(Name.Eq(v)) }
-func (q Query) NameNotEq(v string) Query            { return q.Where(Name.NotEq(v)) }
-func (q Query) NameGt(v string) Query               { return q.Where(Name.Gt(v)) }
-func (q Query) NameGte(v string) Query              { return q.Where(Name.Gte(v)) }
-func (q Query) NameLt(v string) Query               { return q.Where(Name.Lt(v)) }
-func (q Query) NameLte(v string) Query              { return q.Where(Name.Lte(v)) }
-func (q Query) NameEqLower(v string) Query          { return q.Where(Name.EqLower(v)) }
-func (q Query) NameLike(v string) Query             { return q.Where(Name.Like(v)) }
-func (q Query) NameILike(v string) Query            { return q.Where(Name.ILike(v)) }
-func (q Query) NameIn(v ...string) Query            { return q.Where(Name.In(v...)) }
-func (q Query) NameNotIn(v ...string) Query         { return q.Where(Name.NotIn(v...)) }
-func (q Query) NameHasPrefix(v string) Query        { return q.Where(Name.HasPrefix(v)) }
-func (q Query) NameHasSuffix(v string) Query        { return q.Where(Name.HasSuffix(v)) }
-func (q Query) NameContains(v string) Query         { return q.Where(Name.Contains(v)) }
-func (q Query) SlotTypeEq(v string) Query           { return q.Where(SlotType.Eq(v)) }
-func (q Query) SlotTypeNotEq(v string) Query        { return q.Where(SlotType.NotEq(v)) }
-func (q Query) SlotTypeGt(v string) Query           { return q.Where(SlotType.Gt(v)) }
-func (q Query) SlotTypeGte(v string) Query          { return q.Where(SlotType.Gte(v)) }
-func (q Query) SlotTypeLt(v string) Query           { return q.Where(SlotType.Lt(v)) }
-func (q Query) SlotTypeLte(v string) Query          { return q.Where(SlotType.Lte(v)) }
-func (q Query) SlotTypeEqLower(v string) Query      { return q.Where(SlotType.EqLower(v)) }
-func (q Query) SlotTypeLike(v string) Query         { return q.Where(SlotType.Like(v)) }
-func (q Query) SlotTypeILike(v string) Query        { return q.Where(SlotType.ILike(v)) }
-func (q Query) SlotTypeIn(v ...string) Query        { return q.Where(SlotType.In(v...)) }
-func (q Query) SlotTypeNotIn(v ...string) Query     { return q.Where(SlotType.NotIn(v...)) }
-func (q Query) SlotTypeHasPrefix(v string) Query    { return q.Where(SlotType.HasPrefix(v)) }
-func (q Query) SlotTypeHasSuffix(v string) Query    { return q.Where(SlotType.HasSuffix(v)) }
-func (q Query) SlotTypeContains(v string) Query     { return q.Where(SlotType.Contains(v)) }
-func (q Query) PluginEq(v string) Query             { return q.Where(Plugin.Eq(v)) }
-func (q Query) PluginNotEq(v string) Query          { return q.Where(Plugin.NotEq(v)) }
-func (q Query) PluginGt(v string) Query             { return q.Where(Plugin.Gt(v)) }
-func (q Query) PluginGte(v string) Query            { return q.Where(Plugin.Gte(v)) }
-func (q Query) PluginLt(v string) Query             { return q.Where(Plugin.Lt(v)) }
-func (q Query) PluginLte(v string) Query            { return q.Where(Plugin.Lte(v)) }
-func (q Query) PluginEqLower(v string) Query        { return q.Where(Plugin.EqLower(v)) }
-func (q Query) PluginLike(v string) Query           { return q.Where(Plugin.Like(v)) }
-func (q Query) PluginILike(v string) Query          { return q.Where(Plugin.ILike(v)) }
-func (q Query) PluginIn(v ...string) Query          { return q.Where(Plugin.In(v...)) }
-func (q Query) PluginNotIn(v ...string) Query       { return q.Where(Plugin.NotIn(v...)) }
-func (q Query) PluginHasPrefix(v string) Query      { return q.Where(Plugin.HasPrefix(v)) }
-func (q Query) PluginHasSuffix(v string) Query      { return q.Where(Plugin.HasSuffix(v)) }
-func (q Query) PluginContains(v string) Query       { return q.Where(Plugin.Contains(v)) }
-func (q Query) DatabaseEq(v string) Query           { return q.Where(Database.Eq(v)) }
-func (q Query) DatabaseNotEq(v string) Query        { return q.Where(Database.NotEq(v)) }
-func (q Query) DatabaseGt(v string) Query           { return q.Where(Database.Gt(v)) }
-func (q Query) DatabaseGte(v string) Query          { return q.Where(Database.Gte(v)) }
-func (q Query) DatabaseLt(v string) Query           { return q.Where(Database.Lt(v)) }
-func (q Query) DatabaseLte(v string) Query          { return q.Where(Database.Lte(v)) }
-func (q Query) DatabaseEqLower(v string) Query      { return q.Where(Database.EqLower(v)) }
-func (q Query) DatabaseLike(v string) Query         { return q.Where(Database.Like(v)) }
-func (q Query) DatabaseILike(v string) Query        { return q.Where(Database.ILike(v)) }
-func (q Query) DatabaseIn(v ...string) Query        { return q.Where(Database.In(v...)) }
-func (q Query) DatabaseNotIn(v ...string) Query     { return q.Where(Database.NotIn(v...)) }
-func (q Query) DatabaseHasPrefix(v string) Query    { return q.Where(Database.HasPrefix(v)) }
-func (q Query) DatabaseHasSuffix(v string) Query    { return q.Where(Database.HasSuffix(v)) }
-func (q Query) DatabaseContains(v string) Query     { return q.Where(Database.Contains(v)) }
-func (q Query) ActiveEq(v bool) Query               { return q.Where(Active.Eq(v)) }
-func (q Query) ActiveNotEq(v bool) Query            { return q.Where(Active.NotEq(v)) }
-func (q Query) WalStatusEq(v string) Query          { return q.Where(WalStatus.Eq(v)) }
-func (q Query) WalStatusNotEq(v string) Query       { return q.Where(WalStatus.NotEq(v)) }
-func (q Query) WalStatusGt(v string) Query          { return q.Where(WalStatus.Gt(v)) }
-func (q Query) WalStatusGte(v string) Query         { return q.Where(WalStatus.Gte(v)) }
-func (q Query) WalStatusLt(v string) Query          { return q.Where(WalStatus.Lt(v)) }
-func (q Query) WalStatusLte(v string) Query         { return q.Where(WalStatus.Lte(v)) }
-func (q Query) WalStatusEqLower(v string) Query     { return q.Where(WalStatus.EqLower(v)) }
-func (q Query) WalStatusLike(v string) Query        { return q.Where(WalStatus.Like(v)) }
-func (q Query) WalStatusILike(v string) Query       { return q.Where(WalStatus.ILike(v)) }
-func (q Query) WalStatusIn(v ...string) Query       { return q.Where(WalStatus.In(v...)) }
-func (q Query) WalStatusNotIn(v ...string) Query    { return q.Where(WalStatus.NotIn(v...)) }
-func (q Query) WalStatusHasPrefix(v string) Query   { return q.Where(WalStatus.HasPrefix(v)) }
-func (q Query) WalStatusHasSuffix(v string) Query   { return q.Where(WalStatus.HasSuffix(v)) }
-func (q Query) WalStatusContains(v string) Query    { return q.Where(WalStatus.Contains(v)) }
-func (q Query) RetainedBytesEq(v int64) Query       { return q.Where(RetainedBytes.Eq(v)) }
-func (q Query) RetainedBytesNotEq(v int64) Query    { return q.Where(RetainedBytes.NotEq(v)) }
-func (q Query) RetainedBytesGt(v int64) Query       { return q.Where(RetainedBytes.Gt(v)) }
-func (q Query) RetainedBytesGte(v int64) Query      { return q.Where(RetainedBytes.Gte(v)) }
-func (q Query) RetainedBytesLt(v int64) Query       { return q.Where(RetainedBytes.Lt(v)) }
-func (q Query) RetainedBytesLte(v int64) Query      { return q.Where(RetainedBytes.Lte(v)) }
-func (q Query) RetainedBytesIn(v ...int64) Query    { return q.Where(RetainedBytes.In(v...)) }
-func (q Query) RetainedBytesNotIn(v ...int64) Query { return q.Where(RetainedBytes.NotIn(v...)) }
-func (q Query) LagBytesEq(v int64) Query            { return q.Where(LagBytes.Eq(v)) }
-func (q Query) LagBytesNotEq(v int64) Query         { return q.Where(LagBytes.NotEq(v)) }
-func (q Query) LagBytesGt(v int64) Query            { return q.Where(LagBytes.Gt(v)) }
-func (q Query) LagBytesGte(v int64) Query           { return q.Where(LagBytes.Gte(v)) }
-func (q Query) LagBytesLt(v int64) Query            { return q.Where(LagBytes.Lt(v)) }
-func (q Query) LagBytesLte(v int64) Query           { return q.Where(LagBytes.Lte(v)) }
-func (q Query) LagBytesIn(v ...int64) Query         { return q.Where(LagBytes.In(v...)) }
-func (q Query) LagBytesNotIn(v ...int64) Query      { return q.Where(LagBytes.NotIn(v...)) }
-func (q Query) FailoverEq(v bool) Query             { return q.Where(Failover.Eq(v)) }
-func (q Query) FailoverNotEq(v bool) Query          { return q.Where(Failover.NotEq(v)) }
-func (q Query) FailoverIsNull() Query               { return q.Where(Failover.IsNull()) }
-func (q Query) FailoverIsNotNull() Query            { return q.Where(Failover.IsNotNull()) }
-func (q Query) SpillBytesEq(v int64) Query          { return q.Where(SpillBytes.Eq(v)) }
-func (q Query) SpillBytesNotEq(v int64) Query       { return q.Where(SpillBytes.NotEq(v)) }
-func (q Query) SpillBytesGt(v int64) Query          { return q.Where(SpillBytes.Gt(v)) }
-func (q Query) SpillBytesGte(v int64) Query         { return q.Where(SpillBytes.Gte(v)) }
-func (q Query) SpillBytesLt(v int64) Query          { return q.Where(SpillBytes.Lt(v)) }
-func (q Query) SpillBytesLte(v int64) Query         { return q.Where(SpillBytes.Lte(v)) }
-func (q Query) SpillBytesIn(v ...int64) Query       { return q.Where(SpillBytes.In(v...)) }
-func (q Query) SpillBytesNotIn(v ...int64) Query    { return q.Where(SpillBytes.NotIn(v...)) }
-func (q Query) ReaderAppEq(v string) Query          { return q.Where(ReaderApp.Eq(v)) }
-func (q Query) ReaderAppNotEq(v string) Query       { return q.Where(ReaderApp.NotEq(v)) }
-func (q Query) ReaderAppGt(v string) Query          { return q.Where(ReaderApp.Gt(v)) }
-func (q Query) ReaderAppGte(v string) Query         { return q.Where(ReaderApp.Gte(v)) }
-func (q Query) ReaderAppLt(v string) Query          { return q.Where(ReaderApp.Lt(v)) }
-func (q Query) ReaderAppLte(v string) Query         { return q.Where(ReaderApp.Lte(v)) }
-func (q Query) ReaderAppEqLower(v string) Query     { return q.Where(ReaderApp.EqLower(v)) }
-func (q Query) ReaderAppLike(v string) Query        { return q.Where(ReaderApp.Like(v)) }
-func (q Query) ReaderAppILike(v string) Query       { return q.Where(ReaderApp.ILike(v)) }
-func (q Query) ReaderAppIn(v ...string) Query       { return q.Where(ReaderApp.In(v...)) }
-func (q Query) ReaderAppNotIn(v ...string) Query    { return q.Where(ReaderApp.NotIn(v...)) }
-func (q Query) ReaderAppHasPrefix(v string) Query   { return q.Where(ReaderApp.HasPrefix(v)) }
-func (q Query) ReaderAppHasSuffix(v string) Query   { return q.Where(ReaderApp.HasSuffix(v)) }
-func (q Query) ReaderAppContains(v string) Query    { return q.Where(ReaderApp.Contains(v)) }
-func (q Query) ReaderAddrEq(v string) Query         { return q.Where(ReaderAddr.Eq(v)) }
-func (q Query) ReaderAddrNotEq(v string) Query      { return q.Where(ReaderAddr.NotEq(v)) }
-func (q Query) ReaderAddrGt(v string) Query         { return q.Where(ReaderAddr.Gt(v)) }
-func (q Query) ReaderAddrGte(v string) Query        { return q.Where(ReaderAddr.Gte(v)) }
-func (q Query) ReaderAddrLt(v string) Query         { return q.Where(ReaderAddr.Lt(v)) }
-func (q Query) ReaderAddrLte(v string) Query        { return q.Where(ReaderAddr.Lte(v)) }
-func (q Query) ReaderAddrEqLower(v string) Query    { return q.Where(ReaderAddr.EqLower(v)) }
-func (q Query) ReaderAddrLike(v string) Query       { return q.Where(ReaderAddr.Like(v)) }
-func (q Query) ReaderAddrILike(v string) Query      { return q.Where(ReaderAddr.ILike(v)) }
-func (q Query) ReaderAddrIn(v ...string) Query      { return q.Where(ReaderAddr.In(v...)) }
-func (q Query) ReaderAddrNotIn(v ...string) Query   { return q.Where(ReaderAddr.NotIn(v...)) }
-func (q Query) ReaderAddrHasPrefix(v string) Query  { return q.Where(ReaderAddr.HasPrefix(v)) }
-func (q Query) ReaderAddrHasSuffix(v string) Query  { return q.Where(ReaderAddr.HasSuffix(v)) }
-func (q Query) ReaderAddrContains(v string) Query   { return q.Where(ReaderAddr.Contains(v)) }
-func (q Query) ReaderUserEq(v string) Query         { return q.Where(ReaderUser.Eq(v)) }
-func (q Query) ReaderUserNotEq(v string) Query      { return q.Where(ReaderUser.NotEq(v)) }
-func (q Query) ReaderUserGt(v string) Query         { return q.Where(ReaderUser.Gt(v)) }
-func (q Query) ReaderUserGte(v string) Query        { return q.Where(ReaderUser.Gte(v)) }
-func (q Query) ReaderUserLt(v string) Query         { return q.Where(ReaderUser.Lt(v)) }
-func (q Query) ReaderUserLte(v string) Query        { return q.Where(ReaderUser.Lte(v)) }
-func (q Query) ReaderUserEqLower(v string) Query    { return q.Where(ReaderUser.EqLower(v)) }
-func (q Query) ReaderUserLike(v string) Query       { return q.Where(ReaderUser.Like(v)) }
-func (q Query) ReaderUserILike(v string) Query      { return q.Where(ReaderUser.ILike(v)) }
-func (q Query) ReaderUserIn(v ...string) Query      { return q.Where(ReaderUser.In(v...)) }
-func (q Query) ReaderUserNotIn(v ...string) Query   { return q.Where(ReaderUser.NotIn(v...)) }
-func (q Query) ReaderUserHasPrefix(v string) Query  { return q.Where(ReaderUser.HasPrefix(v)) }
-func (q Query) ReaderUserHasSuffix(v string) Query  { return q.Where(ReaderUser.HasSuffix(v)) }
-func (q Query) ReaderUserContains(v string) Query   { return q.Where(ReaderUser.Contains(v)) }
-func (q Query) FirstSeenEq(v time.Time) Query       { return q.Where(FirstSeen.Eq(v)) }
-func (q Query) FirstSeenNotEq(v time.Time) Query    { return q.Where(FirstSeen.NotEq(v)) }
-func (q Query) FirstSeenGt(v time.Time) Query       { return q.Where(FirstSeen.Gt(v)) }
-func (q Query) FirstSeenGte(v time.Time) Query      { return q.Where(FirstSeen.Gte(v)) }
-func (q Query) FirstSeenLt(v time.Time) Query       { return q.Where(FirstSeen.Lt(v)) }
-func (q Query) FirstSeenLte(v time.Time) Query      { return q.Where(FirstSeen.Lte(v)) }
-func (q Query) LastReadAtEq(v time.Time) Query      { return q.Where(LastReadAt.Eq(v)) }
-func (q Query) LastReadAtNotEq(v time.Time) Query   { return q.Where(LastReadAt.NotEq(v)) }
-func (q Query) LastReadAtGt(v time.Time) Query      { return q.Where(LastReadAt.Gt(v)) }
-func (q Query) LastReadAtGte(v time.Time) Query     { return q.Where(LastReadAt.Gte(v)) }
-func (q Query) LastReadAtLt(v time.Time) Query      { return q.Where(LastReadAt.Lt(v)) }
-func (q Query) LastReadAtLte(v time.Time) Query     { return q.Where(LastReadAt.Lte(v)) }
-func (q Query) LastReadAtIsNull() Query             { return q.Where(LastReadAt.IsNull()) }
-func (q Query) LastReadAtIsNotNull() Query          { return q.Where(LastReadAt.IsNotNull()) }
-func (q Query) IdleSinceEq(v time.Time) Query       { return q.Where(IdleSince.Eq(v)) }
-func (q Query) IdleSinceNotEq(v time.Time) Query    { return q.Where(IdleSince.NotEq(v)) }
-func (q Query) IdleSinceGt(v time.Time) Query       { return q.Where(IdleSince.Gt(v)) }
-func (q Query) IdleSinceGte(v time.Time) Query      { return q.Where(IdleSince.Gte(v)) }
-func (q Query) IdleSinceLt(v time.Time) Query       { return q.Where(IdleSince.Lt(v)) }
-func (q Query) IdleSinceLte(v time.Time) Query      { return q.Where(IdleSince.Lte(v)) }
-func (q Query) IdleSinceIsNull() Query              { return q.Where(IdleSince.IsNull()) }
-func (q Query) IdleSinceIsNotNull() Query           { return q.Where(IdleSince.IsNotNull()) }
-func (q Query) PrevRetainedEq(v int64) Query        { return q.Where(PrevRetained.Eq(v)) }
-func (q Query) PrevRetainedNotEq(v int64) Query     { return q.Where(PrevRetained.NotEq(v)) }
-func (q Query) PrevRetainedGt(v int64) Query        { return q.Where(PrevRetained.Gt(v)) }
-func (q Query) PrevRetainedGte(v int64) Query       { return q.Where(PrevRetained.Gte(v)) }
-func (q Query) PrevRetainedLt(v int64) Query        { return q.Where(PrevRetained.Lt(v)) }
-func (q Query) PrevRetainedLte(v int64) Query       { return q.Where(PrevRetained.Lte(v)) }
-func (q Query) PrevRetainedIn(v ...int64) Query     { return q.Where(PrevRetained.In(v...)) }
-func (q Query) PrevRetainedNotIn(v ...int64) Query  { return q.Where(PrevRetained.NotIn(v...)) }
-func (q Query) PrevRetainedIsNull() Query           { return q.Where(PrevRetained.IsNull()) }
-func (q Query) PrevRetainedIsNotNull() Query        { return q.Where(PrevRetained.IsNotNull()) }
-func (q Query) PrevAtEq(v time.Time) Query          { return q.Where(PrevAt.Eq(v)) }
-func (q Query) PrevAtNotEq(v time.Time) Query       { return q.Where(PrevAt.NotEq(v)) }
-func (q Query) PrevAtGt(v time.Time) Query          { return q.Where(PrevAt.Gt(v)) }
-func (q Query) PrevAtGte(v time.Time) Query         { return q.Where(PrevAt.Gte(v)) }
-func (q Query) PrevAtLt(v time.Time) Query          { return q.Where(PrevAt.Lt(v)) }
-func (q Query) PrevAtLte(v time.Time) Query         { return q.Where(PrevAt.Lte(v)) }
-func (q Query) PrevAtIsNull() Query                 { return q.Where(PrevAt.IsNull()) }
-func (q Query) PrevAtIsNotNull() Query              { return q.Where(PrevAt.IsNotNull()) }
-func (q Query) GrowthBphEq(v int64) Query           { return q.Where(GrowthBph.Eq(v)) }
-func (q Query) GrowthBphNotEq(v int64) Query        { return q.Where(GrowthBph.NotEq(v)) }
-func (q Query) GrowthBphGt(v int64) Query           { return q.Where(GrowthBph.Gt(v)) }
-func (q Query) GrowthBphGte(v int64) Query          { return q.Where(GrowthBph.Gte(v)) }
-func (q Query) GrowthBphLt(v int64) Query           { return q.Where(GrowthBph.Lt(v)) }
-func (q Query) GrowthBphLte(v int64) Query          { return q.Where(GrowthBph.Lte(v)) }
-func (q Query) GrowthBphIn(v ...int64) Query        { return q.Where(GrowthBph.In(v...)) }
-func (q Query) GrowthBphNotIn(v ...int64) Query     { return q.Where(GrowthBph.NotIn(v...)) }
-func (q Query) AlertedEq(v string) Query            { return q.Where(Alerted.Eq(v)) }
-func (q Query) AlertedNotEq(v string) Query         { return q.Where(Alerted.NotEq(v)) }
-func (q Query) AlertedGt(v string) Query            { return q.Where(Alerted.Gt(v)) }
-func (q Query) AlertedGte(v string) Query           { return q.Where(Alerted.Gte(v)) }
-func (q Query) AlertedLt(v string) Query            { return q.Where(Alerted.Lt(v)) }
-func (q Query) AlertedLte(v string) Query           { return q.Where(Alerted.Lte(v)) }
-func (q Query) AlertedEqLower(v string) Query       { return q.Where(Alerted.EqLower(v)) }
-func (q Query) AlertedLike(v string) Query          { return q.Where(Alerted.Like(v)) }
-func (q Query) AlertedILike(v string) Query         { return q.Where(Alerted.ILike(v)) }
-func (q Query) AlertedIn(v ...string) Query         { return q.Where(Alerted.In(v...)) }
-func (q Query) AlertedNotIn(v ...string) Query      { return q.Where(Alerted.NotIn(v...)) }
-func (q Query) AlertedHasPrefix(v string) Query     { return q.Where(Alerted.HasPrefix(v)) }
-func (q Query) AlertedHasSuffix(v string) Query     { return q.Where(Alerted.HasSuffix(v)) }
-func (q Query) AlertedContains(v string) Query      { return q.Where(Alerted.Contains(v)) }
-func (q Query) QuietUntilEq(v time.Time) Query      { return q.Where(QuietUntil.Eq(v)) }
-func (q Query) QuietUntilNotEq(v time.Time) Query   { return q.Where(QuietUntil.NotEq(v)) }
-func (q Query) QuietUntilGt(v time.Time) Query      { return q.Where(QuietUntil.Gt(v)) }
-func (q Query) QuietUntilGte(v time.Time) Query     { return q.Where(QuietUntil.Gte(v)) }
-func (q Query) QuietUntilLt(v time.Time) Query      { return q.Where(QuietUntil.Lt(v)) }
-func (q Query) QuietUntilLte(v time.Time) Query     { return q.Where(QuietUntil.Lte(v)) }
-func (q Query) QuietUntilIsNull() Query             { return q.Where(QuietUntil.IsNull()) }
-func (q Query) QuietUntilIsNotNull() Query          { return q.Where(QuietUntil.IsNotNull()) }
-func (q Query) QuietByEq(v string) Query            { return q.Where(QuietBy.Eq(v)) }
-func (q Query) QuietByNotEq(v string) Query         { return q.Where(QuietBy.NotEq(v)) }
-func (q Query) QuietByGt(v string) Query            { return q.Where(QuietBy.Gt(v)) }
-func (q Query) QuietByGte(v string) Query           { return q.Where(QuietBy.Gte(v)) }
-func (q Query) QuietByLt(v string) Query            { return q.Where(QuietBy.Lt(v)) }
-func (q Query) QuietByLte(v string) Query           { return q.Where(QuietBy.Lte(v)) }
-func (q Query) QuietByEqLower(v string) Query       { return q.Where(QuietBy.EqLower(v)) }
-func (q Query) QuietByLike(v string) Query          { return q.Where(QuietBy.Like(v)) }
-func (q Query) QuietByILike(v string) Query         { return q.Where(QuietBy.ILike(v)) }
-func (q Query) QuietByIn(v ...string) Query         { return q.Where(QuietBy.In(v...)) }
-func (q Query) QuietByNotIn(v ...string) Query      { return q.Where(QuietBy.NotIn(v...)) }
-func (q Query) QuietByHasPrefix(v string) Query     { return q.Where(QuietBy.HasPrefix(v)) }
-func (q Query) QuietByHasSuffix(v string) Query     { return q.Where(QuietBy.HasSuffix(v)) }
-func (q Query) QuietByContains(v string) Query      { return q.Where(QuietBy.Contains(v)) }
-func (q Query) GoneAtEq(v time.Time) Query          { return q.Where(GoneAt.Eq(v)) }
-func (q Query) GoneAtNotEq(v time.Time) Query       { return q.Where(GoneAt.NotEq(v)) }
-func (q Query) GoneAtGt(v time.Time) Query          { return q.Where(GoneAt.Gt(v)) }
-func (q Query) GoneAtGte(v time.Time) Query         { return q.Where(GoneAt.Gte(v)) }
-func (q Query) GoneAtLt(v time.Time) Query          { return q.Where(GoneAt.Lt(v)) }
-func (q Query) GoneAtLte(v time.Time) Query         { return q.Where(GoneAt.Lte(v)) }
-func (q Query) GoneAtIsNull() Query                 { return q.Where(GoneAt.IsNull()) }
-func (q Query) GoneAtIsNotNull() Query              { return q.Where(GoneAt.IsNotNull()) }
+func (q Query) AssetIDEq(v [16]byte) Query           { return q.Where(AssetID.Eq(v)) }
+func (q Query) AssetIDNotEq(v [16]byte) Query        { return q.Where(AssetID.NotEq(v)) }
+func (q Query) AssetIDIn(v ...[16]byte) Query        { return q.Where(AssetID.In(v...)) }
+func (q Query) AssetIDNotIn(v ...[16]byte) Query     { return q.Where(AssetID.NotIn(v...)) }
+func (q Query) PortEq(v int32) Query                 { return q.Where(Port.Eq(v)) }
+func (q Query) PortNotEq(v int32) Query              { return q.Where(Port.NotEq(v)) }
+func (q Query) PortGt(v int32) Query                 { return q.Where(Port.Gt(v)) }
+func (q Query) PortGte(v int32) Query                { return q.Where(Port.Gte(v)) }
+func (q Query) PortLt(v int32) Query                 { return q.Where(Port.Lt(v)) }
+func (q Query) PortLte(v int32) Query                { return q.Where(Port.Lte(v)) }
+func (q Query) PortIn(v ...int32) Query              { return q.Where(Port.In(v...)) }
+func (q Query) PortNotIn(v ...int32) Query           { return q.Where(Port.NotIn(v...)) }
+func (q Query) NameEq(v string) Query                { return q.Where(Name.Eq(v)) }
+func (q Query) NameNotEq(v string) Query             { return q.Where(Name.NotEq(v)) }
+func (q Query) NameGt(v string) Query                { return q.Where(Name.Gt(v)) }
+func (q Query) NameGte(v string) Query               { return q.Where(Name.Gte(v)) }
+func (q Query) NameLt(v string) Query                { return q.Where(Name.Lt(v)) }
+func (q Query) NameLte(v string) Query               { return q.Where(Name.Lte(v)) }
+func (q Query) NameEqLower(v string) Query           { return q.Where(Name.EqLower(v)) }
+func (q Query) NameLike(v string) Query              { return q.Where(Name.Like(v)) }
+func (q Query) NameILike(v string) Query             { return q.Where(Name.ILike(v)) }
+func (q Query) NameIn(v ...string) Query             { return q.Where(Name.In(v...)) }
+func (q Query) NameNotIn(v ...string) Query          { return q.Where(Name.NotIn(v...)) }
+func (q Query) NameHasPrefix(v string) Query         { return q.Where(Name.HasPrefix(v)) }
+func (q Query) NameHasSuffix(v string) Query         { return q.Where(Name.HasSuffix(v)) }
+func (q Query) NameContains(v string) Query          { return q.Where(Name.Contains(v)) }
+func (q Query) SlotTypeEq(v string) Query            { return q.Where(SlotType.Eq(v)) }
+func (q Query) SlotTypeNotEq(v string) Query         { return q.Where(SlotType.NotEq(v)) }
+func (q Query) SlotTypeGt(v string) Query            { return q.Where(SlotType.Gt(v)) }
+func (q Query) SlotTypeGte(v string) Query           { return q.Where(SlotType.Gte(v)) }
+func (q Query) SlotTypeLt(v string) Query            { return q.Where(SlotType.Lt(v)) }
+func (q Query) SlotTypeLte(v string) Query           { return q.Where(SlotType.Lte(v)) }
+func (q Query) SlotTypeEqLower(v string) Query       { return q.Where(SlotType.EqLower(v)) }
+func (q Query) SlotTypeLike(v string) Query          { return q.Where(SlotType.Like(v)) }
+func (q Query) SlotTypeILike(v string) Query         { return q.Where(SlotType.ILike(v)) }
+func (q Query) SlotTypeIn(v ...string) Query         { return q.Where(SlotType.In(v...)) }
+func (q Query) SlotTypeNotIn(v ...string) Query      { return q.Where(SlotType.NotIn(v...)) }
+func (q Query) SlotTypeHasPrefix(v string) Query     { return q.Where(SlotType.HasPrefix(v)) }
+func (q Query) SlotTypeHasSuffix(v string) Query     { return q.Where(SlotType.HasSuffix(v)) }
+func (q Query) SlotTypeContains(v string) Query      { return q.Where(SlotType.Contains(v)) }
+func (q Query) PluginEq(v string) Query              { return q.Where(Plugin.Eq(v)) }
+func (q Query) PluginNotEq(v string) Query           { return q.Where(Plugin.NotEq(v)) }
+func (q Query) PluginGt(v string) Query              { return q.Where(Plugin.Gt(v)) }
+func (q Query) PluginGte(v string) Query             { return q.Where(Plugin.Gte(v)) }
+func (q Query) PluginLt(v string) Query              { return q.Where(Plugin.Lt(v)) }
+func (q Query) PluginLte(v string) Query             { return q.Where(Plugin.Lte(v)) }
+func (q Query) PluginEqLower(v string) Query         { return q.Where(Plugin.EqLower(v)) }
+func (q Query) PluginLike(v string) Query            { return q.Where(Plugin.Like(v)) }
+func (q Query) PluginILike(v string) Query           { return q.Where(Plugin.ILike(v)) }
+func (q Query) PluginIn(v ...string) Query           { return q.Where(Plugin.In(v...)) }
+func (q Query) PluginNotIn(v ...string) Query        { return q.Where(Plugin.NotIn(v...)) }
+func (q Query) PluginHasPrefix(v string) Query       { return q.Where(Plugin.HasPrefix(v)) }
+func (q Query) PluginHasSuffix(v string) Query       { return q.Where(Plugin.HasSuffix(v)) }
+func (q Query) PluginContains(v string) Query        { return q.Where(Plugin.Contains(v)) }
+func (q Query) DatabaseEq(v string) Query            { return q.Where(Database.Eq(v)) }
+func (q Query) DatabaseNotEq(v string) Query         { return q.Where(Database.NotEq(v)) }
+func (q Query) DatabaseGt(v string) Query            { return q.Where(Database.Gt(v)) }
+func (q Query) DatabaseGte(v string) Query           { return q.Where(Database.Gte(v)) }
+func (q Query) DatabaseLt(v string) Query            { return q.Where(Database.Lt(v)) }
+func (q Query) DatabaseLte(v string) Query           { return q.Where(Database.Lte(v)) }
+func (q Query) DatabaseEqLower(v string) Query       { return q.Where(Database.EqLower(v)) }
+func (q Query) DatabaseLike(v string) Query          { return q.Where(Database.Like(v)) }
+func (q Query) DatabaseILike(v string) Query         { return q.Where(Database.ILike(v)) }
+func (q Query) DatabaseIn(v ...string) Query         { return q.Where(Database.In(v...)) }
+func (q Query) DatabaseNotIn(v ...string) Query      { return q.Where(Database.NotIn(v...)) }
+func (q Query) DatabaseHasPrefix(v string) Query     { return q.Where(Database.HasPrefix(v)) }
+func (q Query) DatabaseHasSuffix(v string) Query     { return q.Where(Database.HasSuffix(v)) }
+func (q Query) DatabaseContains(v string) Query      { return q.Where(Database.Contains(v)) }
+func (q Query) ActiveEq(v bool) Query                { return q.Where(Active.Eq(v)) }
+func (q Query) ActiveNotEq(v bool) Query             { return q.Where(Active.NotEq(v)) }
+func (q Query) WalStatusEq(v string) Query           { return q.Where(WalStatus.Eq(v)) }
+func (q Query) WalStatusNotEq(v string) Query        { return q.Where(WalStatus.NotEq(v)) }
+func (q Query) WalStatusGt(v string) Query           { return q.Where(WalStatus.Gt(v)) }
+func (q Query) WalStatusGte(v string) Query          { return q.Where(WalStatus.Gte(v)) }
+func (q Query) WalStatusLt(v string) Query           { return q.Where(WalStatus.Lt(v)) }
+func (q Query) WalStatusLte(v string) Query          { return q.Where(WalStatus.Lte(v)) }
+func (q Query) WalStatusEqLower(v string) Query      { return q.Where(WalStatus.EqLower(v)) }
+func (q Query) WalStatusLike(v string) Query         { return q.Where(WalStatus.Like(v)) }
+func (q Query) WalStatusILike(v string) Query        { return q.Where(WalStatus.ILike(v)) }
+func (q Query) WalStatusIn(v ...string) Query        { return q.Where(WalStatus.In(v...)) }
+func (q Query) WalStatusNotIn(v ...string) Query     { return q.Where(WalStatus.NotIn(v...)) }
+func (q Query) WalStatusHasPrefix(v string) Query    { return q.Where(WalStatus.HasPrefix(v)) }
+func (q Query) WalStatusHasSuffix(v string) Query    { return q.Where(WalStatus.HasSuffix(v)) }
+func (q Query) WalStatusContains(v string) Query     { return q.Where(WalStatus.Contains(v)) }
+func (q Query) RetainedBytesEq(v int64) Query        { return q.Where(RetainedBytes.Eq(v)) }
+func (q Query) RetainedBytesNotEq(v int64) Query     { return q.Where(RetainedBytes.NotEq(v)) }
+func (q Query) RetainedBytesGt(v int64) Query        { return q.Where(RetainedBytes.Gt(v)) }
+func (q Query) RetainedBytesGte(v int64) Query       { return q.Where(RetainedBytes.Gte(v)) }
+func (q Query) RetainedBytesLt(v int64) Query        { return q.Where(RetainedBytes.Lt(v)) }
+func (q Query) RetainedBytesLte(v int64) Query       { return q.Where(RetainedBytes.Lte(v)) }
+func (q Query) RetainedBytesIn(v ...int64) Query     { return q.Where(RetainedBytes.In(v...)) }
+func (q Query) RetainedBytesNotIn(v ...int64) Query  { return q.Where(RetainedBytes.NotIn(v...)) }
+func (q Query) LagBytesEq(v int64) Query             { return q.Where(LagBytes.Eq(v)) }
+func (q Query) LagBytesNotEq(v int64) Query          { return q.Where(LagBytes.NotEq(v)) }
+func (q Query) LagBytesGt(v int64) Query             { return q.Where(LagBytes.Gt(v)) }
+func (q Query) LagBytesGte(v int64) Query            { return q.Where(LagBytes.Gte(v)) }
+func (q Query) LagBytesLt(v int64) Query             { return q.Where(LagBytes.Lt(v)) }
+func (q Query) LagBytesLte(v int64) Query            { return q.Where(LagBytes.Lte(v)) }
+func (q Query) LagBytesIn(v ...int64) Query          { return q.Where(LagBytes.In(v...)) }
+func (q Query) LagBytesNotIn(v ...int64) Query       { return q.Where(LagBytes.NotIn(v...)) }
+func (q Query) FailoverEq(v bool) Query              { return q.Where(Failover.Eq(v)) }
+func (q Query) FailoverNotEq(v bool) Query           { return q.Where(Failover.NotEq(v)) }
+func (q Query) FailoverIsNull() Query                { return q.Where(Failover.IsNull()) }
+func (q Query) FailoverIsNotNull() Query             { return q.Where(Failover.IsNotNull()) }
+func (q Query) SpillBytesEq(v int64) Query           { return q.Where(SpillBytes.Eq(v)) }
+func (q Query) SpillBytesNotEq(v int64) Query        { return q.Where(SpillBytes.NotEq(v)) }
+func (q Query) SpillBytesGt(v int64) Query           { return q.Where(SpillBytes.Gt(v)) }
+func (q Query) SpillBytesGte(v int64) Query          { return q.Where(SpillBytes.Gte(v)) }
+func (q Query) SpillBytesLt(v int64) Query           { return q.Where(SpillBytes.Lt(v)) }
+func (q Query) SpillBytesLte(v int64) Query          { return q.Where(SpillBytes.Lte(v)) }
+func (q Query) SpillBytesIn(v ...int64) Query        { return q.Where(SpillBytes.In(v...)) }
+func (q Query) SpillBytesNotIn(v ...int64) Query     { return q.Where(SpillBytes.NotIn(v...)) }
+func (q Query) ReaderAppEq(v string) Query           { return q.Where(ReaderApp.Eq(v)) }
+func (q Query) ReaderAppNotEq(v string) Query        { return q.Where(ReaderApp.NotEq(v)) }
+func (q Query) ReaderAppGt(v string) Query           { return q.Where(ReaderApp.Gt(v)) }
+func (q Query) ReaderAppGte(v string) Query          { return q.Where(ReaderApp.Gte(v)) }
+func (q Query) ReaderAppLt(v string) Query           { return q.Where(ReaderApp.Lt(v)) }
+func (q Query) ReaderAppLte(v string) Query          { return q.Where(ReaderApp.Lte(v)) }
+func (q Query) ReaderAppEqLower(v string) Query      { return q.Where(ReaderApp.EqLower(v)) }
+func (q Query) ReaderAppLike(v string) Query         { return q.Where(ReaderApp.Like(v)) }
+func (q Query) ReaderAppILike(v string) Query        { return q.Where(ReaderApp.ILike(v)) }
+func (q Query) ReaderAppIn(v ...string) Query        { return q.Where(ReaderApp.In(v...)) }
+func (q Query) ReaderAppNotIn(v ...string) Query     { return q.Where(ReaderApp.NotIn(v...)) }
+func (q Query) ReaderAppHasPrefix(v string) Query    { return q.Where(ReaderApp.HasPrefix(v)) }
+func (q Query) ReaderAppHasSuffix(v string) Query    { return q.Where(ReaderApp.HasSuffix(v)) }
+func (q Query) ReaderAppContains(v string) Query     { return q.Where(ReaderApp.Contains(v)) }
+func (q Query) ReaderAddrEq(v string) Query          { return q.Where(ReaderAddr.Eq(v)) }
+func (q Query) ReaderAddrNotEq(v string) Query       { return q.Where(ReaderAddr.NotEq(v)) }
+func (q Query) ReaderAddrGt(v string) Query          { return q.Where(ReaderAddr.Gt(v)) }
+func (q Query) ReaderAddrGte(v string) Query         { return q.Where(ReaderAddr.Gte(v)) }
+func (q Query) ReaderAddrLt(v string) Query          { return q.Where(ReaderAddr.Lt(v)) }
+func (q Query) ReaderAddrLte(v string) Query         { return q.Where(ReaderAddr.Lte(v)) }
+func (q Query) ReaderAddrEqLower(v string) Query     { return q.Where(ReaderAddr.EqLower(v)) }
+func (q Query) ReaderAddrLike(v string) Query        { return q.Where(ReaderAddr.Like(v)) }
+func (q Query) ReaderAddrILike(v string) Query       { return q.Where(ReaderAddr.ILike(v)) }
+func (q Query) ReaderAddrIn(v ...string) Query       { return q.Where(ReaderAddr.In(v...)) }
+func (q Query) ReaderAddrNotIn(v ...string) Query    { return q.Where(ReaderAddr.NotIn(v...)) }
+func (q Query) ReaderAddrHasPrefix(v string) Query   { return q.Where(ReaderAddr.HasPrefix(v)) }
+func (q Query) ReaderAddrHasSuffix(v string) Query   { return q.Where(ReaderAddr.HasSuffix(v)) }
+func (q Query) ReaderAddrContains(v string) Query    { return q.Where(ReaderAddr.Contains(v)) }
+func (q Query) ReaderUserEq(v string) Query          { return q.Where(ReaderUser.Eq(v)) }
+func (q Query) ReaderUserNotEq(v string) Query       { return q.Where(ReaderUser.NotEq(v)) }
+func (q Query) ReaderUserGt(v string) Query          { return q.Where(ReaderUser.Gt(v)) }
+func (q Query) ReaderUserGte(v string) Query         { return q.Where(ReaderUser.Gte(v)) }
+func (q Query) ReaderUserLt(v string) Query          { return q.Where(ReaderUser.Lt(v)) }
+func (q Query) ReaderUserLte(v string) Query         { return q.Where(ReaderUser.Lte(v)) }
+func (q Query) ReaderUserEqLower(v string) Query     { return q.Where(ReaderUser.EqLower(v)) }
+func (q Query) ReaderUserLike(v string) Query        { return q.Where(ReaderUser.Like(v)) }
+func (q Query) ReaderUserILike(v string) Query       { return q.Where(ReaderUser.ILike(v)) }
+func (q Query) ReaderUserIn(v ...string) Query       { return q.Where(ReaderUser.In(v...)) }
+func (q Query) ReaderUserNotIn(v ...string) Query    { return q.Where(ReaderUser.NotIn(v...)) }
+func (q Query) ReaderUserHasPrefix(v string) Query   { return q.Where(ReaderUser.HasPrefix(v)) }
+func (q Query) ReaderUserHasSuffix(v string) Query   { return q.Where(ReaderUser.HasSuffix(v)) }
+func (q Query) ReaderUserContains(v string) Query    { return q.Where(ReaderUser.Contains(v)) }
+func (q Query) FirstSeenEq(v time.Time) Query        { return q.Where(FirstSeen.Eq(v)) }
+func (q Query) FirstSeenNotEq(v time.Time) Query     { return q.Where(FirstSeen.NotEq(v)) }
+func (q Query) FirstSeenGt(v time.Time) Query        { return q.Where(FirstSeen.Gt(v)) }
+func (q Query) FirstSeenGte(v time.Time) Query       { return q.Where(FirstSeen.Gte(v)) }
+func (q Query) FirstSeenLt(v time.Time) Query        { return q.Where(FirstSeen.Lt(v)) }
+func (q Query) FirstSeenLte(v time.Time) Query       { return q.Where(FirstSeen.Lte(v)) }
+func (q Query) LastReadAtEq(v time.Time) Query       { return q.Where(LastReadAt.Eq(v)) }
+func (q Query) LastReadAtNotEq(v time.Time) Query    { return q.Where(LastReadAt.NotEq(v)) }
+func (q Query) LastReadAtGt(v time.Time) Query       { return q.Where(LastReadAt.Gt(v)) }
+func (q Query) LastReadAtGte(v time.Time) Query      { return q.Where(LastReadAt.Gte(v)) }
+func (q Query) LastReadAtLt(v time.Time) Query       { return q.Where(LastReadAt.Lt(v)) }
+func (q Query) LastReadAtLte(v time.Time) Query      { return q.Where(LastReadAt.Lte(v)) }
+func (q Query) LastReadAtIsNull() Query              { return q.Where(LastReadAt.IsNull()) }
+func (q Query) LastReadAtIsNotNull() Query           { return q.Where(LastReadAt.IsNotNull()) }
+func (q Query) IdleSinceEq(v time.Time) Query        { return q.Where(IdleSince.Eq(v)) }
+func (q Query) IdleSinceNotEq(v time.Time) Query     { return q.Where(IdleSince.NotEq(v)) }
+func (q Query) IdleSinceGt(v time.Time) Query        { return q.Where(IdleSince.Gt(v)) }
+func (q Query) IdleSinceGte(v time.Time) Query       { return q.Where(IdleSince.Gte(v)) }
+func (q Query) IdleSinceLt(v time.Time) Query        { return q.Where(IdleSince.Lt(v)) }
+func (q Query) IdleSinceLte(v time.Time) Query       { return q.Where(IdleSince.Lte(v)) }
+func (q Query) IdleSinceIsNull() Query               { return q.Where(IdleSince.IsNull()) }
+func (q Query) IdleSinceIsNotNull() Query            { return q.Where(IdleSince.IsNotNull()) }
+func (q Query) PrevRetainedEq(v int64) Query         { return q.Where(PrevRetained.Eq(v)) }
+func (q Query) PrevRetainedNotEq(v int64) Query      { return q.Where(PrevRetained.NotEq(v)) }
+func (q Query) PrevRetainedGt(v int64) Query         { return q.Where(PrevRetained.Gt(v)) }
+func (q Query) PrevRetainedGte(v int64) Query        { return q.Where(PrevRetained.Gte(v)) }
+func (q Query) PrevRetainedLt(v int64) Query         { return q.Where(PrevRetained.Lt(v)) }
+func (q Query) PrevRetainedLte(v int64) Query        { return q.Where(PrevRetained.Lte(v)) }
+func (q Query) PrevRetainedIn(v ...int64) Query      { return q.Where(PrevRetained.In(v...)) }
+func (q Query) PrevRetainedNotIn(v ...int64) Query   { return q.Where(PrevRetained.NotIn(v...)) }
+func (q Query) PrevRetainedIsNull() Query            { return q.Where(PrevRetained.IsNull()) }
+func (q Query) PrevRetainedIsNotNull() Query         { return q.Where(PrevRetained.IsNotNull()) }
+func (q Query) PrevAtEq(v time.Time) Query           { return q.Where(PrevAt.Eq(v)) }
+func (q Query) PrevAtNotEq(v time.Time) Query        { return q.Where(PrevAt.NotEq(v)) }
+func (q Query) PrevAtGt(v time.Time) Query           { return q.Where(PrevAt.Gt(v)) }
+func (q Query) PrevAtGte(v time.Time) Query          { return q.Where(PrevAt.Gte(v)) }
+func (q Query) PrevAtLt(v time.Time) Query           { return q.Where(PrevAt.Lt(v)) }
+func (q Query) PrevAtLte(v time.Time) Query          { return q.Where(PrevAt.Lte(v)) }
+func (q Query) PrevAtIsNull() Query                  { return q.Where(PrevAt.IsNull()) }
+func (q Query) PrevAtIsNotNull() Query               { return q.Where(PrevAt.IsNotNull()) }
+func (q Query) GrowthBphEq(v int64) Query            { return q.Where(GrowthBph.Eq(v)) }
+func (q Query) GrowthBphNotEq(v int64) Query         { return q.Where(GrowthBph.NotEq(v)) }
+func (q Query) GrowthBphGt(v int64) Query            { return q.Where(GrowthBph.Gt(v)) }
+func (q Query) GrowthBphGte(v int64) Query           { return q.Where(GrowthBph.Gte(v)) }
+func (q Query) GrowthBphLt(v int64) Query            { return q.Where(GrowthBph.Lt(v)) }
+func (q Query) GrowthBphLte(v int64) Query           { return q.Where(GrowthBph.Lte(v)) }
+func (q Query) GrowthBphIn(v ...int64) Query         { return q.Where(GrowthBph.In(v...)) }
+func (q Query) GrowthBphNotIn(v ...int64) Query      { return q.Where(GrowthBph.NotIn(v...)) }
+func (q Query) AlertedEq(v string) Query             { return q.Where(Alerted.Eq(v)) }
+func (q Query) AlertedNotEq(v string) Query          { return q.Where(Alerted.NotEq(v)) }
+func (q Query) AlertedGt(v string) Query             { return q.Where(Alerted.Gt(v)) }
+func (q Query) AlertedGte(v string) Query            { return q.Where(Alerted.Gte(v)) }
+func (q Query) AlertedLt(v string) Query             { return q.Where(Alerted.Lt(v)) }
+func (q Query) AlertedLte(v string) Query            { return q.Where(Alerted.Lte(v)) }
+func (q Query) AlertedEqLower(v string) Query        { return q.Where(Alerted.EqLower(v)) }
+func (q Query) AlertedLike(v string) Query           { return q.Where(Alerted.Like(v)) }
+func (q Query) AlertedILike(v string) Query          { return q.Where(Alerted.ILike(v)) }
+func (q Query) AlertedIn(v ...string) Query          { return q.Where(Alerted.In(v...)) }
+func (q Query) AlertedNotIn(v ...string) Query       { return q.Where(Alerted.NotIn(v...)) }
+func (q Query) AlertedHasPrefix(v string) Query      { return q.Where(Alerted.HasPrefix(v)) }
+func (q Query) AlertedHasSuffix(v string) Query      { return q.Where(Alerted.HasSuffix(v)) }
+func (q Query) AlertedContains(v string) Query       { return q.Where(Alerted.Contains(v)) }
+func (q Query) QuietUntilEq(v time.Time) Query       { return q.Where(QuietUntil.Eq(v)) }
+func (q Query) QuietUntilNotEq(v time.Time) Query    { return q.Where(QuietUntil.NotEq(v)) }
+func (q Query) QuietUntilGt(v time.Time) Query       { return q.Where(QuietUntil.Gt(v)) }
+func (q Query) QuietUntilGte(v time.Time) Query      { return q.Where(QuietUntil.Gte(v)) }
+func (q Query) QuietUntilLt(v time.Time) Query       { return q.Where(QuietUntil.Lt(v)) }
+func (q Query) QuietUntilLte(v time.Time) Query      { return q.Where(QuietUntil.Lte(v)) }
+func (q Query) QuietUntilIsNull() Query              { return q.Where(QuietUntil.IsNull()) }
+func (q Query) QuietUntilIsNotNull() Query           { return q.Where(QuietUntil.IsNotNull()) }
+func (q Query) QuietByEq(v string) Query             { return q.Where(QuietBy.Eq(v)) }
+func (q Query) QuietByNotEq(v string) Query          { return q.Where(QuietBy.NotEq(v)) }
+func (q Query) QuietByGt(v string) Query             { return q.Where(QuietBy.Gt(v)) }
+func (q Query) QuietByGte(v string) Query            { return q.Where(QuietBy.Gte(v)) }
+func (q Query) QuietByLt(v string) Query             { return q.Where(QuietBy.Lt(v)) }
+func (q Query) QuietByLte(v string) Query            { return q.Where(QuietBy.Lte(v)) }
+func (q Query) QuietByEqLower(v string) Query        { return q.Where(QuietBy.EqLower(v)) }
+func (q Query) QuietByLike(v string) Query           { return q.Where(QuietBy.Like(v)) }
+func (q Query) QuietByILike(v string) Query          { return q.Where(QuietBy.ILike(v)) }
+func (q Query) QuietByIn(v ...string) Query          { return q.Where(QuietBy.In(v...)) }
+func (q Query) QuietByNotIn(v ...string) Query       { return q.Where(QuietBy.NotIn(v...)) }
+func (q Query) QuietByHasPrefix(v string) Query      { return q.Where(QuietBy.HasPrefix(v)) }
+func (q Query) QuietByHasSuffix(v string) Query      { return q.Where(QuietBy.HasSuffix(v)) }
+func (q Query) QuietByContains(v string) Query       { return q.Where(QuietBy.Contains(v)) }
+func (q Query) GoneAtEq(v time.Time) Query           { return q.Where(GoneAt.Eq(v)) }
+func (q Query) GoneAtNotEq(v time.Time) Query        { return q.Where(GoneAt.NotEq(v)) }
+func (q Query) GoneAtGt(v time.Time) Query           { return q.Where(GoneAt.Gt(v)) }
+func (q Query) GoneAtGte(v time.Time) Query          { return q.Where(GoneAt.Gte(v)) }
+func (q Query) GoneAtLt(v time.Time) Query           { return q.Where(GoneAt.Lt(v)) }
+func (q Query) GoneAtLte(v time.Time) Query          { return q.Where(GoneAt.Lte(v)) }
+func (q Query) GoneAtIsNull() Query                  { return q.Where(GoneAt.IsNull()) }
+func (q Query) GoneAtIsNotNull() Query               { return q.Where(GoneAt.IsNotNull()) }
+func (q Query) SentBehindEq(v int64) Query           { return q.Where(SentBehind.Eq(v)) }
+func (q Query) SentBehindNotEq(v int64) Query        { return q.Where(SentBehind.NotEq(v)) }
+func (q Query) SentBehindGt(v int64) Query           { return q.Where(SentBehind.Gt(v)) }
+func (q Query) SentBehindGte(v int64) Query          { return q.Where(SentBehind.Gte(v)) }
+func (q Query) SentBehindLt(v int64) Query           { return q.Where(SentBehind.Lt(v)) }
+func (q Query) SentBehindLte(v int64) Query          { return q.Where(SentBehind.Lte(v)) }
+func (q Query) SentBehindIn(v ...int64) Query        { return q.Where(SentBehind.In(v...)) }
+func (q Query) SentBehindNotIn(v ...int64) Query     { return q.Where(SentBehind.NotIn(v...)) }
+func (q Query) ReadBytesEq(v int64) Query            { return q.Where(ReadBytes.Eq(v)) }
+func (q Query) ReadBytesNotEq(v int64) Query         { return q.Where(ReadBytes.NotEq(v)) }
+func (q Query) ReadBytesGt(v int64) Query            { return q.Where(ReadBytes.Gt(v)) }
+func (q Query) ReadBytesGte(v int64) Query           { return q.Where(ReadBytes.Gte(v)) }
+func (q Query) ReadBytesLt(v int64) Query            { return q.Where(ReadBytes.Lt(v)) }
+func (q Query) ReadBytesLte(v int64) Query           { return q.Where(ReadBytes.Lte(v)) }
+func (q Query) ReadBytesIn(v ...int64) Query         { return q.Where(ReadBytes.In(v...)) }
+func (q Query) ReadBytesNotIn(v ...int64) Query      { return q.Where(ReadBytes.NotIn(v...)) }
+func (q Query) ReaderAgeSEq(v int64) Query           { return q.Where(ReaderAgeS.Eq(v)) }
+func (q Query) ReaderAgeSNotEq(v int64) Query        { return q.Where(ReaderAgeS.NotEq(v)) }
+func (q Query) ReaderAgeSGt(v int64) Query           { return q.Where(ReaderAgeS.Gt(v)) }
+func (q Query) ReaderAgeSGte(v int64) Query          { return q.Where(ReaderAgeS.Gte(v)) }
+func (q Query) ReaderAgeSLt(v int64) Query           { return q.Where(ReaderAgeS.Lt(v)) }
+func (q Query) ReaderAgeSLte(v int64) Query          { return q.Where(ReaderAgeS.Lte(v)) }
+func (q Query) ReaderAgeSIn(v ...int64) Query        { return q.Where(ReaderAgeS.In(v...)) }
+func (q Query) ReaderAgeSNotIn(v ...int64) Query     { return q.Where(ReaderAgeS.NotIn(v...)) }
+func (q Query) ReaderStartEq(v string) Query         { return q.Where(ReaderStart.Eq(v)) }
+func (q Query) ReaderStartNotEq(v string) Query      { return q.Where(ReaderStart.NotEq(v)) }
+func (q Query) ReaderStartGt(v string) Query         { return q.Where(ReaderStart.Gt(v)) }
+func (q Query) ReaderStartGte(v string) Query        { return q.Where(ReaderStart.Gte(v)) }
+func (q Query) ReaderStartLt(v string) Query         { return q.Where(ReaderStart.Lt(v)) }
+func (q Query) ReaderStartLte(v string) Query        { return q.Where(ReaderStart.Lte(v)) }
+func (q Query) ReaderStartEqLower(v string) Query    { return q.Where(ReaderStart.EqLower(v)) }
+func (q Query) ReaderStartLike(v string) Query       { return q.Where(ReaderStart.Like(v)) }
+func (q Query) ReaderStartILike(v string) Query      { return q.Where(ReaderStart.ILike(v)) }
+func (q Query) ReaderStartIn(v ...string) Query      { return q.Where(ReaderStart.In(v...)) }
+func (q Query) ReaderStartNotIn(v ...string) Query   { return q.Where(ReaderStart.NotIn(v...)) }
+func (q Query) ReaderStartHasPrefix(v string) Query  { return q.Where(ReaderStart.HasPrefix(v)) }
+func (q Query) ReaderStartHasSuffix(v string) Query  { return q.Where(ReaderStart.HasSuffix(v)) }
+func (q Query) ReaderStartContains(v string) Query   { return q.Where(ReaderStart.Contains(v)) }
+func (q Query) ConfirmedPosEq(v int64) Query         { return q.Where(ConfirmedPos.Eq(v)) }
+func (q Query) ConfirmedPosNotEq(v int64) Query      { return q.Where(ConfirmedPos.NotEq(v)) }
+func (q Query) ConfirmedPosGt(v int64) Query         { return q.Where(ConfirmedPos.Gt(v)) }
+func (q Query) ConfirmedPosGte(v int64) Query        { return q.Where(ConfirmedPos.Gte(v)) }
+func (q Query) ConfirmedPosLt(v int64) Query         { return q.Where(ConfirmedPos.Lt(v)) }
+func (q Query) ConfirmedPosLte(v int64) Query        { return q.Where(ConfirmedPos.Lte(v)) }
+func (q Query) ConfirmedPosIn(v ...int64) Query      { return q.Where(ConfirmedPos.In(v...)) }
+func (q Query) ConfirmedPosNotIn(v ...int64) Query   { return q.Where(ConfirmedPos.NotIn(v...)) }
+func (q Query) RestartsEq(v int32) Query             { return q.Where(Restarts.Eq(v)) }
+func (q Query) RestartsNotEq(v int32) Query          { return q.Where(Restarts.NotEq(v)) }
+func (q Query) RestartsGt(v int32) Query             { return q.Where(Restarts.Gt(v)) }
+func (q Query) RestartsGte(v int32) Query            { return q.Where(Restarts.Gte(v)) }
+func (q Query) RestartsLt(v int32) Query             { return q.Where(Restarts.Lt(v)) }
+func (q Query) RestartsLte(v int32) Query            { return q.Where(Restarts.Lte(v)) }
+func (q Query) RestartsIn(v ...int32) Query          { return q.Where(Restarts.In(v...)) }
+func (q Query) RestartsNotIn(v ...int32) Query       { return q.Where(Restarts.NotIn(v...)) }
+func (q Query) RestartsSinceEq(v time.Time) Query    { return q.Where(RestartsSince.Eq(v)) }
+func (q Query) RestartsSinceNotEq(v time.Time) Query { return q.Where(RestartsSince.NotEq(v)) }
+func (q Query) RestartsSinceGt(v time.Time) Query    { return q.Where(RestartsSince.Gt(v)) }
+func (q Query) RestartsSinceGte(v time.Time) Query   { return q.Where(RestartsSince.Gte(v)) }
+func (q Query) RestartsSinceLt(v time.Time) Query    { return q.Where(RestartsSince.Lt(v)) }
+func (q Query) RestartsSinceLte(v time.Time) Query   { return q.Where(RestartsSince.Lte(v)) }
+func (q Query) RestartsSinceIsNull() Query           { return q.Where(RestartsSince.IsNull()) }
+func (q Query) RestartsSinceIsNotNull() Query        { return q.Where(RestartsSince.IsNotNull()) }
 
-const selectPrefix = `SELECT "asset_id", "port", "name", "slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at" FROM "cdc_slots"`
+const selectPrefix = `SELECT "asset_id", "port", "name", "slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at", "sent_behind", "read_bytes", "reader_age_s", "reader_start", "confirmed_pos", "restarts", "restarts_since" FROM "cdc_slots"`
 const countPrefix = `SELECT count(*) FROM "cdc_slots"`
 const existsPrefix = `SELECT 1 FROM "cdc_slots"`
 const existsSuffix = ` LIMIT 1`
@@ -987,6 +1077,13 @@ var orderTable = [nCols][4]string{
 	{"\"quiet_until\"", "\"quiet_until\" DESC", "\"quiet_until\" ASC NULLS FIRST", "\"quiet_until\" DESC NULLS LAST"},
 	{"\"quiet_by\"", "\"quiet_by\" DESC", "\"quiet_by\" ASC NULLS FIRST", "\"quiet_by\" DESC NULLS LAST"},
 	{"\"gone_at\"", "\"gone_at\" DESC", "\"gone_at\" ASC NULLS FIRST", "\"gone_at\" DESC NULLS LAST"},
+	{"\"sent_behind\"", "\"sent_behind\" DESC", "\"sent_behind\" ASC NULLS FIRST", "\"sent_behind\" DESC NULLS LAST"},
+	{"\"read_bytes\"", "\"read_bytes\" DESC", "\"read_bytes\" ASC NULLS FIRST", "\"read_bytes\" DESC NULLS LAST"},
+	{"\"reader_age_s\"", "\"reader_age_s\" DESC", "\"reader_age_s\" ASC NULLS FIRST", "\"reader_age_s\" DESC NULLS LAST"},
+	{"\"reader_start\"", "\"reader_start\" DESC", "\"reader_start\" ASC NULLS FIRST", "\"reader_start\" DESC NULLS LAST"},
+	{"\"confirmed_pos\"", "\"confirmed_pos\" DESC", "\"confirmed_pos\" ASC NULLS FIRST", "\"confirmed_pos\" DESC NULLS LAST"},
+	{"\"restarts\"", "\"restarts\" DESC", "\"restarts\" ASC NULLS FIRST", "\"restarts\" DESC NULLS LAST"},
+	{"\"restarts_since\"", "\"restarts_since\" DESC", "\"restarts_since\" ASC NULLS FIRST", "\"restarts_since\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1017,6 +1114,13 @@ var identTable = [nCols]string{
 	"\"quiet_until\"",
 	"\"quiet_by\"",
 	"\"gone_at\"",
+	"\"sent_behind\"",
+	"\"read_bytes\"",
+	"\"reader_age_s\"",
+	"\"reader_start\"",
+	"\"confirmed_pos\"",
+	"\"restarts\"",
+	"\"restarts_since\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1039,7 +1143,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [25][34]runtime.Frag{
+var fragTable = [32][34]runtime.Frag{
 	{ // asset_id
 		runtime.OpEq:    {A: "\"asset_id\" = $"},
 		runtime.OpNotEq: {A: "\"asset_id\" <> $"},
@@ -1336,6 +1440,82 @@ var fragTable = [25][34]runtime.Frag{
 		runtime.OpIsNull:    {A: "\"gone_at\" IS NULL"},
 		runtime.OpIsNotNull: {A: "\"gone_at\" IS NOT NULL"},
 	},
+	{ // sent_behind
+		runtime.OpEq:    {A: "\"sent_behind\" = $"},
+		runtime.OpNotEq: {A: "\"sent_behind\" <> $"},
+		runtime.OpGt:    {A: "\"sent_behind\" > $"},
+		runtime.OpGte:   {A: "\"sent_behind\" >= $"},
+		runtime.OpLt:    {A: "\"sent_behind\" < $"},
+		runtime.OpLte:   {A: "\"sent_behind\" <= $"},
+		runtime.OpIn:    {A: "\"sent_behind\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"sent_behind\" <> ALL($", B: ")"},
+	},
+	{ // read_bytes
+		runtime.OpEq:    {A: "\"read_bytes\" = $"},
+		runtime.OpNotEq: {A: "\"read_bytes\" <> $"},
+		runtime.OpGt:    {A: "\"read_bytes\" > $"},
+		runtime.OpGte:   {A: "\"read_bytes\" >= $"},
+		runtime.OpLt:    {A: "\"read_bytes\" < $"},
+		runtime.OpLte:   {A: "\"read_bytes\" <= $"},
+		runtime.OpIn:    {A: "\"read_bytes\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"read_bytes\" <> ALL($", B: ")"},
+	},
+	{ // reader_age_s
+		runtime.OpEq:    {A: "\"reader_age_s\" = $"},
+		runtime.OpNotEq: {A: "\"reader_age_s\" <> $"},
+		runtime.OpGt:    {A: "\"reader_age_s\" > $"},
+		runtime.OpGte:   {A: "\"reader_age_s\" >= $"},
+		runtime.OpLt:    {A: "\"reader_age_s\" < $"},
+		runtime.OpLte:   {A: "\"reader_age_s\" <= $"},
+		runtime.OpIn:    {A: "\"reader_age_s\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"reader_age_s\" <> ALL($", B: ")"},
+	},
+	{ // reader_start
+		runtime.OpEq:            {A: "\"reader_start\" = $"},
+		runtime.OpNotEq:         {A: "\"reader_start\" <> $"},
+		runtime.OpGt:            {A: "\"reader_start\" > $"},
+		runtime.OpGte:           {A: "\"reader_start\" >= $"},
+		runtime.OpLt:            {A: "\"reader_start\" < $"},
+		runtime.OpLte:           {A: "\"reader_start\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"reader_start\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"reader_start\" LIKE $"},
+		runtime.OpILike:         {A: "\"reader_start\" ILIKE $"},
+		runtime.OpIn:            {A: "\"reader_start\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"reader_start\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"reader_start\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"reader_start\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"reader_start\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
+	{ // confirmed_pos
+		runtime.OpEq:    {A: "\"confirmed_pos\" = $"},
+		runtime.OpNotEq: {A: "\"confirmed_pos\" <> $"},
+		runtime.OpGt:    {A: "\"confirmed_pos\" > $"},
+		runtime.OpGte:   {A: "\"confirmed_pos\" >= $"},
+		runtime.OpLt:    {A: "\"confirmed_pos\" < $"},
+		runtime.OpLte:   {A: "\"confirmed_pos\" <= $"},
+		runtime.OpIn:    {A: "\"confirmed_pos\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"confirmed_pos\" <> ALL($", B: ")"},
+	},
+	{ // restarts
+		runtime.OpEq:    {A: "\"restarts\" = $"},
+		runtime.OpNotEq: {A: "\"restarts\" <> $"},
+		runtime.OpGt:    {A: "\"restarts\" > $"},
+		runtime.OpGte:   {A: "\"restarts\" >= $"},
+		runtime.OpLt:    {A: "\"restarts\" < $"},
+		runtime.OpLte:   {A: "\"restarts\" <= $"},
+		runtime.OpIn:    {A: "\"restarts\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"restarts\" <> ALL($", B: ")"},
+	},
+	{ // restarts_since
+		runtime.OpEq:        {A: "\"restarts_since\" = $"},
+		runtime.OpNotEq:     {A: "\"restarts_since\" <> $"},
+		runtime.OpGt:        {A: "\"restarts_since\" > $"},
+		runtime.OpGte:       {A: "\"restarts_since\" >= $"},
+		runtime.OpLt:        {A: "\"restarts_since\" < $"},
+		runtime.OpLte:       {A: "\"restarts_since\" <= $"},
+		runtime.OpIsNull:    {A: "\"restarts_since\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"restarts_since\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1419,7 +1599,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"asset_id\", \"port\", \"name\", \"slot_type\", \"plugin\", \"database\", \"active\", \"wal_status\", \"retained_bytes\", \"lag_bytes\", \"failover\", \"spill_bytes\", \"reader_app\", \"reader_addr\", \"reader_user\", \"first_seen\", \"last_read_at\", \"idle_since\", \"prev_retained\", \"prev_at\", \"growth_bph\", \"alerted\", \"quiet_until\", \"quiet_by\", \"gone_at\" FROM \"cdc_slots\""
+	distinctTail = ") \"asset_id\", \"port\", \"name\", \"slot_type\", \"plugin\", \"database\", \"active\", \"wal_status\", \"retained_bytes\", \"lag_bytes\", \"failover\", \"spill_bytes\", \"reader_app\", \"reader_addr\", \"reader_user\", \"first_seen\", \"last_read_at\", \"idle_since\", \"prev_retained\", \"prev_at\", \"growth_bph\", \"alerted\", \"quiet_until\", \"quiet_by\", \"gone_at\", \"sent_behind\", \"read_bytes\", \"reader_age_s\", \"reader_start\", \"confirmed_pos\", \"restarts\", \"restarts_since\" FROM \"cdc_slots\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1646,6 +1826,31 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("gone_at", "timestamptz", 8, b)
 	}
 	r.GoneAt = runtime.Nullable(rv[24], runtime.Timestamptz)
+	if len(rv[25]) != 8 {
+		return runtime.ShapeErr("sent_behind", "int8", 8, rv[25])
+	}
+	r.SentBehind = runtime.Int8(rv[25])
+	if len(rv[26]) != 8 {
+		return runtime.ShapeErr("read_bytes", "int8", 8, rv[26])
+	}
+	r.ReadBytes = runtime.Int8(rv[26])
+	if len(rv[27]) != 8 {
+		return runtime.ShapeErr("reader_age_s", "int8", 8, rv[27])
+	}
+	r.ReaderAgeS = runtime.Int8(rv[27])
+	r.ReaderStart = sl.Str(rv[28])
+	if len(rv[29]) != 8 {
+		return runtime.ShapeErr("confirmed_pos", "int8", 8, rv[29])
+	}
+	r.ConfirmedPos = runtime.Int8(rv[29])
+	if len(rv[30]) != 4 {
+		return runtime.ShapeErr("restarts", "int4", 4, rv[30])
+	}
+	r.Restarts = runtime.Int4(rv[30])
+	if b := rv[31]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("restarts_since", "timestamptz", 8, b)
+	}
+	r.RestartsSince = runtime.Nullable(rv[31], runtime.Timestamptz)
 	return nil
 }
 
@@ -1702,11 +1907,11 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 1:
+			case 1, 30:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
-			case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23:
+			case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23, 28:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
-			case 8, 9, 11, 18, 20:
+			case 8, 9, 11, 18, 20, 25, 26, 27, 29:
 				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
 			}
 			continue
@@ -1714,13 +1919,13 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 1, 8, 9, 11, 18, 20:
+		case 1, 8, 9, 11, 18, 20, 25, 26, 27, 29, 30:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23:
+		case 2, 3, 4, 5, 7, 12, 13, 14, 21, 23, 28:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 6, 10:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
-		case 15, 16, 17, 19, 22, 24:
+		case 15, 16, 17, 19, 22, 24, 31:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		}
 	}
@@ -1929,7 +2134,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "cdc_slots" ("asset_id", "port", "name", "slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) RETURNING "asset_id", "port", "name", "slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at"`
+const insertSQL = `INSERT INTO "cdc_slots" ("asset_id", "port", "name", "slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at", "sent_behind", "read_bytes", "reader_age_s", "reader_start", "confirmed_pos", "restarts", "restarts_since") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32) RETURNING "asset_id", "port", "name", "slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at", "sent_behind", "read_bytes", "reader_age_s", "reader_start", "confirmed_pos", "restarts", "restarts_since"`
 
 const updatePrefix = `UPDATE "cdc_slots" SET `
 const deletePrefix = `DELETE FROM "cdc_slots"`
@@ -1959,9 +2164,16 @@ const (
 	dQuietUntil    uint64 = 1 << 19
 	dQuietBy       uint64 = 1 << 20
 	dGoneAt        uint64 = 1 << 21
+	dSentBehind    uint64 = 1 << 22
+	dReadBytes     uint64 = 1 << 23
+	dReaderAgeS    uint64 = 1 << 24
+	dReaderStart   uint64 = 1 << 25
+	dConfirmedPos  uint64 = 1 << 26
+	dRestarts      uint64 = 1 << 27
+	dRestartsSince uint64 = 1 << 28
 )
 
-const nUpdatable = 22
+const nUpdatable = 29
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1987,6 +2199,13 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"quiet_until\" = $", B: ""},    // quiet_until
 	{A: "\"quiet_by\" = $", B: ""},       // quiet_by
 	{A: "\"gone_at\" = $", B: ""},        // gone_at
+	{A: "\"sent_behind\" = $", B: ""},    // sent_behind
+	{A: "\"read_bytes\" = $", B: ""},     // read_bytes
+	{A: "\"reader_age_s\" = $", B: ""},   // reader_age_s
+	{A: "\"reader_start\" = $", B: ""},   // reader_start
+	{A: "\"confirmed_pos\" = $", B: ""},  // confirmed_pos
+	{A: "\"restarts\" = $", B: ""},       // restarts
+	{A: "\"restarts_since\" = $", B: ""}, // restarts_since
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2015,6 +2234,13 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"quiet_until\" = now()", B: ""}, // quiet_until = the database's clock
 	{},                                    // quiet_by has no server-side form
 	{A: "\"gone_at\" = now()", B: ""},     // gone_at = the database's clock
+	{A: "\"sent_behind\" = \"sent_behind\" + 1", B: ""},   // sent_behind = its own value plus one
+	{A: "\"read_bytes\" = \"read_bytes\" + 1", B: ""},     // read_bytes = its own value plus one
+	{A: "\"reader_age_s\" = \"reader_age_s\" + 1", B: ""}, // reader_age_s = its own value plus one
+	{}, // reader_start has no server-side form
+	{A: "\"confirmed_pos\" = \"confirmed_pos\" + 1", B: ""}, // confirmed_pos = its own value plus one
+	{A: "\"restarts\" = \"restarts\" + 1", B: ""},           // restarts = its own value plus one
+	{A: "\"restarts_since\" = now()", B: ""},                // restarts_since = the database's clock
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2045,6 +2271,13 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // quiet_until cannot be added to
 	{}, // quiet_by cannot be added to
 	{}, // gone_at cannot be added to
+	{A: "\"sent_behind\" = \"sent_behind\" + $", B: ""},   // sent_behind = its own value plus an amount
+	{A: "\"read_bytes\" = \"read_bytes\" + $", B: ""},     // read_bytes = its own value plus an amount
+	{A: "\"reader_age_s\" = \"reader_age_s\" + $", B: ""}, // reader_age_s = its own value plus an amount
+	{}, // reader_start cannot be added to
+	{A: "\"confirmed_pos\" = \"confirmed_pos\" + $", B: ""}, // confirmed_pos = its own value plus an amount
+	{A: "\"restarts\" = \"restarts\" + $", B: ""},           // restarts = its own value plus an amount
+	{}, // restarts_since cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2083,9 +2316,16 @@ const (
 	iQuietUntil    uint64 = 1 << 22
 	iQuietBy       uint64 = 1 << 23
 	iGoneAt        uint64 = 1 << 24
+	iSentBehind    uint64 = 1 << 25
+	iReadBytes     uint64 = 1 << 26
+	iReaderAgeS    uint64 = 1 << 27
+	iReaderStart   uint64 = 1 << 28
+	iConfirmedPos  uint64 = 1 << 29
+	iRestarts      uint64 = 1 << 30
+	iRestartsSince uint64 = 1 << 31
 )
 
-const nInsertable = 25
+const nInsertable = 32
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2114,6 +2354,13 @@ var insCols = [nInsertable]string{
 	"\"quiet_until\"",
 	"\"quiet_by\"",
 	"\"gone_at\"",
+	"\"sent_behind\"",
+	"\"read_bytes\"",
+	"\"reader_age_s\"",
+	"\"reader_start\"",
+	"\"confirmed_pos\"",
+	"\"restarts\"",
+	"\"restarts_since\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2122,7 +2369,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"cdc_slots\""
-const insReturning = " RETURNING \"asset_id\", \"port\", \"name\", \"slot_type\", \"plugin\", \"database\", \"active\", \"wal_status\", \"retained_bytes\", \"lag_bytes\", \"failover\", \"spill_bytes\", \"reader_app\", \"reader_addr\", \"reader_user\", \"first_seen\", \"last_read_at\", \"idle_since\", \"prev_retained\", \"prev_at\", \"growth_bph\", \"alerted\", \"quiet_until\", \"quiet_by\", \"gone_at\""
+const insReturning = " RETURNING \"asset_id\", \"port\", \"name\", \"slot_type\", \"plugin\", \"database\", \"active\", \"wal_status\", \"retained_bytes\", \"lag_bytes\", \"failover\", \"spill_bytes\", \"reader_app\", \"reader_addr\", \"reader_user\", \"first_seen\", \"last_read_at\", \"idle_since\", \"prev_retained\", \"prev_at\", \"growth_bph\", \"alerted\", \"quiet_until\", \"quiet_by\", \"gone_at\", \"sent_behind\", \"read_bytes\", \"reader_age_s\", \"reader_start\", \"confirmed_pos\", \"restarts\", \"restarts_since\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2141,7 +2388,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"asset_id\", \"port\", \"name\", \"slot_type\", \"plugin\", \"database\", \"active\", \"wal_status\", \"retained_bytes\", \"lag_bytes\", \"failover\", \"spill_bytes\", \"reader_app\", \"reader_addr\", \"reader_user\", \"first_seen\", \"last_read_at\", \"idle_since\", \"prev_retained\", \"prev_at\", \"growth_bph\", \"alerted\", \"quiet_until\", \"quiet_by\", \"gone_at\""
+const updReturning = " RETURNING \"asset_id\", \"port\", \"name\", \"slot_type\", \"plugin\", \"database\", \"active\", \"wal_status\", \"retained_bytes\", \"lag_bytes\", \"failover\", \"spill_bytes\", \"reader_app\", \"reader_addr\", \"reader_user\", \"first_seen\", \"last_read_at\", \"idle_since\", \"prev_retained\", \"prev_at\", \"growth_bph\", \"alerted\", \"quiet_until\", \"quiet_by\", \"gone_at\", \"sent_behind\", \"read_bytes\", \"reader_age_s\", \"reader_start\", \"confirmed_pos\", \"restarts\", \"restarts_since\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2494,6 +2741,147 @@ func (m *Mut) SetGoneAtNull() {
 	m.expr &^= dGoneAt
 }
 
+func (m *Mut) SetSentBehind(v int64) {
+	m.row.SentBehind = v
+	m.dirty |= dSentBehind
+	m.expr &^= dSentBehind
+}
+
+// IncSentBehind adds one to the column's own value, in the database.
+func (m *Mut) IncSentBehind() {
+	m.expr |= dSentBehind
+	m.dirty &^= dSentBehind
+}
+
+// AddSentBehind adds n to the column's OWN value, in the database, for
+// the same reason IncSentBehind does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddSentBehind(n int64) {
+	m.row.SentBehind = n
+	m.dirty |= dSentBehind
+	m.expr |= dSentBehind
+}
+
+func (m *Mut) SetReadBytes(v int64) {
+	m.row.ReadBytes = v
+	m.dirty |= dReadBytes
+	m.expr &^= dReadBytes
+}
+
+// IncReadBytes adds one to the column's own value, in the database.
+func (m *Mut) IncReadBytes() {
+	m.expr |= dReadBytes
+	m.dirty &^= dReadBytes
+}
+
+// AddReadBytes adds n to the column's OWN value, in the database, for
+// the same reason IncReadBytes does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddReadBytes(n int64) {
+	m.row.ReadBytes = n
+	m.dirty |= dReadBytes
+	m.expr |= dReadBytes
+}
+
+func (m *Mut) SetReaderAgeS(v int64) {
+	m.row.ReaderAgeS = v
+	m.dirty |= dReaderAgeS
+	m.expr &^= dReaderAgeS
+}
+
+// IncReaderAgeS adds one to the column's own value, in the database.
+func (m *Mut) IncReaderAgeS() {
+	m.expr |= dReaderAgeS
+	m.dirty &^= dReaderAgeS
+}
+
+// AddReaderAgeS adds n to the column's OWN value, in the database, for
+// the same reason IncReaderAgeS does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddReaderAgeS(n int64) {
+	m.row.ReaderAgeS = n
+	m.dirty |= dReaderAgeS
+	m.expr |= dReaderAgeS
+}
+
+func (m *Mut) SetReaderStart(v string) {
+	m.row.ReaderStart = v
+	m.dirty |= dReaderStart
+	m.expr &^= dReaderStart
+}
+
+func (m *Mut) SetConfirmedPos(v int64) {
+	m.row.ConfirmedPos = v
+	m.dirty |= dConfirmedPos
+	m.expr &^= dConfirmedPos
+}
+
+// IncConfirmedPos adds one to the column's own value, in the database.
+func (m *Mut) IncConfirmedPos() {
+	m.expr |= dConfirmedPos
+	m.dirty &^= dConfirmedPos
+}
+
+// AddConfirmedPos adds n to the column's OWN value, in the database, for
+// the same reason IncConfirmedPos does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddConfirmedPos(n int64) {
+	m.row.ConfirmedPos = n
+	m.dirty |= dConfirmedPos
+	m.expr |= dConfirmedPos
+}
+
+func (m *Mut) SetRestarts(v int32) {
+	m.row.Restarts = v
+	m.dirty |= dRestarts
+	m.expr &^= dRestarts
+}
+
+// IncRestarts adds one to the column's own value, in the database.
+func (m *Mut) IncRestarts() {
+	m.expr |= dRestarts
+	m.dirty &^= dRestarts
+}
+
+// AddRestarts adds n to the column's OWN value, in the database, for
+// the same reason IncRestarts does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddRestarts(n int32) {
+	m.row.Restarts = n
+	m.dirty |= dRestarts
+	m.expr |= dRestarts
+}
+
+func (m *Mut) SetRestartsSince(v time.Time) {
+	m.row.RestartsSince = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dRestartsSince
+	m.expr &^= dRestartsSince
+}
+
+// SetRestartsSinceNow assigns the database's clock, not this process's.
+func (m *Mut) SetRestartsSinceNow() {
+	m.expr |= dRestartsSince
+	m.dirty &^= dRestartsSince
+}
+
+// SetRestartsSinceNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetRestartsSinceNull() {
+	m.row.RestartsSince = runtime.Null[time.Time]{}
+	m.dirty |= dRestartsSince
+	m.expr &^= dRestartsSince
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2575,6 +2963,20 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.QuietBy)
 		case 24:
 			args = append(args, n.row.GoneAt.Arg())
+		case 25:
+			args = append(args, n.row.SentBehind)
+		case 26:
+			args = append(args, n.row.ReadBytes)
+		case 27:
+			args = append(args, n.row.ReaderAgeS)
+		case 28:
+			args = append(args, n.row.ReaderStart)
+		case 29:
+			args = append(args, n.row.ConfirmedPos)
+		case 30:
+			args = append(args, n.row.Restarts)
+		case 31:
+			args = append(args, n.row.RestartsSince.Arg())
 		}
 	}
 	return args
@@ -2794,6 +3196,98 @@ func (n *Ins) SetGoneAtNull() {
 	n.set |= iGoneAt
 }
 
+func (n *Ins) SetSentBehind(v int64) {
+	n.row.SentBehind = v
+	n.set |= iSentBehind
+	n.add &^= iSentBehind
+}
+
+// AddSentBehindOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetSentBehind.
+func (n *Ins) AddSentBehindOnConflict(v int64) {
+	n.row.SentBehind = v
+	n.set |= iSentBehind
+	n.add |= iSentBehind
+}
+
+func (n *Ins) SetReadBytes(v int64) {
+	n.row.ReadBytes = v
+	n.set |= iReadBytes
+	n.add &^= iReadBytes
+}
+
+// AddReadBytesOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetReadBytes.
+func (n *Ins) AddReadBytesOnConflict(v int64) {
+	n.row.ReadBytes = v
+	n.set |= iReadBytes
+	n.add |= iReadBytes
+}
+
+func (n *Ins) SetReaderAgeS(v int64) {
+	n.row.ReaderAgeS = v
+	n.set |= iReaderAgeS
+	n.add &^= iReaderAgeS
+}
+
+// AddReaderAgeSOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetReaderAgeS.
+func (n *Ins) AddReaderAgeSOnConflict(v int64) {
+	n.row.ReaderAgeS = v
+	n.set |= iReaderAgeS
+	n.add |= iReaderAgeS
+}
+
+func (n *Ins) SetReaderStart(v string) {
+	n.row.ReaderStart = v
+	n.set |= iReaderStart
+}
+
+func (n *Ins) SetConfirmedPos(v int64) {
+	n.row.ConfirmedPos = v
+	n.set |= iConfirmedPos
+	n.add &^= iConfirmedPos
+}
+
+// AddConfirmedPosOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetConfirmedPos.
+func (n *Ins) AddConfirmedPosOnConflict(v int64) {
+	n.row.ConfirmedPos = v
+	n.set |= iConfirmedPos
+	n.add |= iConfirmedPos
+}
+
+func (n *Ins) SetRestarts(v int32) {
+	n.row.Restarts = v
+	n.set |= iRestarts
+	n.add &^= iRestarts
+}
+
+// AddRestartsOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetRestarts.
+func (n *Ins) AddRestartsOnConflict(v int32) {
+	n.row.Restarts = v
+	n.set |= iRestarts
+	n.add |= iRestarts
+}
+
+func (n *Ins) SetRestartsSince(v time.Time) {
+	n.row.RestartsSince = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iRestartsSince
+}
+
+// SetRestartsSinceNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetRestartsSinceNull() {
+	n.row.RestartsSince = runtime.Null[time.Time]{}
+	n.set |= iRestartsSince
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2829,7 +3323,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 22)
+	set := make([]string, 0, 29)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2842,11 +3336,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24},
+	{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 }
 
 var assignNames = [1][]string{
-	{"slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at"},
+	{"slot_type", "plugin", "database", "active", "wal_status", "retained_bytes", "lag_bytes", "failover", "spill_bytes", "reader_app", "reader_addr", "reader_user", "first_seen", "last_read_at", "idle_since", "prev_retained", "prev_at", "growth_bph", "alerted", "quiet_until", "quiet_by", "gone_at", "sent_behind", "read_bytes", "reader_age_s", "reader_start", "confirmed_pos", "restarts", "restarts_since"},
 }
 
 // OnConflictAssetIDPortName upserts on the unique index over (asset_id, port, name).
@@ -2899,6 +3393,16 @@ func assignAdded(c string, add uint64) (string, bool) {
 		return "\"spill_bytes\" = \"cdc_slots\".\"spill_bytes\" + EXCLUDED.\"spill_bytes\"", add&iSpillBytes != 0
 	case "growth_bph":
 		return "\"growth_bph\" = \"cdc_slots\".\"growth_bph\" + EXCLUDED.\"growth_bph\"", add&iGrowthBph != 0
+	case "sent_behind":
+		return "\"sent_behind\" = \"cdc_slots\".\"sent_behind\" + EXCLUDED.\"sent_behind\"", add&iSentBehind != 0
+	case "read_bytes":
+		return "\"read_bytes\" = \"cdc_slots\".\"read_bytes\" + EXCLUDED.\"read_bytes\"", add&iReadBytes != 0
+	case "reader_age_s":
+		return "\"reader_age_s\" = \"cdc_slots\".\"reader_age_s\" + EXCLUDED.\"reader_age_s\"", add&iReaderAgeS != 0
+	case "confirmed_pos":
+		return "\"confirmed_pos\" = \"cdc_slots\".\"confirmed_pos\" + EXCLUDED.\"confirmed_pos\"", add&iConfirmedPos != 0
+	case "restarts":
+		return "\"restarts\" = \"cdc_slots\".\"restarts\" + EXCLUDED.\"restarts\"", add&iRestarts != 0
 	}
 	return "", false
 }
@@ -2926,6 +3430,13 @@ var assignFor = map[string]string{
 	"quiet_until":    "\"quiet_until\" = EXCLUDED.\"quiet_until\"",
 	"quiet_by":       "\"quiet_by\" = EXCLUDED.\"quiet_by\"",
 	"gone_at":        "\"gone_at\" = EXCLUDED.\"gone_at\"",
+	"sent_behind":    "\"sent_behind\" = EXCLUDED.\"sent_behind\"",
+	"read_bytes":     "\"read_bytes\" = EXCLUDED.\"read_bytes\"",
+	"reader_age_s":   "\"reader_age_s\" = EXCLUDED.\"reader_age_s\"",
+	"reader_start":   "\"reader_start\" = EXCLUDED.\"reader_start\"",
+	"confirmed_pos":  "\"confirmed_pos\" = EXCLUDED.\"confirmed_pos\"",
+	"restarts":       "\"restarts\" = EXCLUDED.\"restarts\"",
+	"restarts_since": "\"restarts_since\" = EXCLUDED.\"restarts_since\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3013,7 +3524,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x1ffffff}
+		n := Ins{row: *r, set: 0xffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3026,7 +3537,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 25)
+	args := make([]any, 0, 32)
 	args = append(args, r.AssetID)
 	args = append(args, r.Port)
 	args = append(args, r.Name)
@@ -3052,6 +3563,13 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.QuietUntil.Arg())
 	args = append(args, r.QuietBy)
 	args = append(args, r.GoneAt.Arg())
+	args = append(args, r.SentBehind)
+	args = append(args, r.ReadBytes)
+	args = append(args, r.ReaderAgeS)
+	args = append(args, r.ReaderStart)
+	args = append(args, r.ConfirmedPos)
+	args = append(args, r.Restarts)
+	args = append(args, r.RestartsSince.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3103,13 +3621,20 @@ var copyCols = []string{
 	"quiet_until",
 	"quiet_by",
 	"gone_at",
+	"sent_behind",
+	"read_bytes",
+	"reader_age_s",
+	"reader_start",
+	"confirmed_pos",
+	"restarts",
+	"restarts_since",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [25]any
+	buf  [32]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3146,6 +3671,13 @@ func (s *rowSource) Values() []any {
 	s.buf[22] = r.QuietUntil.Ptr()
 	s.buf[23] = &r.QuietBy
 	s.buf[24] = r.GoneAt.Ptr()
+	s.buf[25] = &r.SentBehind
+	s.buf[26] = &r.ReadBytes
+	s.buf[27] = &r.ReaderAgeS
+	s.buf[28] = &r.ReaderStart
+	s.buf[29] = &r.ConfirmedPos
+	s.buf[30] = &r.Restarts
+	s.buf[31] = r.RestartsSince.Ptr()
 	return s.buf[:]
 }
 
@@ -3166,7 +3698,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 25)
+	args := make([]any, 0, 32)
 	args = append(args, r.AssetID)
 	args = append(args, r.Port)
 	args = append(args, r.Name)
@@ -3192,6 +3724,13 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.QuietUntil.Arg())
 	args = append(args, r.QuietBy)
 	args = append(args, r.GoneAt.Arg())
+	args = append(args, r.SentBehind)
+	args = append(args, r.ReadBytes)
+	args = append(args, r.ReaderAgeS)
+	args = append(args, r.ReaderStart)
+	args = append(args, r.ConfirmedPos)
+	args = append(args, r.Restarts)
+	args = append(args, r.RestartsSince.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3479,6 +4018,20 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.QuietBy)
 		case 21:
 			args = append(args, m.row.GoneAt.Arg())
+		case 22:
+			args = append(args, m.row.SentBehind)
+		case 23:
+			args = append(args, m.row.ReadBytes)
+		case 24:
+			args = append(args, m.row.ReaderAgeS)
+		case 25:
+			args = append(args, m.row.ReaderStart)
+		case 26:
+			args = append(args, m.row.ConfirmedPos)
+		case 27:
+			args = append(args, m.row.Restarts)
+		case 28:
+			args = append(args, m.row.RestartsSince.Arg())
 		}
 	}
 	return args

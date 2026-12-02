@@ -1669,7 +1669,8 @@ func (m *CDCMSDB) Schema(t *storm.Table) {
 }
 
 // CDCSlot is table cdc_slots: one replication slot the change capture
-// watch has seen on a server, with its last reader (migration 125).
+// watch has seen on a server, with its last reader (migration 125), and
+// that reader's connection and restarts (migration 128).
 type CDCSlot struct {
 	Asset         Asset
 	Port          int32
@@ -1696,6 +1697,13 @@ type CDCSlot struct {
 	QuietUntil    *time.Time
 	QuietBy       string
 	GoneAt        *time.Time
+	SentBehind    int64
+	ReadBytes     int64
+	ReaderAgeS    int64
+	ReaderStart   string
+	ConfirmedPos  int64
+	Restarts      int32
+	RestartsSince *time.Time
 }
 
 func (m *CDCSlot) Schema(t *storm.Table) {
@@ -1719,7 +1727,13 @@ func (m *CDCSlot) Schema(t *storm.Table) {
 	t.Col(&m.GrowthBph).Default("0")
 	t.Col(&m.Alerted).Default("''::text")
 	t.Col(&m.QuietBy).Default("''::text")
-	t.CheckNamed("cdc_slots_alerted_check", "(alerted = ANY (ARRAY[''::text, 'idle'::text, 'lost'::text]))")
+	t.Col(&m.SentBehind).Default("0")
+	t.Col(&m.ReadBytes).Default("0")
+	t.Col(&m.ReaderAgeS).Default("0")
+	t.Col(&m.ReaderStart).Default("''::text")
+	t.Col(&m.ConfirmedPos).Default("0")
+	t.Col(&m.Restarts).Default("0")
+	t.CheckNamed("cdc_slots_alerted_check", "(alerted = ANY (ARRAY[''::text, 'idle'::text, 'lost'::text, 'loop'::text]))")
 }
 
 // All is what you pass to storm.Build.

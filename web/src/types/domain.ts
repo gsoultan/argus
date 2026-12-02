@@ -1710,12 +1710,34 @@ export interface CDCSlot {
   lastReadAt?: string
   idleSince?: string
   growthBph: number
-  alerted?: '' | 'idle' | 'lost'
+  alerted?: '' | 'idle' | 'lost' | 'loop'
+  /** The reader's connection at the last reading that saw one: how far its WAL sender is behind, what it read since it connected, and how long ago that was. */
+  sentBehindBytes?: number
+  readBytes?: number
+  readerAgeS?: number
+  /** Readings in a row that found a new connection while nothing was confirmed, since restartsSince. */
+  restarts?: number
+  restartsSince?: string
+  /** Set while the reader is catching up (control/cdc_catchup.go). */
+  catchUp?: CDCCatchUp
   quietUntil?: string
   quietBy?: string
   goneAt?: string
   /** A streaming replica's slot Argus made; the replica watch looks after it. */
   replica?: boolean
+}
+
+/** A reader catching up: the WAL left, what this connection read, its rate, and the wal_sender_timeout worth giving it. */
+export interface CDCCatchUp {
+  leftBytes: number
+  readBytes: number
+  pct: number
+  /** Bytes a second, and seconds left at that rate; 0 before there is a rate. */
+  rateBps: number
+  etaS: number
+  ageS: number
+  /** Twice the time left, in whole hours, 1h to 24h. */
+  timeout: string
 }
 
 /** A Postgres server's change capture, as the panel reads it. */

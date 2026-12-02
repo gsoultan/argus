@@ -147,9 +147,24 @@ type CDCSlot struct {
 	GoneAt     *time.Time `json:"goneAt,omitempty"`
 	// Replica says the slot is a streaming replica's Argus made.
 	Replica bool `json:"replica,omitempty"`
+	// The reader's connection at the last reading that saw one: how far
+	// its WAL sender is behind, how much it has read since it connected,
+	// and how long ago that was (cdc_catchup.go).
+	SentBehindBytes int64 `json:"sentBehindBytes"`
+	ReadBytes       int64 `json:"readBytes"`
+	ReaderAgeS      int64 `json:"readerAgeS"`
+	// Restarts counts the readings that found a new connection while the
+	// confirmed position stood still, since RestartsSince.
+	Restarts      int        `json:"restarts"`
+	RestartsSince *time.Time `json:"restartsSince,omitempty"`
+	// CatchUp is worked out for the panel: set while the reader is
+	// catching up.
+	CatchUp *CDCCatchUp `json:"catchUp,omitempty"`
 
 	prevRetained *int64
 	prevAt       *time.Time
+	readerStart  string
+	confirmedPos int64
 }
 
 // cdcKey names a watched server.
@@ -455,6 +470,7 @@ func cdcNext(prev CDCSlot, had bool, s tunnel.PGCDCSlot, now time.Time) CDCSlot 
 		}
 		t := now
 		n.LastReadAt, n.IdleSince = &t, nil
+		n.SentBehindBytes, n.ReadBytes, n.ReaderAgeS = s.SentBehindBytes, s.ReadBytes, s.ReaderAgeS
 	} else if n.IdleSince == nil {
 		// Idle since it was last seen read, or since now for a slot never
 		// seen read.
@@ -474,16 +490,24 @@ func cdcNext(prev CDCSlot, had bool, s tunnel.PGCDCSlot, now time.Time) CDCSlot 
 	}
 	r, t := s.RetainedBytes, now
 	n.prevRetained, n.prevAt = &r, &t
+	cdcCountRestarts(&n, s, now)
+	n.CatchUp = cdcCatchUp(n)
 	return n
 }
 
-// cdcWant is the alert a slot should have open: lost, idle, or none.
+// cdcWant is the alert a slot should have open: lost, loop (its reader
+// keeps starting over), idle, or none.
 func cdcWant(s CDCSlot, set CDCSettings, now time.Time) string {
 	if s.Replica || s.GoneAt != nil {
 		return ""
 	}
 	if s.WalStatus == "lost" {
 		return "lost"
+	}
+	// Nobody expects a reader to start over for ever, so quiet does not
+	// hide it.
+	if cdcLooping(s) {
+		return "loop"
 	}
 	if s.QuietUntil != nil && now.Before(*s.QuietUntil) {
 		return ""
@@ -564,6 +588,8 @@ func cdcClosedWhy(s CDCSlot) string {
 	switch {
 	case s.GoneAt != nil:
 		return "The slot is gone"
+	case s.Alerted == "loop" && !cdcLooping(s):
+		return "Its reader confirmed again"
 	case s.Active:
 		return "Read again"
 	}
@@ -602,6 +628,13 @@ func cdcAlertText(s CDCSlot, set CDCSettings, host string, hours *float64, now t
 			fmt.Sprintf("Postgres removed WAL the slot still needed (%s). Whatever reads it must take a new snapshot. "+
 				"Drop the slot once its reader has been set up again, or if nobody needs it.", cdcReaderWords(s))
 	}
+	sev = "warning"
+	if hours != nil && *hours < float64(set.FullH) {
+		sev = "critical"
+	}
+	if t, d, ok := cdcCatchUpAlert(s, host, now); ok {
+		return sev, t, d + left
+	}
 	if !s.Active && s.IdleSince != nil {
 		title = fmt.Sprintf("Slot %s on %s has had no reader for %s", s.Name, host, durationWords(now.Sub(*s.IdleSince)))
 	} else {
@@ -609,10 +642,6 @@ func cdcAlertText(s CDCSlot, set CDCSettings, host string, hours *float64, now t
 	}
 	detail = fmt.Sprintf("It keeps %s of WAL (%s).%s Bring its reader back, or drop the slot if nobody needs it.",
 		bytesWords(s.RetainedBytes), cdcReaderWords(s), left)
-	sev = "warning"
-	if hours != nil && *hours < float64(set.FullH) {
-		sev = "critical"
-	}
 	return sev, title, detail
 }
 

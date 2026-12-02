@@ -42,10 +42,26 @@ export function quieted(s: CDCSlot, now: number): boolean {
   return Boolean(s.quietUntil && Date.parse(s.quietUntil) > now)
 }
 
+/**
+ * Readings in a row with a new connection and nothing confirmed before a
+ * reader counts as starting over: cdcLoopRestarts in
+ * internal/control/cdc_catchup.go, which rings the bell at the same count.
+ */
+export const LOOP_RESTARTS = 3
+
+/** The reader keeps reconnecting without confirming, so its catch-up starts over every time. */
+export function looping(s: CDCSlot): boolean {
+  return !s.goneAt && !s.replica && (s.restarts ?? 0) >= LOOP_RESTARTS
+}
+
 /** A slot's status, and who can fix it when something is wrong. */
 export function slotStatus(s: CDCSlot, set: CDCSettings, now: number): SlotStatus {
   if (s.goneAt) return { label: 'Gone', color: 'slate' }
   if (s.walStatus === 'lost') return { label: 'Lost · can’t resume', color: 'rose', fix: 'approval' }
+  if (looping(s)) return { label: 'Starting over', color: 'rose', fix: 'you' }
+  if (s.active && s.catchUp && !s.replica) {
+    return { label: `Catching up · ${bytes(s.catchUp.leftBytes)} left`, color: s.retainedBytes >= set.keepGb * 1024 ** 3 ? 'amber' : 'teal' }
+  }
   if (!s.active) {
     const idle = idleMs(s, now)
     const late = idle >= set.idleMin * 60_000
@@ -123,6 +139,18 @@ export function trendWords(s: CDCSlot): string {
   if (s.growthBph > 1024 ** 2) return `growing ${bytes(s.growthBph)}/h`
   if (s.growthBph < -(1024 ** 2)) return `shrinking ${bytes(-s.growthBph)}/h`
   return 'steady'
+}
+
+/** The statement that gives a reader's role a longer wal_sender_timeout. */
+export function timeoutSQL(role: string | undefined, timeout: string): string {
+  // With no role known the placeholder stays invalid SQL, so it cannot run by mistake.
+  const r = !role ? '<reader role>' : /^[a-z_][a-z0-9_]*$/.test(role) ? role : `"${role.replaceAll('"', '""')}"`
+  return `ALTER ROLE ${r} SET wal_sender_timeout = '${timeout}';`
+}
+
+/** The same setting in a connection string, URL form and key=value form. */
+export function timeoutOption(timeout: string): { url: string; kv: string } {
+  return { url: `options=-c%20wal_sender_timeout%3D${timeout}`, kv: `options='-c wal_sender_timeout=${timeout}'` }
 }
 
 export interface Problem {

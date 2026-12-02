@@ -82,7 +82,10 @@ func pgCDCOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGAdm
 }
 
 // cdcSlotSQL reads the slots on a server whose version number is v: the
-// columns a version lacks read as empty.
+// columns a version lacks read as empty. Beside each slot's reader it reads
+// that connection's read position (sent_lsn), where it began (backend_start,
+// with its pid) and the slot's confirmed position, which is how the watch
+// tells a reader catching up from one that keeps starting over.
 func cdcSlotSQL(v int) string {
 	walStatus, failover, spill, spillJoin := "''", "NULL::bool", "0::bigint", ""
 	if v >= 130000 {
@@ -102,7 +105,12 @@ func cdcSlotSQL(v int) string {
 			coalesce(pg_wal_lsn_diff(here.lsn, s.restart_lsn)::bigint, 0),
 			coalesce(pg_wal_lsn_diff(here.lsn, s.confirmed_flush_lsn)::bigint, -1),
 			` + failover + `, ` + spill + `,
-			coalesce(r.application_name, ''), coalesce(host(r.client_addr), ''), coalesce(r.usename::text, ''), coalesce(r.state, '')
+			coalesce(r.application_name, ''), coalesce(host(r.client_addr), ''), coalesce(r.usename::text, ''), coalesce(r.state, ''),
+			coalesce(pg_wal_lsn_diff(here.lsn, r.sent_lsn)::bigint, -1),
+			coalesce(pg_wal_lsn_diff(r.sent_lsn, s.restart_lsn)::bigint, 0),
+			coalesce(extract(epoch FROM now() - r.backend_start)::bigint, 0),
+			coalesce(r.pid::text || '@' || (extract(epoch FROM r.backend_start) * 1000000)::bigint::text, ''),
+			coalesce(pg_wal_lsn_diff(s.confirmed_flush_lsn, '0/0')::bigint, -1)
 		FROM pg_replication_slots s CROSS JOIN here
 		LEFT JOIN pg_stat_replication r ON r.pid = s.active_pid` + spillJoin + `
 		WHERE NOT s.temporary
@@ -178,7 +186,8 @@ func cdcSlots(ctx context.Context, conn *caduceus.Conn, versionNum int) ([]tunne
 		sl := tunnel.PGCDCSlot{Name: string(r[0]), Type: string(r[1]), Plugin: string(r[2]), Database: string(r[3]),
 			Active: string(r[4]) == "t", WalStatus: string(r[5]), RetainedBytes: num(r[6]), LagBytes: num(r[7]),
 			SpillBytes: num(r[9]), ReaderApp: string(r[10]), ReaderAddr: string(r[11]), ReaderUser: string(r[12]),
-			ReaderState: string(r[13])}
+			ReaderState: string(r[13]), SentBehindBytes: num(r[14]), ReadBytes: max(num(r[15]), 0), ReaderAgeS: num(r[16]),
+			ReaderStart: string(r[17]), ConfirmedPos: num(r[18])}
 		if r[6] == nil {
 			sl.RetainedBytes = 0
 		}
