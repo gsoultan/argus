@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  Alert, Badge, Box, Button, Checkbox, Code, Group, Modal, PasswordInput, Radio, SimpleGrid, Stack, Table, Text, TextInput,
+  Alert, Badge, Box, Button, Code, Group, Modal, PasswordInput, Radio, SimpleGrid, Stack, Table, Text,
 } from '@mantine/core'
 import { IconAlertTriangle, IconCheck, IconNetwork, IconX } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
@@ -13,7 +13,7 @@ import {
 } from '~/lib/redisManage'
 import { assetsQuery } from '~/lib/queries'
 import { isConfigured } from '~/lib/live'
-import { ClientTest, Copy, PlanSteps, SourcePicker, knownServers, plural } from '~/components/network/ReachParts'
+import { ClientTest, Copy, PlanSteps, ReachAction, ReachOption, SourcePicker, knownServers, plural } from '~/components/network/ReachParts'
 import { dataOf, type ChangeAnswer } from '~/components/redis/useRedisChange'
 
 /*
@@ -85,9 +85,11 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
 
   if (!n) {
     return (
-      <SectionCard title="Which machines can connect" icon={IconNetwork}>
-        <Box px="md" pb="md">{err ? <Text size={FS.meta} c="rose">{err}</Text> : <Text size={FS.meta} c="dimmed">Checking each address and the firewall…</Text>}</Box>
-      </SectionCard>
+      <Box p="md">
+        <SectionCard title="Which machines can connect" icon={IconNetwork}>
+          <Box px="md" pb="md">{err ? <Text size={FS.meta} c="rose">{err}</Text> : <Text size={FS.meta} c="dimmed">Checking each address and the firewall…</Text>}</Box>
+        </SectionCard>
+      </Box>
     )
   }
 
@@ -99,9 +101,6 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
   const current = n.reach ?? 'local'
   const same = reach === current && (reach !== 'selected' || [...sources].sort().join() === [...(n.firewallSources ?? [])].sort().join())
   const waits = reach === 'any' || !!s.ready?.changesNeedApproval
-  const ready = canChange && !same && !plan.blocked &&
-    (reach !== 'any' || confirmName.trim().toLowerCase() === host.toLowerCase()) &&
-    (reach !== 'network' || understood)
   const now = nowText(n)
   const publicIPs = n.addresses.filter((a) => !a.private).map((a) => a.ip)
 
@@ -134,25 +133,11 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
     setNote({ ok: true, text: `The default user now needs a password. It was made on the server and is in ${r.savedTo} (requirepass); it is not shown here.` })
   }
 
-  // The extra controls sit under the card, not inside it: the card is a button.
   const option = (r: Reach, desc: string, extra?: ReactNode) => (
-    <Box key={r}>
-    <Radio.Card value={r} className="argus-pick" data-checked={reach === r || undefined} disabled={!canChange}
-      style={reach === r && r === 'any' ? { borderColor: 'var(--mantine-color-rose-4)' } : undefined}>
-      <Group gap="sm" wrap="nowrap" align="flex-start" p={SP.cozy}>
-        <Radio.Indicator mt={2} />
-        <Box style={{ flex: 1, minWidth: 0 }}>
-          <Group gap={SP.snug}>
-            <Text size="sm" fw={600}>{r === 'network' && nets.length ? `The private network ${nets.join(', ')}` : REACH[r].label}</Text>
-            {current === r && <Badge size="xs" variant="light" color="slate">now</Badge>}
-            {r === 'any' && <Badge size="xs" variant="light" color="rose">risky</Badge>}
-          </Group>
-          <Text size={FS.meta} c="dimmed" lh={1.4}>{desc}</Text>
-        </Box>
-      </Group>
-    </Radio.Card>
-    {reach === r && extra && <Box pl={34} pr={SP.cozy} pt={SP.snug}>{extra}</Box>}
-    </Box>
+    <ReachOption key={r} value={r} picked={reach === r} now={current === r} risky={r === 'any'} disabled={!canChange}
+      title={r === 'network' && nets.length ? `The private network ${nets.join(', ')}` : REACH[r].label} desc={desc}>
+      {extra}
+    </ReachOption>
   )
 
   const picker = <SourcePicker n={n} sources={sources} setSources={setSources} servers={servers} />
@@ -162,6 +147,7 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
     : n.firewallError ? 'could not be read' : 'none'
 
   return (
+    <Box p={{ base: 'xs', sm: 'md' }}>
     <SectionCard title="Which machines can connect" icon={IconNetwork}
       description={`Port ${n.port}${n.tlsPort ? ` (TLS ${n.tlsPort})` : ''} · protected mode ${n.protectedMode ? 'on' : 'off'} · firewall: ${firewallNote}`}>
       <Stack gap={SP.cozy} px="md" pb="md">
@@ -189,46 +175,35 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
           </Alert>
         )}
 
-        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg" verticalSpacing="lg">
           <Radio.Group value={reach} onChange={(v) => { setReach(v as Reach); setConfirmName(''); setUnderstood(false) }}
-            label={<Text size="sm" fw={600} mb={6}>Which machines can connect to this Redis</Text>}>
-            <Stack gap={8}>
+            label={<Text size="sm" fw={600} mb={SP.cozy}>Which machines can connect to this Redis</Text>}>
+            <Stack gap={SP.cozy}>
               {option('local', `Programs on ${host} only; every other machine is refused.`)}
               {option('selected', `Only the machines you list, through the firewall on ${host}.`, picker)}
-              {option('network', 'Any machine on the same private network. Each still needs a user and password.',
-                <Checkbox size="xs" checked={understood} onChange={(e) => setUnderstood(e.currentTarget.checked)}
-                  label={`I understand every machine on ${nets.join(', ') || 'these networks'} can reach Redis`} />)}
+              {option('network', 'Any machine on the same private network. Each still needs a user and password.')}
               {option('any', 'Every network this server is on, the internet included. Needs a password on every user and a second person’s approval.',
-                <Stack gap={4}>
-                  <Text size={FS.micro} c="rose">With no TLS, passwords and data cross the network unencrypted. Prefer selected machines or a VPN.</Text>
-                  {publicIPs.length > 0 && <Text size={FS.micro} c="rose">{publicIPs.join(', ')} {plural(publicIPs.length, 'is a public address', 'are public addresses')}: bots scan port {n.port} within minutes.</Text>}
-                  <TextInput size="xs" label={<>Type <Code>{host}</Code> to open it to anywhere</>} value={confirmName}
-                    onChange={(e) => setConfirmName(e.currentTarget.value)} disabled={!!plan.blocked} aria-label="Type the server's name" />
+                <Stack gap={SP.tight} pt={SP.snug}>
+                  <Text size={FS.micro} c="rose" lh={1.45}>With no TLS, passwords and data cross the network unencrypted. Prefer selected machines or a VPN.</Text>
+                  {publicIPs.length > 0 && <Text size={FS.micro} c="rose" lh={1.45}>{publicIPs.join(', ')} {plural(publicIPs.length, 'is a public address', 'are public addresses')}: bots scan port {n.port} within minutes.</Text>}
                 </Stack>)}
             </Stack>
           </Radio.Group>
 
           <Box>
-            <Text size="sm" fw={600} mb={6}>What Argus will change on {host}</Text>
+            <Text size="sm" fw={600} mb={SP.cozy}>What Argus will change on {host}</Text>
             <PlanSteps steps={plan.steps} />
-            {plan.blocked && !same && <Text size={FS.micro} c="rose" mt={4}>Not yet: {plan.blocked}.</Text>}
-            {waits && !same && (
-              <Text size={FS.micro} c="dimmed" mt={4}>
-                {reach === 'any' ? 'Opening to anywhere always waits for someone else to approve exactly this, on every database.' : 'This database’s changes wait for someone else to approve exactly this.'} It is recorded with the session.
-              </Text>
-            )}
             {canChange && (
-              <Group justify="flex-end" mt="sm" gap={6}>
-                {!same && <Button size="xs" variant="default" onClick={() => reset(n)}>Discard</Button>}
-                <Button size="xs" color={reach === 'any' ? 'rose' : undefined} disabled={!ready} loading={busy} onClick={() => void apply()}>
-                  {same ? 'Nothing to change' : waits ? 'Ask for approval' : 'Apply'}
-                </Button>
-              </Group>
+              <ReachAction host={host} what="Redis" reach={reach} same={same} blocked={plan.blocked}
+                ack={understood} setAck={setUnderstood} nets={nets} confirmName={confirmName} setConfirmName={setConfirmName}
+                asks={waits} busy={busy} onApply={() => void apply()} onDiscard={() => reset(n)}
+                waits={waits ? `${reach === 'any' ? 'Opening to anywhere always waits for someone else to approve exactly this, on every database.' : 'This database’s changes wait for someone else to approve exactly this.'} It is recorded with the session.` : undefined} />
             )}
           </Box>
         </SimpleGrid>
 
-        <Table verticalSpacing={4} fz="xs" withTableBorder mt="xs">
+        <Table.ScrollContainer minWidth={420} type="native" mt="xs">
+        <Table verticalSpacing={4} fz="xs" withTableBorder>
           <Table.Thead>
             <Table.Tr><Table.Th>Address on {host}</Table.Th><Table.Th>From a client there</Table.Th><Table.Th w={40} /></Table.Tr>
           </Table.Thead>
@@ -252,6 +227,7 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
             {n.addresses.length === 0 && <Table.Tr><Table.Td colSpan={3}><Text size={FS.meta} c="dimmed">This server has no address besides the loopback.</Text></Table.Td></Table.Tr>}
           </Table.Tbody>
         </Table>
+        </Table.ScrollContainer>
         <Text size={FS.micro} c="dimmed">Checked from {host} itself, which its own firewall does not stop. Test from the client’s side below.</Text>
 
         {current !== 'local' && <ClientTest n={n} engine="redis" sources={current === 'selected' ? n.firewallSources ?? [] : []} servers={servers}
@@ -270,6 +246,7 @@ export function RedisNetwork({ s, canChange, change, assetId, onNetwork }: {
         </Stack>
       </Modal>
     </SectionCard>
+    </Box>
   )
 }
 

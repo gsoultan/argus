@@ -524,6 +524,33 @@ button.argus-navsection:hover {
   background: var(--color-brand-wash);
 }
 
+/* One answer on a "which machines can connect" screen (ReachOption): the
+   card, and what the picked answer asks for attached under it as one piece,
+   on the card's own tint. A risky answer is edged in the denied colour. */
+.argus-reach .argus-pick {
+  width: 100%;
+  padding: 12px 16px;
+  align-items: flex-start;
+}
+.argus-reach .argus-pick > * { flex: 1; min-width: 0; }
+.argus-reach[data-extra] .argus-pick {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-color: transparent;
+}
+.argus-reach-extra {
+  padding: 2px 16px 14px 46px;
+  border: 1px solid var(--color-brand);
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  background: var(--color-brand-wash);
+}
+.argus-reach[data-risky][data-picked] .argus-pick,
+.argus-reach[data-risky][data-picked] .argus-reach-extra {
+  border-color: var(--color-denied);
+}
+.argus-reach[data-risky][data-picked][data-extra] .argus-pick { border-bottom-color: transparent; }
+
 /* Signing in: Argus on the left, the form on the right. See AuthLayout. */
 .argus-auth {
   display: grid;

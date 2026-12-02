@@ -11,6 +11,7 @@ import type { DBAccess, DBLevel, Database } from '~/types/domain'
 import { useCompletion } from '~/components/Autocomplete'
 import { completeRedis } from '~/lib/redisComplete'
 import { ConfirmByName, FatalBanner } from '~/components/StoreChrome'
+import { useFrameHeight } from '~/components/useFrameHeight'
 import { DatabaseHeader, DatabaseRail, RailPicker, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { formatRedis, plain, useStoreSession, type RedisKey, type RedisValue, type StoreAnswer, type StoreRequest } from '~/components/useStoreSession'
 import { useRedisChange } from '~/components/redis/useRedisChange'
@@ -56,6 +57,8 @@ interface Line { id: number; cmd: string; out: string; error?: boolean; ms?: num
 
 export function RedisWorkspace({ database, access, getTicket, endpoint, onAskForAccess, initialPanel }: RedisWorkspaceProps) {
   const narrow = useMediaQuery('(max-width: 48em)') ?? false
+  const frame = useRef<HTMLDivElement>(null)
+  const frameHeight = useFrameHeight(frame, Boolean(narrow), 'calc(100dvh - 120px)')
   const [keysOpen, keysDrawer] = useDisclosure(false)
   const s = useStoreSession(database, getTicket, endpoint)
   const level = s.ready?.level ?? access.level
@@ -357,7 +360,7 @@ export function RedisWorkspace({ database, access, getTicket, endpoint, onAskFor
   )
 
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', height: narrow ? 'auto' : 'calc(100dvh - 120px)', minHeight: 480 }}>
+    <Box ref={frame} style={{ display: 'flex', flexDirection: 'column', height: frameHeight, minHeight: 480 }}>
       <DatabaseHeader database={database} narrow={narrow} level={level} status={s.status} where={database.hostname}
         detail={[s.ready?.version ? `${s.ready.server === 'valkey' ? 'Valkey' : 'Redis'} ${s.ready.version}` : '', `db ${database.dbname}`, s.ready?.user ? `as ${s.ready.user}` : ''].filter(Boolean).join(' · ')}
         canAsk={Boolean(access.approvable && onAskForAccess)} askLabel={`Ask for ${access.approvable}`} onAskForAccess={onAskForAccess}
