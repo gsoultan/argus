@@ -202,30 +202,35 @@ export function DatabaseRail({ items, active, level, open, onPick, onToggle, foo
     </Tooltip>
   )
   if (!open) {
+    // The folded rail holds as many icons as the engine has panels, which is
+    // more than a short window fits: the icons scroll inside the rail, and the
+    // toggle stays pinned to its foot, so nothing is cut off below the page.
     return (
-      <Box component="nav" aria-label="Database" w={56} py="sm"
-        style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', background: 'var(--color-surface)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-        {groups.map((g, gi) => (
-          <Box key={g} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-            {gi > 0 && <Box w={24} h={1} my={6} style={{ background: 'var(--color-line)' }} />}
-            {items.filter((i) => i.group === g).map((i) => {
-              const on = i.key === active
-              const Icon = i.icon
-              return (
-                <Tooltip key={i.key} label={lockedFor(i, level) ? `${i.label} · needs DBA access` : i.label} withArrow position="right">
-                  <UnstyledButton onClick={() => onPick(i.key)} aria-label={i.label} aria-current={on ? 'page' : undefined}
-                    w={40} h={40} style={{ position: 'relative', borderRadius: 10, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                      background: on ? 'var(--color-brand-wash)' : undefined, color: on ? 'var(--color-brand)' : 'var(--mantine-color-dimmed)',
-                      opacity: lockedFor(i, level) ? 0.6 : 1 }}>
-                    <Icon size={19} />
-                    {i.count?.tone && <Box aria-hidden style={{ position: 'absolute', top: 7, right: 7, width: 7, height: 7, borderRadius: 7, background: COUNT_INK[i.count.tone] }} />}
-                  </UnstyledButton>
-                </Tooltip>
-              )
-            })}
+      <Box component="nav" aria-label="Database" w={56}
+        style={{ flexShrink: 0, borderRight: '1px solid var(--color-line)', background: 'var(--color-surface)', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <ScrollArea style={{ flex: 1, minHeight: 0 }} type="hover" scrollbarSize={4}>
+          <Box py={8} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+            {groups.map((g, gi) => (
+              <Box key={g} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                {gi > 0 && <Box w={20} h={1} my={6} style={{ background: 'var(--color-line)' }} />}
+                {items.filter((i) => i.group === g).map((i) => {
+                  const on = i.key === active
+                  const Icon = i.icon
+                  return (
+                    <Tooltip key={i.key} label={lockedFor(i, level) ? `${i.label} · needs DBA access` : i.label} withArrow position="right">
+                      <UnstyledButton className="argus-rail-icon" onClick={() => onPick(i.key)} aria-label={i.label} aria-current={on ? 'page' : undefined}
+                        data-active={on || undefined} style={{ opacity: lockedFor(i, level) ? 0.55 : 1 }}>
+                        <Icon size={18} stroke={1.75} />
+                        {i.count?.tone && <Box aria-hidden style={{ position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 7, background: COUNT_INK[i.count.tone], boxShadow: '0 0 0 2px var(--color-surface)' }} />}
+                      </UnstyledButton>
+                    </Tooltip>
+                  )
+                })}
+              </Box>
+            ))}
           </Box>
-        ))}
-        <Box mt="auto">{toggle}</Box>
+        </ScrollArea>
+        <Box py={6} style={{ display: 'flex', justifyContent: 'center', borderTop: '1px solid var(--color-line)', flexShrink: 0 }}>{toggle}</Box>
       </Box>
     )
   }

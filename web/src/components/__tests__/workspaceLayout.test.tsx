@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DatabaseWorkspace, railCountQueries, railFor, withBackupAge, withCounts } from '~/components/DatabaseWorkspace'
+import { DatabaseWorkspace, railCountQueries, railFor, usualOwner, withBackupAge, withCounts } from '~/components/DatabaseWorkspace'
 import { renderWithProviders } from '~/test/render'
 import type { DBLevel, Database, DatabaseBackup } from '~/types/domain'
 import { compactCount } from '~/components/DatabaseWorkspace'
@@ -32,7 +32,8 @@ const db: Database = {
   createdBy: '', createdAt: '2026-11-02T00:00:00Z', tunnelConnected: true,
 }
 
-async function open(level: DBLevel = 'owner', database: Database = db, initialPanel?: string) {
+async function open(level: DBLevel = 'owner', database: Database = db, initialPanel?: string,
+  schemas: Record<string, unknown>[] = [{ name: 'public', kind: 'schema' }]) {
   renderWithProviders(
     <DatabaseWorkspace database={database} access={{ level }} endpoint="/api/v1/postgres" initialPanel={initialPanel}
       getTicket={async () => ({ ticket: 't', role: 'ana', level })} />,
@@ -45,7 +46,7 @@ async function open(level: DBLevel = 'owner', database: Database = db, initialPa
   if (initialPanel) return ws
   // The tree: one schema with one table.
   await waitFor(() => expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'schemas')).toBe(true))
-  for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'schemas')) ws.answer({ id: r.id, type: 'schema', objects: [{ name: 'public', kind: 'schema' }] })
+  for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'schemas')) ws.answer({ id: r.id, type: 'schema', objects: schemas })
   await waitFor(() => expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'objects')).toBe(true))
   for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'objects')) ws.answer({ id: r.id, type: 'schema', objects: [{ name: 'orders', kind: 'table', detail: '48 MB', count: 214_118 }] })
   return ws
@@ -90,6 +91,33 @@ describe('Workspace layout', () => {
     // Below DBA the DBA section says so once, and each of its items carries a lock.
     expect(within(rail()).getByText('Needs DBA')).toBeInTheDocument()
     expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(8)
+  })
+
+  it('names a schema owner once above the tree, and on a row only when it differs', async () => {
+    // Every row used to read "owner argus_dba_osiris_prod · 5", the same long
+    // role 27 times, cut with "…" at a different point on each row, which put
+    // the counts and the + buttons in a ragged column.
+    await open('owner', db, undefined, [
+      { name: 'public', kind: 'schema', detail: 'app_owner' },
+      { name: 'audit', kind: 'schema', detail: 'app_owner', count: 5 },
+      { name: 'argus_auth', kind: 'schema', detail: 'postgres' },
+    ])
+    expect(await screen.findByText(/unless shown/)).toHaveTextContent('Owner app_owner unless shown')
+    expect(screen.queryByText('owner app_owner')).not.toBeInTheDocument()
+    expect(screen.getByText('owner postgres')).toBeInTheDocument()
+    // The count has one column of its own, and says what it counts.
+    expect(screen.getByLabelText('5 tables')).toHaveTextContent('5')
+    // The owner is still on the row, in its hover text.
+    expect(screen.getByTitle('audit · owner app_owner · 5 tables')).toBeInTheDocument()
+  })
+
+  it('finds the owner most schemas share, and none when no two do', () => {
+    const s = (detail?: string) => ({ name: 'x', kind: 'schema', detail })
+    expect(usualOwner([s('a'), s('b'), s('a')])).toBe('a')
+    expect(usualOwner([s('a'), s('b')])).toBeUndefined()
+    expect(usualOwner([s('a')])).toBe('a')
+    expect(usualOwner([s(), s()])).toBeUndefined()
+    expect(usualOwner(null)).toBeUndefined()
   })
 
   it('opens on the panel a link names', async () => {
