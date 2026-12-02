@@ -299,11 +299,17 @@ function Choose({ asset, initialPrincipal, initialWay, autoOpen, phone, inDrawer
                     : 'The person holding it accepts first, and sees a banner naming you while you are on it.'}
                 </What>
               )}
-              {!device && askMode !== 'never' && (way === 'desktop' || way === 'screen') && (
+              {!device && askMode !== 'never' && way === 'desktop' && (
                 <What icon={<IconDeviceDesktop size={16} />}>
                   {askMode === 'ask'
                     ? 'If someone is using it, they are asked on their screen first, naming you. No answer in time is a no.'
                     : 'It opens straight away, and anyone signed in at its screen gets a notice naming you.'}
+                </What>
+              )}
+              {!device && way === 'screen' && (
+                <What icon={<IconDeviceDesktop size={16} />}>
+                  If someone is signed in at its screen, they are asked first, naming you, whatever the asset
+                  type&apos;s rule says. No answer in time is a no. At the sign-in screen nobody is asked.
                 </What>
               )}
               {way === 'screen' && (

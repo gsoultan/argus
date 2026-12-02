@@ -48,6 +48,15 @@ const (
 	// an eighth.
 	linkTell = 8
 
+	// linkVideoMin is the link below which motion goes as exact tiles,
+	// not H.264. Measured behind 500 kbit/s and 100 ms (CI, 2026-12-02),
+	// with the desktop stream deflated: exact tiles ran at 9.1 frames a
+	// second, 329 ms behind (p95 447 ms); H.264 at 1.3 a second, 1.6 s
+	// behind (p95 3.6 s), its pictures filling the link and queueing.
+	// Deflate makes tiles of text about four times smaller and does
+	// nothing for H.264, which is what moved the crossing point up.
+	linkVideoMin = 1_000_000
+
 	// linkRateSlowStart is what a link the browser calls slow is taken to
 	// carry until frames have measured it.
 	linkRateSlowStart = 1_500_000

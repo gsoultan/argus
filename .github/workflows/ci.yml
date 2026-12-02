@@ -714,8 +714,8 @@ jobs:
             "| Busy window: decode (native) | \(.BusyDecodeShare * 1000 | floor / 10) % of a core |"' \
             "$tmp/desktop-measure.json" >> "$GITHUB_STEP_SUMMARY"
 
-          # The same desktop as someone behind a slow link (2 Mbit/s, and
-          # 1 Mbit/s, the slowest a session should still feel smooth on) has
+          # The same desktop as someone behind a slow link (2 Mbit/s, 1 Mbit/s,
+          # and 500 kbit/s, the slowest a session should still feel smooth on) has
           # it: how far behind the picture runs while a window is busy, which
           # is what a slow link feels as lag. Reported, not yet held to a
           # number.
@@ -746,9 +746,15 @@ jobs:
                 "| Scrolling back: frame sent to frame shown | p50 \(.ScrollLagP50MS) ms, p95 \(.ScrollLagP95MS) ms |",
                 "| Scrolling back: drawn as moves, still moving after the wheel stopped | \(.ScrollMovesPerSec * 10 | floor / 10) per s, \(.ScrollStopMS / 100 | floor / 10) s |"' \
                 "$tmp/$name.json" >> "$GITHUB_STEP_SUMMARY"
+              # The slowest link again as one line each, as annotations: the
+              # summary is not readable through the API, and these are what a
+              # change to pacing is compared by.
+              if [ "$kbit" -le 500 ]; then
+                jq -r --arg name "$name" '"::notice title=link \($name)::first paint \(.FirstPaintMS | floor) ms \(.FirstPaintBytes / 1000 | floor) kB; key p50 \(.KeyP50MS | floor) p95 \(.KeyP95MS | floor) ms missed \(.KeyMissed); busy \(.BusyFramesPerSec * 10 | floor / 10) fps \(.BusyMbitPerSec * 1000 | floor) kbit/s lag p50 \(.BusyLagP50MS | floor) p95 \(.BusyLagP95MS | floor) ms gap p95 \(.BusyGapP95MS | floor) ms; stop \(.BusyStopMS | floor) ms; scroll \(.ScrollFramesPerSec * 10 | floor / 10) fps lag p95 \(.ScrollLagP95MS | floor) ms stop \(.ScrollStopMS | floor) ms"' "$tmp/$name.json"
+              fi
             else
               cat "$tmp/$name.err"; tail -40 "$log"
-              echo "::warning::$title could not be measured behind a slow link on this runner"
+              echo "::warning::$title could not be measured behind a slow link on this runner: $(tail -c 400 "$tmp/$name.err" | tr '\r\n' '  ')"
               { echo "### $title behind a slow link"; echo; echo "Not measured: see the job's log."; } >> "$GITHUB_STEP_SUMMARY"
             fi
           }
@@ -757,6 +763,10 @@ jobs:
           measure_link desktop-graphics-link "Remote Desktop, graphics pipeline," 2000 -width 1920 -height 1080 -graphics
           measure_link desktop-link-1m "Remote Desktop, bitmaps," 1000 -width 1920 -height 1080
           measure_link desktop-graphics-link-1m "Remote Desktop, graphics pipeline," 1000 -width 1920 -height 1080 -graphics
+          # 500 kbit/s with 100 ms of delay: the owner's target for smooth and
+          # responsive.
+          measure_link desktop-link-500k "Remote Desktop, bitmaps," 500 -rtt 100ms -width 1920 -height 1080
+          measure_link desktop-graphics-link-500k "Remote Desktop, graphics pipeline," 500 -rtt 100ms -width 1920 -height 1080 -graphics
 
           # The graphics pipeline through the agent, as the console asks for
           # it, kept for Chrome to decode in the next step.
@@ -817,6 +827,14 @@ jobs:
                 WHERE id = '$asset' RETURNING desktop_mode" | tr -d '\r')
           [ "$set_mode" = screen ] || {
             echo "::error::could not set $host ($asset) to screen sharing"; exit 1; }
+          # Screen sharing asks whoever is signed in at the console first, on a
+          # server too; on a runner that may be its own account, with nobody to
+          # click. Something answers Yes for it, from this session, while the
+          # screen is measured; at a sign-in screen nobody is asked at all.
+          qwinsta || true
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/answer-ask.ps1 -Seconds 3600 \
+            -StopFile "$tmp/answer-ask.stop" >"$tmp/answer-ask.log" 2>&1 &
+          answerer=$!
           # Twice: as a browser without an H.264 decoder sees it (exact tiles
           # only), and as the console does, with motion as H.264.
           measure_screen() { # name, title, deskdrill flags...
@@ -843,7 +861,7 @@ jobs:
                 "$tmp/$name.json" >> "$GITHUB_STEP_SUMMARY"
             else
               cat "$tmp/$name.err"; tail -40 "$log"
-              echo "::warning::screen sharing ($title) could not be measured on this runner"
+              echo "::warning::screen sharing ($title) could not be measured on this runner: $(tail -c 400 "$tmp/$name.err" | tr '\r\n' '  ')"
               { echo "### Screen sharing through the agent, $title"; echo; echo "Not measured: see the job's log."; } >> "$GITHUB_STEP_SUMMARY"
             fi
           }
@@ -856,6 +874,8 @@ jobs:
           measure_link screen-video-link-1m "Screen sharing, motion as H.264, scrolls as moves," 1000 -video -scroll
           measure_link screen-link-1m "Screen sharing, exact tiles, scrolls as moves," 1000 -scroll
           measure_link screen-link-1m-noscroll "Screen sharing, exact tiles, no moves," 1000
+          measure_link screen-video-link-500k "Screen sharing, motion as H.264, scrolls as moves," 500 -rtt 100ms -video -scroll
+          measure_link screen-link-500k "Screen sharing, exact tiles, scrolls as moves," 500 -rtt 100ms -scroll
           # What the agent made of it: whether H.264 was asked for, what
           # motion went as (or why not), and how many pictures it sent. -a:
           # the log is searched as text whatever bytes are in it.
@@ -870,6 +890,12 @@ jobs:
           if ! grep -aq "sends motion as.*codec=h264" "$log"; then
             echo "::warning::screen sharing did not send motion as H.264 on this runner"
           fi
+          touch "$tmp/answer-ask.stop"; wait "$answerer" 2>/dev/null || true
+          cat "$tmp/answer-ask.log" || true
+          # Whether the console was asked (and said yes), or had nobody to ask,
+          # as annotations: the log is not readable through the API.
+          echo "::notice title=answer-ask::$(tr '\r\n' '  ' < "$tmp/answer-ask.log" | tail -c 600)"
+          echo "::notice title=asked at the console::$(grep -a "tunnel: allowed at the machine\|tunnel: nobody is using the machine\|tunnel: declined at the machine\|tunnel: nobody answered\|refused screen sharing\|question could not" "$log" | tail -8 | cut -c1-160 | tr '\r\n' '  ')"
           psql "$PGURL" -qc "UPDATE assets SET desktop_mode = 'rdp' WHERE id = '$asset'"
 
           # Stopping the service seals and exits cleanly.

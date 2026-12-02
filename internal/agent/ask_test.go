@@ -77,3 +77,26 @@ func TestAskAtMachine(t *testing.T) {
 		t.Fatal("a 5 second question was accepted")
 	}
 }
+
+// Screen sharing shows the console, so only whoever is signed in there is
+// asked. Without consoleAsker, a person in a Remote Desktop session of
+// their own was asked (or, alone, made it look like someone was there) about
+// a screen that was not theirs.
+func TestScreenSharingAsksOnlyTheConsole(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	g := tunnel.Grant{Email: "ana@example.com", Ask: &tunnel.GrantAsk{Mode: tunnel.AskFirst, Seconds: 30, Who: "ana@example.com"}}
+	remote := tunnel.Logon{Session: 3, Account: `SRV\bob`, State: tunnel.LogonActive}
+	console := tunnel.Logon{Session: 1, Account: `SRV\sam`, State: tunnel.LogonActive, Console: true}
+
+	// Only a Remote Desktop user: the console is at its sign-in screen.
+	f := &fakeAsker{inUse: []tunnel.Logon{remote}}
+	if err := askAtMachine(context.Background(), consoleAsker{f}, g, "see and use this computer's screen", log); err != nil || len(f.asked) != 0 {
+		t.Fatalf("sign-in screen: %v, asked %q", err, f.asked)
+	}
+	// Both: the console's person is asked, and their no stands.
+	f = &fakeAsker{inUse: []tunnel.Logon{remote, console}, answered: true}
+	err := askAtMachine(context.Background(), consoleAsker{f}, g, "see and use this computer's screen", log)
+	if err == nil || len(f.asked) != 1 || !strings.HasPrefix(f.asked[0], `SRV\sam: `) {
+		t.Fatalf("console: %v, asked %q", err, f.asked)
+	}
+}

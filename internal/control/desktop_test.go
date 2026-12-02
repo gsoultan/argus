@@ -170,11 +170,19 @@ func (e *tunnelEnv) openDesktop(t *testing.T, target, principal, ticket string) 
 	u.RawQuery = url.Values{"target": {target}, "principal": {principal}, "ticket": {ticket}}.Encode()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+	// Offering compression, as every browser does, so the frames below
+	// cross deflated, as they do to the console.
+	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: e.srv.Client(), HTTPHeader: http.Header{"Origin": {e.srv.URL}},
+		CompressionMode: websocket.CompressionContextTakeover,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A desktop's bitmaps are 4 times smaller deflated (desktopCompression);
+	// before, the handshake agreed none and they crossed as they were.
+	if ext := resp.Header.Get("Sec-WebSocket-Extensions"); !strings.Contains(ext, "permessage-deflate") {
+		t.Fatalf("the desktop agreed no compression: %q", ext)
 	}
 	return c
 }
@@ -474,8 +482,10 @@ func (e *tunnelEnv) runScreenAgent(t *testing.T, cred, host string, desk *fakeDe
 		}
 	}
 	services := agent.DefaultTunnelServices()
+	// Nobody signed in at the console: screen sharing asks whoever is, and
+	// these tests are not about the question (workstation_ask_test.go is).
 	cfg := agent.DesktopConfig{Collector: col, Verifier: &tunnel.GrantVerifier{Host: host},
-		Hostname: host, Log: log}
+		Hostname: host, Log: log, Asker: nobodyAsker{}}
 	rdpCfg := cfg
 	rdpCfg.Connect = connect("rdp", agent.DesktopInfo{Protocol: rdp.ProtocolHybrid})
 	services[agent.DesktopService] = agent.Desktop(rdpCfg)

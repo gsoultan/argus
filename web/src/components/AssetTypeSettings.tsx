@@ -130,7 +130,8 @@ export function AssetTypeSettings({ canEdit }: { canEdit: boolean }) {
           Ask first puts a question on the screen of whoever is using the machine, naming who is connecting;
           no answer is a no. Tell them opens at once and shows a notice. Nobody signed in means nobody is asked.
           A terminal is never asked: it is a login of its own and takes nothing from the person at the screen.
-          Devices follow their own control mode.
+          Screen sharing always asks whoever is signed in at the screen, whatever is set here. Devices follow
+          their own control mode.
         </Text>
         <Text size={FS.meta} c="dimmed" lh={1.5}>
           Clipboard is copy and paste of text in a Remote Desktop session. Each copy or paste is in the audit log

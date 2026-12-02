@@ -203,11 +203,29 @@ func desktopService(cfg DesktopConfig, service string) TunnelService {
 			call.Refuse("only local accounts can be opened on this host for now, not " + g.Principal)
 			return
 		}
+		// Sharing the console shows whatever its signed-in person has open,
+		// so its grant always carries a question for them (the control
+		// plane's askForScreen). One without is refused here too: a grant
+		// is the control plane's word, and the agent holds it to this rather
+		// than opening someone's screen unasked on a grant that forgot.
+		if service == ScreenService && (g.Ask == nil || g.Ask.Mode != tunnel.AskFirst) {
+			log.Warn("tunnel: refused screen sharing on a grant that asks nobody", "for", g.Email)
+			call.Refuse("screen sharing asks the person at the console first, and this grant does not; " +
+				"update argus-control")
+			return
+		}
 		what := "open a Remote Desktop session as " + g.Principal
 		if service == ScreenService {
 			what = "see and use this computer's screen"
 		}
-		if err := askAtMachineFor(ctx, cfg.Asker, g, what, log); err != nil {
+		asker := cfg.Asker
+		if service == ScreenService {
+			if asker == nil {
+				asker = platformAsker()
+			}
+			asker = consoleAsker{asker}
+		}
+		if err := askAtMachineFor(ctx, asker, g, what, log); err != nil {
 			call.Refuse(err.Error())
 			return
 		}

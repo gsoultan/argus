@@ -342,7 +342,7 @@ export function AssetForm({
             <Text size="sm" fw={500}>Opens with</Text>
             <Text size="xs" c="dimmed" mb={6}>
               {form.desktopMode === 'screen'
-                ? 'Shows the server\u2019s screen as it is, without Remote Desktop: whoever is signed in there, or the sign-in screen. Anyone in front of the server sees what is done. For servers with Remote Desktop turned off.'
+                ? 'Shows the server\u2019s screen as it is, without Remote Desktop: whoever is signed in there, or the sign-in screen. Whoever is signed in is asked first, and anyone in front of the server sees what is done. For servers with Remote Desktop turned off.'
                 : 'Signs in through the server\u2019s own Remote Desktop, as the account picked, with its Windows password.'}
             </Text>
             <SegmentedControl
@@ -362,7 +362,7 @@ export function AssetForm({
             <Text size="sm" fw={500}>Its screen</Text>
             <Text size="xs" c="dimmed" mb={6}>
               {form.desktopMode === 'screen'
-                ? 'Offers its screen as it is, beside the terminal: whoever is signed in there, or the sign-in screen. Anyone in front of it sees what is done. Linux with an X11 desktop, or macOS once argus-agent is allowed to record the screen and control the computer.'
+                ? 'Offers its screen as it is, beside the terminal: whoever is signed in there, or the sign-in screen. Whoever is signed in is asked first, and anyone in front of it sees what is done. Linux with an X11 desktop, or macOS once argus-agent is allowed to record the screen and control the computer.'
                 : 'Terminal and files only.'}
             </Text>
             <SegmentedControl

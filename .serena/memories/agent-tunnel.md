@@ -226,6 +226,16 @@ console (the owner's choice, 2026-11-03), so the agent records the account as
 a `console-account` meta event at open and on every change, flags the session
 `console-takeover`, and the audit says so.
 
+Screen sharing always asks (owner's call, 2026-12-02): `askForScreen` in
+`internal/control/connect_rules.go` puts an AskFirst on every screen grant,
+server or workstation, whatever the type's rule or the asset's own
+`connect_ask` says (they only set the wait, default 60 s). The agent refuses a
+screen grant without one (`desktop.go`), and asks only console logons
+(`consoleAsker`): a Remote Desktop user is not the screen's owner. Nobody
+signed in at the console (its sign-in screen) opens unasked, as any session
+does. CI's runner may have its own account at the console, so
+`scripts/ci/answer-ask.ps1` clicks Yes while screen sharing is measured.
+
 Mechanics: the service (session 0) starts `argus-agent screen-helper` in the
 console session with its own SYSTEM token moved there (`TokenSessionId`), only
 two pipes inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), kill-on-close job.
@@ -261,3 +271,15 @@ newest changes first, then owed oldest-first; sharpening waits until nothing
 is owed. CI 1 Mbit/s before this: tiles-only screen sharing 1 fps, 2.3 s
 behind. deskdrill now also scrolls the console back with the wheel for 10 s
 after the busy window (`Scroll*` fields in its report).
+
+Slow links, 500 kbit/s (2026-12-02): the desktop WebSocket is deflated
+(`desktopCompression` in control's desktop.go, permessage-deflate with
+context takeover): RDP bitmap tiles of text are ~4x smaller. Behind 500 kbit/s
++ 100 ms (deskdrill `-link 500 -rtt 100ms`, now shaped under TLS at wire
+bytes, `link.go`) Remote Desktop bitmaps went 5 -> 23 fps, lag p50 648 -> 217
+ms, catch-up after a burst 24 -> 4.6 s. Screen sharing turns H.264 motion off
+for the helper's life once the gauge says the link is under `linkVideoMin`
+(1 Mbit/s): deflated exact tiles ran 9.1 fps / 329 ms there vs H.264 1.3 fps /
+1.6 s. The graphics pipeline (Windows' own H.264) is still ~2 fps at 500
+kbit/s; nothing here changes what Windows encodes. CI writes each 500 kbit/s
+run as a `::notice` (check annotations), the readable copy of the numbers.

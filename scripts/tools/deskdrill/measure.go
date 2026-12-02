@@ -264,7 +264,6 @@ func (m *meter) read() {
 		if typ != websocket.MessageBinary {
 			continue
 		}
-		m.shape(len(data))
 		u := update{at: time.Now(), bytes: len(data)}
 		t0 := time.Now()
 		for p := data; len(p) >= rdp.FrameHeaderSize; {
@@ -324,17 +323,6 @@ func (m *meter) read() {
 			m.updates <- u
 		}
 	}
-}
-
-// shape holds a message for as long as the pretended link would have taken
-// to carry it. Nothing else is read meanwhile, so what the control plane
-// sends faster than that waits in the connection, as it would behind a real
-// slow link.
-func (m *meter) shape(n int) {
-	if m.link <= 0 {
-		return
-	}
-	time.Sleep(time.Duration(float64(n*8) / float64(m.link) * float64(time.Second)))
 }
 
 // lags takes the round trips the marks have carried since it was last
