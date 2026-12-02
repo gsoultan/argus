@@ -4,7 +4,7 @@ import { ButtonLink } from '~/components/links'
 import { isBroker } from '~/lib/engines'
 import { useMediaQuery } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
-import { IconApps, IconDatabasePlus } from '@tabler/icons-react'
+import { IconApps, IconDatabasePlus, IconStack2 } from '@tabler/icons-react'
 import { AddDatabase } from '~/components/DatabasesOnServer'
 import { InstalledSoftware } from '~/components/server/InstalledSoftware'
 import { EmptyState, SectionCard } from '~/components/page'
@@ -279,6 +279,15 @@ function AddThroughPooler({ app, postgres, dbs, onAdd }: {
               <ButtonLink key={db.id} to="/databases/$dbId" params={{ dbId: db.id }} size="compact-xs" variant="light" color="teal">
                 In Argus as {db.dbname}{through.length > 1 ? ` +${through.length - 1}` : ''}
               </ButtonLink>
+            ))}
+            {through.slice(0, 1).map((db) => (
+              <Tooltip key={`pool-${db.id}`} multiline w={260} withArrow
+                label="argus-dbproxy, the agent's own pooler, set up and watched from the database's Pooling panel. It runs beside PgBouncer on a port of its own.">
+                <ButtonLink to="/databases/$dbId" params={{ dbId: db.id }} search={{ panel: 'pooling' }} size="compact-xs" variant="subtle"
+                  leftSection={<IconStack2 size={12} />}>
+                  Pool with argus-dbproxy
+                </ButtonLink>
+              </Tooltip>
             ))}
             <Button size="compact-xs" variant={through.length ? 'subtle' : 'default'}
               leftSection={<IconDatabasePlus size={12} />} onClick={() => onAdd(pgPort, p)}>

@@ -295,7 +295,7 @@ func writeExact(path string, body []byte, mode os.FileMode) error {
 }
 
 // defaultDBProxyHost is the real server.
-func defaultDBProxyHost(executable string) (dbproxyHost, string) {
+func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -308,13 +308,13 @@ func defaultDBProxyHost(executable string) (dbproxyHost, string) {
 		}}
 	switch {
 	case os.Geteuid() != 0:
-		return h, "the agent does not run as root here, so it cannot install a service"
+		return h, poolingRefusal{tunnel.PoolingNotRoot, "the agent does not run as root here, so it cannot install a service"}
 	case !systemdRuns():
-		return h, "this server does not run systemd, which argus-dbproxy runs under"
+		return h, poolingRefusal{tunnel.PoolingNoSystemd, "this server does not run systemd, which argus-dbproxy runs under"}
 	case executable == "":
-		return h, "the agent could not tell where its own program is"
+		return h, poolingRefusal{tunnel.PoolingNoProgram, "the agent could not tell where its own program is"}
 	}
-	return h, ""
+	return h, poolingRefusal{}
 }
 
 func systemdRuns() bool {
