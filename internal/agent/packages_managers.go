@@ -143,6 +143,11 @@ func (aptManager) refresh(ctx context.Context, run cmdRunner, log io.Writer) err
 		if why := aptLockHeld(b.Bytes(), procCmdline); why != "" {
 			return errors.New(why)
 		}
+		// Third parties' sources apt refused, the rest read: a warning
+		// that says what each repository serves (packages_refused.go).
+		if onlyThirdPartyRefused(b.Bytes()) {
+			return &unreachableError{sources: aptUnreachable(b.Bytes()), refused: aptRefused(ctx, b.Bytes(), osRelease())}
+		}
 		if why := aptMissingRelease(b.Bytes(), osRelease()); why != "" {
 			return errors.New(why)
 		}
@@ -203,9 +208,19 @@ var reAptNoRelease = regexp.MustCompile(`^E: The repository '(\S+) (\S+) Release
 // apt's output is not that.
 func aptMissingRelease(out []byte, osr map[string]string) string {
 	var uris, suites []string
+	var found [][]string
+	osOwn := false
 	for _, line := range strings.Split(string(out), "\n") {
-		m := reAptNoRelease.FindStringSubmatch(strings.TrimSpace(line))
-		if m == nil {
+		if m := reAptNoRelease.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			found = append(found, m)
+			osOwn = osOwn || osArchive(m[1])
+		}
+	}
+	// The system's own archive refused beside third parties: say what to
+	// do with it, which is what stops the check. The third parties are
+	// said once it reads again (packages_refused.go).
+	for _, m := range found {
+		if osOwn && !osArchive(m[1]) {
 			continue
 		}
 		if !hasString(uris, m[1]) {

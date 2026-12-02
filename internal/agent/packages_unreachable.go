@@ -52,7 +52,11 @@ type AptUnreachable struct {
 
 // unreachableError is a refresh that reached some of apt's sources and not
 // others: a warning, not a failure.
-type unreachableError struct{ sources []AptUnreachable }
+// refused are the third-party sources it refused (packages_refused.go).
+type unreachableError struct {
+	sources []AptUnreachable
+	refused []AptRefused
+}
 
 func (e *unreachableError) Error() string {
 	hosts := make([]string, 0, len(e.sources))
@@ -61,7 +65,18 @@ func (e *unreachableError) Error() string {
 			hosts = append(hosts, s.Host)
 		}
 	}
-	return fmt.Sprintf("apt could not reach %s; the other sources were refreshed", strings.Join(hosts, ", "))
+	var said []string
+	if len(hosts) > 0 {
+		said = append(said, "could not reach "+strings.Join(hosts, ", "))
+	}
+	var refused []string
+	for _, r := range e.refused {
+		refused = append(refused, r.URI+" "+strings.Join(r.Suites, ", "))
+	}
+	if len(refused) > 0 {
+		said = append(said, "refused "+strings.Join(refused, "; ")+" (no Release file there)")
+	}
+	return fmt.Sprintf("apt %s; the other sources were refreshed", strings.Join(said, " and "))
 }
 
 // reAptFetchFail reads "W: Failed to fetch <url>  <why>".

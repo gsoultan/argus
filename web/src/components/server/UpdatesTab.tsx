@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert, Badge, Box, Button, Card, Checkbox, Code, Group, List, Loader, Modal, Radio, ScrollArea, SegmentedControl,
   SimpleGrid, Skeleton, Stack, Table, Text, TextInput, ThemeIcon,
@@ -12,7 +12,7 @@ import { SectionCard } from '~/components/page'
 import { absTime, AssetDialogTitle, relTime, Stat, inSentence } from '~/components/primitives'
 import {
   isConfigured,
-  type AptUnreachable, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
+  type AptRefused, type AptUnreachable, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
   type StrandedPackages,
 } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
@@ -710,6 +710,66 @@ function Unreachable({ sources, canEdit, busy, onTurnOff }: {
   )
 }
 
+/** What the repository serves, and what a run does with the entry. */
+function refusedFix(r: AptRefused): ReactNode {
+  const at = r.address ? <>That is not where its repository is: that is <Code>{r.address}</Code>, which </> : 'It '
+  if (r.action === 'point') {
+    return r.want === r.release || !r.release
+      ? <>{at}serves {r.want}, the release this server runs.</>
+      : <>{at}does not serve {r.release} yet; the newest release it serves is {r.want}.</>
+  }
+  if (r.action === 'off') return 'It serves none of the releases Argus asked it for, so it can only be turned off until it does.'
+  return null
+}
+
+/**
+ * Third-party sources apt refused because their repository has no Release
+ * file for the release the entry names, as a release upgrade leaves them.
+ * The look went on with the rest; Argus asked each repository what it does
+ * serve, and a run points the entry there or turns it off.
+ */
+function Refused({ sources, canEdit, busy, onFix }: {
+  sources: AptRefused[]
+  canEdit: boolean
+  busy: boolean
+  onFix: () => void
+}) {
+  const fixable = sources.filter((r) => r.action)
+  const one = sources.length === 1
+  const only = fixable.length === 1 ? fixable[0] : undefined
+  const label = !only ? `Fix ${fixable.length} sources…`
+    : only.action === 'point' ? `Point ${only.host} at ${only.want}…` : `Turn off ${only.host}…`
+  return (
+    <Box px="md" pt="sm">
+      <Alert color="amber" p="xs" icon={<IconAlertTriangle size={16} />}
+        title={one ? `apt skipped ${sources[0]?.host}` : `apt skipped ${sources.length} of its sources`}>
+        <Stack gap={SP.cozy}>
+          {sources.map((r) => (
+            <Text key={r.uri} size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
+              <Code>{r.uri}</Code> has no {r.suites.join(', ')} release for apt
+              {r.file ? <>, as <Code>/etc/apt/{r.file}</Code> names it</> : null}. {refusedFix(r)}
+              {!r.action && r.why_not ? <Text span size={FS.meta} c="dimmed"> Not offered here: {inSentence(r.why_not)}.</Text> : null}
+            </Text>
+          ))}
+          <Text size={FS.meta} lh={1.5}>
+            The other sources were read, so the list below, installs and release upgrades go ahead without
+            {one ? ' it' : ' them'}. What came from {one ? 'it' : 'them'} gets no updates until {one ? 'it is' : 'they are'} fixed.
+          </Text>
+          {canEdit && fixable.length > 0 && (
+            <Group gap={SP.cozy} wrap="wrap">
+              <Button size="compact-sm" variant="default" leftSection={<IconRefresh size={14} />} disabled={busy}
+                title={busy ? 'Once the run going now has ended' : undefined} onClick={onFix}>
+                {label}
+              </Button>
+              <Text size={FS.meta} c="dimmed">A copy is kept, and the file is put back if apt still refuses it.</Text>
+            </Group>
+          )}
+        </Stack>
+      </Alert>
+    </Box>
+  )
+}
+
 function Packages({ view: v, assetId, name, canEdit, busy }: {
   view: PackagesView
   assetId: string
@@ -726,6 +786,7 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   const [filter, setFilter] = useState<Filter>('all')
   const [confirm, setConfirm] = useState<null | { mode: 'all' | 'security' | 'selected'; names: string[] }>(null)
   const unreachable = v.report?.apt_sources?.unreachable ?? []
+  const refused = v.report?.apt_sources?.refused ?? []
   const [turningOff, setTurningOff] = useState(false)
 
   const shown = updates.filter((u) =>
@@ -781,6 +842,9 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
       {unreachable.length > 0 && (
         <Unreachable sources={unreachable} canEdit={canEdit} busy={busy} onTurnOff={() => setTurningOff(true)} />
       )}
+      {refused.length > 0 && (
+        <Refused sources={refused} canEdit={canEdit} busy={busy} onFix={() => setTurningOff(true)} />
+      )}
       {turningOff && v.report?.apt_sources && (
         <ConfirmSources assetId={assetId} name={name} view={v} src={v.report.apt_sources} onClose={() => setTurningOff(false)} />
       )}
@@ -788,8 +852,8 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
         <Box p="md">
           <Text size={FS.body} c="dimmed">
             {v.report?.error ? 'Nothing was waiting at the last look that worked.'
-              : v.report ? unreachable.length > 0
-                ? 'Nothing to install from the sources apt could reach.'
+              : v.report ? unreachable.length + refused.length > 0
+                ? 'Nothing to install from the sources apt could read.'
                 : 'Nothing to install. This server is up to date.'
               : looking
               ? 'Looking for updates…'
