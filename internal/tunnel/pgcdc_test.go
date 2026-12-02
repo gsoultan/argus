@@ -71,3 +71,41 @@ func TestCDCGrantByEngine(t *testing.T) {
 		}
 	}
 }
+
+// slot.create builds one statement from a checked name and plugin: the name
+// and plugin go into the SQL as literals, so anything else is refused.
+func TestPGSlotCreateSQL(t *testing.T) {
+	for _, c := range []struct {
+		name, kind, plugin, want string
+	}{
+		{"debezium_orders", "logical", "", "SELECT pg_create_logical_replication_slot('debezium_orders', 'pgoutput')"},
+		{"orders_json", "logical", "wal2json", "SELECT pg_create_logical_replication_slot('orders_json', 'wal2json')"},
+		{"standby_b", "physical", "ignored", "SELECT pg_create_physical_replication_slot('standby_b')"},
+		{"x'); DROP TABLE t; --", "logical", "", ""},
+		{"Upper", "physical", "", ""},
+		{"ok_name", "logical", "pgoutput'); DROP TABLE t; --", ""},
+		{"ok_name", "temporary", "", ""},
+		{"ok_name", "", "", ""},
+	} {
+		got, err := PGSlotCreateSQL(c.name, c.kind, c.plugin)
+		if c.want == "" {
+			if err == nil {
+				t.Errorf("%q %q %q was not refused: %s", c.name, c.kind, c.plugin, got)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%q %q %q: %q %v", c.name, c.kind, c.plugin, got, err)
+		}
+	}
+	text, err := PGSlotText(&PGAdminOp{Kind: AdminSlotCreate, Name: "a_b", SlotType: "physical"})
+	if err != nil || text != "SELECT pg_create_physical_replication_slot('a_b')" {
+		t.Fatalf("%q %v", text, err)
+	}
+	if _, err := PGSlotText(&PGAdminOp{Kind: AdminPublicationDrop, Name: "a_b"}); err == nil {
+		t.Fatal("a publication drop was taken for a slot change")
+	}
+	if (&PGAdminOp{Kind: AdminSlotList}).Mutates() || !(&PGAdminOp{Kind: AdminSlotCreate}).Mutates() {
+		t.Fatal("slot.list must be a read and slot.create a change")
+	}
+}

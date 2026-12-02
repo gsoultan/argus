@@ -18,3 +18,24 @@ func TestBuildAdminSlotDrop(t *testing.T) {
 		}
 	}
 }
+
+// slot.create runs the one statement and never takes a name Argus keeps for
+// the streaming replicas it makes; slot.list runs nothing through the helper.
+func TestBuildAdminSlotCreate(t *testing.T) {
+	sql, err := buildAdminSQL(&tunnel.PGAdminOp{Kind: tunnel.AdminSlotCreate, Name: "debezium_orders", SlotType: "logical"}, "ana@corp.example")
+	if err != nil || len(sql.run) != 1 || sql.run[0] != "SELECT pg_create_logical_replication_slot('debezium_orders', 'pgoutput')" {
+		t.Fatalf("%+v %v", sql, err)
+	}
+	for _, op := range []tunnel.PGAdminOp{
+		{Kind: tunnel.AdminSlotCreate, Name: "argus_replica_db02", SlotType: "physical"},
+		{Kind: tunnel.AdminSlotCreate, Name: "x'); DROP TABLE t; --", SlotType: "physical"},
+		{Kind: tunnel.AdminSlotCreate, Name: "fine", SlotType: "logical", Plugin: "a b"},
+	} {
+		if _, err := buildAdminSQL(&op, "ana@corp.example"); err == nil {
+			t.Errorf("%+v was not refused", op)
+		}
+	}
+	if b, err := buildAdminSQL(&tunnel.PGAdminOp{Kind: tunnel.AdminSlotList}, ""); err != nil || len(b.run) != 0 {
+		t.Fatalf("slot.list: %+v %v", b, err)
+	}
+}

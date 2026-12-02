@@ -572,7 +572,10 @@ func cdcClosedWhy(s CDCSlot) string {
 
 // cdcReaderWords names who reads, or last read, a slot.
 func cdcReaderWords(s CDCSlot) string {
-	who := s.ReaderApp
+	who := ""
+	if s.ReaderApp != "" || s.ReaderAddr != "" {
+		who = cdcReaderName(s.ReaderApp, s.Name, s.Type, s.Plugin)
+	}
 	if s.ReaderAddr != "" {
 		if who != "" {
 			who += " at "

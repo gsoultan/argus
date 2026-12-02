@@ -366,8 +366,8 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSettingsSet {
 		return a.pgSettingsGate(ctx, email, db, req)
 	}
-	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSlotDrop {
-		return a.pgSlotDropGate(ctx, email, db, req)
+	if req.Op == "admin" && req.Admin != nil && (req.Admin.Kind == tunnel.AdminSlotDrop || req.Admin.Kind == tunnel.AdminSlotCreate) {
+		return a.pgSlotGate(ctx, email, db, req)
 	}
 	if req.Op != "run" || !db.WritesNeedApproval() || level == "" || level == tunnel.LevelRead {
 		return nil
@@ -544,15 +544,16 @@ func (a *API) pgSkipGate(ctx context.Context, email string, db Database, req *tu
 	return nil
 }
 
-// pgSlotDropGate decides whether dropping a replication slot may pass:
-// after approval of its statement where the database's changes wait for
-// it. Dropping a slot loses its reader's place, so it is never quiet.
-func (a *API) pgSlotDropGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+// pgSlotGate decides whether creating or dropping a replication slot may
+// pass: after approval of its statement where the database's changes wait
+// for it. Dropping a slot loses its reader's place, and a new slot keeps WAL
+// until it is read, so neither is quiet.
+func (a *API) pgSlotGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
 	op := req.Admin
 	if op.Preview {
 		return nil
 	}
-	text, err := tunnel.PGSlotDropText(op)
+	text, err := tunnel.PGSlotText(op)
 	if err != nil {
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
 	}
@@ -562,7 +563,7 @@ func (a *API) pgSlotDropGate(ctx context.Context, email string, db Database, req
 	}
 	if req.Approval == "" {
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
-			Error: db.Name + approvalWhy(db) + ": dropping a replication slot runs once someone else approves it", Approve: text}
+			Error: db.Name + approvalWhy(db) + ": " + slotChange(op.Kind) + " runs once someone else approves it", Approve: text}
 	}
 	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
 		var why errNoApproval
@@ -573,6 +574,14 @@ func (a *API) pgSlotDropGate(ctx context.Context, email string, db Database, req
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
 	}
 	return nil
+}
+
+// slotChange names a slot operation in a refusal.
+func slotChange(kind string) string {
+	if kind == tunnel.AdminSlotCreate {
+		return "creating a replication slot"
+	}
+	return "dropping a replication slot"
 }
 
 // pgSettingsGate decides whether a server settings change may pass: after

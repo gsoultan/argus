@@ -219,6 +219,15 @@ Postgres's own local socket.
   dropped here. The panel also flags tables a publication covers without a
   key, logical slots a failover would strand, and an unlimited
   `max_slot_wal_keep_size`.
+  On Postgres, the database's **Replication** page has a *Slots* tab too: every
+  slot on the server read live, whether a reader is connected now, who it is,
+  and the WAL it keeps; a slot nobody reads now shows the reader Change
+  capture last saw on it and when. Readers are named by tool from their
+  application name (Debezium, Hermod, Postgres subscriptions, pg_recvlogical,
+  Kafka Connect, Airbyte, Fivetran, standbys and more; anything else by its
+  own name), here, in Change capture and in its alerts. A DBA creates a logical (`pgoutput` by default) or
+  physical slot there, or drops one, through the database's approval; a
+  slot of a streaming replica Argus made is left to the replica.
   MySQL and MongoDB keep nothing for a reader: the binary logs expire and
   the oplog wraps, and a reader away longer has lost its place. So Argus
   remembers, for 30 days, every binlog reader (replicas, Debezium, Maxwell:

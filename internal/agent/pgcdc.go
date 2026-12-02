@@ -148,10 +148,32 @@ func cdcStatus(ctx context.Context, conn *caduceus.Conn) (tunnel.PGCDCStatus, st
 	dataDir := string(v[6])
 	st.Standbys = int(num(v[7]))
 
-	res := pgRead(ctx, conn, cdcSlotSQL(st.VersionNum), nil)
-	if res.Err != nil {
-		return st, dataDir, res.Err
+	if st.Slots, err = cdcSlots(ctx, conn, st.VersionNum); err != nil {
+		return st, dataDir, err
 	}
+
+	// The publication check reads this database's catalog; a standby's is
+	// the primary's, and is checked there.
+	if !st.InRecovery {
+		res := pgRead(ctx, conn, cdcUnkeyedSQL+" LIMIT "+strconv.Itoa(tunnel.MaxCDCUnkeyed), nil)
+		if res.Err != nil {
+			return st, dataDir, fmt.Errorf("reading the published tables: %w", res.Err)
+		}
+		for _, r := range res.Rows {
+			st.Unkeyed = append(st.Unkeyed, string(r[0]))
+		}
+	}
+	return st, dataDir, nil
+}
+
+// cdcSlots reads the server's replication slots, temporary ones aside.
+func cdcSlots(ctx context.Context, conn *caduceus.Conn, versionNum int) ([]tunnel.PGCDCSlot, error) {
+	num := func(b []byte) int64 { x, _ := strconv.ParseInt(string(b), 10, 64); return x }
+	res := pgRead(ctx, conn, cdcSlotSQL(versionNum), nil)
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	slots := []tunnel.PGCDCSlot{}
 	for _, r := range res.Rows {
 		sl := tunnel.PGCDCSlot{Name: string(r[0]), Type: string(r[1]), Plugin: string(r[2]), Database: string(r[3]),
 			Active: string(r[4]) == "t", WalStatus: string(r[5]), RetainedBytes: num(r[6]), LagBytes: num(r[7]),
@@ -167,21 +189,22 @@ func cdcStatus(ctx context.Context, conn *caduceus.Conn) (tunnel.PGCDCStatus, st
 			f := string(r[8]) == "t"
 			sl.Failover = &f
 		}
-		st.Slots = append(st.Slots, sl)
+		slots = append(slots, sl)
 	}
+	return slots, nil
+}
 
-	// The publication check reads this database's catalog; a standby's is
-	// the primary's, and is checked there.
-	if !st.InRecovery {
-		res = pgRead(ctx, conn, cdcUnkeyedSQL+" LIMIT "+strconv.Itoa(tunnel.MaxCDCUnkeyed), nil)
-		if res.Err != nil {
-			return st, dataDir, fmt.Errorf("reading the published tables: %w", res.Err)
-		}
-		for _, r := range res.Rows {
-			st.Unkeyed = append(st.Unkeyed, string(r[0]))
-		}
+// listSlots is slot.list: every replication slot on the server now.
+func listSlots(ctx context.Context, conn *caduceus.Conn) ([]tunnel.PGCDCSlot, error) {
+	v, err := row(ctx, conn, `SELECT current_setting('server_version_num')`)
+	if err != nil {
+		return nil, err
 	}
-	return st, dataDir, nil
+	if v == nil {
+		return nil, errors.New("the server did not answer")
+	}
+	n, _ := strconv.Atoi(string(v[0]))
+	return cdcSlots(ctx, conn, n)
 }
 
 func cdcDropSlot(ctx context.Context, conn *caduceus.Conn, slot string) (tunnel.PGCDCStatus, error) {

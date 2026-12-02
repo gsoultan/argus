@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders as ui } from '~/test/render'
 import { ExtensionsPanel, updateTarget } from '~/components/DatabaseExtensions'
-import { ReplicationPanel, fmtLag, subscriptionStatus, type PGSubscription } from '~/components/DatabaseReplication'
+import { ReplicationPanel, fmtLag, slotReader, slotState, subscriptionStatus, type PGSlot, type PGSubscription } from '~/components/DatabaseReplication'
+import type { Database } from '~/types/domain'
 import { parseRecording } from '~/components/PostgresReplay'
 import type { Admin, AdminOp, Collect } from '~/components/DatabaseAdmin'
 
@@ -231,5 +232,93 @@ describe('A subscription that turns itself off', () => {
     fireEvent.click(screen.getByLabelText(/will not reach this database/))
     await waitFor(() => expect(ops.at(-1)).toMatchObject({ kind: 'subscription.skip', name: 'athena_sub', lsn: '0/1D5B8F0', preview: true }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Skip it and enable' })).toBeEnabled())
+  })
+})
+
+describe('Replication slots', () => {
+  const pg = { id: 'db1', engine: 'postgres', hostname: 'db-01', port: 5432, dbname: 'orders' } as Database
+  const slots: PGSlot[] = [
+    { name: 'debezium_orders', type: 'logical', plugin: 'pgoutput', database: 'orders', active: true, retainedBytes: 4096,
+      readerApp: 'Debezium', readerAddr: '10.0.0.5', readerUser: 'cdc', readerState: 'streaming' },
+    { name: 'old_connector', type: 'logical', plugin: 'pgoutput', database: 'orders', active: false, retainedBytes: 3 * 1024 ** 3 },
+    { name: 'argus_replica_db02', type: 'physical', active: true, retainedBytes: 0 },
+  ]
+
+  it('says whether a slot is active, lost, or has no reader', () => {
+    expect(slotState(slots[0]!)).toEqual({ label: 'active', color: 'teal' })
+    expect(slotState(slots[1]!)).toEqual({ label: 'not active', color: 'amber' })
+    expect(slotState({ ...slots[1]!, walStatus: 'lost' }).label).toBe('lost')
+    expect(slotReader(slots[0]!)).toBe('Debezium as cdc from 10.0.0.5 · streaming')
+    expect(slotReader(slots[1]!)).toBe('No reader connected')
+  })
+
+  // A connector that stopped leaves its slot not active. Before, the tab said
+  // only "No reader connected", which reads like an abandoned slot; now it
+  // says which tool last read it, from where, and when, as Change capture
+  // remembered it.
+  it('names the last reader of a slot nobody reads now, by its tool', () => {
+    const at = new Date(Date.now() - 3 * 3600_000).toISOString()
+    const seen = { name: 'old_connector', type: 'logical', active: false, retainedBytes: 0, lagBytes: -1, growthBph: 0,
+      firstSeen: at, lastReadAt: at, readerApp: 'hermod-cdc', readerAddr: '10.0.2.15' }
+    expect(slotReader(slots[1]!, seen)).toMatch(/^Last read by Hermod \(hermod-cdc\) at 10\.0\.2\.15, \S/)
+    expect(slotReader(slots[1]!, { ...seen, readerApp: undefined, readerAddr: undefined })).toMatch(/^Last read .+ by a reader with no name$/)
+    expect(slotReader(slots[1]!, { ...seen, lastReadAt: undefined })).toMatch(/^Never seen reading, since /)
+  })
+
+  // Gembit could not see which slots exist or which are in use: they were
+  // only under Change capture, read every 5 minutes. The Replication page
+  // lists them live, every one on the server.
+  it('lists every slot on the server live, with its status, and opens one in Change capture', async () => {
+    const { admin, ops } = fakeAdmin((op) => (op.kind === 'slot.list' ? slots : []))
+    const open = vi.fn()
+    ui(<ReplicationPanel {...base} admin={admin} level="dba" database={pg} onOpenSlot={open} />)
+    fireEvent.click(await screen.findByText('Slots · 3'))
+    expect(ops.some((o) => o.kind === 'slot.list')).toBe(true)
+    const row = screen.getByText('old_connector').closest('tr')!
+    expect(within(row).getByText('not active')).toBeInTheDocument()
+    expect(within(row).getByText('No reader connected')).toBeInTheDocument()
+    expect(within(screen.getByText('debezium_orders').closest('tr')!).getByText('active')).toBeInTheDocument()
+    // A streaming replica Argus made is removed with the replica, not here.
+    expect(within(screen.getByText('argus_replica_db02').closest('tr')!).queryByRole('button', { name: 'Drop' })).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Change capture' }))
+    expect(open).toHaveBeenCalledWith('old_connector')
+  })
+
+  it('has no Slots tab off Postgres and asks for no slots there', async () => {
+    const { admin, ops } = fakeAdmin(() => [])
+    ui(<ReplicationPanel {...base} admin={admin} level="dba" database={{ ...pg, engine: 'mysql' } as Database} />)
+    await waitFor(() => expect(screen.getByText('Publications · 0')).toBeInTheDocument())
+    expect(screen.queryByText(/^Slots/)).toBeNull()
+    expect(ops.some((o) => o.kind === 'slot.list')).toBe(false)
+  })
+
+  it('creates a logical or physical slot through the agent', async () => {
+    const { admin, ops } = fakeAdmin((op) => (op.kind === 'slot.list' ? slots : []))
+    ui(<ReplicationPanel {...base} admin={admin} level="dba" database={pg} />)
+    fireEvent.click(await screen.findByText('Slots · 3'))
+    fireEvent.click(screen.getByRole('button', { name: 'Create slot' }))
+    fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'orders_cdc' } })
+    await waitFor(() => expect(ops.at(-1)).toMatchObject({ kind: 'slot.create', name: 'orders_cdc', slotType: 'logical', plugin: 'pgoutput', preview: true }))
+    fireEvent.click(screen.getByText('Physical'))
+    await waitFor(() => expect(ops.at(-1)).toMatchObject({ kind: 'slot.create', name: 'orders_cdc', slotType: 'physical', preview: true }))
+    expect(ops.at(-1)!.plugin).toBeUndefined()
+    const go = screen.getAllByRole('button', { name: 'Create slot' }).at(-1)!
+    await waitFor(() => expect(go).toBeEnabled())
+    fireEvent.click(go)
+    await waitFor(() => expect(ops.some((o) => o.kind === 'slot.create' && !o.preview)).toBe(true))
+  })
+
+  it('drops a slot only after its name is typed', async () => {
+    const { admin, ops } = fakeAdmin((op) => (op.kind === 'slot.list' ? slots : []))
+    ui(<ReplicationPanel {...base} admin={admin} level="dba" database={pg} />)
+    fireEvent.click(await screen.findByText('Slots · 3'))
+    fireEvent.click(within(screen.getByText('old_connector').closest('tr')!).getByRole('button', { name: 'Drop' }))
+    const go = await screen.findByRole('button', { name: 'Drop slot' })
+    await waitFor(() => expect(ops.at(-1)).toMatchObject({ kind: 'slot.drop', name: 'old_connector', preview: true }))
+    expect(go).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Type old_connector to confirm'), { target: { value: 'old_connector' } })
+    await waitFor(() => expect(go).toBeEnabled())
+    fireEvent.click(go)
+    await waitFor(() => expect(ops.some((o) => o.kind === 'slot.drop' && !o.preview)).toBe(true))
   })
 })

@@ -318,3 +318,48 @@ func TestPostgresSlotDropWaits(t *testing.T) {
 		t.Fatal("an approval was used twice")
 	}
 }
+
+// A new slot keeps WAL until it is read, so creating one on production waits
+// for approval of its own statement like a drop; a bad plugin is refused
+// outright, and an approval for one slot does not create another.
+func TestPostgresSlotCreateWaits(t *testing.T) {
+	a, s, h, db, admin := dbFixture(t)
+	ctx := context.Background()
+	ana, _ := newAccount(t, s, "operator")
+	a.UserTokens["ana"] = ana
+	if w := do(t, h, http.MethodPut, "/api/v1/databases/"+db.ID+"/assignments", "admin-token",
+		fmt.Sprintf(`{"userEmail":%q,"level":"dba"}`, ana)); w.Code >= 300 {
+		t.Fatalf("assign: %d %s", w.Code, w.Body)
+	}
+	gate := func(op tunnel.PGAdminOp, approval string) *tunnel.PGAnswer {
+		return a.statementGate(ctx, ana, db, tunnel.LevelDBA, &tunnel.PGRequest{ID: 1, Op: "admin", Admin: &op, Approval: approval})
+	}
+	if no := gate(tunnel.PGAdminOp{Kind: tunnel.AdminSlotCreate, Name: "orders", SlotType: "logical", Plugin: "x'); --"}, ""); no == nil || no.Code == tunnel.GuardNeedsApproval {
+		t.Fatalf("a bad plugin was not refused outright: %+v", no)
+	}
+	if no := gate(tunnel.PGAdminOp{Kind: tunnel.AdminSlotCreate, Name: "orders", SlotType: "logical", Preview: true}, ""); no != nil {
+		t.Fatalf("a preview waited for approval: %+v", no)
+	}
+	create := tunnel.PGAdminOp{Kind: tunnel.AdminSlotCreate, Name: "orders", SlotType: "logical"}
+	no := gate(create, "")
+	if no == nil || no.Code != tunnel.GuardNeedsApproval || no.Approve != "SELECT pg_create_logical_replication_slot('orders', 'pgoutput')" ||
+		!strings.Contains(no.Error, "creating a replication slot") {
+		t.Fatalf("a production create did not wait for its own text: %+v", no)
+	}
+	body, _ := json.Marshal(map[string]any{"items": []map[string]any{{"sql": no.Approve}}, "justification": "the orders connector"})
+	w := do(t, h, http.MethodPost, "/api/v1/databases/"+db.ID+"/statements", "ana", string(body))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("ask: %d %s", w.Code, w.Body)
+	}
+	var ask StatementAsk
+	_ = json.Unmarshal(w.Body.Bytes(), &ask)
+	if _, err := s.DecideRequest(ctx, ask.RequestID, "approved", "", admin, false); err != nil {
+		t.Fatal(err)
+	}
+	if no := gate(tunnel.PGAdminOp{Kind: tunnel.AdminSlotCreate, Name: "orders", SlotType: "physical"}, ask.RequestID); no == nil {
+		t.Fatal("a physical slot was created under a logical slot's approval")
+	}
+	if no := gate(create, ask.RequestID); no != nil {
+		t.Fatalf("the approved create was stopped: %+v", no)
+	}
+}

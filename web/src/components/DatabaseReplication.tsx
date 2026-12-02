@@ -5,6 +5,10 @@ import {
 } from '@mantine/core'
 import { IconDots, IconRefresh } from '@tabler/icons-react'
 import { SummaryTiles } from '~/components/DatabaseShell'
+import { useQuery } from '@tanstack/react-query'
+import { bytes, relTime } from '~/components/primitives'
+import { databaseCDCQuery } from '~/lib/cdcApi'
+import { readerName } from '~/lib/cdc'
 import { FS, INK } from '~/theme'
 import { notifyOk, notifyWarn } from '~/lib/notify'
 import { explain, needsWhy, whenLogged, type PGSubscriptionWhy, type WhyAction } from '~/lib/pgSubscriptionWhy'
@@ -14,7 +18,7 @@ import {
 } from '~/components/DatabaseAdmin'
 import { usePreview } from '~/components/DatabaseExtensions'
 import { StreamingReplicas } from '~/components/DatabaseStreamingReplicas'
-import type { Database } from '~/types/domain'
+import { isLogCDC, isMSCDC, type CDCSlot, type Database } from '~/types/domain'
 
 /*
 Logical replication: what this database publishes and what it subscribes to.
@@ -62,6 +66,51 @@ export interface PGSubscription {
   disableOnError?: string
 }
 
+/** One replication slot on the server now: slot.list. */
+export interface PGSlot {
+  name: string
+  type: string
+  plugin?: string
+  database?: string
+  active: boolean
+  walStatus?: string
+  retainedBytes: number
+  readerApp?: string
+  readerAddr?: string
+  readerUser?: string
+  readerState?: string
+}
+
+/** Slots Argus made for its own streaming replicas: removed with the replica, not here. */
+export const REPLICA_SLOT = 'argus_replica_'
+
+/** A slot's state as the Slots tab shows it. */
+export function slotState(s: PGSlot): { label: string; color: string } {
+  if (s.walStatus === 'lost') return { label: 'lost', color: 'rose' }
+  if (s.active) return { label: 'active', color: 'teal' }
+  return { label: 'not active', color: 'amber' }
+}
+
+/**
+Who reads a slot now, in words; for a slot nobody reads now, who Change
+capture last saw reading it and when, so a paused connector is not taken
+for an abandoned slot.
+*/
+export function slotReader(s: PGSlot, seen?: CDCSlot): string {
+  if (!s.active) {
+    if (seen?.lastReadAt && (seen.readerApp || seen.readerAddr)) {
+      const at = seen.readerHost || seen.readerAddr
+      return `Last read by ${readerName(seen.readerApp, s.name, s.type, s.plugin)}${at ? ` at ${at}` : ''}, ${relTime(seen.lastReadAt)}`
+    }
+    if (seen?.lastReadAt) return `Last read ${relTime(seen.lastReadAt)} by a reader with no name`
+    if (seen?.firstSeen) return `Never seen reading, since ${relTime(seen.firstSeen)}`
+    return 'No reader connected'
+  }
+  const who = [readerName(s.readerApp, s.name, s.type, s.plugin), s.readerUser && `as ${s.readerUser}`,
+    s.readerAddr ? `from ${s.readerAddr}` : 'over the local socket'].filter(Boolean).join(' ')
+  return s.readerState ? `${who} · ${s.readerState}` : who
+}
+
 type Form =
   | { mode: 'new-publication' }
   | { mode: 'publication-tables'; pub: PGPublication }
@@ -74,6 +123,8 @@ type Form =
   | { mode: 'subscription-options'; sub: PGSubscription }
   | { mode: 'drop-subscription'; sub: PGSubscription }
   | { mode: 'skip-subscription'; sub: PGSubscription; why: PGSubscriptionWhy }
+  | { mode: 'new-slot' }
+  | { mode: 'drop-slot'; slot: PGSlot }
 
 const REFRESH_MS = 10_000
 /** After Enable, how long and how often the list is read to see it stays on. */
@@ -97,10 +148,16 @@ export function subscriptionStatus(s: PGSubscription): { label: string; color: s
   return { label: 'streaming', color: 'teal' }
 }
 
-export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess, onOpenSql, database }: AdminPanelProps & { database?: Database }) {
+export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess, onOpenSql, database, onOpenSlot }: AdminPanelProps & {
+  database?: Database
+  /** Opens a slot in Change capture, with its history and bells. */
+  onOpenSlot?: (name: string) => void
+}) {
   const [tab, setTab] = useState<string | null>('publications')
   const [pubs, setPubs] = useState<PGPublication[] | null>(null)
   const [subs, setSubs] = useState<PGSubscription[] | null>(null)
+  const [slots, setSlots] = useState<PGSlot[] | null>(null)
+  const [slotsFailure, setSlotsFailure] = useState<AdminFailure | null>(null)
   const [failure, setFailure] = useState<AdminFailure | null>(null)
   const [asOf, setAsOf] = useState<Date | null>(null)
   const [auto, setAuto] = useState(true)
@@ -139,9 +196,17 @@ export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess,
     const err = p.error ?? s.error
     if (err) setFailure(err)
     else { setFailure(null); setPubs(p.data ?? []); setSubs(s.data ?? []) }
+    // Slots are the server's, not this database's, and only Postgres has
+    // them; an agent too old to list them leaves the tab with its refusal.
+    if (database?.engine === 'postgres') {
+      const sl = await admin<PGSlot[]>({ kind: 'slot.list' })
+      if (!alive.current) return
+      setSlotsFailure(sl.error ?? null)
+      if (!sl.error) setSlots(sl.data ?? [])
+    }
     setAsOf(new Date())
     setBusy(false)
-  }, [admin])
+  }, [admin, database?.engine])
   useEffect(() => { if (level === 'dba') void refresh() }, [refresh, level])
   useEffect(() => {
     if (!auto || level !== 'dba' || form) return
@@ -231,6 +296,7 @@ export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess,
   const newButton = tab === 'publications'
     ? <Button size="xs" onClick={() => setForm({ mode: 'new-publication' })}>New publication</Button>
     : tab === 'subscriptions' ? <Button size="xs" onClick={() => setForm({ mode: 'new-subscription' })}>New subscription</Button>
+    : tab === 'slots' ? <Button size="xs" onClick={() => setForm({ mode: 'new-slot' })}>Create slot</Button>
     : null
 
   return (
@@ -256,12 +322,16 @@ export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess,
               data={[
                 { value: 'publications', label: `Publications${pubs ? ` · ${pubs.length}` : ''}` },
                 { value: 'subscriptions', label: `Subscriptions${subs ? ` · ${subs.length}` : ''}` },
+                ...(streaming ? [{ value: 'slots', label: `Slots${slots ? ` · ${slots.length}` : ''}` }] : []),
                 ...(streaming ? [{ value: 'streaming', label: 'Streaming replicas' }] : []),
               ]} />
             {asOf && <Text size={FS.micro} c="dimmed" ml="auto">as of {asOf.toLocaleTimeString()}</Text>}
           </Group>
           {tab === 'streaming' && streaming && database ? (
             <ScrollArea style={{ flex: 1 }} type="auto"><StreamingReplicas database={database} narrow={narrow} /></ScrollArea>
+          ) : tab === 'slots' && streaming ? (
+            <SlotList slots={slots} failure={slotsFailure} narrow={narrow} onOpen={onOpenSlot} databaseId={database?.id}
+              onDrop={(slot) => setForm({ mode: 'drop-slot', slot })} />
           ) : <>
           {failure && <Box p="md"><AdminRefused error={failure} /></Box>}
           {!pubs || !subs ? (!failure && <Loader size={16} m="md" />) : (
@@ -444,6 +514,56 @@ function ReplicationTiles({ pubs, subs, narrow }: { pubs: PGPublication[]; subs:
 }
 
 /** The small print behind a table, one click away. */
+function SlotList({ slots, failure, narrow, onOpen, onDrop, databaseId }: {
+  slots: PGSlot[] | null; failure: AdminFailure | null; narrow?: boolean
+  onOpen?: (name: string) => void; onDrop: (slot: PGSlot) => void; databaseId?: string
+}) {
+  // What Change capture remembers of each slot: who last read it and when.
+  const { data: view } = useQuery(databaseCDCQuery(databaseId ?? '', Boolean(databaseId)))
+  const seen = new Map((view && !isMSCDC(view) && !isLogCDC(view) ? view.slots : []).map((x) => [x.name, x]))
+  if (failure && !slots) return <Box p="md"><AdminRefused error={failure} /></Box>
+  if (!slots) return <Loader size={16} m="md" />
+  return (
+    <ScrollArea style={{ flex: 1 }} type="auto">
+      <Table verticalSpacing={4} fz={12} striped highlightOnHover>
+        <Table.Thead>
+          <Table.Tr><Table.Th>Slot</Table.Th><Table.Th>Status</Table.Th>{!narrow && <Table.Th>Reader</Table.Th>}<Table.Th>WAL kept</Table.Th><Table.Th></Table.Th></Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {slots.map((s) => {
+            const st = slotState(s)
+            const replica = s.name.startsWith(REPLICA_SLOT)
+            return (
+              <Table.Tr key={s.name}>
+                <Table.Td>
+                  <Text size={FS.meta} ff="monospace" fw={600}>{s.name}</Text>
+                  <Text size={FS.micro} c="dimmed">{[s.type, s.plugin, s.database].filter(Boolean).join(' · ')}</Text>
+                </Table.Td>
+                <Table.Td><Badge size="xs" variant="light" color={st.color} radius="sm">{st.label}</Badge></Table.Td>
+                {!narrow && <Table.Td><Text size={FS.micro} c={s.active ? undefined : 'dimmed'}>{slotReader(s, seen.get(s.name))}</Text></Table.Td>}
+                <Table.Td><Text size={FS.meta} ff="monospace">{bytes(s.retainedBytes)}</Text></Table.Td>
+                <Table.Td ta="right">
+                  <Group gap={4} justify="flex-end" wrap="nowrap">
+                    {onOpen && <Button size="compact-xs" variant="default" onClick={() => onOpen(s.name)}>Change capture</Button>}
+                    {replica
+                      ? <Tooltip label="A streaming replica Argus made keeps this slot; remove the replica instead" withArrow><Text size={FS.micro} c="dimmed">replica’s</Text></Tooltip>
+                      : <Button size="compact-xs" variant="subtle" color="rose" onClick={() => onDrop(s)}>Drop</Button>}
+                  </Group>
+                </Table.Td>
+              </Table.Tr>
+            )
+          })}
+        </Table.Tbody>
+      </Table>
+      {slots.length === 0 && <Text size={FS.meta} c="dimmed" p="md">No replication slots on this server.</Text>}
+      {failure && <Box p="md"><AdminRefused error={failure} /></Box>}
+      <WhereFrom>
+        Every replication slot on this server is listed, whoever made it, read live from pg_replication_slots; temporary slots are left out. Active means a reader is connected to it now; the tool is named from the application name it connected with. For a slot that is not active, the reader is the last one Change capture saw, which reads every slot every 5 minutes. A slot that is not active still keeps WAL for its reader. Lost means the WAL its reader needs is gone and it can never resume.
+      </WhereFrom>
+    </ScrollArea>
+  )
+}
+
 function WhereFrom({ children }: { children: React.ReactNode }) {
   return (
     <Box p="md">
@@ -628,6 +748,8 @@ function ReplicationForm({ form, admin, pubs, onDone, onCancel }: {
   const [createSlot, setCreateSlot] = useState(true)
   const [enabled, setEnabled] = useState(true)
   const [publisherGone, setPublisherGone] = useState(false)
+  const [slotType, setSlotType] = useState<'logical' | 'physical'>('logical')
+  const [plugin, setPlugin] = useState('pgoutput')
   const [typed, setTyped] = useState('')
   const [understood, setUnderstood] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -692,6 +814,14 @@ function ReplicationForm({ form, admin, pubs, onDone, onCancel }: {
     case 'drop-subscription':
       title = `Drop ${form.sub.name}`; verb = 'Drop subscription'; confirmName = form.sub.name; danger = true
       op = { kind: 'subscription.drop', name: form.sub.name, publisherGone }
+      break
+    case 'new-slot':
+      title = 'Create a replication slot'; verb = 'Create slot'
+      op = name ? { kind: 'slot.create', name, slotType, plugin: slotType === 'logical' ? plugin.trim() || 'pgoutput' : undefined } : null
+      break
+    case 'drop-slot':
+      title = `Drop ${form.slot.name}`; verb = 'Drop slot'; confirmName = form.slot.name; danger = true
+      op = { kind: 'slot.drop', name: form.slot.name }
       break
     case 'skip-subscription':
       title = `Skip the transaction ${form.sub.name} stops on`; verb = 'Skip it and enable'; danger = true
@@ -792,6 +922,34 @@ function ReplicationForm({ form, admin, pubs, onDone, onCancel }: {
         {form.mode === 'drop-subscription' && (
           <Checkbox size="xs" mt="sm" checked={publisherGone} onChange={(e) => setPublisherGone(e.currentTarget.checked)}
             label="The publisher is gone: don’t try to remove its slot. The slot on the publisher is then yours to drop by hand, or it keeps WAL there." />
+        )}
+        {form.mode === 'new-slot' && (
+          <>
+            <TextInput size="xs" mt="sm" label="Name: lower-case letters, digits and underscores" value={name} onChange={(e) => setName(e.currentTarget.value)} placeholder="debezium_orders" autoComplete="off" />
+            <SegmentedControl size="xs" mt="sm" value={slotType} onChange={(v) => setSlotType(v as 'logical' | 'physical')} aria-label="Slot type"
+              data={[{ value: 'logical', label: 'Logical' }, { value: 'physical', label: 'Physical' }]} />
+            {slotType === 'logical' ? (
+              <>
+                <TextInput size="xs" mt="sm" label="Output plugin" value={plugin} onChange={(e) => setPlugin(e.currentTarget.value)} autoComplete="off" />
+                <Text size={FS.micro} c="dimmed" mt={4}>
+                  For a change capture reader (Debezium, a subscription on another server) of this database. pgoutput is built in; another plugin, such as wal2json, must be installed on the server. Needs wal_level = logical.
+                </Text>
+              </>
+            ) : (
+              <Text size={FS.micro} c="dimmed" mt="xs">For a standby or pg_basebackup that streams the whole server. It keeps WAL from its first reader on.</Text>
+            )}
+            <Text size={FS.meta} c="amber" mt="sm">
+              A slot keeps WAL for its reader until it is read or dropped. One nobody reads fills the disk; Change capture rings a bell for it.
+            </Text>
+          </>
+        )}
+        {form.mode === 'drop-slot' && (
+          <Text size={FS.meta} mt="xs">
+            {form.slot.active ? 'Its reader is connected now and is cut off. ' : ''}Its reader loses its place and must start again from a new snapshot if it comes back. The WAL it keeps, {bytes(form.slot.retainedBytes)}, is freed at the next checkpoint.
+          </Text>
+        )}
+        {(form.mode === 'new-slot' || form.mode === 'drop-slot') && (
+          <Text size={FS.micro} c="dimmed" mt={4}>On a database whose changes wait for approval, this is asked for first.</Text>
         )}
         {form.mode === 'skip-subscription' && (
           <>

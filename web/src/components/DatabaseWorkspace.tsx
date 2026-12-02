@@ -324,6 +324,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const [view, setView] = useState<'query' | 'diagram'>('query')
   // Where the Indexes page opens when another panel sends the person there.
   const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
+  // The slot Change capture opens on: the link's, or one picked on Replication.
+  const [cdcSlot, setCdcSlot] = useState(initialSlot)
   const showIndexes = useCallback((t: IxFocus) => { setIxFocus(t); setView('query'); setPanel('indexes') }, [])
 
   // Tabs: each its own editor text, row limit, result and plan. Text is
@@ -1651,10 +1653,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           : <NeedsDBA what="Logins & access" onAskForAccess={onAskForAccess} />)}
         {view === 'query' && panel === 'roles' && dialect !== 'mssql' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
-        {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} initialSlot={initialSlot} />}
+        {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} initialSlot={cdcSlot} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mysql' && <MySQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'replication' && dialect !== 'mssql' && <ReplicationPanel {...adminProps} database={database}
+          onOpenSlot={dialect === 'postgres' ? (name) => { setCdcSlot(name); setPanel('cdc') } : undefined}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
         {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} />}
         {view === 'query' && panel === 'trash' && <TrashPanel collect={collect} level={level} narrow={narrow} />}

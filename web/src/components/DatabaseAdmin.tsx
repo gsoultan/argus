@@ -66,6 +66,8 @@ export interface AdminOp {
   enabled?: boolean
   connect?: boolean
   slotName?: string
+  slotType?: 'logical' | 'physical'
+  plugin?: string
   viaRoot?: boolean
   refresh?: boolean
   syncCommit?: string
