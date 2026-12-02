@@ -176,3 +176,57 @@ describe('the change capture panel', () => {
     await waitFor(() => expect(live.setCDCSettings).toHaveBeenCalledWith('db1', expect.objectContaining({ guard: true, guardFullH: 2, guardIdleH: 24 })))
   })
 })
+
+/*
+A reader catching up is not a stopped one, and one that reconnects before it
+confirms anything starts over every time. Both read "Falling behind" with
+"Restart the reader … nothing is lost" as the fix, which for the second is
+what kept it stuck: Hermod on class_slot reconnected every 90 s with 12 GB to
+read, and was restarted by hand on Argus's advice.
+*/
+describe('a reader catching up, or starting over', () => {
+  const MB = 1024 ** 2
+  const catchUp = { leftBytes: 12544 * MB, readBytes: 108 * MB, pct: 0, rateBps: 1.2 * MB, etaS: 10453, ageS: 90, timeout: '6h' }
+  const classSlot = (over: Partial<CDCSlot>) => slot({
+    name: 'class_slot', database: 'academic_db', retainedBytes: 12.38 * GB, lagBytes: 12.38 * GB, growthBph: 6.1 * MB,
+    readerApp: 'hermod-cdc-imp-autocont-api-class_slot-284570-60bbe78f', readerAddr: '10.0.0.161', readerUser: 'osiris',
+    sentBehindBytes: 12544 * MB, readBytes: 108 * MB, readerAgeS: 90, catchUp, restarts: 0, ...over,
+  })
+  const set = server().settings
+
+  it('calls a reader with WAL to read catching up, and one that keeps reconnecting starting over', () => {
+    expect(slotStatus(classSlot({}), set, NOW)).toMatchObject({ label: 'Catching up · 12.25 GB left', color: 'amber' })
+    expect(slotStatus(classSlot({}), set, NOW).fix).toBeUndefined()
+    expect(slotStatus(classSlot({ retainedBytes: 2 * GB }), set, NOW)).toMatchObject({ color: 'teal' })
+    expect(slotStatus(classSlot({ restarts: 4, restartsSince: ago(25) }), set, NOW)).toMatchObject({ label: 'Starting over', color: 'rose', fix: 'you' })
+    // Caught between two connections, it is still a loop, not a lost reader.
+    expect(slotStatus(classSlot({ restarts: 4, restartsSince: ago(25), active: false, idleSince: ago(5), catchUp: undefined }), set, NOW))
+      .toMatchObject({ label: 'Starting over' })
+  })
+
+  it('tells a looping reader’s owner to raise the timeout, not to restart it', async () => {
+    live.databaseCDC.mockResolvedValue(server({ hoursLeft: undefined, slots: [classSlot({ restarts: 4, restartsSince: ago(25) })] }))
+    renderWithProviders(<CDCPanel database={db} narrow={false} level="dba" admin={vi.fn()} initialSlot="class_slot" />)
+    const drawer = await screen.findByRole('dialog')
+    expect(drawer).toHaveTextContent('Reconnected 4 times')
+    expect(drawer).toHaveTextContent('nothing confirmed')
+    expect(drawer).toHaveTextContent('ALTER ROLE osiris SET wal_sender_timeout = \'6h\';')
+    expect(drawer).toHaveTextContent('options=-c%20wal_sender_timeout%3D6h')
+    expect(drawer).toHaveTextContent('42501')
+    expect(drawer).not.toHaveTextContent('Bring the reader back')
+    expect(drawer).not.toHaveTextContent('nothing is lost')
+    expect(screen.queryByRole('button', { name: 'Quiet…' })).toBeNull()
+    expect(await screen.findByTestId('cdc-banner')).toHaveTextContent('class_slot’s reader keeps starting over')
+  })
+
+  it('tells a catching-up reader’s owner to leave it running, with its progress', async () => {
+    live.databaseCDC.mockResolvedValue(server({ hoursLeft: undefined, slots: [classSlot({})] }))
+    renderWithProviders(<CDCPanel database={db} narrow={false} level="dba" admin={vi.fn()} initialSlot="class_slot" />)
+    const drawer = await screen.findByRole('dialog')
+    expect(drawer).toHaveTextContent('Leave the reader running')
+    expect(drawer).toHaveTextContent('12.25 GB left')
+    expect(drawer).toHaveTextContent('about 2 h 54 m')
+    expect(drawer).toHaveTextContent('starts the read over')
+    expect(drawer).not.toHaveTextContent('Bring the reader back')
+  })
+})

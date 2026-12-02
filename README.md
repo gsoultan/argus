@@ -200,7 +200,13 @@ Postgres's own local socket.
   each Postgres server through its agent and rings the bell, for admins, when
   a slot has had no reader for 30 minutes, keeps more than 10 GB, is lost, or
   the disk is less than 24 hours from full; it closes the alert when the
-  reader is back. A DBA can quiet a slot for up to 30 days, or drop it, which
+  reader is back. A reader that is reading back the WAL it missed shows as
+  catching up, with how much is left and when it is done, and the advice is
+  to leave it running. One that reconnects at three readings in a row without
+  confirming anything is starting over each time: the bell rings even if the
+  slot is quieted, and the panel offers a longer `wal_sender_timeout` for its
+  role, or in its connection string when the role cannot be altered (42501).
+  A DBA can quiet a slot for up to 30 days, or drop it, which
   goes through the database's approval like any other change. An admin can
   change the thresholds and turn on the disk guard (off by default): it drops
   the slot keeping the most WAL among those nobody has read for 24 hours, only

@@ -4,14 +4,17 @@ import {
   Stack, Switch, Table, Text, Tooltip,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconAlertTriangle, IconBolt, IconChevronRight, IconClock, IconHandFinger, IconRefresh, IconSettings, IconShieldCheck, IconTrash } from '@tabler/icons-react'
+import {
+  IconAlertTriangle, IconBolt, IconChevronRight, IconClock, IconHandFinger, IconHourglass, IconPlayerPlay, IconRefresh, IconSettings, IconShieldCheck, IconTrash,
+} from '@tabler/icons-react'
 import { SummaryTiles, type SummaryTile } from '~/components/DatabaseShell'
 import { PanelFrame, type Admin } from '~/components/DatabaseAdmin'
 import { bytes, relTime } from '~/components/primitives'
 import { databaseCDCQuery, useQuietCDCSlot, useRefreshCDC, useSetCDCSettings } from '~/lib/cdcApi'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  durationWords, hoursWords, idleMs, quieted, readerWords, serverProblems, slotStatus, trendWords, worstSlot, type FixKind, type Problem,
+  durationWords, hoursWords, idleMs, looping, quieted, readerWords, serverProblems, slotStatus, timeoutOption, timeoutSQL, trendWords, worstSlot,
+  type FixKind, type Problem,
 } from '~/lib/cdc'
 import { FS } from '~/theme'
 import { isLogCDC, isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type Database, type DBLevel } from '~/types/domain'
@@ -92,7 +95,7 @@ export function CDCPanel({ database, admin, level, narrow, onBack, onOpenSql, on
         </Box>
       </ScrollArea>
       {srv && slot && (
-        <SlotDrawer srv={srv} slot={slot} database={database} admin={admin} dba={dba} now={now}
+        <SlotDrawer srv={srv} slot={slot} database={database} admin={admin} dba={dba} now={now} onOpenSql={onOpenSql}
           onClose={() => setPicked(null)} onSettings={() => setSettings(true)} onDropped={() => { setPicked(null); void readNow() }} />
       )}
       {srv && settings && <SettingsModal srv={srv} database={database} onClose={() => setSettings(false)} />}
@@ -181,7 +184,16 @@ function CDCBody({ srv, now, narrow, dba, onPick, onOpenSql, onReadNow, reading,
 
 function bannerWords(s: CDCSlot, now: number): string {
   if (s.walStatus === 'lost') return `${s.name} is lost: its reader can never resume.`
+  if (looping(s)) {
+    return `${s.name}’s reader keeps starting over: ${restartWords(s, now)}, nothing confirmed, ${bytes(s.retainedBytes)} kept.`
+  }
   return `${s.name} has had no reader for ${durationWords(idleMs(s, now))} and keeps ${bytes(s.retainedBytes)}.`
+}
+
+/** "reconnected 4 times in 25 min". */
+function restartWords(s: CDCSlot, now: number): string {
+  const n = s.restarts ?? 0
+  return `reconnected ${n} time${n === 1 ? '' : 's'}${s.restartsSince ? ` in ${durationWords(now - Date.parse(s.restartsSince))}` : ''}`
 }
 
 function SlotRow({ s, srv, now, narrow, onPick }: { s: CDCSlot; srv: CDCServer; now: number; narrow: boolean; onPick: (n: string) => void }) {
@@ -244,9 +256,9 @@ function ProblemRow({ p, first, srv, dba, narrow, onOpenSql }: {
 
 /* ── One slot: what happened, and what to do ───────────────────────────── */
 
-function SlotDrawer({ srv, slot, database, admin, dba, now, onClose, onSettings, onDropped }: {
+function SlotDrawer({ srv, slot, database, admin, dba, now, onClose, onSettings, onDropped, onOpenSql }: {
   srv: CDCServer; slot: CDCSlot; database: Database; admin: Admin; dba: boolean; now: number
-  onClose: () => void; onSettings: () => void; onDropped: () => void
+  onClose: () => void; onSettings: () => void; onDropped: () => void; onOpenSql?: (sql: string, name: string) => void
 }) {
   const st = slotStatus(slot, srv.settings, now)
   const quiet = useQuietCDCSlot()
@@ -272,12 +284,26 @@ function SlotDrawer({ srv, slot, database, admin, dba, now, onClose, onSettings,
   const events: { at?: string; words: string; red?: boolean }[] = [
     { at: slot.firstSeen, words: `First seen${slot.active || slot.lastReadAt ? ' reading' : ', never read'}${slot.readerApp || slot.readerAddr ? `: ${r.who}` : ''}` },
     ...(!slot.active && slot.idleSince ? [{ at: slot.idleSince, words: slot.lastReadAt ? 'Last seen reading' : 'No reader since', red: true }] : []),
-    ...(slot.alerted ? [{ words: slot.alerted === 'lost' ? 'Bell rang for admins: lost' : `Bell rang for admins: no reader for ${srv.settings.idleMin} min or more than ${srv.settings.keepGb} GB kept` }] : []),
+    ...(looping(slot) ? [{ at: slot.restartsSince, red: true,
+      words: `Reconnected ${slot.restarts} times from here, nothing confirmed. Each new connection starts the read over` }] : []),
+    ...(slot.alerted ? [{ words: slot.alerted === 'lost' ? 'Bell rang for admins: lost'
+      : slot.alerted === 'loop' ? 'Bell rang for admins: the reader keeps starting over'
+      : `Bell rang for admins: no reader for ${srv.settings.idleMin} min or more than ${srv.settings.keepGb} GB kept` }] : []),
     ...(slot.quietUntil && quieted(slot, now) ? [{ words: `Quieted by ${slot.quietBy} until ${new Date(slot.quietUntil).toLocaleString()}` }] : []),
     ...(slot.goneAt ? [{ at: slot.goneAt, words: 'Gone from the server' }] : []),
     { at: srv.watchedAt, words: `Keeps ${bytes(slot.retainedBytes)}, ${trendWords(slot)}${srv.walDiskBytes > 0 ? `. Disk ${Math.round(100 * (1 - srv.walFreeBytes / srv.walDiskBytes))}% full` : ''}` },
   ]
   const canAct = !slot.replica && !slot.goneAt
+  const loop = looping(slot)
+  const catching = slot.active && !!slot.catchUp && !slot.replica
+  const fixes = [
+    ...(loop ? ['timeout'] : []),
+    ...(catching || loop ? ['leave'] : !slot.active ? ['back'] : []),
+    ...(catching && !loop ? ['timeout'] : []),
+    ...(slot.walStatus !== 'lost' && !loop ? ['quiet'] : []),
+    'drop',
+  ]
+  const nOf = (k: string) => fixes.indexOf(k) + 1
   return (
     <Drawer opened onClose={onClose} position="right" size={narrowDrawer()} padding="md"
       title={(
@@ -305,13 +331,25 @@ function SlotDrawer({ srv, slot, database, admin, dba, now, onClose, onSettings,
           <Box>
             <Text size={FS.micro} fw={650} c="dimmed" tt="uppercase" mb={6}>What to do</Text>
             <Stack gap="xs">
-              <Choice n={1} icon={IconHandFinger} title="Bring the reader back" right={<FixBadge fix="you" />}>
-                {slot.readerApp || slot.readerAddr
-                  ? `Restart ${slot.readerApp || 'the reader'}${slot.readerAddr ? ` on ${slot.readerHost || slot.readerAddr}` : ''}. It resumes where it stopped and nothing is lost.`
-                  : 'Start whatever made this slot. It resumes where it stopped and nothing is lost.'} Argus tells you when it reads again.
-              </Choice>
-              {slot.walStatus !== 'lost' && (
-                <Choice n={2} icon={IconClock} title="It’s expected, stop reminding me"
+              {loop && <TimeoutChoice n={nOf('timeout')} slot={slot} loop dba={dba} onOpenSql={onOpenSql} />}
+              {fixes.includes('leave') && (
+                <Choice n={nOf('leave')} icon={IconPlayerPlay} title={loop ? 'Then leave it running' : 'Leave the reader running'} right={loop ? <FixBadge fix="you" /> : null}>
+                  {catchUpWords(slot)} Restarting it starts the read over from the slot’s start, so it gains nothing.
+                  {' '}Argus shows its progress here at every reading.
+                </Choice>
+              )}
+              {fixes.includes('timeout') && !loop && (
+                <TimeoutChoice n={nOf('timeout')} slot={slot} loop={false} dba={dba} onOpenSql={onOpenSql} />
+              )}
+              {fixes.includes('back') && (
+                <Choice n={nOf('back')} icon={IconHandFinger} title="Bring the reader back" right={<FixBadge fix="you" />}>
+                  {slot.readerApp || slot.readerAddr
+                    ? `Restart ${slot.readerApp || 'the reader'}${slot.readerAddr ? ` on ${slot.readerHost || slot.readerAddr}` : ''}. It resumes where it stopped and nothing is lost.`
+                    : 'Start whatever made this slot. It resumes where it stopped and nothing is lost.'} Argus tells you when it reads again.
+                </Choice>
+              )}
+              {fixes.includes('quiet') && (
+                <Choice n={nOf('quiet')} icon={IconClock} title="It’s expected, stop reminding me"
                   right={(
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target>
@@ -326,7 +364,7 @@ function SlotDrawer({ srv, slot, database, admin, dba, now, onClose, onSettings,
                   Quiet this slot for 1 day, 3 days or a week. The bell still rings if it is lost.
                 </Choice>
               )}
-              <Choice n={slot.walStatus === 'lost' ? 2 : 3} icon={IconTrash} title={slot.walStatus === 'lost' ? 'Drop the lost slot' : 'Nobody needs it: drop the slot'}
+              <Choice n={nOf('drop')} icon={IconTrash} title={slot.walStatus === 'lost' ? 'Drop the lost slot' : 'Nobody needs it: drop the slot'}
                 right={(
                   <Button size="compact-xs" variant="default" color="rose" c="rose" disabled={!dba || slot.active}
                     title={!dba ? 'Dropping a slot needs DBA access' : slot.active ? 'A slot being read cannot be dropped' : undefined}
@@ -373,6 +411,58 @@ function SlotDrawer({ srv, slot, database, admin, dba, now, onClose, onSettings,
         </Group>
       </Modal>
     </Drawer>
+  )
+}
+
+/** A catch-up's progress in words, from the last reading that saw its reader. */
+function catchUpWords(s: CDCSlot): string {
+  const c = s.catchUp
+  if (!c) return 'It has the WAL it missed to read before it confirms anything.'
+  const eta = c.etaS > 0 ? `, about ${durationWords(c.etaS * 1000)} at ${bytes(c.rateBps)}/s` : ''
+  return `It has read ${bytes(c.readBytes)} since it connected; ${bytes(c.leftBytes)} left${eta}.`
+}
+
+/**
+ * A reader that takes a quiet catch-up for a dead connection reconnects
+ * before it gets anywhere. A longer wal_sender_timeout gives it the time:
+ * on its role, or, where altering the role is refused (42501), in its own
+ * connection string.
+ */
+function TimeoutChoice({ n, slot, loop, dba, onOpenSql }: {
+  n: number; slot: CDCSlot; loop: boolean; dba: boolean; onOpenSql?: (sql: string, name: string) => void
+}) {
+  const timeout = slot.catchUp?.timeout ?? '6h'
+  const sql = timeoutSQL(slot.readerUser, timeout)
+  const opt = timeoutOption(timeout)
+  return (
+    <Paper withBorder radius="md" p="sm" data-testid="cdc-timeout">
+      <Group gap="sm" wrap="nowrap" align="flex-start" justify="space-between">
+        <Group gap="xs" wrap="nowrap" align="flex-start" style={{ minWidth: 0 }}>
+          <IconHourglass size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+          <Box style={{ minWidth: 0 }}>
+            <Text size={FS.body} fw={600}>{n} · {loop ? 'Give the reader time to catch up' : 'If it keeps reconnecting: give it more time'}</Text>
+            <Text size={FS.meta} c="dimmed">
+              {loop
+                ? 'It most likely takes the quiet of a catch-up for a dead connection and reconnects before it gets through. Raise wal_sender_timeout for its role, then restart it once:'
+                : 'A reader that takes the quiet of a catch-up for a dead connection reconnects and starts over. Raise wal_sender_timeout for its role before that happens:'}
+            </Text>
+            <Code block mt={6} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{sql}</Code>
+            <Text size={FS.meta} c="dimmed" mt={6}>
+              Refused with permission denied (42501)? Only a superuser or someone with admin on the role may alter it. The reader can ask for the same itself, in its connection string:
+            </Text>
+            <Code block mt={6} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{`${opt.url}
+${opt.kv}`}</Code>
+            <Text size={FS.micro} c="dimmed" mt={6}>{timeout} is twice the time the catch-up needs. Reset it once the reader has caught up.</Text>
+            <Group gap={6} mt="xs">
+              {onOpenSql && dba && <Button size="compact-xs" variant="default" onClick={() => onOpenSql(sql, 'wal_sender_timeout')}>Open in editor</Button>}
+              <CopyButton value={sql}>{({ copied, copy }) => <Button size="compact-xs" variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy SQL'}</Button>}</CopyButton>
+              <CopyButton value={opt.url}>{({ copied, copy }) => <Button size="compact-xs" variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy option'}</Button>}</CopyButton>
+            </Group>
+          </Box>
+        </Group>
+        {loop && <Box style={{ flexShrink: 0 }}><FixBadge fix="you" /></Box>}
+      </Group>
+    </Paper>
   )
 }
 

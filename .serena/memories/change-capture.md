@@ -44,6 +44,18 @@ Design: the project's `plans/cdc-watch/design.md`.
   (op `drop-slot`), only with the guard on, the disk under `guard_full_h` from
   full, and the slot unread for `guard_idle_h`; it audits and alerts.
 - Settings are admin/owner only, server-wide, audited (`db.cdc_settings`).
+- Catch-up and restart loops (migration 128, `control/cdc_catchup.go`): the
+  agent also reads the walsender's `sent_lsn` (behind the head, and read since
+  `restart_lsn`), `pid@backend_start` and `confirmed_flush_lsn`. Active,
+  logical and 16 MB+ behind is catching up; the rate is this connection's
+  read over its age (one reading, since the watch sees one connection at
+  most). A new connection with the confirmed position unmoved counts a
+  restart; 3 in a row is a loop (`cdcLoopRestarts` = web `LOOP_RESTARTS`),
+  alert kind `loop`, not hidden by quiet. Never advise "restart the reader"
+  for these: each connect decodes from `restart_lsn` again (the class_slot
+  incident, Hermod reconnecting every 90 s). The fix offered is
+  `wal_sender_timeout` = 2 × the time left (1h to 24h) on the role, or
+  `options=-c%20wal_sender_timeout%3D…` when ALTER ROLE gets 42501.
 
 ## Web
 

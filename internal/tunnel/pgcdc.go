@@ -191,6 +191,23 @@ type PGCDCSlot struct {
 	ReaderUser string `json:"readerUser,omitempty"`
 	// ReaderState is the WAL sender's state: streaming, catchup, startup.
 	ReaderState string `json:"readerState,omitempty"`
+	// SentBehindBytes is how far the WAL sender's read position (sent_lsn)
+	// is behind the server's: the WAL its reader has yet to be sent. A
+	// reader catching up is far behind here and moving; -1 with no reader.
+	SentBehindBytes int64 `json:"sentBehindBytes,omitempty"`
+	// ReadBytes is how much WAL this connection has read: from the slot's
+	// restart_lsn, where decoding starts on every connect, to sent_lsn.
+	ReadBytes int64 `json:"readBytes,omitempty"`
+	// ReaderAgeS is how long ago this connection began, in seconds, by the
+	// server's clock.
+	ReaderAgeS int64 `json:"readerAgeS,omitempty"`
+	// ReaderStart names the connection: its backend_start, as Postgres
+	// wrote it. Another value at the next reading is a reconnect.
+	ReaderStart string `json:"readerStart,omitempty"`
+	// ConfirmedPos is the slot's confirmed_flush_lsn as a byte position,
+	// for telling whether the reader confirmed anything between two
+	// readings; -1 when there is none (a physical slot).
+	ConfirmedPos int64 `json:"confirmedPos,omitempty"`
 }
 
 // PGCDCStatus is what a status step found on a server.

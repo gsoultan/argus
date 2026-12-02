@@ -47,7 +47,8 @@ func (s *Store) cdcServer(ctx context.Context, k cdcKey) (CDCServer, error) {
 	}
 	rows, err := s.db(ctx).Query(ctx, `SELECT name, slot_type, plugin, database, active, wal_status, retained_bytes, lag_bytes,
 		failover, spill_bytes, reader_app, reader_addr, reader_user, first_seen, last_read_at, idle_since,
-		prev_retained, prev_at, growth_bph, alerted, quiet_until, quiet_by, gone_at
+		prev_retained, prev_at, growth_bph, alerted, quiet_until, quiet_by, gone_at,
+		sent_behind, read_bytes, reader_age_s, reader_start, confirmed_pos, restarts, restarts_since
 		FROM cdc_slots WHERE asset_id = $1::uuid AND port = $2 ORDER BY name`, k.AssetID, k.Port)
 	if err != nil {
 		return srv, err
@@ -58,9 +59,11 @@ func (s *Store) cdcServer(ctx context.Context, k cdcKey) (CDCServer, error) {
 		if err := rows.Scan(&sl.Name, &sl.Type, &sl.Plugin, &sl.Database, &sl.Active, &sl.WalStatus, &sl.RetainedBytes,
 			&sl.LagBytes, &sl.Failover, &sl.SpillBytes, &sl.ReaderApp, &sl.ReaderAddr, &sl.ReaderUser, &sl.FirstSeen,
 			&sl.LastReadAt, &sl.IdleSince, &sl.prevRetained, &sl.prevAt, &sl.GrowthBPH, &sl.Alerted, &sl.QuietUntil,
-			&sl.QuietBy, &sl.GoneAt); err != nil {
+			&sl.QuietBy, &sl.GoneAt, &sl.SentBehindBytes, &sl.ReadBytes, &sl.ReaderAgeS, &sl.readerStart,
+			&sl.confirmedPos, &sl.Restarts, &sl.RestartsSince); err != nil {
 			return srv, err
 		}
+		sl.CatchUp = cdcCatchUp(sl)
 		sl.Replica = len(sl.Name) > len(cdcReplicaPrefix) && sl.Name[:len(cdcReplicaPrefix)] == cdcReplicaPrefix
 		srv.Slots = append(srv.Slots, sl)
 	}
@@ -104,8 +107,10 @@ func (s *Store) saveCDCReading(ctx context.Context, k cdcKey, r *tunnel.PGCDCSta
 		names = append(names, sl.Name)
 		if _, err := tx.Exec(ctx, `INSERT INTO cdc_slots (asset_id, port, name, slot_type, plugin, database, active,
 			wal_status, retained_bytes, lag_bytes, failover, spill_bytes, reader_app, reader_addr, reader_user,
-			first_seen, last_read_at, idle_since, prev_retained, prev_at, growth_bph, alerted, quiet_until, quiet_by, gone_at)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+			first_seen, last_read_at, idle_since, prev_retained, prev_at, growth_bph, alerted, quiet_until, quiet_by, gone_at,
+			sent_behind, read_bytes, reader_age_s, reader_start, confirmed_pos, restarts, restarts_since)
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
+				$26, $27, $28, $29, $30, $31, $32)
 			ON CONFLICT (asset_id, port, name) DO UPDATE SET slot_type = EXCLUDED.slot_type, plugin = EXCLUDED.plugin,
 			database = EXCLUDED.database, active = EXCLUDED.active, wal_status = EXCLUDED.wal_status,
 			retained_bytes = EXCLUDED.retained_bytes, lag_bytes = EXCLUDED.lag_bytes, failover = EXCLUDED.failover,
@@ -113,11 +118,14 @@ func (s *Store) saveCDCReading(ctx context.Context, k cdcKey, r *tunnel.PGCDCSta
 			reader_user = EXCLUDED.reader_user, first_seen = EXCLUDED.first_seen, last_read_at = EXCLUDED.last_read_at,
 			idle_since = EXCLUDED.idle_since, prev_retained = EXCLUDED.prev_retained, prev_at = EXCLUDED.prev_at,
 			growth_bph = EXCLUDED.growth_bph, alerted = EXCLUDED.alerted, quiet_until = EXCLUDED.quiet_until,
-			quiet_by = EXCLUDED.quiet_by, gone_at = EXCLUDED.gone_at`,
+			quiet_by = EXCLUDED.quiet_by, gone_at = EXCLUDED.gone_at, sent_behind = EXCLUDED.sent_behind,
+			read_bytes = EXCLUDED.read_bytes, reader_age_s = EXCLUDED.reader_age_s, reader_start = EXCLUDED.reader_start,
+			confirmed_pos = EXCLUDED.confirmed_pos, restarts = EXCLUDED.restarts, restarts_since = EXCLUDED.restarts_since`,
 			k.AssetID, k.Port, sl.Name, sl.Type, sl.Plugin, sl.Database, sl.Active, sl.WalStatus, sl.RetainedBytes,
 			sl.LagBytes, sl.Failover, sl.SpillBytes, sl.ReaderApp, sl.ReaderAddr, sl.ReaderUser, sl.FirstSeen,
 			sl.LastReadAt, sl.IdleSince, sl.prevRetained, sl.prevAt, sl.GrowthBPH, sl.Alerted, sl.QuietUntil,
-			sl.QuietBy, sl.GoneAt); err != nil {
+			sl.QuietBy, sl.GoneAt, sl.SentBehindBytes, sl.ReadBytes, sl.ReaderAgeS, sl.readerStart, sl.confirmedPos,
+			sl.Restarts, sl.RestartsSince); err != nil {
 			return err
 		}
 	}
