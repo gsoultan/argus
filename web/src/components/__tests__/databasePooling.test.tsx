@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders as ui } from '~/test/render'
-import { PoolingPanel, nextPoolPort, type PGPool, type PGPooling } from '~/components/DatabasePooling'
+import { PoolingPanel, connsWarning, nextPoolPort, suggestPool, type PGPool, type PGPooling, type PGPoolSizing } from '~/components/DatabasePooling'
 import type { Admin, AdminOp, Collect } from '~/components/DatabaseAdmin'
 
 // The fixes link to the server's page; no router here.
@@ -26,6 +26,7 @@ function fakeAdmin(list: PGPooling): { admin: Admin; ops: AdminOp[] } {
     ops.push(op)
     if (op.kind === 'pooling.setup') return { data: { ...list, pools: [...list.pools, { ...running, port: op.pool!.port }] } }
     if (op.kind === 'pooling.remove') return { data: { ...list, pools: [] } }
+    if (op.kind === 'pooling.edit') return { data: { ...list, pools: list.pools.map((p) => (p.port === op.pool!.port ? { ...p, ...op.pool, password: undefined } : p)) } }
     return { data: list }
   }) as Admin
   return { admin, ops }
@@ -107,5 +108,82 @@ describe('PoolingPanel', () => {
     ui(<PoolingPanel {...base} admin={admin} assetId="a1" />)
     expect(await screen.findByText(/Add that server’s Postgres to Argus/)).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open the server' })).not.toBeInTheDocument()
+  })
+
+  const sizing: PGPoolSizing = { cpus: 8, maxConnections: 200, reserved: 3, inUse: 57, onDatabase: 212 }
+
+  // Server connections: 2 per core, held to half of what Postgres has free.
+  // Application connections: 3 times today's, rounded up to a hundred.
+  it('suggests sizes from the server and says why', () => {
+    const s = suggestPool(sizing, 'hermod_db')
+    expect(s.maxConns).toBe(16)
+    expect(s.connsWhy).toMatch(/2 per CPU core: this server has 8\. Postgres has 140 free \(200 max, 3 reserved, 57 in use\)/)
+    expect(s.maxClients).toBe(700)
+    expect(s.clientsWhy).toMatch(/3 × the 212 connections to hermod_db now/)
+  })
+
+  it('holds the suggestion to half of what is free, and never below one', () => {
+    expect(suggestPool({ ...sizing, inUse: 177 }, 'x').maxConns).toBe(10)
+    expect(suggestPool({ ...sizing, inUse: 197 }, 'x').maxConns).toBe(1)
+    expect(suggestPool({ ...sizing, inUse: 177 }, 'x').connsWhy).toMatch(/held to half/)
+  })
+
+  it('suggests at least 100 application connections for a quiet database', () => {
+    const s = suggestPool({ ...sizing, onDatabase: 4 }, 'shop')
+    expect(s.maxClients).toBe(100)
+    expect(s.clientsWhy).toMatch(/At least 100: shop has 4 connections now/)
+  })
+
+  it('warns only past what Postgres has free', () => {
+    expect(connsWarning(140, sizing)).toBeUndefined()
+    expect(connsWarning(141, sizing)).toMatch(/only 140 connections free/)
+    expect(connsWarning(500, undefined)).toBeUndefined()
+  })
+
+  it('fills the setup form with the suggestions and their reasons', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [], sizing })
+    ui(<PoolingPanel {...base} database="hermod_db" admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up a pool' }))
+    expect(screen.getByText(/2 per CPU core: this server has 8/)).toBeInTheDocument()
+    expect(screen.getAllByText('Suggested')).toHaveLength(2)
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'hermod_app' } })
+    fireEvent.change(screen.getByLabelText('Its password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.setup')?.pool).toMatchObject({ maxConns: 16, maxClients: 700 }))
+  })
+
+  // Only what changed is sent, and the form says before saving whether the
+  // change is live or restarts the pool.
+  it('edits a pool live when only its server connections change', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [{ ...running, reloadable: true }], sizing })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit the pool on port 6432' }))
+    fireEvent.change(screen.getByLabelText(/Server connections/), { target: { value: '24' } })
+    expect(screen.getByText(/server connections 20 → 24, live/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.edit')?.pool).toEqual({ port: 6432, maxConns: 24 }))
+    expect(await screen.findByText('8 busy, 4 idle, of 24')).toBeInTheDocument()
+  })
+
+  it('says an edit restarts the pool when it changes application connections or the password', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [{ ...running, reloadable: true }] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit the pool on port 6432' }))
+    fireEvent.change(screen.getByLabelText(/Application connections/), { target: { value: '1500' } })
+    fireEvent.change(screen.getByLabelText('New password for the role'), { target: { value: 'new-pw' } })
+    expect(screen.getByText(/application connections 1000 → 1500, the role’s new password, with a restart of the pool/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.edit')?.pool).toEqual({ port: 6432, maxClients: 1500, password: 'new-pw' }))
+  })
+
+  // A pool from an older agent cannot reload, so even a server connection
+  // change restarts it; the form must not promise "live".
+  it('does not promise a live change to a pool that cannot reload', async () => {
+    const { admin } = fakeAdmin({ supported: true, pools: [running] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit the pool on port 6432' }))
+    fireEvent.change(screen.getByLabelText(/Server connections/), { target: { value: '24' } })
+    expect(screen.getByText(/with a restart of the pool/)).toBeInTheDocument()
+    expect(screen.getByText(/started by an older agent/)).toBeInTheDocument()
   })
 })

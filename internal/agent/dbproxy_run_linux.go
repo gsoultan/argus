@@ -13,9 +13,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/gsoultan/argus/internal/tunnel"
 	"github.com/gsoultan/nextar/pkg/pgproxy"
 	"github.com/gsoultan/nextar/pkg/pooling"
 )
@@ -26,7 +28,8 @@ systemd unit pooling.setup writes (dbproxy_host_linux.go). It runs one
 pgproxy.Proxy and, beside it, a unix socket in its runtime directory that
 answers each connection with one JSON line of live counts, which is how
 pooling.list reads it. Nothing else listens, and nothing on that socket
-changes anything.
+changes anything. SIGHUP (`systemctl reload`) reads the config file again
+and applies a new server connection count without dropping a client.
 
 The two secrets come from systemd credentials, never from the config file
 or the command line: $CREDENTIALS_DIRECTORY/upstream (the URL with the
@@ -65,21 +68,13 @@ func runDBProxy(ctx context.Context, configPath, creds, runtime string) error {
 	if err != nil {
 		return fmt.Errorf("the upstream credential: %w", err)
 	}
-	proxy, err := pgproxy.New(pgproxy.Config{
-		Listen:     cfg.Listen,
-		Upstream:   strings.TrimSpace(string(upstream)),
-		Userlist:   filepath.Join(creds, "userlist"),
-		MaxClients: cfg.MaxClients,
-		Pool: pooling.Config{
-			MaxConns: int32(cfg.MaxConns),
-			// Recovers the pool after a failover or a DNS change.
-			MaxConnLifetime: time.Hour,
-			MaxConnIdleTime: 10 * time.Minute,
-		},
-	})
+	up := strings.TrimSpace(string(upstream))
+	proxy, err := pgproxy.New(dbproxyProxyConfig(cfg, up, creds))
 	if err != nil {
 		return err
 	}
+	state := &dbproxyState{}
+	state.maxConns.Store(int32(cfg.MaxConns))
 	if err := proxy.Listen(); err != nil {
 		return err
 	}
@@ -91,13 +86,82 @@ func runDBProxy(ctx context.Context, configPath, creds, runtime string) error {
 			return err
 		}
 		defer ln.Close()
-		go serveStats(ln, proxy, started)
+		go serveStats(ln, proxy, state, started)
 	}
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go reloadOnHUP(ctx, hup, proxy, state, configPath, up, creds)
 	go func() {
 		<-ctx.Done()
 		proxy.Close()
 	}()
 	return proxy.Serve()
+}
+
+// dbproxyProxyConfig is the proxy a pool's config file describes. The pool
+// may grow to PoolMaxConnsLimit on a reload, so that an edit of its server
+// connections resizes it in place rather than starting another.
+func dbproxyProxyConfig(cfg dbproxyConfig, upstream, creds string) pgproxy.Config {
+	return pgproxy.Config{
+		Listen:     cfg.Listen,
+		Upstream:   upstream,
+		Userlist:   filepath.Join(creds, "userlist"),
+		MaxClients: cfg.MaxClients,
+		Pool: pooling.Config{
+			MaxConns:      int32(cfg.MaxConns),
+			MaxConnsLimit: tunnel.PoolMaxConnsLimit,
+			// Recovers the pool after a failover or a DNS change.
+			MaxConnLifetime: time.Hour,
+			MaxConnIdleTime: 10 * time.Minute,
+		},
+	}
+}
+
+// dbproxyState is what the stats socket says about reloads: the server
+// connection count in force, why the last reload failed, and how many there
+// have been, so that whoever sent one can tell its answer from an older one.
+type dbproxyState struct {
+	maxConns  atomic.Int32
+	reloadErr atomic.Pointer[string]
+	reloads   atomic.Int64
+}
+
+// reloaded records one reload's outcome. The count moves last, so a reader
+// that sees it move sees the outcome with it.
+func (s *dbproxyState) reloaded(cfg dbproxyConfig, err error) {
+	if err != nil {
+		msg := err.Error()
+		s.reloadErr.Store(&msg)
+	} else {
+		s.reloadErr.Store(nil)
+		s.maxConns.Store(int32(cfg.MaxConns))
+	}
+	s.reloads.Add(1)
+}
+
+// reloadOnHUP applies the config file again on each SIGHUP, which is what
+// `systemctl reload` sends. Only what pgproxy can change without a restart
+// is applied: the server connection count. The upstream is the one read at
+// start, since systemd hands credentials over only then; a new password or
+// application connection count is a restart, and pooling.edit does that.
+func reloadOnHUP(ctx context.Context, hup <-chan os.Signal, proxy *pgproxy.Proxy, state *dbproxyState, configPath, upstream, creds string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			state.reloaded(reloadDBProxy(proxy, configPath, upstream, creds))
+		}
+	}
+}
+
+func reloadDBProxy(proxy *pgproxy.Proxy, configPath, upstream, creds string) (dbproxyConfig, error) {
+	cfg, err := readDBProxyConfig(configPath)
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, proxy.Reload(dbproxyProxyConfig(cfg, upstream, creds))
 }
 
 // dbproxyStats is the line the stats socket answers.
@@ -112,6 +176,20 @@ type dbproxyStats struct {
 	WaitedMS  int64  `json:"waitedMs"`
 	Timeouts  int64  `json:"timeouts"`
 	StartedAt string `json:"startedAt"`
+	// Reloadable says this pool applies a SIGHUP; one from an older agent
+	// leaves it out, and dies of the signal. MaxConns is the server
+	// connection count in force, and ReloadError why the last reload failed.
+	Reloadable  bool   `json:"reloadable"`
+	MaxConns    int    `json:"maxConns"`
+	Reloads     int64  `json:"reloads"`
+	ReloadError string `json:"reloadError,omitempty"`
+}
+
+func (s *dbproxyState) reloadError() string {
+	if e := s.reloadErr.Load(); e != nil {
+		return *e
+	}
+	return ""
 }
 
 func listenStats(path string) (net.Listener, error) {
@@ -128,12 +206,15 @@ func listenStats(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-func serveStats(ln net.Listener, p *pgproxy.Proxy, started time.Time) {
+func serveStats(ln net.Listener, p *pgproxy.Proxy, state *dbproxyState, started time.Time) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		// The reload count is read first: a reload it counts has its outcome
+		// in maxConns and reloadErr already.
+		reloads := state.reloads.Load()
 		st := p.Stat()
 		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_ = json.NewEncoder(c).Encode(dbproxyStats{
@@ -141,6 +222,7 @@ func serveStats(ln net.Listener, p *pgproxy.Proxy, started time.Time) {
 			Total: int(st.TotalConnections()), Idle: int(st.IdleConnections()), InUse: int(st.ActiveConnections()),
 			Max: int(st.MaxConnections()), Acquires: st.AcquireCount(), WaitedMS: st.AcquireDuration().Milliseconds(),
 			Timeouts: st.CanceledAcquireCount(), StartedAt: started.Format(time.RFC3339),
+			Reloadable: true, MaxConns: int(state.maxConns.Load()), Reloads: reloads, ReloadError: state.reloadError(),
 		})
 		c.Close()
 	}

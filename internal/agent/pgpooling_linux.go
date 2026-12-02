@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -42,7 +44,7 @@ func (s *pgSession) poolingElsewhere() poolingRefusal {
 		"argus-dbproxy runs on the database's own server, and this database's Postgres is at " + s.db.Host + ", not on this one"}
 }
 
-// pooling answers pooling.list, pooling.setup and pooling.remove. A change
+// pooling answers pooling.list, pooling.setup, pooling.edit and pooling.remove. A change
 // is recorded, without the password, before any of it runs. No record, no
 // change.
 func (s *pgSession) pooling(ctx context.Context, req tunnel.PGRequest) error {
@@ -60,6 +62,7 @@ func (s *pgSession) pooling(ctx context.Context, req tunnel.PGRequest) error {
 		if why == "" {
 			lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			out.Pools = h.list(lctx, s.db.Name)
+			out.Sizing = s.poolSizing(lctx)
 			cancel()
 		}
 		b, _ := json.Marshal(out)
@@ -87,9 +90,12 @@ func (s *pgSession) pooling(ctx context.Context, req tunnel.PGRequest) error {
 	defer cancel()
 	var err error
 	tag := "POOL"
-	if op.Kind == tunnel.AdminPoolingSetup {
+	switch op.Kind {
+	case tunnel.AdminPoolingSetup:
 		err = h.setup(actx, s.db, *op.Pool, s.g.Email)
-	} else {
+	case tunnel.AdminPoolingEdit:
+		tag, err = h.edit(actx, s.db, *op.Pool)
+	default:
 		tag = "POOL REMOVE"
 		err = h.remove(actx, op.Pool.Port)
 	}
@@ -104,4 +110,34 @@ func (s *pgSession) pooling(ctx context.Context, req tunnel.PGRequest) error {
 		return rerr
 	}
 	return answer(tag, ms)
+}
+
+// poolSizingSQL reads what a pool's suggested sizes come from. Counting
+// pg_stat_activity needs no privilege: a role sees every backend's row, if
+// not what it runs. reserved_connections is Postgres 16 and later, so it is
+// read as missing-is-zero.
+const poolSizingSQL = `SELECT current_setting('max_connections'),
+	current_setting('superuser_reserved_connections'),
+	coalesce(current_setting('reserved_connections', true), '0'),
+	(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'),
+	(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND datname = current_database())`
+
+// poolSizing is what the console suggests sizes from, or nil when Postgres
+// would not say. A suggestion is a convenience, so a failure here is not one
+// of the list's.
+func (s *pgSession) poolSizing(ctx context.Context) *tunnel.PGPoolSizing {
+	if s.conn == nil {
+		return nil
+	}
+	v, err := row(ctx, s.conn, poolSizingSQL)
+	if err != nil || len(v) != 5 {
+		return nil
+	}
+	n := make([]int, len(v))
+	for i, b := range v {
+		if n[i], err = strconv.Atoi(string(b)); err != nil {
+			return nil
+		}
+	}
+	return &tunnel.PGPoolSizing{CPUs: runtime.NumCPU(), MaxConnections: n[0], Reserved: n[1] + n[2], InUse: n[3], OnDatabase: n[4]}
 }

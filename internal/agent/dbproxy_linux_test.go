@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/gsoultan/argus/internal/tunnel"
+	"github.com/gsoultan/caduceus"
 	"github.com/gsoultan/caduceus/wire"
 	"github.com/gsoultan/nextar/pkg/pgproxy"
 )
@@ -238,7 +240,7 @@ func TestDBProxyPoolsARealPostgres(t *testing.T) {
 	}
 	ccfg, _ := wire.ParseConfig("host=127.0.0.1 sslmode=disable")
 	ccfg.Port, ccfg.User, ccfg.Password, ccfg.Database = uint16(port), role, pw, cfg.Database
-	conns := make([]interface{ Close(context.Context) error }, 0, 5)
+	conns := make([]*caduceus.Conn, 0, 5)
 	for range 5 {
 		c, err := pgConnectConfig(ctx, ccfg)
 		if err != nil {
@@ -265,6 +267,23 @@ func TestDBProxyPoolsARealPostgres(t *testing.T) {
 	}
 	if backends > 2 {
 		t.Errorf("Postgres sees %d connections for the role; the pool allows 2", backends)
+	}
+
+	// An edit of the server connections alone is a reload: SIGHUP, as
+	// systemctl reload sends it, and the applications stay connected.
+	if err := os.WriteFile(h.path(port, ".json"), []byte(strings.Replace(conf, `"maxConns":2`, `"maxConns":3`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.await(ctx, dbproxyConfig{Port: port, MaxConns: 3}, 0); err != nil {
+		t.Fatalf("the reload: %v", err)
+	}
+	for i, c := range conns {
+		if err := c.QueryRow(ctx, "SELECT current_user").Scan(&who); err != nil {
+			t.Fatalf("application %d after the reload: %v", i, err)
+		}
 	}
 	for _, c := range conns {
 		_ = c.Close(context.WithoutCancel(ctx))
