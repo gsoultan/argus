@@ -31,12 +31,16 @@ func TestPoolingElsewhere(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := &pgSession{db: tunnel.GrantDB{Host: c.host, Port: 5432, Name: "app"}, pooled: c.pooled}
-			why := s.poolingElsewhere()
-			if (why != "") != c.refuse {
-				t.Fatalf("poolingElsewhere() = %q, want refused=%v", why, c.refuse)
+			r := s.poolingElsewhere()
+			if (r.why != "") != c.refuse {
+				t.Fatalf("poolingElsewhere() = %q, want refused=%v", r.why, c.refuse)
 			}
-			if c.refuse && !strings.Contains(why, c.host) {
-				t.Fatalf("the reason %q does not say where Postgres is", why)
+			if c.refuse && !strings.Contains(r.why, c.host) {
+				t.Fatalf("the reason %q does not say where Postgres is", r.why)
+			}
+			// The console names the fix from the code, not the words.
+			if want := map[bool]string{true: tunnel.PoolingElsewhere, false: ""}[c.refuse]; r.reason != want {
+				t.Fatalf("reason = %q, want %q", r.reason, want)
 			}
 		})
 	}

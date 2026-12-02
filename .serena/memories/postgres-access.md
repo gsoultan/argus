@@ -434,6 +434,13 @@ Windows poller, so the runtime is `//go:build linux`).
   the panel points at Network.
 - `TestDBProxyPoolsARealPostgres` (needs ARGUS_TEST_PG_SUPER_DSN) runs the
   real loop: 5 clients on <= 2 backends, each as its own role.
+- Unavailable is a code as well as words: `PGPooling.Reason` is one of
+  `tunnel.Pooling*` (not_linux, no_systemd, not_root, no_program, elsewhere),
+  and the panel names the fix from the code (`POOLING_FIX`), with a link to
+  the server only where something there can change it. An older agent sends
+  `why` alone. A database reached through PgBouncer (`poolerPort`) keeps
+  that port out of the setup form, and the PgBouncer row under Applications
+  links to the database's Pooling panel.
 
 ## Tuning (2026-11)
 

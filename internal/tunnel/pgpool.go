@@ -139,8 +139,25 @@ type PGPool struct {
 // PGPooling answers pooling.list, and a setup or remove with the list after.
 type PGPooling struct {
 	// Supported is false where the agent cannot run a pool (not Linux with
-	// systemd, not root, or Postgres not on this server); Why says which.
+	// systemd, not root, or Postgres not on this server); Why says which, in
+	// words, and Reason as one of the Pooling* codes, so the console can name
+	// the fix without reading the words. An older agent sends Why alone.
 	Supported bool     `json:"supported"`
 	Why       string   `json:"why,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
 	Pools     []PGPool `json:"pools"`
 }
+
+// Why a server cannot run argus-dbproxy, as PGPooling.Reason carries it.
+const (
+	// PoolingNotLinux: the server is not Linux. Nothing on it can change that.
+	PoolingNotLinux = "not_linux"
+	// PoolingNoSystemd: Linux without systemd, which runs each pool.
+	PoolingNoSystemd = "no_systemd"
+	// PoolingNotRoot: the agent runs as another user, so it cannot install a service.
+	PoolingNotRoot = "not_root"
+	// PoolingNoProgram: the agent could not find its own program to run.
+	PoolingNoProgram = "no_program"
+	// PoolingElsewhere: this database's Postgres is on another server.
+	PoolingElsewhere = "elsewhere"
+)

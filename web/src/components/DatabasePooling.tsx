@@ -3,6 +3,7 @@ import {
   ActionIcon, Badge, Box, Button, Code, Group, Loader, NumberInput, PasswordInput, ScrollArea, Stack, Table, Text, TextInput, Tooltip,
 } from '@mantine/core'
 import { IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { AnchorLink } from '~/components/links'
 import { FS, SP } from '~/theme'
 import { PanelFrame, SAFE, type AdminPanelProps } from '~/components/DatabaseAdmin'
 
@@ -43,7 +44,23 @@ export interface PGPool {
 export interface PGPooling {
   supported: boolean
   why?: string
+  /** Why it cannot run, as a code (tunnel.Pooling*); an older agent sends why alone. */
+  reason?: PoolingReason
   pools: PGPool[]
+}
+
+export type PoolingReason = 'not_linux' | 'no_systemd' | 'not_root' | 'no_program' | 'elsewhere'
+
+/**
+ * What a person can do about each reason. A reason with nothing to do
+ * on this server says so, rather than leaving them to look for a switch.
+ */
+export const POOLING_FIX: Record<PoolingReason, { fix: string; server: boolean }> = {
+  not_linux: { fix: 'argus-dbproxy runs on Linux servers. Keep the pooler this server has, or put the database on a Linux server.', server: false },
+  no_systemd: { fix: 'argus-dbproxy runs as a systemd service. A server without systemd, such as a container, cannot run it.', server: false },
+  not_root: { fix: 'Run the agent as root, as its packaged service does, then read again.', server: true },
+  no_program: { fix: 'Update or reinstall the agent from the server’s page, then read again.', server: true },
+  elsewhere: { fix: 'A pool runs on the database’s own server. Add that server’s Postgres to Argus and set the pool up there.', server: false },
 }
 
 export interface PoolingPanelProps extends AdminPanelProps {
@@ -52,18 +69,22 @@ export interface PoolingPanelProps extends AdminPanelProps {
   database: string
   /** Postgres's own port, which a pool cannot take. */
   pgPort: number
+  /** The PgBouncer Argus reaches this database through, 0 for none: its port is taken too. */
+  poolerPort?: number
+  /** The database's server, for the fixes that are made on its page. */
+  assetId?: string
 }
 
-/** The next port from 6432 that neither Postgres nor a pool has. */
-export function nextPoolPort(pgPort: number, pools: PGPool[]): number {
-  const taken = new Set([pgPort, ...pools.map((p) => p.port)])
+/** The next port from 6432 that neither Postgres, a PgBouncer nor a pool has. */
+export function nextPoolPort(pgPort: number, pools: PGPool[], poolerPort = 0): number {
+  const taken = new Set([pgPort, poolerPort, ...pools.map((p) => p.port)])
   let port = 6432
   while (taken.has(port)) port++
   return port
 }
 
 export function PoolingPanel(props: PoolingPanelProps) {
-  const { narrow, onBack, admin, level, hostname, database, pgPort } = props
+  const { narrow, onBack, admin, level, hostname, database, pgPort, poolerPort = 0, assetId } = props
   const [data, setData] = useState<PGPooling | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -112,20 +133,30 @@ export function PoolingPanel(props: PoolingPanelProps) {
           {error && (
             <Box p="sm" style={{ borderRadius: 8, background: 'var(--mantine-color-rose-light)', color: 'var(--mantine-color-rose-light-color)' }}>
               <Text size={FS.body} fw={600}>{error}</Text>
+              <Text size={FS.meta} mt={4}>
+                An agent from before pooling cannot answer this. If that is this server’s,{' '}
+                {assetId ? <AnchorLink to="/assets/$assetId" params={{ assetId }} size={FS.meta}>update it from the server’s page</AnchorLink> : 'update it from the server’s page'}.
+              </Text>
             </Box>
           )}
           {!data && !error ? (
             <Group gap="xs"><Loader size={16} /><Text size={FS.meta} c="dimmed">Asking the agent…</Text></Group>
           ) : data && !data.supported ? (
-            <Text size={FS.body}>Pooling is not available here: {data.why}.</Text>
+            <Unavailable why={data.why} reason={data.reason} assetId={assetId} />
           ) : data && (
             <>
+              {poolerPort > 0 && (
+                <Text size={FS.meta} c="dimmed">
+                  Argus reaches {database} through PgBouncer on port {poolerPort}. A pool set up here runs beside it on a port of
+                  its own, and applications move to it only when you point them at it.
+                </Text>
+              )}
               {data.pools.length === 0 && !adding && (
                 <Text size={FS.body} c="dimmed">No pool runs in front of {database} yet.</Text>
               )}
               {data.pools.length > 0 && <PoolTable pools={data.pools} hostname={hostname} narrow={narrow} busy={busy} onRemove={remove} />}
               {adding ? (
-                <SetupForm admin={admin} pgPort={pgPort} pools={data.pools} database={database}
+                <SetupForm admin={admin} pgPort={pgPort} poolerPort={poolerPort} pools={data.pools} database={database}
                   onDone={(d) => { setData(d); setAdding(false) }} onCancel={() => setAdding(false)} />
               ) : (
                 <Group>
@@ -137,6 +168,23 @@ export function PoolingPanel(props: PoolingPanelProps) {
         </Stack>
       </ScrollArea>
     </PanelFrame>
+  )
+}
+
+/** Why pooling cannot run here, and what can be done about it. */
+function Unavailable({ why, reason, assetId }: { why?: string; reason?: PoolingReason; assetId?: string }) {
+  const fix = reason ? POOLING_FIX[reason] : undefined
+  return (
+    <Box p="sm" style={{ border: '1px solid var(--mantine-color-default-border)', borderRadius: 8 }}>
+      <Stack gap={4}>
+        <Text size={FS.body} fw={600}>Pooling can’t run for this database</Text>
+        {why && <Text size={FS.body}>{why.charAt(0).toUpperCase() + why.slice(1)}.</Text>}
+        {fix && <Text size={FS.meta} c="dimmed">{fix.fix}</Text>}
+        {fix?.server && assetId && (
+          <AnchorLink to="/assets/$assetId" params={{ assetId }} size={FS.meta}>Open the server</AnchorLink>
+        )}
+      </Stack>
+    </Box>
   )
 }
 
@@ -190,19 +238,19 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove }: {
   )
 }
 
-function SetupForm({ admin, pgPort, pools, database, onDone, onCancel }: {
-  admin: AdminPanelProps['admin']; pgPort: number; pools: PGPool[]; database: string
+function SetupForm({ admin, pgPort, poolerPort, pools, database, onDone, onCancel }: {
+  admin: AdminPanelProps['admin']; pgPort: number; poolerPort: number; pools: PGPool[]; database: string
   onDone: (d: PGPooling) => void; onCancel: () => void
 }) {
   const [role, setRole] = useState('')
   const [password, setPassword] = useState('')
-  const [port, setPort] = useState<number>(() => nextPoolPort(pgPort, pools))
+  const [port, setPort] = useState<number>(() => nextPoolPort(pgPort, pools, poolerPort))
   const [maxConns, setMaxConns] = useState<number>(20)
   const [maxClients, setMaxClients] = useState<number>(1000)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const roleOk = SAFE.test(role)
-  const ready = roleOk && password !== '' && port >= 1024 && port <= 65535 && port !== pgPort && maxConns >= 1 && maxClients >= 1
+  const ready = roleOk && password !== '' && port >= 1024 && port <= 65535 && port !== pgPort && port !== poolerPort && maxConns >= 1 && maxClients >= 1
 
   const submit = async () => {
     setBusy(true)
@@ -228,7 +276,7 @@ function SetupForm({ admin, pgPort, pools, database, onDone, onCancel }: {
           <PasswordInput label="Its password" size="xs" w={200} value={password} onChange={(e) => setPassword(e.currentTarget.value)}
             autoComplete="new-password" />
           <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1024} max={65535} allowDecimal={false}
-            error={port === pgPort ? 'Postgres’s own port' : undefined} />
+            error={port === pgPort ? 'Postgres’s own port' : port === poolerPort ? 'PgBouncer’s port' : undefined} />
           <NumberInput label="Server connections" size="xs" w={150} value={maxConns} onChange={(v) => setMaxConns(Number(v) || 0)} min={1} max={500} allowDecimal={false} />
           <NumberInput label="Application connections" size="xs" w={170} value={maxClients} onChange={(v) => setMaxClients(Number(v) || 0)} min={1} max={20000} allowDecimal={false} />
         </Group>
