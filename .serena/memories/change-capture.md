@@ -29,9 +29,13 @@ Design: the project's `plans/cdc-watch/design.md`.
   on, never dropped (refused in the agent for both the guard and `slot.drop`).
 - Quiet hides `idle` alerts only; `lost` always rings. Quieting clears
   `alerted='idle'` so no "no longer needs you" note follows.
-- A person drops a slot with the admin op `slot.drop` through their DBA
-  session; `pgSlotDropGate` asks for approval of the exact statement on a
-  database whose changes wait. The guard drops through a system `cdc` job
+- A person drops a slot with the admin op `slot.drop`, or creates one with
+  `slot.create` (physical, or logical with a plugin, `pgoutput` by default),
+  through their DBA session; `pgSlotGate` asks for approval of the exact
+  statement (`tunnel.PGSlotText`) on a database whose changes wait. Names
+  starting `argus_replica_` are refused for both. `slot.list` reads the same
+  slots live (`cdcSlots`, shared with the watch) for the Replication page's
+  Slots tab. The guard drops through a system `cdc` job
   (op `drop-slot`), only with the guard on, the disk under `guard_full_h` from
   full, and the slot unread for `guard_idle_h`; it audits and alerts.
 - Settings are admin/owner only, server-wide, audited (`db.cdc_settings`).

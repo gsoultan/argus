@@ -49,6 +49,19 @@ const (
 // for a person with the DBA level: the console's "Drop slot".
 const AdminSlotDrop = "slot.drop"
 
+// AdminSlotCreate creates a replication slot, physical or logical, as the
+// server's postgres account, for a person with the DBA level: the
+// Replication page's "Create slot". Like a drop, it waits for approval where
+// the database's changes do: a slot keeps WAL from the moment it reserves
+// it until it is read or dropped.
+const AdminSlotCreate = "slot.create"
+
+// AdminSlotList reads the server's replication slots now, logical and
+// physical, with whether each is in use: the Replication page's Slots tab.
+// It changes nothing; the watch behind Change capture reads the same slots
+// every 5 minutes.
+const AdminSlotList = "slot.list"
+
 // GrantCDC is what a cdc job acts on.
 type GrantCDC struct {
 	Op string `json:"op"`
@@ -95,6 +108,45 @@ func PGSlotDropSQL(name string) (string, error) {
 		return "", fmt.Errorf("%q is not a replication slot name", name)
 	}
 	return "SELECT pg_drop_replication_slot('" + name + "')", nil
+}
+
+// slotPlugin is a logical decoding output plugin's name: the shared library
+// Postgres loads, so letters, digits and underscores only.
+var slotPlugin = regexp.MustCompile(`^[a-z0-9_]{1,63}$`)
+
+// PGSlotCreateSQL is the statement that creates slot name: physical, or
+// logical decoding this database through plugin (pgoutput when empty). A
+// physical slot reserves WAL only from its first reader on; one that
+// reserved at once would keep WAL for a reader that may never come.
+func PGSlotCreateSQL(name, kind, plugin string) (string, error) {
+	if !ValidSlotName(name) {
+		return "", fmt.Errorf("%q is not a replication slot name: lower-case letters, digits and underscores, up to 63", name)
+	}
+	switch kind {
+	case "physical":
+		return "SELECT pg_create_physical_replication_slot('" + name + "')", nil
+	case "logical":
+		if plugin == "" {
+			plugin = "pgoutput"
+		}
+		if !slotPlugin.MatchString(plugin) {
+			return "", fmt.Errorf("%q is not an output plugin name", plugin)
+		}
+		return "SELECT pg_create_logical_replication_slot('" + name + "', '" + plugin + "')", nil
+	}
+	return "", fmt.Errorf("a slot is physical or logical, not %q", kind)
+}
+
+// PGSlotText is the text an approval of slot.create or slot.drop is asked
+// for, and what the agent records.
+func PGSlotText(op *PGAdminOp) (string, error) {
+	switch {
+	case op != nil && op.Kind == AdminSlotCreate:
+		return PGSlotCreateSQL(op.Name, op.SlotType, op.Plugin)
+	case op != nil && op.Kind == AdminSlotDrop:
+		return PGSlotDropSQL(op.Name)
+	}
+	return "", errors.New("not a slot change")
 }
 
 // PGSlotDropText is the text an approval of slot.drop is asked for, and what

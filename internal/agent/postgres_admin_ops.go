@@ -221,7 +221,7 @@ func buildAdminSQL(op *tunnel.PGAdminOp, actor string) (adminSQL, error) {
 		return "COMMENT ON " + kind + " " + name + " IS " + quoteLiteral(adminMarker+actor)
 	}
 	switch op.Kind {
-	case tunnel.AdminExtensionList, tunnel.AdminPublicationList, tunnel.AdminSubscriptionList, tunnel.AdminSubscriptionWhy:
+	case tunnel.AdminExtensionList, tunnel.AdminPublicationList, tunnel.AdminSubscriptionList, tunnel.AdminSubscriptionWhy, tunnel.AdminSlotList:
 		return adminSQL{}, nil
 
 	case tunnel.AdminSettingsSet:
@@ -236,6 +236,16 @@ func buildAdminSQL(op *tunnel.PGAdminOp, actor string) (adminSQL, error) {
 			return adminSQL{}, errors.New(op.Name + " belongs to a streaming replica Argus made; remove the replica instead")
 		}
 		stmt, err := tunnel.PGSlotDropSQL(op.Name)
+		if err != nil {
+			return adminSQL{}, err
+		}
+		return one(stmt), nil
+
+	case tunnel.AdminSlotCreate:
+		if strings.HasPrefix(op.Name, cdcReplicaSlot) {
+			return adminSQL{}, errors.New("names starting " + cdcReplicaSlot + " are kept for the streaming replicas Argus makes")
+		}
+		stmt, err := tunnel.PGSlotCreateSQL(op.Name, op.SlotType, op.Plugin)
 		if err != nil {
 			return adminSQL{}, err
 		}
@@ -674,6 +684,8 @@ func pgAdminOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 		data, err = listSubscriptions(ctx, conn)
 	case tunnel.AdminSubscriptionWhy:
 		data, err = subscriptionWhy(ctx, conn, op.Name)
+	case tunnel.AdminSlotList:
+		data, err = listSlots(ctx, conn)
 	case tunnel.AdminExtensionCreate:
 		// A clear refusal for a name the server does not have, rather than
 		// Postgres's "could not open extension control file".

@@ -266,6 +266,10 @@ type PGAdminOp struct {
 	Enabled      *bool       `json:"enabled,omitempty"`
 	Connect      *bool       `json:"connect,omitempty"`
 	SlotName     string      `json:"slotName,omitempty"`
+	// SlotType (physical or logical) and Plugin (a logical slot's output
+	// plugin, pgoutput when empty) are for slot.create.
+	SlotType string `json:"slotType,omitempty"`
+	Plugin   string `json:"plugin,omitempty"`
 	// Refresh is whether subscription.publications also refreshes (the
 	// default, true, needs the subscription enabled); CopyData goes with it.
 	Refresh *bool `json:"refresh,omitempty"`
@@ -321,7 +325,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,
