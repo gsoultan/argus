@@ -50,6 +50,7 @@ func main() {
 	video := flag.Bool("video", false, "say the browser decodes H.264, as the console does, so screen sharing sends motion as it")
 	scroll := flag.Bool("scroll", false, "say the browser draws scrolls as moves of its own pixels, as the console does")
 	link := flag.Int("link", 0, "when measuring, pretend to be behind a link of this many kbit/s")
+	noDeflate := flag.Bool("no-deflate", false, "do not offer WebSocket compression: the desktop as it was before it was deflated")
 	rtt := flag.Duration("rtt", 0, "with -link, the link's delay, added to what arrives")
 	capturePath := flag.String("capture", "", "file to keep the display messages in")
 	captureFor := flag.Duration("capture-for", 15*time.Second, "how long to capture, from the first screen")
@@ -90,10 +91,15 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second+4**busy+*captureFor+linkWait(*link))
 	defer cancel()
+	// Compression is offered as a browser offers it; the control plane
+	// decides.
+	compression := websocket.CompressionContextTakeover
+	if *noDeflate {
+		compression = websocket.CompressionDisabled
+	}
 	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}},
-		// Offered as a browser offers it; the control plane decides.
-		CompressionMode: websocket.CompressionContextTakeover})
+		CompressionMode: compression})
 	if err != nil {
 		if resp != nil {
 			fail("dial: %v (%s)", err, resp.Status)

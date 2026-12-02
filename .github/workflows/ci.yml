@@ -746,15 +746,15 @@ jobs:
                 "| Scrolling back: frame sent to frame shown | p50 \(.ScrollLagP50MS) ms, p95 \(.ScrollLagP95MS) ms |",
                 "| Scrolling back: drawn as moves, still moving after the wheel stopped | \(.ScrollMovesPerSec * 10 | floor / 10) per s, \(.ScrollStopMS / 100 | floor / 10) s |"' \
                 "$tmp/$name.json" >> "$GITHUB_STEP_SUMMARY"
-              # The slowest links again as one line each, as annotations: the
+              # The slowest link again as one line each, as annotations: the
               # summary is not readable through the API, and these are what a
               # change to pacing is compared by.
-              if [ "$kbit" -le 1000 ]; then
+              if [ "$kbit" -le 500 ]; then
                 jq -r --arg name "$name" '"::notice title=link \($name)::first paint \(.FirstPaintMS | floor) ms \(.FirstPaintBytes / 1000 | floor) kB; key p50 \(.KeyP50MS | floor) p95 \(.KeyP95MS | floor) ms missed \(.KeyMissed); busy \(.BusyFramesPerSec * 10 | floor / 10) fps \(.BusyMbitPerSec * 1000 | floor) kbit/s lag p50 \(.BusyLagP50MS | floor) p95 \(.BusyLagP95MS | floor) ms gap p95 \(.BusyGapP95MS | floor) ms; stop \(.BusyStopMS | floor) ms; scroll \(.ScrollFramesPerSec * 10 | floor / 10) fps lag p95 \(.ScrollLagP95MS | floor) ms stop \(.ScrollStopMS | floor) ms"' "$tmp/$name.json"
               fi
             else
               cat "$tmp/$name.err"; tail -40 "$log"
-              echo "::warning::$title could not be measured behind a slow link on this runner"
+              echo "::warning::$title could not be measured behind a slow link on this runner: $(tail -c 400 "$tmp/$name.err" | tr '\r\n' '  ')"
               { echo "### $title behind a slow link"; echo; echo "Not measured: see the job's log."; } >> "$GITHUB_STEP_SUMMARY"
             fi
           }
@@ -861,7 +861,7 @@ jobs:
                 "$tmp/$name.json" >> "$GITHUB_STEP_SUMMARY"
             else
               cat "$tmp/$name.err"; tail -40 "$log"
-              echo "::warning::screen sharing ($title) could not be measured on this runner"
+              echo "::warning::screen sharing ($title) could not be measured on this runner: $(tail -c 400 "$tmp/$name.err" | tr '\r\n' '  ')"
               { echo "### Screen sharing through the agent, $title"; echo; echo "Not measured: see the job's log."; } >> "$GITHUB_STEP_SUMMARY"
             fi
           }
@@ -876,6 +876,9 @@ jobs:
           measure_link screen-link-1m-noscroll "Screen sharing, exact tiles, no moves," 1000
           measure_link screen-video-link-500k "Screen sharing, motion as H.264, scrolls as moves," 500 -rtt 100ms -video -scroll
           measure_link screen-link-500k "Screen sharing, exact tiles, scrolls as moves," 500 -rtt 100ms -scroll
+          # The same without WebSocket compression, as before the desktop
+          # stream was deflated, for the comparison.
+          measure_link screen-video-link-500k-plain "Screen sharing, motion as H.264, uncompressed," 500 -rtt 100ms -video -scroll -no-deflate
           # What the agent made of it: whether H.264 was asked for, what
           # motion went as (or why not), and how many pictures it sent. -a:
           # the log is searched as text whatever bytes are in it.
@@ -892,8 +895,10 @@ jobs:
           fi
           touch "$tmp/answer-ask.stop"; wait "$answerer" 2>/dev/null || true
           cat "$tmp/answer-ask.log" || true
-          # Whether the console was asked (and said yes), or had nobody to ask.
-          grep -a "tunnel: allowed at the machine\|tunnel: nobody is using the machine\|tunnel: declined at the machine\|tunnel: nobody answered" "$log" | tail -8 || true
+          # Whether the console was asked (and said yes), or had nobody to ask,
+          # as annotations: the log is not readable through the API.
+          echo "::notice title=answer-ask::$(tr '\r\n' '  ' < "$tmp/answer-ask.log" | tail -c 600)"
+          echo "::notice title=asked at the console::$(grep -a "tunnel: allowed at the machine\|tunnel: nobody is using the machine\|tunnel: declined at the machine\|tunnel: nobody answered\|refused screen sharing\|question could not" "$log" | tail -8 | cut -c1-160 | tr '\r\n' '  ')"
           psql "$PGURL" -qc "UPDATE assets SET desktop_mode = 'rdp' WHERE id = '$asset'"
 
           # Stopping the service seals and exits cleanly.
