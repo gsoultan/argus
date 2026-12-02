@@ -21,6 +21,19 @@ func (s *pgSession) dbproxyHost() (dbproxyHost, string) {
 	return defaultDBProxyHost(s.cfg.Executable)
 }
 
+// poolingElsewhere says why a pool cannot be set up for this database from
+// this agent, or "" when it can. A pool reaches Postgres over 127.0.0.1 with
+// a sign-in of its own, so what matters is where Postgres is, not how this
+// session reaches it: a session through a PgBouncer on the same server is
+// fine. Only a Postgres on another server (one a PgBouncer here sends to,
+// pgremote.go) is out of reach.
+func (s *pgSession) poolingElsewhere() string {
+	if s.localPG() {
+		return ""
+	}
+	return "argus-dbproxy runs on the database's own server, and this database's Postgres is at " + s.db.Host + ", not on this one"
+}
+
 // pooling answers pooling.list, pooling.setup and pooling.remove. A change
 // is recorded, without the password, before any of it runs. No record, no
 // change.
@@ -30,8 +43,8 @@ func (s *pgSession) pooling(ctx context.Context, req tunnel.PGRequest) error {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: msg})
 	}
 	h, why := s.dbproxyHost()
-	if why == "" && (!s.localPG() || s.pooled) {
-		why = "argus-dbproxy runs on the database's own server, and this session does not reach Postgres there directly"
+	if why == "" {
+		why = s.poolingElsewhere()
 	}
 	answer := func(tag string, ms int64) error {
 		out := tunnel.PGPooling{Supported: why == "", Why: why, Pools: []tunnel.PGPool{}}
