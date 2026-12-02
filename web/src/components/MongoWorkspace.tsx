@@ -8,6 +8,7 @@ import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
 import { JsonView } from '~/components/JsonView'
 import { ConfirmByName, FatalBanner } from '~/components/StoreChrome'
+import { useFrameHeight } from '~/components/useFrameHeight'
 import { DatabaseHeader, DatabaseRail, RailPicker, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { useStoreSession, type RedisKey, type StoreAnswer } from '~/components/useStoreSession'
 import type { IxFocus } from '~/lib/indexes/model'
@@ -98,6 +99,8 @@ function countText(n: number | undefined): string {
 
 export function MongoWorkspace({ database, access, getTicket, endpoint, onAskForAccess, initialPanel }: MongoWorkspaceProps) {
   const narrow = useMediaQuery('(max-width: 48em)') ?? false
+  const frame = useRef<HTMLDivElement>(null)
+  const frameHeight = useFrameHeight(frame, Boolean(narrow), 'calc(100dvh - 120px)')
   const [listOpen, listDrawer] = useDisclosure(false)
   const s = useStoreSession(database, getTicket, endpoint)
   const level = s.ready?.level ?? access.level
@@ -254,7 +257,7 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
   const detail = [s.ready?.version ? `MongoDB ${s.ready.version}` : '', s.ready?.user ? `as ${s.ready.user}` : ''].filter(Boolean).join(' · ')
 
   return (
-    <Box style={{ display: 'flex', flexDirection: 'column', height: narrow ? 'auto' : 'calc(100dvh - 120px)', minHeight: 480 }}>
+    <Box ref={frame} style={{ display: 'flex', flexDirection: 'column', height: frameHeight, minHeight: 480 }}>
       <DatabaseHeader database={database} narrow={narrow} level={level} status={s.status} where={database.hostname} detail={detail || undefined}
         canAsk={Boolean(access.approvable && onAskForAccess)} askLabel={`Ask for ${access.approvable}`} onAskForAccess={onAskForAccess}
         left={narrow ? <ActionIcon variant="subtle" onClick={listDrawer.open} aria-label="Open the collections"><IconMenu2 size={18} /></ActionIcon> : undefined} />

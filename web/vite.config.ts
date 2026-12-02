@@ -60,6 +60,8 @@ export default defineConfig({
         globIgnores: [
           'assets/routes-*.css', 'assets/SplitView-*.css', 'assets/Rails-*.css', 'assets/brokers-*.css',
           'assets/FileBrowser-*.css', 'assets/myservers-*.css',
+          // The database Network screens' cards (network/reach.css).
+          'assets/DatabaseNetwork-*.css',
           'assets/ConnectPanel-*.css', 'assets/Workspace-*.css', 'assets/ConnectDrawer-*.css',
           'assets/DatabaseShell-*.css', 'assets/TreeRow-*.css',
         ],

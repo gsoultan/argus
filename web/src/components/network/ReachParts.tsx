@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import {
-  ActionIcon, Badge, Box, Button, Code, CopyButton, Group, Select, Stack, Text, TextInput, Tooltip,
+  ActionIcon, Badge, Box, Button, Checkbox, Code, CopyButton, Group, Radio, Select, Stack, Text, TextInput, Tooltip,
 } from '@mantine/core'
 import { IconCheck, IconCopy, IconX } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
@@ -8,6 +8,8 @@ import { inPrefix, parseSource, type PlanStep, type ReachView } from '~/lib/redi
 import { reachCheck, type ReachCheckAnswer } from '~/lib/live'
 import { assetName } from '~/lib/assetType'
 import type { Asset, DBEngine } from '~/types/domain'
+// Loaded with the Network screens that use it, not on every first visit.
+import './reach.css'
 
 /*
 The parts every engine's "which machines can connect" screen shares: the
@@ -46,6 +48,108 @@ export function knownServers(assets: Asset[] | undefined, self: string): KnownSe
 /** Argus servers on one of the networks the database's server is on. */
 export function nearServers(n: ReachView, servers: KnownServer[], except: string[] = []): KnownServer[] {
   return servers.filter((k) => !except.includes(k.address) && n.addresses.some((a) => a.private && inPrefix(k.address, a.prefix)))
+}
+
+/**
+ * One answer to "which machines can connect": a card to pick, and, while it is
+ * picked, what that answer warns about, attached under the card as one piece.
+ * The extra sits outside the card because the card is a button.
+ */
+export function ReachOption({ value, title, desc, picked, now, risky, disabled, children }: {
+  value: string
+  title: ReactNode
+  desc: ReactNode
+  picked: boolean
+  now: boolean
+  risky?: boolean
+  disabled?: boolean
+  children?: ReactNode
+}) {
+  const extra = picked && children
+  return (
+    <Box className="argus-reach" data-picked={picked || undefined} data-risky={risky || undefined} data-extra={extra ? true : undefined}>
+      <Radio.Card value={value} className="argus-pick" data-checked={picked || undefined} disabled={disabled}>
+        <Group gap="sm" wrap="nowrap" align="flex-start">
+          <Radio.Indicator mt={2} />
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Group gap={SP.snug}>
+              <Text size="sm" fw={600}>{title}</Text>
+              {now && <Badge size="xs" variant="light" color="slate">now</Badge>}
+              {risky && <Badge size="xs" variant="light" color="rose">risky</Badge>}
+            </Group>
+            <Text size={FS.meta} c="dimmed" lh={1.4}>{desc}</Text>
+          </Box>
+        </Group>
+      </Radio.Card>
+      {extra && <Box className="argus-reach-extra">{children}</Box>}
+    </Box>
+  )
+}
+
+/**
+ * The foot of the plan: what the change still needs from the person (the
+ * acknowledgement, the server's name), then Discard and the button, together.
+ * A button that cannot be pressed yet says why beside it, never nothing.
+ */
+export function ReachAction({ host, what, reach, same, blocked, ack, setAck, nets, confirmName, setConfirmName, waits, asks, busy, onApply, onDiscard, children }: {
+  host: string
+  /** "Redis", "PostgreSQL": what machines will reach. */
+  what: string
+  reach: string
+  same: boolean
+  blocked?: string | null
+  ack: boolean
+  setAck: (v: boolean) => void
+  nets: string[]
+  confirmName: string
+  setConfirmName: (v: string) => void
+  /** The note on who approves, when the change waits for someone. */
+  waits?: ReactNode
+  /** The change waits for approval, so the button asks rather than applies. */
+  asks: boolean
+  busy: boolean
+  onApply: () => void
+  onDiscard: () => void
+  /** Choices of the change itself, such as a restart, shown above the needs. */
+  children?: ReactNode
+}) {
+  const hintId = useId()
+  const named = confirmName.trim().toLowerCase() === host.toLowerCase()
+  const needs = same ? null
+    : blocked ? `Not yet: ${blocked}.`
+    : reach === 'network' && !ack ? 'Tick the box above to go on.'
+    : reach === 'any' && !named ? `Type ${host} above to go on.`
+    : null
+  const ready = !same && !blocked && (reach !== 'network' || ack) && (reach !== 'any' || named)
+  return (
+    <Stack gap="sm" mt="sm" pt="sm" style={{ borderTop: '1px solid var(--color-line)' }}>
+      {children}
+      {!same && reach === 'network' && (
+        <Checkbox size="xs" checked={ack} onChange={(e) => setAck(e.currentTarget.checked)}
+          label={`I understand every machine on ${nets.join(', ') || 'these networks'} can reach ${what}`} />
+      )}
+      {!same && reach === 'any' && (
+        <TextInput size="xs" label={<>Type <Code>{host}</Code> to open it to anywhere</>} value={confirmName}
+          onChange={(e) => setConfirmName(e.currentTarget.value)} disabled={!!blocked} aria-label="Type the server's name"
+          autoComplete="off" spellCheck={false} styles={{ input: { fontFamily: 'var(--font-mono)' } }} />
+      )}
+      {!same && waits && <Text size={FS.micro} c="dimmed" lh={1.45}>{waits}</Text>}
+      {same ? (
+        <Text size={FS.meta} c="dimmed">This is how it is now. Pick another answer to change it.</Text>
+      ) : (
+        <Group gap={6} justify="flex-end">
+          {needs && <Text id={hintId} size={FS.micro} c={blocked ? 'rose' : 'dimmed'} lh={1.35} style={{ flex: '1 1 12rem' }}>{needs}</Text>}
+          <Group gap={6} wrap="nowrap" ml="auto">
+            <Button size="xs" variant="default" onClick={onDiscard}>Discard</Button>
+            <Button size="xs" color={reach === 'any' ? 'rose' : undefined} disabled={!ready} loading={busy} onClick={onApply}
+              aria-describedby={needs ? hintId : undefined}>
+              {asks ? 'Ask for approval' : 'Apply'}
+            </Button>
+          </Group>
+        </Group>
+      )}
+    </Stack>
+  )
 }
 
 const STEP_MARK: Record<PlanStep['state'], { icon: string; color: string }> = {

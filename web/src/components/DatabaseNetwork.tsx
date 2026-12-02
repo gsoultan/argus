@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  ActionIcon, Alert, Badge, Box, Button, Checkbox, Code, Group, Loader, Radio, ScrollArea, SimpleGrid, Stack, Table, Text, TextInput,
+  ActionIcon, Alert, Badge, Box, Checkbox, Code, Loader, Radio, ScrollArea, SimpleGrid, Stack, Table, Text,
 } from '@mantine/core'
 import { IconAlertTriangle, IconRefresh } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import { AdminRefused, NeedsDBA, PanelFrame, type AdminFailure, type AdminPanelProps } from '~/components/DatabaseAdmin'
-import { ClientTest, Copy, PlanSteps, SourcePicker, knownServers, plural } from '~/components/network/ReachParts'
+import { ClientTest, Copy, PlanSteps, ReachAction, ReachOption, SourcePicker, knownServers, plural } from '~/components/network/ReachParts'
 import { ADDRESS_STATE, REACH, listenFor, privateNetworks, type Reach } from '~/lib/redisManage'
 import { pgNowText, pgReachPlan, type PGNetworkData, type PGNetworkResult } from '~/lib/pgNetwork'
 import { mysqlNowText, mysqlReachPlan, type MySQLNetworkData } from '~/lib/mysqlNetwork'
@@ -127,9 +127,6 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
   const remote = (n as { remote?: number }).remote ?? 0
   const same = reach === n.reach && !pendingRestart &&
     (reach !== 'selected' || [...sources].sort().join() === [...(n.firewallSources ?? [])].sort().join())
-  const ready = !same && !plan.blocked &&
-    (reach !== 'any' || confirmName.trim().toLowerCase() === host.toLowerCase()) &&
-    (reach !== 'network' || understood)
   const now = my ? mysqlNowText(n as MySQLNetworkData) : mongo ? mongoNowText(n as MongoNetworkData)
     : rabbit ? rabbitNowText(n as RabbitNetworkData) : kafka ? kafkaNowText(n as KafkaNetworkData) : nats ? natsNowText(n as NatsNetworkData) : pgNowText(n as PGNetworkData)
   const tls = mongo || rabbit || kafka || nats ? (n as MongoNetworkData).tls : (n as PGNetworkData | MySQLNetworkData).ssl
@@ -152,23 +149,10 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
   }
 
   const option = (r: Reach, desc: string, extra?: ReactNode) => (
-    <Box key={r}>
-      <Radio.Card value={r} className="argus-pick" data-checked={reach === r || undefined}
-        style={reach === r && r === 'any' ? { borderColor: 'var(--mantine-color-rose-4)' } : undefined}>
-        <Group gap="sm" wrap="nowrap" align="flex-start" p={SP.cozy}>
-          <Radio.Indicator mt={2} />
-          <Box style={{ flex: 1, minWidth: 0 }}>
-            <Group gap={SP.snug}>
-              <Text size="sm" fw={600}>{r === 'network' && nets.length ? `The private network ${nets.join(', ')}` : REACH[r].label}</Text>
-              {n.reach === r && <Badge size="xs" variant="light" color="slate">now</Badge>}
-              {r === 'any' && <Badge size="xs" variant="light" color="rose">risky</Badge>}
-            </Group>
-            <Text size={FS.meta} c="dimmed" lh={1.4}>{desc}</Text>
-          </Box>
-        </Group>
-      </Radio.Card>
-      {reach === r && extra && <Box pl={34} pr={SP.cozy} pt={SP.snug}>{extra}</Box>}
-    </Box>
+    <ReachOption key={r} value={r} picked={reach === r} now={n.reach === r} risky={r === 'any'}
+      title={r === 'network' && nets.length ? `The private network ${nets.join(', ')}` : REACH[r].label} desc={desc}>
+      {extra}
+    </ReachOption>
   )
 
   return frame(
@@ -191,49 +175,41 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
         {remote > 0 && ` · ${remote} ${plural(remote, 'connection', 'connections')} from other machines now`}
       </Text>
 
-      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+      <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg" verticalSpacing="lg">
         <Radio.Group value={reach} onChange={(v) => { setReach(v as Reach); setConfirmName(''); setUnderstood(false) }}
-          label={<Text size="sm" fw={600} mb={6}>Which machines can connect to this {name}</Text>}>
-          <Stack gap={8}>
+          label={<Text size="sm" fw={600} mb={SP.cozy}>Which machines can connect to this {name}</Text>}>
+          <Stack gap={SP.cozy}>
             {option('local', `Programs on ${host} only; every other machine is refused.`)}
             {option('selected', `Only the machines you list, through ${pg ? 'pg_hba.conf and ' : ''}the firewall on ${host}.`,
               <SourcePicker n={n} sources={sources} setSources={setSources} servers={servers} />)}
-            {option('network', `Any machine on the same private network. Each still needs ${my ? 'a user made for its host' : pg ? 'a role' : `a ${name} user`} and password.`,
-              <Checkbox size="xs" checked={understood} onChange={(e) => setUnderstood(e.currentTarget.checked)}
-                label={`I understand every machine on ${nets.join(', ') || 'these networks'} can reach ${name}`} />)}
+            {option('network', `Any machine on the same private network. Each still needs ${my ? 'a user made for its host' : pg ? 'a role' : `a ${name} user`} and password.`)}
             {option('any', 'Every network this server is on, the internet included. Needs a second person’s approval.',
-              <Stack gap={4}>
-                {!tls && <Text size={FS.micro} c="rose">TLS is off: queries and data cross the network unencrypted. Prefer selected machines or a VPN.</Text>}
-                {publicIPs.length > 0 && <Text size={FS.micro} c="rose">{publicIPs.join(', ')} {plural(publicIPs.length, 'is a public address', 'are public addresses')}: bots try port {n.port} within minutes.</Text>}
-                <TextInput size="xs" label={<>Type <Code>{host}</Code> to open it to anywhere</>} value={confirmName}
-                  onChange={(e) => setConfirmName(e.currentTarget.value)} disabled={!!plan.blocked} aria-label="Type the server's name" />
-              </Stack>)}
+              (!tls || publicIPs.length > 0) ? (
+                <Stack gap={SP.tight} pt={SP.snug}>
+                  {!tls && <Text size={FS.micro} c="rose" lh={1.45}>TLS is off: queries and data cross the network unencrypted. Prefer selected machines or a VPN.</Text>}
+                  {publicIPs.length > 0 && <Text size={FS.micro} c="rose" lh={1.45}>{publicIPs.join(', ')} {plural(publicIPs.length, 'is a public address', 'are public addresses')}: bots try port {n.port} within minutes.</Text>}
+                </Stack>
+              ) : undefined)}
           </Stack>
         </Radio.Group>
 
         <Box>
-          <Text size="sm" fw={600} mb={6}>What Argus will change on {host}</Text>
+          <Text size="sm" fw={600} mb={SP.cozy}>What Argus will change on {host}</Text>
           <PlanSteps steps={plan.steps} />
-          {service && (
-            <Checkbox mt={6} size="xs" checked={restart} onChange={(e) => setRestart(e.currentTarget.checked)}
-              label={`Restart ${name} when ${my ? 'bind_address' : mongo ? 'bindIp' : rabbit ? 'its listener' : 'listen_addresses'} changes (${clients} open ${plural(clients, 'connection', 'connections')} end)`} />
-          )}
-          {plan.blocked && !same && <Text size={FS.micro} c="rose" mt={4}>Not yet: {plan.blocked}.</Text>}
-          {!same && (
-            <Text size={FS.micro} c="dimmed" mt={4}>
-              {reach === 'any' ? 'Opening to anywhere always waits for someone else to approve exactly this, on every database.' : 'Where this database’s changes wait for approval, this does too.'} It is recorded with the session.
-            </Text>
-          )}
-          <Group justify="flex-end" mt="sm" gap={6}>
-            {!same && <Button size="xs" variant="default" onClick={() => reset(n)}>Discard</Button>}
-            <Button size="xs" color={reach === 'any' ? 'rose' : undefined} disabled={!ready} loading={busy} onClick={() => void apply()}>
-              {same ? 'Nothing to change' : reach === 'any' ? 'Ask for approval' : 'Apply'}
-            </Button>
-          </Group>
+          <ReachAction host={host} what={name} reach={reach} same={same} blocked={plan.blocked}
+            ack={understood} setAck={setUnderstood} nets={nets} confirmName={confirmName} setConfirmName={setConfirmName}
+            asks={reach === 'any'} busy={busy} onApply={() => void apply()} onDiscard={() => reset(n)}
+            waits={`${reach === 'any' ? 'Opening to anywhere always waits for someone else to approve exactly this, on every database.' : 'Where this database’s changes wait for approval, this does too.'} It is recorded with the session.`}>
+            {service && (
+              <Checkbox size="xs" checked={restart} onChange={(e) => setRestart(e.currentTarget.checked)}
+                label={`Restart ${name} when ${my ? 'bind_address' : mongo ? 'bindIp' : rabbit ? 'its listener' : 'listen_addresses'} changes (${clients} open ${plural(clients, 'connection', 'connections')} end)`} />
+            )}
+          </ReachAction>
         </Box>
       </SimpleGrid>
 
-      <Table verticalSpacing={4} fz="xs" withTableBorder mt="xs">
+      <Table.ScrollContainer minWidth={420} type="native" mt="xs">
+      <Table verticalSpacing={4} fz="xs" withTableBorder>
         <Table.Thead>
           <Table.Tr><Table.Th>Address on {host}</Table.Th><Table.Th>From a client there</Table.Th><Table.Th w={40} /></Table.Tr>
         </Table.Thead>
@@ -255,6 +231,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
           {n.addresses.length === 0 && <Table.Tr><Table.Td colSpan={3}><Text size={FS.meta} c="dimmed">This server has no address besides the loopback.</Text></Table.Td></Table.Tr>}
         </Table.Tbody>
       </Table>
+      </Table.ScrollContainer>
       <Text size={FS.micro} c="dimmed">Checked from {host} itself, which its own firewall does not stop{pg ? ', and before pg_hba.conf is asked' : ''}. Test from the client’s side below.</Text>
       {pg && ((n as PGNetworkData).others?.length ?? 0) > 0 && (
         <Box>

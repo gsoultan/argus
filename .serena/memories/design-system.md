@@ -447,3 +447,16 @@ fills its box only as the only child of a Grid column
 (`.mantine-Grid-col > .argus-section:only-child`), where the column is at least
 its content. A SimpleGrid cell stretches a card on its own. Table wrappers that
 round their corners use `overflowX: 'auto'`, never `overflow: 'hidden'`.
+
+## Who-can-connect screens and database frames (2026-12)
+
+Every engine's "which machines can connect" screen is built from
+`network/ReachParts.tsx`: `ReachOption` (the card, with the picked answer's
+warnings attached under it as one piece, edged rose when risky) and
+`ReachAction` (the plan's foot: the "I understand" box, the typed server
+name, the approval note, then Discard and the button together). A button that
+cannot be pressed says why beside it, linked by `aria-describedby`; when
+nothing would change there is a line, not a dead button. A database
+workspace's frame takes its height from `useFrameHeight`, which measures the
+frame's own top; never subtract a guessed header height. A panel in the
+workspace's scroll box sits in padding like its sibling panels.

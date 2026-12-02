@@ -1,4 +1,4 @@
-import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { databasesQuery, meQuery } from '~/lib/queries'
 import { databaseCDCQuery } from '~/lib/cdcApi'
@@ -18,6 +18,7 @@ import { FS, SP, INK } from '~/theme'
 import { factsTitle, objectFacts, ownerApart, serverTime } from '~/lib/objectFacts'
 import type { CDCView, DBAccess, DBLevel, Database, DatabaseBackup } from '~/types/domain'
 import { ResultsGrid } from '~/components/ResultsGrid'
+import { useFrameHeight } from '~/components/useFrameHeight'
 import { TREE_TRAIL, TreeChildren, TreeRow, treeGuide } from '~/components/TreeRow'
 import type { SaveResult } from '~/components/RowEdits'
 import type { Stmt } from '~/lib/rowEdit'
@@ -1566,7 +1567,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // the bar above it was 20px too much, which left a strip under the page that
   // the folded rail's icons spilled into.
   const frame = useRef<HTMLDivElement>(null)
-  const top = useFrameTop(frame, Boolean(narrow))
+  const frameHeight = useFrameHeight(frame, Boolean(narrow), 'calc(100dvh - var(--app-shell-header-offset, 60px) - 45px)')
   const pick = (key: string) => {
     setIxFocus(null)
     if (key === 'diagram') { setView('diagram'); setPanel('query'); return }
@@ -1577,8 +1578,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const detail = [ready?.version ? engineVersion(database.engine, ready.version) : '', ready?.via === 'pgbouncer' ? 'via PgBouncer' : ''].filter(Boolean).join(' · ')
 
   return (
-    <Box ref={frame} style={{ display: 'flex', flexDirection: 'column', minHeight: 480,
-      height: narrow ? 'auto' : top !== null ? `calc(100dvh - ${top}px)` : 'calc(100dvh - var(--app-shell-header-offset, 60px) - 45px)' }}>
+    <Box ref={frame} style={{ display: 'flex', flexDirection: 'column', minHeight: 480, height: frameHeight }}>
       <DatabaseHeader database={database} narrow={Boolean(narrow)} level={level} status={status} where={where} detail={detail || undefined}
         canAsk={Boolean((access.approvable || onAskForAccess) && level === 'read')} onAskForAccess={onAskForAccess}
         settings={orgAdmin}
@@ -2098,20 +2098,6 @@ function ObjectNode({ o, schemaName, schemaOwner, schema, onPick, onRun }: {
       )}
     </Box>
   )
-}
-
-/** Where an element starts on the page, kept current as the window resizes; null until measured or when off. */
-function useFrameTop(ref: React.RefObject<HTMLDivElement | null>, off: boolean): number | null {
-  const [top, setTop] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (off || !el) return
-    const measure = () => setTop(Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)))
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [ref, off])
-  return top
 }
 
 /* ── The rail ───────────────────────────────────────────────────────────── */
