@@ -1,3 +1,4 @@
+import './tree.css'
 import { ActionIcon, Badge, Box, Button, CopyButton, Drawer, Group, ScrollArea, Text, Tooltip, UnstyledButton } from '@mantine/core'
 import { Link } from '@tanstack/react-router'
 import {
