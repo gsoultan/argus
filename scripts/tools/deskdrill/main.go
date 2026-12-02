@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,6 +50,7 @@ func main() {
 	video := flag.Bool("video", false, "say the browser decodes H.264, as the console does, so screen sharing sends motion as it")
 	scroll := flag.Bool("scroll", false, "say the browser draws scrolls as moves of its own pixels, as the console does")
 	link := flag.Int("link", 0, "when measuring, pretend to be behind a link of this many kbit/s")
+	rtt := flag.Duration("rtt", 0, "with -link, the link's delay, added to what arrives")
 	capturePath := flag.String("capture", "", "file to keep the display messages in")
 	captureFor := flag.Duration("capture-for", 15*time.Second, "how long to capture, from the first screen")
 	flag.Parse()
@@ -61,8 +63,20 @@ func main() {
 		}
 		pool.AppendCertsFromPEM(pem)
 	}
-	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	if *link > 0 {
+		// The link is pretended under TLS, at the bytes a network carries:
+		// see link.go.
+		var d net.Dialer
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return newSlowConn(c, *link*1000, *rtt), nil
+		}
+	}
+	client := &http.Client{Transport: tr}
 
 	u, err := url.Parse(*base)
 	if err != nil {
@@ -77,7 +91,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second+4**busy+*captureFor+linkWait(*link))
 	defer cancel()
 	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
-		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}}})
+		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}},
+		// Offered as a browser offers it; the control plane decides.
+		CompressionMode: websocket.CompressionContextTakeover})
 	if err != nil {
 		if resp != nil {
 			fail("dial: %v (%s)", err, resp.Status)
