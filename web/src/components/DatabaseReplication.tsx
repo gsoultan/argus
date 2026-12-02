@@ -5,7 +5,10 @@ import {
 } from '@mantine/core'
 import { IconDots, IconRefresh } from '@tabler/icons-react'
 import { SummaryTiles } from '~/components/DatabaseShell'
-import { bytes } from '~/components/primitives'
+import { useQuery } from '@tanstack/react-query'
+import { bytes, relTime } from '~/components/primitives'
+import { databaseCDCQuery } from '~/lib/cdcApi'
+import { readerName } from '~/lib/cdc'
 import { FS, INK } from '~/theme'
 import { notifyOk, notifyWarn } from '~/lib/notify'
 import { explain, needsWhy, whenLogged, type PGSubscriptionWhy, type WhyAction } from '~/lib/pgSubscriptionWhy'
@@ -15,7 +18,7 @@ import {
 } from '~/components/DatabaseAdmin'
 import { usePreview } from '~/components/DatabaseExtensions'
 import { StreamingReplicas } from '~/components/DatabaseStreamingReplicas'
-import type { Database } from '~/types/domain'
+import { isLogCDC, isMSCDC, type CDCSlot, type Database } from '~/types/domain'
 
 /*
 Logical replication: what this database publishes and what it subscribes to.
@@ -88,10 +91,23 @@ export function slotState(s: PGSlot): { label: string; color: string } {
   return { label: 'not active', color: 'amber' }
 }
 
-/** Who reads a slot now, in words. */
-export function slotReader(s: PGSlot): string {
-  if (!s.active) return 'No reader connected'
-  const who = [s.readerApp, s.readerUser && `as ${s.readerUser}`, s.readerAddr ? `from ${s.readerAddr}` : 'over the local socket'].filter(Boolean).join(' ')
+/**
+Who reads a slot now, in words; for a slot nobody reads now, who Change
+capture last saw reading it and when, so a paused connector is not taken
+for an abandoned slot.
+*/
+export function slotReader(s: PGSlot, seen?: CDCSlot): string {
+  if (!s.active) {
+    if (seen?.lastReadAt && (seen.readerApp || seen.readerAddr)) {
+      const at = seen.readerHost || seen.readerAddr
+      return `Last read by ${readerName(seen.readerApp, s.name, s.type, s.plugin)}${at ? ` at ${at}` : ''}, ${relTime(seen.lastReadAt)}`
+    }
+    if (seen?.lastReadAt) return `Last read ${relTime(seen.lastReadAt)} by a reader with no name`
+    if (seen?.firstSeen) return `Never seen reading, since ${relTime(seen.firstSeen)}`
+    return 'No reader connected'
+  }
+  const who = [readerName(s.readerApp, s.name, s.type, s.plugin), s.readerUser && `as ${s.readerUser}`,
+    s.readerAddr ? `from ${s.readerAddr}` : 'over the local socket'].filter(Boolean).join(' ')
   return s.readerState ? `${who} · ${s.readerState}` : who
 }
 
@@ -314,7 +330,7 @@ export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess,
           {tab === 'streaming' && streaming && database ? (
             <ScrollArea style={{ flex: 1 }} type="auto"><StreamingReplicas database={database} narrow={narrow} /></ScrollArea>
           ) : tab === 'slots' && streaming ? (
-            <SlotList slots={slots} failure={slotsFailure} narrow={narrow} onOpen={onOpenSlot}
+            <SlotList slots={slots} failure={slotsFailure} narrow={narrow} onOpen={onOpenSlot} databaseId={database?.id}
               onDrop={(slot) => setForm({ mode: 'drop-slot', slot })} />
           ) : <>
           {failure && <Box p="md"><AdminRefused error={failure} /></Box>}
@@ -498,10 +514,13 @@ function ReplicationTiles({ pubs, subs, narrow }: { pubs: PGPublication[]; subs:
 }
 
 /** The small print behind a table, one click away. */
-function SlotList({ slots, failure, narrow, onOpen, onDrop }: {
+function SlotList({ slots, failure, narrow, onOpen, onDrop, databaseId }: {
   slots: PGSlot[] | null; failure: AdminFailure | null; narrow?: boolean
-  onOpen?: (name: string) => void; onDrop: (slot: PGSlot) => void
+  onOpen?: (name: string) => void; onDrop: (slot: PGSlot) => void; databaseId?: string
 }) {
+  // What Change capture remembers of each slot: who last read it and when.
+  const { data: view } = useQuery(databaseCDCQuery(databaseId ?? '', Boolean(databaseId)))
+  const seen = new Map((view && !isMSCDC(view) && !isLogCDC(view) ? view.slots : []).map((x) => [x.name, x]))
   if (failure && !slots) return <Box p="md"><AdminRefused error={failure} /></Box>
   if (!slots) return <Loader size={16} m="md" />
   return (
@@ -521,7 +540,7 @@ function SlotList({ slots, failure, narrow, onOpen, onDrop }: {
                   <Text size={FS.micro} c="dimmed">{[s.type, s.plugin, s.database].filter(Boolean).join(' · ')}</Text>
                 </Table.Td>
                 <Table.Td><Badge size="xs" variant="light" color={st.color} radius="sm">{st.label}</Badge></Table.Td>
-                {!narrow && <Table.Td><Text size={FS.micro} c={s.active ? undefined : 'dimmed'}>{slotReader(s)}</Text></Table.Td>}
+                {!narrow && <Table.Td><Text size={FS.micro} c={s.active ? undefined : 'dimmed'}>{slotReader(s, seen.get(s.name))}</Text></Table.Td>}
                 <Table.Td><Text size={FS.meta} ff="monospace">{bytes(s.retainedBytes)}</Text></Table.Td>
                 <Table.Td ta="right">
                   <Group gap={4} justify="flex-end" wrap="nowrap">
@@ -539,7 +558,7 @@ function SlotList({ slots, failure, narrow, onOpen, onDrop }: {
       {slots.length === 0 && <Text size={FS.meta} c="dimmed" p="md">No replication slots on this server.</Text>}
       {failure && <Box p="md"><AdminRefused error={failure} /></Box>}
       <WhereFrom>
-        Every replication slot on this server is listed, whoever made it, read live from pg_replication_slots; temporary slots are left out. Active means a reader is connected to it now. A slot that is not active still keeps WAL for its reader. Lost means the WAL its reader needs is gone and it can never resume.
+        Every replication slot on this server is listed, whoever made it, read live from pg_replication_slots; temporary slots are left out. Active means a reader is connected to it now; the tool is named from the application name it connected with. For a slot that is not active, the reader is the last one Change capture saw, which reads every slot every 5 minutes. A slot that is not active still keeps WAL for its reader. Lost means the WAL its reader needs is gone and it can never resume.
       </WhereFrom>
     </ScrollArea>
   )

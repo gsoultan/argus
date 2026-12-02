@@ -35,7 +35,12 @@ Design: the project's `plans/cdc-watch/design.md`.
   statement (`tunnel.PGSlotText`) on a database whose changes wait. Names
   starting `argus_replica_` are refused for both. `slot.list` reads the same
   slots live (`cdcSlots`, shared with the watch) for the Replication page's
-  Slots tab. The guard drops through a system `cdc` job
+  Slots tab, which shows the watch's remembered last reader for a slot not
+  active now.
+- Readers are named by tool from application_name: `cdcReaderTool` /
+  `cdcReaderName` (control/cdc_reader.go) and `readerTool` / `readerName`
+  (web/src/lib/cdc.ts) are the same table and must stay in step; both
+  have the same test cases. The guard drops through a system `cdc` job
   (op `drop-slot`), only with the guard on, the disk under `guard_full_h` from
   full, and the slot unread for `guard_idle_h`; it audits and alerts.
 - Settings are admin/owner only, server-wide, audited (`db.cdc_settings`).

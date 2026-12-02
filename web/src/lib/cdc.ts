@@ -60,9 +60,55 @@ export function slotStatus(s: CDCSlot, set: CDCSettings, now: number): SlotStatu
 }
 
 /** The reader in words: the Argus server, else the application and address. */
+/*
+The tool that reads a slot, from its reader's application_name: the same
+table as internal/control/cdc_reader.go, so the page and the bell agree.
+*/
+const READER_TOOLS: [RegExp, string][] = [
+  [/debezium/, 'Debezium'],
+  [/hermod/, 'Hermod'],
+  [/^pg_\d+_sync_\d+_\d+$/, 'Postgres subscription (copying a table)'],
+  [/pg_recvlogical/, 'pg_recvlogical'],
+  [/pg_receivewal|pg_receivexlog/, 'pg_receivewal'],
+  [/pg_basebackup/, 'pg_basebackup'],
+  [/kafka.?connect|connect-cluster/, 'Kafka Connect'],
+  [/airbyte/, 'Airbyte'],
+  [/fivetran/, 'Fivetran'],
+  [/striim/, 'Striim'],
+  [/estuary|flow-capture/, 'Estuary Flow'],
+  [/peerdb/, 'PeerDB'],
+  [/materialize/, 'Materialize'],
+  [/sequin/, 'Sequin'],
+  [/electric/, 'ElectricSQL'],
+  [/maxwell/, 'Maxwell'],
+  [/flink/, 'Flink CDC'],
+  [/aws.?dms|(^|[^a-z])dms([^a-z]|$)/, 'AWS DMS'],
+  [/datastream/, 'Google Datastream'],
+  [/goldengate/, 'Oracle GoldenGate'],
+  [/qlik|attunity/, 'Qlik Replicate'],
+  [/pglogical/, 'pglogical'],
+  [/walreceiver|^standby/, 'Streaming standby'],
+]
+
+/** The tool that reads a slot; empty when nothing is known. */
+export function readerTool(app: string | undefined, slot: string, type: string, plugin?: string): string {
+  const a = (app ?? '').trim().toLowerCase()
+  if (a) for (const [re, name] of READER_TOOLS) if (re.test(a)) return name
+  if (a && plugin === 'pgoutput' && a === slot.toLowerCase()) return 'Postgres subscription'
+  if (a) return (app ?? '').trim()
+  return type === 'physical' ? 'Streaming standby' : ''
+}
+
+/** The tool, with the application name beside it when the two differ: "Hermod (hermod-cdc)". */
+export function readerName(app: string | undefined, slot: string, type: string, plugin?: string): string {
+  const tool = readerTool(app, slot, type, plugin)
+  const a = (app ?? '').trim()
+  return !a || a.toLowerCase() === tool.toLowerCase() ? tool : `${tool} (${a})`
+}
+
 export function readerWords(s: CDCSlot): { who: string; note: string } {
-  const app = s.readerApp && s.readerApp !== 'walreceiver' ? s.readerApp : ''
   const where = s.readerHost || s.readerAddr || ''
+  const app = s.readerApp || s.readerAddr ? readerName(s.readerApp, s.name, s.type, s.plugin) : ''
   const who = s.replica ? `Streaming replica${where ? ` ${where}` : ''}`
     : [app, where].filter(Boolean).join(' at ') || (s.lastReadAt ? 'a reader with no name' : 'Unknown, never seen reading')
   const note = s.replica ? 'made by Argus'

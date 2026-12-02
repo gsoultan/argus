@@ -252,6 +252,19 @@ describe('Replication slots', () => {
     expect(slotReader(slots[1]!)).toBe('No reader connected')
   })
 
+  // A connector that stopped leaves its slot not active. Before, the tab said
+  // only "No reader connected", which reads like an abandoned slot; now it
+  // says which tool last read it, from where, and when, as Change capture
+  // remembered it.
+  it('names the last reader of a slot nobody reads now, by its tool', () => {
+    const at = new Date(Date.now() - 3 * 3600_000).toISOString()
+    const seen = { name: 'old_connector', type: 'logical', active: false, retainedBytes: 0, lagBytes: -1, growthBph: 0,
+      firstSeen: at, lastReadAt: at, readerApp: 'hermod-cdc', readerAddr: '10.0.2.15' }
+    expect(slotReader(slots[1]!, seen)).toMatch(/^Last read by Hermod \(hermod-cdc\) at 10\.0\.2\.15, \S/)
+    expect(slotReader(slots[1]!, { ...seen, readerApp: undefined, readerAddr: undefined })).toMatch(/^Last read .+ by a reader with no name$/)
+    expect(slotReader(slots[1]!, { ...seen, lastReadAt: undefined })).toMatch(/^Never seen reading, since /)
+  })
+
   // Gembit could not see which slots exist or which are in use: they were
   // only under Change capture, read every 5 minutes. The Replication page
   // lists them live, every one on the server.

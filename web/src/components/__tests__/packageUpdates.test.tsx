@@ -606,7 +606,7 @@ describe('PostgreSQL', () => {
     expect(await screen.findByText(/2 slots are in the way/)).toBeTruthy()
     const rows = await screen.findAllByTestId('pg-waiting-slot')
     expect(rows).toHaveLength(2)
-    await waitFor(() => expect(within(rows[0]!).getByText(/debezium at etl-02 · last read/)).toBeTruthy())
+    await waitFor(() => expect(within(rows[0]!).getByText(/Debezium at etl-02 · last read/)).toBeTruthy())
     expect(within(rows[0]!).getByText(/No reader · 3 days/)).toBeTruthy()
     expect(within(rows[1]!).getByText('Lost · can’t resume')).toBeTruthy()
     expect(within(rows[0]!).getByRole('link', { name: /Reconnect or drop/ }).getAttribute('href'))
