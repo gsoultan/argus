@@ -208,6 +208,37 @@ func (a *API) askFor(ctx context.Context, host, email string, desktop bool) (*tu
 	return nil, nil
 }
 
+// askForScreen is the Ask a grant to share host's console screen carries:
+// always a question, whatever the type's rule or the asset's own setting
+// says, on a server as on a workstation. Sharing the console shows and
+// drives whatever the person signed in there has open, so they say yes
+// first; a rule may make them wait longer, never not be asked. Nobody
+// signed in at the console (its sign-in screen) is still nobody to ask, and
+// the agent opens it as it does any session there.
+// It has askFor's shape so either can be chosen; desktop is always true.
+func (a *API) askForScreen(ctx context.Context, host, email string, desktop bool) (*tunnel.GrantAsk, error) {
+	ask, err := a.askFor(ctx, host, email, desktop)
+	if err != nil {
+		return nil, err
+	}
+	if ask != nil && ask.Mode == tunnel.AskFirst {
+		return ask, nil
+	}
+	kind, _, err := a.store.assetConnect(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := a.store.ConnectRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seconds := workstationAskSeconds
+	if rule, ok := rules.forKind(kind); ok && rule.Seconds >= 10 && rule.Seconds <= tunnel.MaxAskSeconds {
+		seconds = rule.Seconds
+	}
+	return &tunnel.GrantAsk{Mode: tunnel.AskFirst, Seconds: seconds, Who: email}, nil
+}
+
 // clipboardFor is which way text may cross host's desktop clipboard, by its
 // type's rule. A device, or a type with no rule, has none.
 func (a *API) clipboardFor(ctx context.Context, host string) (string, error) {

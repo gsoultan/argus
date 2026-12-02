@@ -817,6 +817,14 @@ jobs:
                 WHERE id = '$asset' RETURNING desktop_mode" | tr -d '\r')
           [ "$set_mode" = screen ] || {
             echo "::error::could not set $host ($asset) to screen sharing"; exit 1; }
+          # Screen sharing asks whoever is signed in at the console first, on a
+          # server too; on a runner that may be its own account, with nobody to
+          # click. Something answers Yes for it, from this session, while the
+          # screen is measured; at a sign-in screen nobody is asked at all.
+          qwinsta || true
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/answer-ask.ps1 -Seconds 900 \
+            -StopFile "$tmp/answer-ask.stop" >"$tmp/answer-ask.log" 2>&1 &
+          answerer=$!
           # Twice: as a browser without an H.264 decoder sees it (exact tiles
           # only), and as the console does, with motion as H.264.
           measure_screen() { # name, title, deskdrill flags...
@@ -870,6 +878,10 @@ jobs:
           if ! grep -aq "sends motion as.*codec=h264" "$log"; then
             echo "::warning::screen sharing did not send motion as H.264 on this runner"
           fi
+          touch "$tmp/answer-ask.stop"; wait "$answerer" 2>/dev/null || true
+          cat "$tmp/answer-ask.log" || true
+          # Whether the console was asked (and said yes), or had nobody to ask.
+          grep -a "tunnel: allowed at the machine\|tunnel: nobody is using the machine\|tunnel: declined at the machine\|tunnel: nobody answered" "$log" | tail -8 || true
           psql "$PGURL" -qc "UPDATE assets SET desktop_mode = 'rdp' WHERE id = '$asset'"
 
           # Stopping the service seals and exits cleanly.

@@ -198,3 +198,125 @@ func TestConnectRulesPerTypeAndPerAsset(t *testing.T) {
 		t.Error("the change was not audited")
 	}
 }
+
+// nobodyAsker is a machine nobody is signed in at: its sign-in screen.
+type nobodyAsker struct{}
+
+func (nobodyAsker) InUse(context.Context) ([]tunnel.Logon, error) { return nil, nil }
+func (nobodyAsker) Ask(context.Context, tunnel.Logon, string, string, int) (bool, bool, error) {
+	return false, false, errors.New("asked with nobody there")
+}
+func (nobodyAsker) Tell(context.Context, tunnel.Logon, string, string) error { return nil }
+
+// Sharing the console shows whatever the person signed in there has open,
+// so it asks them first on a server too, whatever the rules say. It used to
+// follow the Remote Desktop rule, which for a server is "never asked": an
+// admin could watch and drive a signed-in person's screen with no word to
+// them.
+func TestScreenSharingAlwaysAsksThePersonAtTheConsole(t *testing.T) {
+	e := newTunnelEnv(t)
+	ctx := context.Background()
+	t.Cleanup(func() { _ = e.store.SetConnectRules(context.Background(), DefaultConnectRules(), "test") })
+	rules := DefaultConnectRules()
+	rules.Server.Desktop, rules.Server.Seconds = ConnectTell, 45
+	if err := e.store.SetConnectRules(ctx, rules, "test"); err != nil {
+		t.Fatal(err)
+	}
+	never := ConnectNever
+	for _, c := range []struct {
+		kind    string
+		own     *string
+		seconds int
+	}{
+		{"server", nil, 45},         // the type's rule only tells
+		{"workstation", &never, 60}, // the asset says never ask
+		{"server", &never, 45},
+	} {
+		host := unique(c.kind)
+		if _, err := e.store.CreateAsset(ctx, AssetInput{Hostname: host, Protocol: "rdp", Kind: c.kind,
+			DesktopMode: "screen", Principals: []string{"ana"}, ConnectAsk: c.own}); err != nil {
+			t.Fatal(err)
+		}
+		ask, err := e.api.askForScreen(ctx, host, "ana@example.com", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ask == nil || ask.Mode != tunnel.AskFirst || ask.Seconds != c.seconds || ask.Who != "ana@example.com" {
+			t.Errorf("%s own=%v: %+v, want a question waiting %d s", c.kind, c.own, ask, c.seconds)
+		}
+		// Remote Desktop on the same asset still follows the rules.
+		if rd, _ := e.api.askFor(ctx, host, "ana@example.com", true); rd != nil && rd.Mode == tunnel.AskFirst {
+			t.Errorf("%s own=%v: Remote Desktop now asks too", c.kind, c.own)
+		}
+	}
+}
+
+func TestAServerSharingItsScreenOpensOnlyOnAllow(t *testing.T) {
+	e := newTunnelEnv(t)
+	signer := e.withTerminal(t)
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	_ = e.store.SetConnectRules(ctx, DefaultConnectRules(), "test")
+
+	open := func(asker agent.Asker) (frame []byte, msgs []terminalMessage, host string) {
+		t.Helper()
+		host = unique("server")
+		cred, _ := enrolled(t, e.store, e.h, host)
+		if _, err := e.store.CreateAsset(ctx, AssetInput{Hostname: host, Protocol: "rdp", Kind: "server",
+			DesktopMode: "screen", Principals: []string{"ana"}}); err != nil {
+			t.Fatal(err)
+		}
+		services := agent.DefaultTunnelServices()
+		services[agent.ScreenService] = agent.Screen(agent.DesktopConfig{
+			Asker:     asker,
+			Collector: agent.NewCollector(t.TempDir(), log), Verifier: &tunnel.GrantVerifier{Host: host},
+			Hostname: host, Log: log,
+			Connect: func(agent.DesktopConfig, tunnel.Grant, tunnel.DesktopOpen,
+				*slog.Logger) (agent.DesktopClient, agent.DesktopInfo, error) {
+				return newFakeDesktop(), agent.DesktopInfo{Screen: true}, nil
+			},
+		})
+		actx, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		go agent.RunTunnel(actx, agent.TunnelConfig{Dial: e.dial(cred, host), Services: services, Log: log})
+		e.waitTunnel(t, host, "")
+
+		ticket, _ := signer.IssueTicket("ana@example.com", host, "ana", time.Minute)
+		c := e.openDesktop(t, host, "ana", ticket)
+		t.Cleanup(func() { c.CloseNow() })
+		b, _ := json.Marshal(map[string]any{"type": "logon", "width": 1024, "height": 768})
+		if err := c.Write(ctx, websocket.MessageText, b); err != nil {
+			t.Fatal(err)
+		}
+		return nextBinary(pump(c), &msgs, 10*time.Second), msgs, host
+	}
+
+	if frame, msgs, _ := open(&answeringAsker{allow: false}); len(frame) == 0 || frame[0] != rdp.FrameClosed ||
+		len(msgs) == 0 || !strings.Contains(msgs[0].Data, "sam said no") {
+		t.Fatalf("declined: %v %+v", frame, msgs)
+	}
+	if frame, msgs, _ := open(&answeringAsker{allow: true}); len(frame) == 0 || frame[0] != rdp.FrameReady {
+		t.Fatalf("allowed: %v %+v", frame, msgs)
+	}
+	// Its sign-in screen: nobody to ask, nothing of anyone's on it.
+	frame, msgs, host := open(nobodyAsker{})
+	if len(frame) == 0 || frame[0] != rdp.FrameReady {
+		t.Fatalf("sign-in screen: %v %+v", frame, msgs)
+	}
+
+	// A grant that asks nobody is refused by the agent itself, even with
+	// someone there who would say yes.
+	g := tunnel.NewGrant("ana@example.com", host, "ana", "")
+	g.Service = agent.ScreenService
+	grant, _ := tunnel.SignGrant(e.api.Tunnels.GrantKey, g)
+	octx, ocancel := context.WithTimeout(ctx, 10*time.Second)
+	defer ocancel()
+	st, _, err := e.api.Tunnels.OpenWith(octx, host, tunnel.Header{Service: agent.ScreenService,
+		Grant: grant, Desktop: &tunnel.DesktopOpen{}})
+	if st != nil {
+		_ = st.Close()
+	}
+	if !tunnel.IsRefused(err) || !strings.Contains(err.Error(), "asks the person at the console first") {
+		t.Fatalf("a screen grant without a question: %v", err)
+	}
+}

@@ -117,3 +117,23 @@ func askAtMachineFor(ctx context.Context, a Asker, g tunnel.Grant, what string, 
 	defer cancel()
 	return askAtMachine(cctx, a, g, what, log)
 }
+
+// consoleAsker asks only whoever is signed in at the machine's own screen:
+// for screen sharing, which shows that screen and no other session. A
+// person in a Remote Desktop session of their own is not the one whose
+// screen it is, and is neither asked nor counted.
+type consoleAsker struct{ Asker }
+
+func (c consoleAsker) InUse(ctx context.Context) ([]tunnel.Logon, error) {
+	all, err := c.Asker.InUse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []tunnel.Logon
+	for _, l := range all {
+		if l.Console {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}

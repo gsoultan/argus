@@ -226,6 +226,16 @@ console (the owner's choice, 2026-11-03), so the agent records the account as
 a `console-account` meta event at open and on every change, flags the session
 `console-takeover`, and the audit says so.
 
+Screen sharing always asks (owner's call, 2026-12-02): `askForScreen` in
+`internal/control/connect_rules.go` puts an AskFirst on every screen grant,
+server or workstation, whatever the type's rule or the asset's own
+`connect_ask` says (they only set the wait, default 60 s). The agent refuses a
+screen grant without one (`desktop.go`), and asks only console logons
+(`consoleAsker`): a Remote Desktop user is not the screen's owner. Nobody
+signed in at the console (its sign-in screen) opens unasked, as any session
+does. CI's runner may have its own account at the console, so
+`scripts/ci/answer-ask.ps1` clicks Yes while screen sharing is measured.
+
 Mechanics: the service (session 0) starts `argus-agent screen-helper` in the
 console session with its own SYSTEM token moved there (`TokenSessionId`), only
 two pipes inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), kill-on-close job.

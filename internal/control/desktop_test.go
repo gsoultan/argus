@@ -474,8 +474,10 @@ func (e *tunnelEnv) runScreenAgent(t *testing.T, cred, host string, desk *fakeDe
 		}
 	}
 	services := agent.DefaultTunnelServices()
+	// Nobody signed in at the console: screen sharing asks whoever is, and
+	// these tests are not about the question (workstation_ask_test.go is).
 	cfg := agent.DesktopConfig{Collector: col, Verifier: &tunnel.GrantVerifier{Host: host},
-		Hostname: host, Log: log}
+		Hostname: host, Log: log, Asker: nobodyAsker{}}
 	rdpCfg := cfg
 	rdpCfg.Connect = connect("rdp", agent.DesktopInfo{Protocol: rdp.ProtocolHybrid})
 	services[agent.DesktopService] = agent.Desktop(rdpCfg)

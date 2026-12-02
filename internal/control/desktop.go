@@ -188,11 +188,16 @@ func (a *API) relayDesktop(ctx context.Context, conn *websocket.Conn,
 	g := tunnel.NewGrant(email, agentHost, principal, client)
 	g.Service = service
 	// A workstation is someone's: by its type's rule, or its own, whoever
-	// is using it is asked first, and the open waits for their answer as
-	// well as for the agent. A device's app asks on its own.
+	// is using it is asked first, and a shared console screen always is
+	// (askForScreen). The open waits for their answer as well as for the
+	// agent. A device's app asks on its own.
 	openWait := terminalOpenWait
 	if kind != "android" {
-		ask, err := a.askFor(ctx, host, email, true)
+		askFor := a.askFor
+		if service == agentScreenService {
+			askFor = a.askForScreen
+		}
+		ask, err := askFor(ctx, host, email, true)
 		if err != nil {
 			fail("could not read who is asked before connecting: " + err.Error())
 			return
