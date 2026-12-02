@@ -103,7 +103,7 @@ function CostliestStatements({ report, narrow, onOpenSql }: { report: MyReport; 
     <Box>
       <Text fw={650} size={FS.body} mb={2}>Costliest queries</Text>
       <Text size={FS.micro} c="dimmed" mb={6}>From performance_schema, by total time, for this database. Pick one to see why it costs what it does.</Text>
-      <Paper withBorder radius="md" style={{ overflow: 'hidden' }}>
+      <Paper withBorder radius="md" style={{ overflowX: 'auto' }}>
         <Table verticalSpacing={4} fz={12} highlightOnHover>
           <Table.Thead>
             <Table.Tr>

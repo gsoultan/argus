@@ -268,7 +268,7 @@ function TableDetail(p: IndexesPageProps & DetailHandlers & {
               <Text size={FS.meta} c="dimmed" mt={2}>Every query on {t.key} reads the whole {p.tableWord ?? 'table'}.{t.heap ? ' It is a heap: no clustered index orders its rows.' : ''}</Text>
             </Paper>
           ) : (
-            <Paper withBorder radius="md" style={{ overflow: 'hidden' }}>
+            <Paper withBorder radius="md" style={{ overflowX: 'auto' }}>
               {narrow ? (
                 <Stack gap={0}>
                   {t.indexes.map((i) => (

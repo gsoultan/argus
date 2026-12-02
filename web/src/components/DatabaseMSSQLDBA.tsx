@@ -443,7 +443,7 @@ export function MSSQLIndexes({ admin, collect, runSteps, writesNeedApproval, nar
                   <Button size="compact-xs" variant="default" onClick={() => stats(of(t))}>Update all</Button>
                 </Group>
               </Group>
-              <Paper withBorder radius="md" style={{ overflow: 'hidden' }}>
+              <Paper withBorder radius="md" style={{ overflowX: 'auto' }}>
                 <Table verticalSpacing={3} fz={12} striped highlightOnHover>
                   <Table.Thead style={stickyHead}><Table.Tr>
                     <Table.Th>Statistic</Table.Th><Table.Th>Updated</Table.Th><Table.Th>Rows</Table.Th>

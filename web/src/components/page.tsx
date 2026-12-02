@@ -189,10 +189,17 @@ export function SectionCard({
   danger?: boolean
 }) {
   return (
+    // No height of its own. It used to be height 100% everywhere, to level
+    // cards in a row -- but a Card clips what overflows it, so wherever its
+    // box was shorter than its content the card cut its own bottom off with
+    // nothing to scroll: Home's Live now on a phone, a Redis panel straight
+    // inside its scroll box. Levelling now happens only where it is safe, as
+    // the only card in a Grid column (.argus-section in app.tokens.css); in a
+    // SimpleGrid the cell stretches it anyway.
     <Card
       padding={0}
+      className="argus-section"
       style={danger ? { borderColor: 'var(--color-denied)' } : undefined}
-      h="100%"
     >
       {/* The title takes the line; the action sits beside it while there is
           room and drops below it on a phone, instead of squeezing the title

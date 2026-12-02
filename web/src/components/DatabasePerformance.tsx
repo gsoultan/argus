@@ -284,7 +284,7 @@ function CostliestQueries({ facts, narrow, onOpenSql }: { facts: PgPerfFacts; na
     <Box>
       <Text fw={650} size={FS.body} mb={2}>Costliest queries</Text>
       <Text size={FS.micro} c="dimmed" mb={6}>From pg_stat_statements, by total time. Pick one to see why it costs what it does.</Text>
-      <Paper withBorder radius="md" style={{ overflow: 'hidden' }}>
+      <Paper withBorder radius="md" style={{ overflowX: 'auto' }}>
         <Table verticalSpacing={4} fz={12} highlightOnHover>
           <Table.Thead>
             <Table.Tr>
@@ -363,7 +363,7 @@ function PoolerSection({ p, narrow }: { p: PoolerStats; narrow: boolean }) {
         </Group>
       </Paper>
       {pools.length > 0 && (
-        <Paper withBorder radius="md" mt="xs" style={{ overflow: 'hidden' }}>
+        <Paper withBorder radius="md" mt="xs" style={{ overflowX: 'auto' }}>
           <Table verticalSpacing={4} fz={12}>
             <Table.Thead>
               <Table.Tr>
