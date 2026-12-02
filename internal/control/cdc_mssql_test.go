@@ -165,20 +165,20 @@ func TestCDCMSProblems(t *testing.T) {
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	st := msCDCReading()
 	set := DefaultCDCSettings
-	kinds := func(ps []cdcMSProblem) string {
+	kinds := func(ps []cdcProblem) string {
 		var k []string
 		for _, p := range ps {
 			k = append(k, p.Kind)
 		}
 		return strings.Join(k, ",")
 	}
-	if got := kinds(cdcMSProblems(db, &st, nil, set, now)); got != "capture" {
+	if got := kinds(cdcProblems(db, &st, nil, set, now)); got != "capture" {
 		t.Errorf("stopped capture: %s", got)
 	}
 	// Agent down hides the jobs' own problems: they follow from it.
 	down := msCDCReading()
 	down.AgentState = "Stopped"
-	if got := kinds(cdcMSProblems(db, &down, nil, set, now)); got != "agent" {
+	if got := kinds(cdcProblems(db, &down, nil, set, now)); got != "agent" {
 		t.Errorf("agent down: %s", got)
 	}
 	if got := cdcMSFixes(&down); len(got) != 0 {
@@ -193,19 +193,19 @@ func TestCDCMSProblems(t *testing.T) {
 	ok := msCDCReading()
 	ok.Jobs[0].Running = true
 	readers := []CDCMSReader{{App: "Debezium", Host: "kafka-connect-01", LastSeen: now.Add(-40 * time.Hour)}}
-	ps := cdcMSProblems(db, &ok, readers, set, now)
+	ps := cdcProblems(db, &ok, readers, set, now)
 	if len(ps) != 1 || !strings.HasPrefix(ps[0].Kind, "away:") || !strings.Contains(ps[0].Title, "Debezium on kafka-connect-01 has not read changes from sales for 40 h") ||
 		!strings.Contains(ps[0].Detail, "In about 32 h the cleanup job deletes") {
 		t.Errorf("away: %+v", ps)
 	}
 	readers[0].LastSeen = now.Add(-30 * time.Hour)
-	if got := kinds(cdcMSProblems(db, &ok, readers, set, now)); got != "" {
+	if got := kinds(cdcProblems(db, &ok, readers, set, now)); got != "" {
 		t.Errorf("under half the window: %s", got)
 	}
 	// A failed cleanup is started again; a full log waiting on capture rings.
 	ok.Jobs[1].LastOutcome = "failed"
 	ok.LogUsedPct = 91
-	if got := kinds(cdcMSProblems(db, &ok, nil, set, now)); got != "cleanup,log" {
+	if got := kinds(cdcProblems(db, &ok, nil, set, now)); got != "cleanup,log" {
 		t.Errorf("cleanup and log: %s", got)
 	}
 	if got := cdcMSFixes(&ok); strings.Join(got, ",") != "cleanup" {

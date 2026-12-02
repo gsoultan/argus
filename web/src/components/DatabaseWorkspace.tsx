@@ -35,6 +35,7 @@ import { NetworkPanel } from '~/components/DatabaseNetwork'
 import { ReplicationPanel } from '~/components/DatabaseReplication'
 import { CDCPanel } from '~/components/DatabaseCDC'
 import { MSSQLCDCPanel } from '~/components/DatabaseCDCMSSQL'
+import { MySQLCDCPanel } from '~/components/DatabaseCDCLogs'
 import { cdcCount } from '~/lib/cdc'
 import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
@@ -1553,7 +1554,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     })()
     return () => { live = false }
   }, [status, dialect, level, railKeyForCounts, collectWithId])
-  const { data: cdc } = useQuery({ ...databaseCDCQuery(database.id, dialect === 'postgres' || dialect === 'mssql'), refetchInterval: 300_000 })
+  const { data: cdc } = useQuery({ ...databaseCDCQuery(database.id, dialect === 'postgres' || dialect === 'mssql' || dialect === 'mysql'), refetchInterval: 300_000 })
   const railItems = withCounts(withCDCCount(withBackupAge(railFor(dialect), all?.lastBackups?.[database.id]), cdc), counts)
   const railKey = view === 'diagram' ? 'diagram' : panel
   const onWork = railKey === 'query' || railKey === 'diagram'
@@ -1651,6 +1652,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
         {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} initialSlot={initialSlot} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
+        {view === 'query' && panel === 'cdc' && dialect === 'mysql' && <MySQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'replication' && dialect !== 'mssql' && <ReplicationPanel {...adminProps} database={database}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
         {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} />}
@@ -2087,6 +2089,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
+  { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads the binary log, and how long one that went away has before it loses its place', group: 'care', only: 'mysql' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
   { key: 'pitr', label: 'Point-in-time', icon: IconClockHour4, hint: 'Restore this Postgres server as it was at any moment, as a copy beside the live one', dba: true, group: 'care', only: 'postgres' },
   { key: 'changes', label: 'Data changes', icon: IconHistory, hint: 'Who inserted, updated or deleted what, from the console', group: 'care' },

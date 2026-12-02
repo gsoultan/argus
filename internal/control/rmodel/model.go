@@ -1573,8 +1573,8 @@ func (m *User) Schema(t *storm.Table) {
 		"(login_name IS NULL) OR (login_name ~ '^[a-z_][a-z0-9._-]{0,31}$'::text)")
 }
 
-// CDCServer is table cdc_servers: a Postgres server the change capture
-// watch reads, its settings and its last reading (migration 125).
+// CDCServer is table cdc_servers: a server the change capture watch reads,
+// its settings and its last reading (migrations 125-127).
 type CDCServer struct {
 	Asset       Asset
 	Port        int32
@@ -1600,6 +1600,9 @@ type CDCServer struct {
 	FullAlerted bool
 	Autofix     bool
 	AwayPct     int32
+	LogReading  storm.JSON
+	LogReaders  storm.JSON
+	LogAlerted  []string
 }
 
 func (m *CDCServer) Schema(t *storm.Table) {
@@ -1628,6 +1631,9 @@ func (m *CDCServer) Schema(t *storm.Table) {
 	t.Col(&m.FullAlerted).Default("false")
 	t.Col(&m.Autofix).Default("true")
 	t.Col(&m.AwayPct).Default("50")
+	t.Col(&m.LogReading).Default("'{}'::jsonb")
+	t.Col(&m.LogReaders).Default("'[]'::jsonb")
+	t.Col(&m.LogAlerted).Default("'{}'::text[]")
 	t.CheckNamed("cdc_servers_away_pct_check", "((away_pct >= 10) AND (away_pct <= 100))")
 	t.CheckNamed("cdc_servers_full_h_check", "((full_h >= 1) AND (full_h <= 720))")
 	t.CheckNamed("cdc_servers_guard_full_h_check", "((guard_full_h >= 1) AND (guard_full_h <= 48))")

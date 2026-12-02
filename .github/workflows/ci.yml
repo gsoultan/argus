@@ -778,8 +778,15 @@ jobs:
             [ "$st" = closed ] && break
             sleep 1
           done
-          "$tmp/replaydump.exe" "$(recfile "/c/ProgramData/Argus/recordings/$gsid.argusrdp")" \
-            measure/graphics.replay || { echo "::error::the graphics session's recording did not replay"; exit 1; }
+          # Looked for again, as reccat does: the plain file can go between
+          # choosing it and opening it while the agent compresses it.
+          replayed=
+          for i in 1 2 3 4 5; do
+            "$tmp/replaydump.exe" "$(recfile "/c/ProgramData/Argus/recordings/$gsid.argusrdp")" \
+              measure/graphics.replay && { replayed=1; break; }
+            sleep 1
+          done
+          [ -n "$replayed" ] || { echo "::error::the graphics session's recording did not replay"; exit 1; }
 
           # The same busy screen straight from Windows, with bitmap updates
           # and with the graphics pipeline, so the H.264 path is measured

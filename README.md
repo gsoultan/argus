@@ -193,7 +193,7 @@ Postgres's own local socket.
   password in a 0600 option file, never on the command line. Differentials
   and incrementals of MySQL are not in Argus yet. MongoDB takes no backups
   in Argus yet.
-- **Change capture** (Postgres and SQL Server) lists every replication slot on the
+- **Change capture** (Postgres, SQL Server, MySQL / MariaDB and MongoDB) lists every replication slot on the
   server, who reads it now or last read it (application, address, the Argus
   server there), the WAL each keeps and how fast it grows, and when the disk
   under `pg_wal` is full at that rate. Every 5 minutes the control plane reads
@@ -219,6 +219,21 @@ Postgres's own local socket.
   dropped here. The panel also flags tables a publication covers without a
   key, logical slots a failover would strand, and an unlimited
   `max_slot_wal_keep_size`.
+  MySQL and MongoDB keep nothing for a reader: the binary logs expire and
+  the oplog wraps, and a reader away longer has lost its place. So Argus
+  remembers, for 30 days, every binlog reader (replicas, Debezium, Maxwell:
+  the Binlog Dump threads) and every change stream (`$currentOp`, by app
+  name, on the member read) it has seen, and shows how long one that went
+  away has before its place is gone. The bell rings when a reader is away
+  for more than half the binary logs' expiry or the oplog's window, and
+  closes when it is back. The panel also checks `log_bin`, `binlog_format`,
+  `binlog_row_image`, GTIDs, `log_replica_updates` on a replica and binary
+  logs that never expire, and on MongoDB a server that is not a replica set
+  and pre- and post-images grown past the size limit; these are shown, not
+  rung for. A MySQL fix opens in the editor for approval; a MongoDB one runs
+  on the admin database, which the editor does not, so it is offered to
+  copy. Argus changes nothing on these engines by itself. Reading MongoDB
+  needs `clusterMonitor` on the account in its admin file.
 - **Point-in-time** (DBA, Linux servers) restores the Postgres server as it
   was at any moment since its oldest base backup, to the minute. Postgres
   archives its write-ahead log on its own server with a plain `cp`, so

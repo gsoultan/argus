@@ -1,5 +1,5 @@
 import { bytes, relTime } from '~/components/primitives'
-import { isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type CDCView } from '~/types/domain'
+import { isLogCDC, isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type CDCView } from '~/types/domain'
 
 /*
 What the Change capture panel makes of the watch's reading
@@ -145,6 +145,10 @@ export function worstSlot(srv: CDCServer, now: number): CDCSlot | undefined {
 /** The rail's count: the problems, red when a slot is lost or the disk fills within the bell's limit. */
 export function cdcCount(srv: CDCView | undefined, now = Date.now()): { text: string; tone?: 'pending' | 'denied' } | undefined {
   if (!srv) return undefined
+  if (isLogCDC(srv)) {
+    const n = srv.problems.filter((p) => p.severity !== 'info').length
+    return n ? { text: String(n), tone: srv.problems.some((p) => p.severity === 'critical') ? 'denied' : 'pending' } : undefined
+  }
   if (isMSCDC(srv)) {
     const n = srv.problems.length
     return n ? { text: String(n), tone: srv.problems.some((p) => p.severity === 'critical') ? 'denied' : 'pending' } : undefined

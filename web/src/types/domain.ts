@@ -1807,10 +1807,10 @@ export interface CDCMSRestart {
   error?: string
 }
 
-/** What rings the bell for a SQL Server database now, and who fixes it. */
+/** Something wrong with change capture now, and who fixes it. Info is a note, and never rings. */
 export interface CDCMSProblem {
   kind: string
-  severity: 'critical' | 'warning' | string
+  severity: 'critical' | 'warning' | 'info' | string
   title: string
   detail: string
   fix?: 'argus' | 'approval' | 'you'
@@ -1833,7 +1833,82 @@ export interface CDCMSView {
   problems: CDCMSProblem[]
 }
 
-/** The change capture panel's reading: a Postgres server's, or a SQL Server database's. */
-export type CDCView = CDCServer | CDCMSView
+/** What the agent read of a MySQL or MariaDB server's binary log (tunnel/cdclog.go). */
+export interface MyCDCReading {
+  version: string
+  mariadb: boolean
+  logBin: boolean
+  /** binlog_format and binlog_row_image, upper case. */
+  format: string
+  rowImage: string
+  gtidMode?: string
+  /** How long binary logs are kept, in seconds; 0 is for ever. */
+  expireSeconds: number
+  replica: boolean
+  logReplicaUpdates: boolean
+  logs: number
+  logsBytes: number
+  oldestAt?: string
+  oldestName?: string
+  readers: { user: string; host?: string; gtid: boolean; seconds: number; state?: string }[]
+  missing?: string[]
+}
+
+/** What the agent read of a MongoDB deployment's oplog and change streams. */
+export interface MongoCDCReading {
+  version: string
+  /** Empty for a server on its own, which has no change streams. */
+  replicaSet?: string
+  state?: string
+  members: number
+  oplogMaxBytes: number
+  oplogBytes: number
+  oplogFirstAt?: string
+  oplogLastAt?: string
+  /** The oplog's span: how long a reader may be away. */
+  windowSeconds: number
+  preImages: number
+  preImageExpire?: string
+  preImageBytes: number
+  readers: { app?: string; client?: string; user?: string; ns?: string; lastAt?: string }[]
+  missing?: string[]
+}
+
+/** A binlog reader or change stream Argus has seen, remembered for 30 days. */
+export interface CDCLogReader {
+  app?: string
+  user?: string
+  host?: string
+  /** A MongoDB namespace, or how a binlog reader asks: GTID, or file and position. */
+  what?: string
+  firstSeen: string
+  lastSeen: string
+  here: boolean
+  /** The Argus server at host. */
+  argusHost?: string
+}
+
+/** A MySQL or MongoDB server's change capture, as the panel reads it. */
+export interface CDCLogView {
+  engine: 'mysql' | 'mongodb'
+  hostname: string
+  port: number
+  database: string
+  settings: CDCSettings
+  canSettings: boolean
+  watchedAt?: string
+  watchError?: string
+  my?: MyCDCReading
+  mongo?: MongoCDCReading
+  readers: CDCLogReader[] | null
+  /** How long the server keeps what a reader has not read, in seconds; 0 is for ever or not known. */
+  windowS: number
+  problems: CDCMSProblem[]
+}
+
+/** The change capture panel's reading: a Postgres server's, a SQL Server database's, or a MySQL or MongoDB server's. */
+export type CDCView = CDCServer | CDCMSView | CDCLogView
 
 export const isMSCDC = (v: CDCView | undefined): v is CDCMSView => !!v && 'engine' in v && v.engine === 'mssql'
+export const isLogCDC = (v: CDCView | undefined): v is CDCLogView =>
+  !!v && 'engine' in v && (v.engine === 'mysql' || v.engine === 'mongodb')

@@ -14,7 +14,7 @@ import {
   durationWords, hoursWords, idleMs, quieted, readerWords, serverProblems, slotStatus, trendWords, worstSlot, type FixKind, type Problem,
 } from '~/lib/cdc'
 import { FS } from '~/theme'
-import { isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type Database, type DBLevel } from '~/types/domain'
+import { isLogCDC, isMSCDC, type CDCServer, type CDCSettings, type CDCSlot, type Database, type DBLevel } from '~/types/domain'
 
 /*
 Change capture (plans/cdc-watch/design.md, picture 01): every replication
@@ -58,7 +58,7 @@ const dropSQL = (name: string) => `SELECT pg_drop_replication_slot('${name}');`
 
 export function CDCPanel({ database, admin, level, narrow, onBack, onOpenSql, onAskForAccess, initialSlot }: CDCPanelProps) {
   const { data, isLoading, error } = useQuery(databaseCDCQuery(database.id))
-  const srv = isMSCDC(data) ? undefined : data
+  const srv = isMSCDC(data) || isLogCDC(data) ? undefined : data
   const refresh = useRefreshCDC()
   const [picked, setPicked] = useState<string | null>(initialSlot ?? null)
   const [settings, setSettings] = useState(false)

@@ -1,7 +1,6 @@
-# Change capture watch (Postgres, SQL Server)
+# Change capture watch (Postgres, SQL Server, MySQL, MongoDB)
 
-Design: the project's `plans/cdc-watch/design.md`. MySQL and MongoDB come
-later on the same panel shape.
+Design: the project's `plans/cdc-watch/design.md`.
 
 ## Shape
 
@@ -68,3 +67,26 @@ and read-now need DBA.
   view, so the web never re-derives them.
 - Web: `web/src/components/DatabaseCDCMSSQL.tsx`, same rail item, readable at
   any level like the Postgres one.
+
+## MySQL / MariaDB and MongoDB (migration 127)
+
+- The binlog and the oplog are the server's, so these are keyed by (asset,
+  port) like Postgres: `cdc_servers.log_reading` (the agent's status as
+  sent), `log_readers` (remembered 30 days), `log_alerted`. One database per
+  server is read a round (`cdcLogGroups`, first that answers).
+- Agent: `internal/agent/mycdc.go` (as the MySQL admin; processlist
+  `Binlog Dump%`, `SHOW BINARY LOGS`, the variables) and
+  `internal/agent/mongocdc.go` (as the admin file's account, which needs
+  clusterMonitor). Both are `status` only; `GrantBackup.Validate` refuses any
+  other op, and MongoDB has no other backup job.
+- A change stream between getMores is an idle cursor with no client or app
+  name, so `$currentOp` is sampled 4 times, 300 ms apart, keyed by cursor id;
+  the named sample wins. `ListCollectionNames` cannot filter on options
+  (nameOnly), so pre-images use `ListCollectionSpecifications`.
+- Away = window (binlog expiry, or the oplog's first-to-last span) × away_pct.
+  Only `away:` problems ring (`db.cdc_away`); settings checks are panel-only,
+  `info` until a reader has been seen. MongoDB fixes are admin commands the
+  editor refuses (`adminCommand`), so they are `you` with a command to copy.
+- Web: `web/src/components/DatabaseCDCLogs.tsx`: `MySQLCDCPanel` in the
+  database workspace, `MongoCDC` as a modal from the MongoDB workspace rail.
+

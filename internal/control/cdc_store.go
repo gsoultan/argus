@@ -237,3 +237,64 @@ func (s *Store) saveCDCMS(ctx context.Context, id string, d CDCMSDatabase, now t
 		id, now, string(reading), string(readers), string(restarts), d.Alerted)
 	return err
 }
+
+/* ── MySQL and MongoDB (cdc_logs.go) ───────────────────────────────────── */
+
+// cdcLogServer reads a MySQL or MongoDB server's last reading; one never
+// read reads as empty.
+func (s *Store) cdcLogServer(ctx context.Context, k cdcKey, engine string) (CDCLogServer, error) {
+	out := CDCLogServer{Readers: []CDCLogReader{}, Alerted: []string{}}
+	var reading, readers []byte
+	err := s.db(ctx).QueryRow(ctx, `SELECT watched_at, watch_error, log_reading, log_readers, log_alerted
+		FROM cdc_servers WHERE asset_id = $1::uuid AND port = $2`, k.AssetID, k.Port).Scan(
+		&out.WatchedAt, &out.WatchError, &reading, &readers, &out.Alerted)
+	if errors.Is(err, caduceus.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	cdcLogReading(engine, reading, &out)
+	_ = json.Unmarshal(readers, &out.Readers)
+	if out.Readers == nil {
+		out.Readers = []CDCLogReader{}
+	}
+	if out.Alerted == nil {
+		out.Alerted = []string{}
+	}
+	return out, nil
+}
+
+// saveCDCLog stores a reading of a MySQL or MongoDB server.
+func (s *Store) saveCDCLog(ctx context.Context, k cdcKey, d CDCLogServer, now time.Time) error {
+	var (
+		reading []byte
+		version string
+		err     error
+	)
+	switch {
+	case d.My != nil:
+		reading, err = json.Marshal(d.My)
+		version = d.My.Version
+	case d.Mongo != nil:
+		reading, err = json.Marshal(d.Mongo)
+		version = d.Mongo.Version
+	default:
+		reading = []byte("{}")
+	}
+	if err != nil {
+		return err
+	}
+	readers, err := json.Marshal(d.Readers)
+	if err != nil {
+		return err
+	}
+	alerted := d.Alerted
+	if alerted == nil {
+		alerted = []string{}
+	}
+	_, err = s.db(ctx).Exec(ctx, `UPDATE cdc_servers SET watched_at = $3, watch_error = '', version = $4,
+		log_reading = $5::jsonb, log_readers = $6::jsonb, log_alerted = $7
+		WHERE asset_id = $1::uuid AND port = $2`, k.AssetID, k.Port, now, version, string(reading), string(readers), alerted)
+	return err
+}

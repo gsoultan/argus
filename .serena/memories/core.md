@@ -38,7 +38,7 @@ enforces all of it and CI runs it by name.
 | [upgrades-and-bootstrap-auth](upgrades-and-bootstrap-auth.md) | Migrations, account identity, static tokens, multi-gateway |
 | [shutdown-and-evidence](shutdown-and-evidence.md) | Any long-running loop, restarts, drains, reporting goroutines |
 | [postgres-access](postgres-access.md) | Databases: levels to Postgres roles, the pg-admin helper, the statement recording, the query workspace |
-| [change-capture](change-capture.md) | Postgres replication slots and SQL Server change data capture: the watch, its bell, the disk guard, autofix of stopped jobs, the Change capture panel |
+| [change-capture](change-capture.md) | Postgres replication slots, SQL Server change data capture, MySQL binlog and MongoDB change stream readers: the watch, its bell, the disk guard, autofix of stopped jobs, the Change capture panel |
 | [mysql-access](mysql-access.md) | MySQL/MariaDB entries: per-person users, admin sign-in, how they reuse the Postgres session frames |
 | [mssql-access](mssql-access.md) | SQL Server entries: per-person logins per database, the admin file, T-SQL batches and approvals |
 | [mongodb-access](mongodb-access.md) | MongoDB entries: per-person users, the admin file, the mongosh-style command line |

@@ -33,3 +33,41 @@ func TestPGSlotDropText(t *testing.T) {
 		t.Error("a bad name passed")
 	}
 }
+
+// MySQL and MongoDB may only be read: their cdc job has no step that
+// changes anything, and MongoDB has no other backup job at all.
+func TestCDCGrantByEngine(t *testing.T) {
+	g := func(engine, job, op string) GrantBackup {
+		b := GrantBackup{Job: job, Engine: engine, DatabaseID: "d", Name: "orders", Host: "127.0.0.1", Port: 3306}
+		if job == BackupJobCDC {
+			b.CDC = &GrantCDC{Op: op}
+			if op == CDCStartJob {
+				b.CDC.Job = "capture"
+			}
+			if op == CDCDropSlot {
+				b.CDC.Slot = "s"
+			}
+		}
+		return b
+	}
+	for _, b := range []GrantBackup{g(EngineMySQL, BackupJobCDC, CDCStatus), g(EngineMongoDB, BackupJobCDC, CDCStatus)} {
+		if err := b.Validate(); err != nil {
+			t.Errorf("%s status refused: %v", b.Engine, err)
+		}
+	}
+	for _, b := range []GrantBackup{
+		g(EngineMySQL, BackupJobCDC, CDCDropSlot), g(EngineMySQL, BackupJobCDC, CDCStartJob),
+		g(EngineMongoDB, BackupJobCDC, CDCDropSlot), g(EngineMongoDB, BackupJobCDC, CDCStartAgent),
+		g(EngineMongoDB, BackupJobCatalog, ""), g(EngineMongoDB, BackupJobDump, ""),
+		func() GrantBackup { b := g(EngineMongoDB, BackupJobCDC, CDCStatus); b.Name = "a.b"; return b }(),
+		func() GrantBackup {
+			b := g(EngineMongoDB, BackupJobCDC, CDCStatus)
+			b.ConfigPath = "/etc/shadow"
+			return b
+		}(),
+	} {
+		if err := b.Validate(); err == nil {
+			t.Errorf("%s %s %+v passed", b.Engine, b.Job, b.CDC)
+		}
+	}
+}

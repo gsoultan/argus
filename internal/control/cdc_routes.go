@@ -52,7 +52,22 @@ type cdcMSView struct {
 	Settings    CDCSettings `json:"settings"`
 	CanSettings bool        `json:"canSettings"`
 	// Problems is what rings the bell now, with who fixes each.
-	Problems []cdcMSProblem `json:"problems"`
+	Problems []cdcProblem `json:"problems"`
+}
+
+// cdcLogView is what the panel reads for a MySQL or MongoDB server.
+type cdcLogView struct {
+	CDCLogServer
+	Engine      string      `json:"engine"`
+	Hostname    string      `json:"hostname"`
+	Port        int         `json:"port"`
+	Database    string      `json:"database"`
+	Settings    CDCSettings `json:"settings"`
+	CanSettings bool        `json:"canSettings"`
+	// WindowS is how long the server keeps what a reader has not read, in
+	// seconds; 0 is for ever, or not known.
+	WindowS  int64        `json:"windowS"`
+	Problems []cdcProblem `json:"problems"`
 }
 
 func (a *API) writeCDC(w http.ResponseWriter, r *http.Request, db Database) {
@@ -73,6 +88,18 @@ func (a *API) writeCDC(w http.ResponseWriter, r *http.Request, db Database) {
 		writeJSON(w, http.StatusOK, cdcMSView{CDCMSDatabase: d, Engine: db.Engine, Hostname: db.Hostname, Port: db.Port,
 			Database: db.Name, Settings: srv.Settings, CanSettings: canSettings,
 			Problems: cdcMSPanelProblems(db, d.Reading, d, srv.Settings, time.Now())})
+		return
+	}
+	if db.Engine == tunnel.EngineMySQL || db.Engine == tunnel.EngineMongoDB {
+		d, err := a.store.cdcLogServer(ctx, cdcKey{db.AssetID, db.Port}, db.Engine)
+		if err != nil {
+			a.fail(w, "change capture", err)
+			return
+		}
+		a.cdcLogHosts(ctx, d.Readers)
+		writeJSON(w, http.StatusOK, cdcLogView{CDCLogServer: d, Engine: db.Engine, Hostname: db.Hostname, Port: db.Port,
+			Database: db.Name, Settings: srv.Settings, CanSettings: canSettings,
+			WindowS: int64(cdcLogWindow(d) / time.Second), Problems: cdcLogProblems(db, d, srv.Settings, time.Now())})
 		return
 	}
 	if srv.Hostname == "" {
@@ -207,4 +234,4 @@ func (a *API) postCDCQuiet(w http.ResponseWriter, r *http.Request, email string,
 }
 
 // cdcEngines are the engines the change capture panel is for.
-var cdcEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL}
+var cdcEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineMongoDB}
