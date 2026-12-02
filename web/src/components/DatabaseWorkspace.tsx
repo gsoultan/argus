@@ -1619,7 +1619,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
         {view === 'query' && panel === 'cluster' && dialect === 'postgres' && <ClusterPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'pooling' && dialect === 'postgres' && (
-          <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port} />
+          <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port}
+            poolerPort={database.poolerPort} assetId={database.assetId} />
         )}
         {view === 'query' && panel === 'tuning' && dialect === 'mysql' && (
           <MySQLTuningPanel {...adminProps} assetId={database.assetId}

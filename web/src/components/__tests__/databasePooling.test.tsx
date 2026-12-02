@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders as ui } from '~/test/render'
 import { PoolingPanel, nextPoolPort, type PGPool, type PGPooling } from '~/components/DatabasePooling'
 import type { Admin, AdminOp, Collect } from '~/components/DatabaseAdmin'
+
+// The fixes link to the server's page; no router here.
+vi.mock('~/components/links', () => ({
+  AnchorLink: ({ children, params }: { children: React.ReactNode; params: { assetId: string } }) => <a href={`/assets/${params.assetId}`}>{children}</a>,
+}))
 
 /*
 The Pooling panel lists this database's argus-dbproxy pools, sets one up
@@ -70,5 +75,37 @@ describe('PoolingPanel', () => {
   it('picks a port neither Postgres nor a pool has', () => {
     expect(nextPoolPort(5432, [])).toBe(6432)
     expect(nextPoolPort(6432, [{ ...running, port: 6433 }])).toBe(6434)
+  })
+
+  // A database Argus reaches through PgBouncer has PgBouncer on 6432, and the
+  // form used to offer 6432 anyway: the agent then refused the port as taken.
+  it('does not offer the port of the PgBouncer this database goes through', () => {
+    expect(nextPoolPort(5432, [], 6432)).toBe(6433)
+  })
+
+  it('starts the setup form beside PgBouncer, and says it runs beside it', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [] })
+    ui(<PoolingPanel {...base} admin={admin} poolerPort={6432} />)
+    expect(await screen.findByText(/through PgBouncer on port 6432/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Set up a pool' }))
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'reports' } })
+    fireEvent.change(screen.getByLabelText('Its password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.setup')?.pool?.port).toBe(6433))
+  })
+
+  it('names the fix for a reason the server can change, with a way to its page', async () => {
+    const { admin } = fakeAdmin({ supported: false, reason: 'not_root', why: 'the agent does not run as root here, so it cannot install a service', pools: [] })
+    ui(<PoolingPanel {...base} admin={admin} assetId="a1" />)
+    expect(await screen.findByText('Pooling can’t run for this database')).toBeInTheDocument()
+    expect(screen.getByText(/Run the agent as root/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the server' })).toHaveAttribute('href', '/assets/a1')
+  })
+
+  it('offers no server page for a reason nothing on the server changes', async () => {
+    const { admin } = fakeAdmin({ supported: false, reason: 'elsewhere', why: 'argus-dbproxy runs on the database’s own server', pools: [] })
+    ui(<PoolingPanel {...base} admin={admin} assetId="a1" />)
+    expect(await screen.findByText(/Add that server’s Postgres to Argus/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open the server' })).not.toBeInTheDocument()
   })
 })

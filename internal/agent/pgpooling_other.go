@@ -18,7 +18,7 @@ const poolingNotHere = "argus-dbproxy runs on Linux servers with systemd"
 
 func (s *pgSession) pooling(_ context.Context, req tunnel.PGRequest) error {
 	if req.Admin.Kind == tunnel.AdminPoolingList {
-		b, _ := json.Marshal(tunnel.PGPooling{Why: poolingNotHere, Pools: []tunnel.PGPool{}})
+		b, _ := json.Marshal(tunnel.PGPooling{Why: poolingNotHere, Reason: tunnel.PoolingNotLinux, Pools: []tunnel.PGPool{}})
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "admin", Admin: b})
 	}
 	return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: poolingNotHere})

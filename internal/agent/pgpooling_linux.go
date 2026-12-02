@@ -14,9 +14,16 @@ import (
 // testDBProxyHost stands in for the server in tests.
 var testDBProxyHost *dbproxyHost
 
-func (s *pgSession) dbproxyHost() (dbproxyHost, string) {
+// poolingRefusal is why this server cannot run a pool: a tunnel.Pooling*
+// code and the words for it. The zero value is no refusal.
+type poolingRefusal struct {
+	reason string
+	why    string
+}
+
+func (s *pgSession) dbproxyHost() (dbproxyHost, poolingRefusal) {
 	if testDBProxyHost != nil {
-		return *testDBProxyHost, ""
+		return *testDBProxyHost, poolingRefusal{}
 	}
 	return defaultDBProxyHost(s.cfg.Executable)
 }
@@ -27,11 +34,12 @@ func (s *pgSession) dbproxyHost() (dbproxyHost, string) {
 // session reaches it: a session through a PgBouncer on the same server is
 // fine. Only a Postgres on another server (one a PgBouncer here sends to,
 // pgremote.go) is out of reach.
-func (s *pgSession) poolingElsewhere() string {
+func (s *pgSession) poolingElsewhere() poolingRefusal {
 	if s.localPG() {
-		return ""
+		return poolingRefusal{}
 	}
-	return "argus-dbproxy runs on the database's own server, and this database's Postgres is at " + s.db.Host + ", not on this one"
+	return poolingRefusal{tunnel.PoolingElsewhere,
+		"argus-dbproxy runs on the database's own server, and this database's Postgres is at " + s.db.Host + ", not on this one"}
 }
 
 // pooling answers pooling.list, pooling.setup and pooling.remove. A change
@@ -42,12 +50,13 @@ func (s *pgSession) pooling(ctx context.Context, req tunnel.PGRequest) error {
 	fail := func(msg string) error {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: msg})
 	}
-	h, why := s.dbproxyHost()
-	if why == "" {
-		why = s.poolingElsewhere()
+	h, refused := s.dbproxyHost()
+	if refused.why == "" {
+		refused = s.poolingElsewhere()
 	}
+	why := refused.why
 	answer := func(tag string, ms int64) error {
-		out := tunnel.PGPooling{Supported: why == "", Why: why, Pools: []tunnel.PGPool{}}
+		out := tunnel.PGPooling{Supported: why == "", Why: why, Reason: refused.reason, Pools: []tunnel.PGPool{}}
 		if why == "" {
 			lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			out.Pools = h.list(lctx, s.db.Name)
