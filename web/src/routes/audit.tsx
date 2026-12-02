@@ -186,8 +186,10 @@ function Audit() {
         <Card
           style={verified && !verified.ok ? { borderColor: 'var(--color-denied)' } : undefined}
         >
-          <Group justify="space-between" wrap="nowrap" align="flex-start" gap="md">
-            <Group gap="sm" wrap="nowrap" align="flex-start">
+          {/* Wraps on a narrow screen: side by side, the chain head ran off
+              the card's right edge on a phone, where nothing scrolls it. */}
+          <Group justify="space-between" wrap="wrap" align="flex-start" gap="md">
+            <Group gap="sm" wrap="nowrap" align="flex-start" style={{ flex: '1 1 22rem', minWidth: 0 }}>
               <ThemeIcon
                 variant="light"
                 size={36}
@@ -260,7 +262,7 @@ function Audit() {
               </Box>
             </Group>
 
-            <Box ta="right" style={{ flexShrink: 0 }}>
+            <Box ta="right" style={{ flex: '0 1 auto', minWidth: 0, marginLeft: 'auto' }}>
               <Text size={FS.micro} c="dimmed" fw={700} style={{ letterSpacing: '0.06em' }}>
                 CHAIN HEAD
               </Text>

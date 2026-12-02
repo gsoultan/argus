@@ -694,3 +694,12 @@ button.argus-navsection:hover {
   .argus-eye-tile svg { width: 40px; height: 40px; }
   .argus-eye-ring { border-radius: 20px; }
 }
+
+/* A SectionCard alone in a Grid column fills it, so the cards in a row come
+   out level. Only there: the column's height is the row's, which is at least
+   its own content, so the card can never be held shorter than what it holds.
+   Anywhere else a fixed 100% let a card (which clips its overflow) cut off
+   its own bottom. */
+.mantine-Grid-col > .argus-section:only-child {
+  height: 100%;
+}

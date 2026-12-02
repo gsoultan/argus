@@ -437,3 +437,13 @@ once above the tree and named on a row only when it differs; the full value
 stays in the row's hover text. The folded database rail scrolls its icons and
 pins its toggle at the foot; the workspace frame measures its own top rather
 than subtracting a guessed header height. When its icons do not fit, the rest go under a "More" button rather than scroll, and the current panel always stays an icon.
+## Cards never take a fixed height (2026-12)
+
+Mantine's Card clips whatever overflows it, so a card with `h="100%"` (or any
+fixed height) cuts its own bottom off wherever its box is shorter than its
+content, with nothing to scroll: Home's Live now lost its last session on a
+phone, a Redis panel lost its confirm box. `SectionCard` has no height; it
+fills its box only as the only child of a Grid column
+(`.mantine-Grid-col > .argus-section:only-child`), where the column is at least
+its content. A SimpleGrid cell stretches a card on its own. Table wrappers that
+round their corners use `overflowX: 'auto'`, never `overflow: 'hidden'`.

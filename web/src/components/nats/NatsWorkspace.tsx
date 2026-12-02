@@ -20,6 +20,7 @@ import {
 import { notifyError, notifyOk } from '~/lib/notify'
 import { FS, INK } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
+import { NetworkFrame } from '~/components/network/NetworkFrame'
 
 /*
 One NATS account as a broker: an overview of what it holds and whether its
@@ -199,9 +200,9 @@ export function NatsWorkspace(props: NatsWorkspaceProps) {
             {tab === 'users' && can('users') && <NatsUsers s={s} database={database} narrow={narrow} />}
             {tab === 'network' && can('network') && (
               <Suspense fallback={null}>
-                <Box style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 220px)', minHeight: 520, border: '1px solid var(--color-line)', borderRadius: 8, overflow: 'hidden' }}>
+                <NetworkFrame narrow={narrow}>
                   <StoreNetworkPanel s={s} database={database} engine="nats" narrow={narrow} />
-                </Box>
+                </NetworkFrame>
               </Suspense>
             )}
           </>

@@ -21,6 +21,7 @@ import { QueueDetail } from './QueueDetail'
 import { Queues } from './Queues'
 import { Replication } from './Replication'
 import { Routing } from './Routing'
+import { NetworkFrame } from '~/components/network/NetworkFrame'
 
 const RabbitUsers = lazy(() => import('./RabbitUsers').then((m) => ({ default: m.RabbitUsers })))
 const StoreNetworkPanel = lazy(() => import('~/components/network/StoreNetwork').then((m) => ({ default: m.StoreNetworkPanel })))
@@ -269,9 +270,9 @@ export function BrokerWorkspace(props: BrokerWorkspaceProps) {
           )}
           {tab === 'network' && can('network') && (
           <Suspense fallback={null}>
-            <Box style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 220px)', minHeight: 520, border: '1px solid var(--color-line)', borderRadius: 8, overflow: 'hidden' }}>
+            <NetworkFrame narrow={narrow}>
               <StoreNetworkPanel s={s} database={database} engine="rabbitmq" narrow={narrow} />
-            </Box>
+            </NetworkFrame>
           </Suspense>
           )}
         </Box>

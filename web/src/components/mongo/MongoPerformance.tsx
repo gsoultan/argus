@@ -108,7 +108,7 @@ function SlowOps({ perf, narrow }: { perf: MongoPerf; narrow: boolean }) {
     <Box>
       <Text fw={650} size={FS.body} mb={2}>Slowest operations</Text>
       <Text size={FS.micro} c="dimmed" mb={6}>From the profiler (system.profile), grouped by collection, kind and plan, by total time.</Text>
-      <Paper withBorder radius="md" style={{ overflow: 'hidden' }}>
+      <Paper withBorder radius="md" style={{ overflowX: 'auto' }}>
         <Table verticalSpacing={4} fz={12}>
           <Table.Thead>
             <Table.Tr>

@@ -118,3 +118,23 @@ main-thread heap held flat at ~104 MB across decode, playback and seven seeks.
 - The `?cast=<url>` and `?rdp=<url>&w=&h=` query params on a session page load
   a recording straight from a URL. They exist for exactly this: measuring the
   players against a large artefact with no control plane in the loop.
+
+## Nothing out of reach (`reach.spec.ts`, 2026-12)
+
+`e2e/reach.ts` `unreachable(page, within?)` lists every visible control that
+no amount of scrolling brings into view. It walks the control's
+**containing-block chain**, not its DOM parents (an absolutely positioned child
+escapes a clipping parent that is not positioned): a box with overflow
+auto/scroll can show anything inside it, so the question moves up to that box;
+a box with overflow hidden/clip cuts off what sticks out for good; `fixed`
+boxes are held against the window. `reach.spec.ts` runs it on every route at
+1280x600 and on a phone, against the fixture. The database and broker
+workspaces are not in it: the fixture has no databases, and a stubbed socket
+that answers every request empty draws each panel's frame but not its content,
+which is where the clipping was. They were swept by hand that way once
+(authstub + `page.routeWebSocket`, ready answer carrying every gated op).
+
+Causes it was built to catch, all found in one audit: a Card given a fixed
+height (Mantine's Card clips its overflow), a frame height that subtracted a
+guess at what sits above it, a table in an `overflow: hidden` wrapper on a
+phone, and a `nowrap` row wider than its card.

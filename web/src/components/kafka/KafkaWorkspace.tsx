@@ -21,6 +21,7 @@ import { TopicAccess } from './TopicAccess'
 import { FS, INK } from '~/theme'
 import { levelName } from '~/lib/engines'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
+import { NetworkFrame } from '~/components/network/NetworkFrame'
 
 const KafkaUsers = lazy(() => import('~/components/kafka/KafkaUsers').then((m) => ({ default: m.KafkaUsers })))
 const StoreNetworkPanel = lazy(() => import('~/components/network/StoreNetwork').then((m) => ({ default: m.StoreNetworkPanel })))
@@ -182,9 +183,9 @@ export function KafkaWorkspace(props: KafkaWorkspaceProps) {
             )}
             {tab === 'network' && can('network') && (
           <Suspense fallback={null}>
-            <Box style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 220px)', minHeight: 520, border: '1px solid var(--color-line)', borderRadius: 8, overflow: 'hidden' }}>
+            <NetworkFrame narrow={narrow}>
               <StoreNetworkPanel s={s} database={database} engine="kafka" narrow={narrow} />
-            </Box>
+            </NetworkFrame>
           </Suspense>
             )}
           </>
