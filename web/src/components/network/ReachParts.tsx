@@ -8,6 +8,8 @@ import { inPrefix, parseSource, type PlanStep, type ReachView } from '~/lib/redi
 import { reachCheck, type ReachCheckAnswer } from '~/lib/live'
 import { assetName } from '~/lib/assetType'
 import type { Asset, DBEngine } from '~/types/domain'
+// Loaded with the Network screens that use it, not on every first visit.
+import './reach.css'
 
 /*
 The parts every engine's "which machines can connect" screen shares: the
