@@ -56,6 +56,9 @@ type PGPoolSpec struct {
 	// MaxClients how many application connections it accepts.
 	MaxConns   int `json:"maxConns,omitempty"`
 	MaxClients int `json:"maxClients,omitempty"`
+	// Pinning is the pool's session pinning; nil is the default for a setup
+	// and keeps what the pool has for an edit.
+	Pinning *PGPinning `json:"pinning,omitempty"`
 }
 
 // Pooling limits: the pool must stay well under Postgres's own
@@ -103,18 +106,26 @@ func ValidatePGPool(op *PGAdminOp) error {
 	if p.MaxClients < 1 || p.MaxClients > PoolMaxClientsLimit {
 		return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
 	}
+	if p.Pinning != nil {
+		return p.Pinning.Validate(p.MaxConns)
+	}
 	return nil
 }
 
 func validatePoolEdit(p *PGPoolSpec) error {
-	if p.MaxConns == 0 && p.MaxClients == 0 && p.Password == "" {
-		return errors.New("nothing to change: give server connections, application connections or a new password")
+	if p.MaxConns == 0 && p.MaxClients == 0 && p.Password == "" && p.Pinning == nil {
+		return errors.New("nothing to change: give server connections, application connections, session pinning or a new password")
 	}
 	if p.MaxConns < 0 || p.MaxConns > PoolMaxConnsLimit {
 		return fmt.Errorf("server connections must be between 1 and %d", PoolMaxConnsLimit)
 	}
 	if p.MaxClients < 0 || p.MaxClients > PoolMaxClientsLimit {
 		return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
+	}
+	if p.Pinning != nil {
+		// The size it is checked against is the pool's, which the agent
+		// knows; here only what the setting alone allows.
+		return p.Pinning.Validate(p.MaxConns)
 	}
 	return nil
 }
@@ -132,8 +143,12 @@ func PGPoolText(op PGAdminOp, database string) string {
 	if op.Kind == AdminPoolingEdit {
 		return poolEditText(*p)
 	}
-	return fmt.Sprintf("-- argus-dbproxy: pool %s as %s on port %d, up to %d server connections and %d application connections",
+	text := fmt.Sprintf("-- argus-dbproxy: pool %s as %s on port %d, up to %d server connections and %d application connections",
 		database, p.Role, p.Port, p.MaxConns, p.MaxClients)
+	if p.Pinning != nil {
+		text += ", " + p.Pinning.String()
+	}
+	return text
 }
 
 func poolEditText(p PGPoolSpec) string {
@@ -143,6 +158,9 @@ func poolEditText(p PGPoolSpec) string {
 	}
 	if p.MaxClients > 0 {
 		parts = append(parts, fmt.Sprintf("up to %d application connections", p.MaxClients))
+	}
+	if p.Pinning != nil {
+		parts = append(parts, p.Pinning.String())
 	}
 	if p.Password != "" {
 		parts = append(parts, "the role's new password")
@@ -177,6 +195,17 @@ type PGPool struct {
 	// count without a restart. A pool started by an older agent does not,
 	// and an edit restarts it instead.
 	Reloadable bool `json:"reloadable,omitempty"`
+	// Pinning is the pool's session pinning as configured. PinningKnown says
+	// the running pool reports pinning at all; one from an older agent
+	// neither pins nor reports it. Pinned is the connections pinned clients
+	// hold now, MaxPinned the cap in force, PinsRefused the statements
+	// refused at it since the pool started, and PinnedClients who and why.
+	Pinning       PGPinning        `json:"pinning"`
+	PinningKnown  bool             `json:"pinningKnown,omitempty"`
+	Pinned        int              `json:"pinned"`
+	MaxPinned     int              `json:"maxPinned"`
+	PinsRefused   int64            `json:"pinsRefused"`
+	PinnedClients []PGPinnedClient `json:"pinnedClients,omitempty"`
 }
 
 // PGPoolSizing is what the console suggests a pool's sizes from: the
