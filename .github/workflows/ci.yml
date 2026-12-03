@@ -345,7 +345,7 @@ jobs:
             echo "::error::the installer started an agent that is not enrolled"; exit 1; fi
 
           c="curl -fsS --cacert $tmp/ca.crt -c $tmp/jar -b $tmp/jar -H Content-Type:application/json"
-          $c -X POST https://localhost:8080/auth/password \
+          $c -H X-Argus-Org:default -X POST https://localhost:8080/auth/password \
             -d '{"email":"admin@ci.example","password":"ci-admin-password-0123456789"}' >/dev/null
           # An admin must have a second factor before the console lets it do
           # anything else, so enrol one the way a person would.
@@ -519,7 +519,7 @@ jobs:
           agent="$inst/argus-agent.exe"
 
           c="curl -fsS --cacert $tmp/ca.crt -c $tmp/jar -b $tmp/jar -H Content-Type:application/json"
-          $c -X POST https://localhost:8080/auth/password \
+          $c -H X-Argus-Org:default -X POST https://localhost:8080/auth/password \
             -d '{"email":"admin@ci.example","password":"ci-admin-password-0123456789"}' >/dev/null
           # An admin must have a second factor before the console lets it do
           # anything else, so enrol one the way a person would.
@@ -1337,7 +1337,7 @@ jobs:
           # Enroll this runner's agent with a token from the console API.
           go build -o "$tmp/totp" ./scripts/tools/totp
           c="curl -fsS --cacert $tmp/ca.crt -c $tmp/jar -b $tmp/jar -H Content-Type:application/json"
-          $c -X POST https://localhost:8080/auth/password \
+          $c -H X-Argus-Org:default -X POST https://localhost:8080/auth/password \
             -d '{"email":"admin@ci.example","password":"ci-admin-password-0123456789"}' >/dev/null
           # An admin must have a second factor before the console lets it do
           # anything else, so enrol one the way a person would.
@@ -1691,7 +1691,7 @@ jobs:
           agent="$inst/argus-agent.exe"
 
           c="curl -fsS --cacert $tmp/ca.crt -c $tmp/jar -b $tmp/jar -H Content-Type:application/json"
-          $c -X POST https://localhost:8080/auth/password \
+          $c -H X-Argus-Org:default -X POST https://localhost:8080/auth/password \
             -d '{"email":"admin@ci.example","password":"ci-admin-password-0123456789"}' >/dev/null
           secret=$($c -X POST https://localhost:8080/auth/mfa/enrol \
             -d '{"password":"ci-admin-password-0123456789"}' | jq -r .secret)
@@ -1879,7 +1879,7 @@ jobs:
           printf 'ci-admin-password-0123456789\n' | \
             "$tmp/argus-control.exe" -config "$tmp/control.yaml" users add admin@ci.example --role admin
           c="curl -fsS --cacert $tmp/ca.crt -c $tmp/jar -b $tmp/jar -H Content-Type:application/json"
-          $c -X POST https://localhost:8080/auth/password \
+          $c -H X-Argus-Org:default -X POST https://localhost:8080/auth/password \
             -d '{"email":"admin@ci.example","password":"ci-admin-password-0123456789"}' >/dev/null
           secret=$($c -X POST https://localhost:8080/auth/mfa/enrol \
             -d '{"password":"ci-admin-password-0123456789"}' | jq -r .secret)
