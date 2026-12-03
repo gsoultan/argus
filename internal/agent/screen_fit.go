@@ -25,7 +25,7 @@ so what was just typed shows in the next frame however much is owed.
 const (
 	// linkFrameFor is how much of the link's time one frame of changed
 	// tiles may take.
-	linkFrameFor = 150 * time.Millisecond
+	linkFrameFor = 100 * time.Millisecond
 	// linkFreshTiles is how many of a frame's tiles go to what changed
 	// this frame, before what is owed from earlier ones.
 	linkFreshTiles = 8
@@ -58,11 +58,27 @@ func (d *screenDiffer) fit(jobs []tileJob, n int) []tileJob {
 		d.owed = make([]int, d.cols*d.rows)
 		d.owedAs = make([]uint64, d.cols*d.rows)
 	}
-	var fresh, older []tileJob
+	// The fresh go quietest row first: a typed letter is a tile or two in
+	// a row of its own, and a console listing a tree beside it changes
+	// every tile of its rows. In the order found, the listing's top rows
+	// took every fresh place and the letter waited behind what was owed.
+	changedIn := make(map[int]int, d.rows)
 	for _, j := range jobs {
-		// New is never owed, or changed again since it was held back.
-		isNew := d.owed[j.index] == 0 || d.owedAs[j.index] != j.hash
-		if isNew && len(fresh) < min(linkFreshTiles, n) {
+		if d.isNew(j) {
+			changedIn[j.index/d.cols]++
+		}
+	}
+	order := slices.Clone(jobs)
+	slices.SortStableFunc(order, func(a, b tileJob) int {
+		return changedIn[a.index/d.cols] - changedIn[b.index/d.cols]
+	})
+	// Half the frame at least is what is owed, or on a link slow enough
+	// that a frame is a few tiles, a busy corner takes every one and the
+	// rest of the screen is never brought up to date.
+	freshMax := min(linkFreshTiles, max(n/2, 1))
+	var fresh, older []tileJob
+	for _, j := range order {
+		if d.isNew(j) && len(fresh) < freshMax {
 			fresh = append(fresh, j)
 			continue
 		}
@@ -93,6 +109,11 @@ func (d *screenDiffer) fit(jobs []tileJob, n int) []tileJob {
 		}
 	}
 	return keep
+}
+
+// isNew is j never owed, or changed again since it was held back.
+func (d *screenDiffer) isNew(j tileJob) bool {
+	return d.owed[j.index] == 0 || d.owedAs[j.index] != j.hash
 }
 
 // paid notes tile i sent, or the same as the browser has.

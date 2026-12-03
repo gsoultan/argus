@@ -119,3 +119,71 @@ func TestScrollingBehindASlowLink(t *testing.T) {
 	largest, after := runLink(t, frames, w, h, 1_000_000, true)
 	t.Logf("largest frame %d KB, caught up %d frames after", largest/1024, after)
 }
+
+// halfBusy is base with its top half from scrollPage(seed): a console
+// listing a tree above a quiet shell.
+func halfBusy(base []byte, w, h int, seed uint64) []byte {
+	fb := append([]byte(nil), base...)
+	copy(fb[:w*4*(h/2)], scrollPage(w, h, seed)[:w*4*(h/2)])
+	return fb
+}
+
+// A key typed below a busy half of the screen shows in the next frame on a
+// link that takes a few tiles a frame. The fresh places went in the order
+// the tiles were found, top first, so the busy half took all eight, and the
+// typed letter waited behind everything owed: 2.5 s (p50) and 7 s (p95)
+// behind 250 kbit/s in TestScreenSimSlowLink.
+func TestTypingBesideABusyScreenGoesFirst(t *testing.T) {
+	const w, h = 1024, 768
+	d := screenDiffer{}
+	shot := func(fb []byte) screenShot { return screenShot{fb: fb, stride: w * 4, width: w, height: h} }
+	quiet := make([]byte, w*h*4)
+	d.fit(d.find(shot(quiet), true), 0)
+	// The whole screen changes once, and most of it is owed: the typing
+	// row among it.
+	d.fit(d.find(shot(scrollPage(w, h, 1)), false), linkFreshTiles)
+	base := scrollPage(w, h, 1)
+	for seed := uint64(2); seed < 6; seed++ {
+		fb := halfBusy(base, w, h, seed)
+		for y := 700; y < 716; y++ {
+			for x := 900; x < 910; x++ {
+				fb[(y*w+x)*4] = byte(seed)
+			}
+		}
+		got := d.fit(d.find(shot(fb), false), linkFreshTiles)
+		typedTile := (700/screenTile)*d.cols + 900/screenTile
+		found := false
+		for _, j := range got {
+			found = found || j.index == typedTile
+		}
+		if !found {
+			t.Fatalf("frame %d: the typed character waited behind the busy half and %d owed tiles", seed, d.owing)
+		}
+	}
+}
+
+// Behind a link that takes a few tiles a frame, a corner that never stops
+// changing still leaves room for the rest of the screen to be brought up
+// to date. The fresh tiles could fill a whole frame, so what was owed from
+// a change elsewhere was never sent: the browser showed it stale for as
+// long as the corner kept changing.
+func TestABusyCornerDoesNotStarveTheRest(t *testing.T) {
+	const w, h = 1024, 768
+	d := screenDiffer{}
+	shot := func(fb []byte) screenShot { return screenShot{fb: fb, stride: w * 4, width: w, height: h} }
+	d.fit(d.find(shot(make([]byte, w*h*4)), true), 0)
+	base := scrollPage(w, h, 1)
+	d.fit(d.find(shot(base), false), linkFreshTiles)
+	for seed := uint64(2); seed < 200 && d.owing > 0; seed++ {
+		d.fit(d.find(shot(halfBusy(base, w, h, seed)), false), linkFreshTiles)
+	}
+	bottom := 0
+	for i, s := range d.owed {
+		if s != 0 && i/d.cols >= d.rows/2 {
+			bottom++
+		}
+	}
+	if bottom > 0 {
+		t.Fatalf("%d tiles of the quiet half are still owed after 200 frames", bottom)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,15 @@ func gaugeAt(g *linkGauge, now *time.Time, id *uint32, frames, size int, gap, to
 		g.mark(*id, *now)
 		g.ack(*id, now.Add(took))
 		*now = now.Add(gap)
+	}
+}
+
+// gaugeSpending is gaugeAt with frames the size the rate allows, as the
+// encoder makes them: the rate climbs only on what got through near it
+// (linkGauge.full).
+func gaugeSpending(g *linkGauge, now *time.Time, id *uint32, frames int, gap, took time.Duration) {
+	for range frames {
+		gaugeAt(g, now, id, 1, int(float64(g.rate)/8*gap.Seconds()), gap, took)
 	}
 }
 
@@ -54,7 +64,7 @@ func TestLinkGaugeFollowsTheLink(t *testing.T) {
 	}
 
 	// The link clears: prompt acknowledgements, and the rate climbs back.
-	gaugeAt(&g, &now, &id, 400, 30<<10, 100*time.Millisecond, 20*time.Millisecond)
+	gaugeSpending(&g, &now, &id, 400, 100*time.Millisecond, 20*time.Millisecond)
 	if g.rate != full {
 		t.Fatalf("a link that cleared is still held to %d bit/s", g.rate)
 	}
@@ -355,8 +365,101 @@ func TestLinkGaugeStartsSlowWhenToldSo(t *testing.T) {
 		t.Fatalf("a slow link starts at %d bit/s, want %d", g.rate, linkRateSlowStart)
 	}
 	now, id := time.Unix(1000, 0), uint32(0)
-	gaugeAt(&g, &now, &id, 400, 30<<10, 100*time.Millisecond, 20*time.Millisecond)
+	gaugeSpending(&g, &now, &id, 400, 100*time.Millisecond, 20*time.Millisecond)
 	if g.rate != screenMotionBits(1920, 1080) {
 		t.Fatalf("a link that turned out fast is still held to %d bit/s", g.rate)
+	}
+}
+
+// playLink plays a screen that changes all over to the gauge, behind a link
+// that carries bits a second (counted as the gauge counts, before deflate)
+// with round trip rtt, for d. A frame goes whenever the gauge has room and
+// is what the helper would send: the rate's worth of linkFrameFor, or the
+// whole change, whichever is less. It returns how long frames took from
+// their mark to their acknowledgement, sorted.
+func playLink(t *testing.T, g *linkGauge, bits int, rtt time.Duration, change int, d time.Duration) []time.Duration {
+	t.Helper()
+	type ack struct {
+		id uint32
+		at time.Time
+	}
+	start := time.Unix(1000, 0)
+	free := start
+	var acks []ack
+	var took []time.Duration
+	marked, acked := uint32(0), uint32(0)
+	sentAt := map[uint32]time.Time{}
+	for now := start; now.Sub(start) < d; now = now.Add(5 * time.Millisecond) {
+		for len(acks) > 0 && !acks[0].at.After(now) {
+			a := acks[0]
+			acks = acks[1:]
+			g.ack(a.id, a.at)
+			acked = a.id
+			took = append(took, a.at.Sub(sentAt[a.id]))
+		}
+		if !g.room(marked-acked, now) {
+			continue
+		}
+		size := change
+		if g.rate != 0 && g.rate < g.max {
+			size = min(size, int(float64(g.rate)/8*linkFrameFor.Seconds()))
+		}
+		marked++
+		g.sent += int64(size)
+		g.mark(marked, now)
+		sentAt[marked] = now
+		free = later(free, now).Add(time.Duration(float64(size*8) / float64(bits) * float64(time.Second)))
+		acks = append(acks, ack{marked, free.Add(rtt)})
+		// No faster than 60 a second, as the helper.
+		now = now.Add(screenMinGap - 5*time.Millisecond)
+	}
+	slices.Sort(took)
+	return took
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// A link full from the first frame is still seen to be full, and what is
+// in flight is held to about a round trip of it. Queueing was seen only as
+// acknowledgements slower than the quickest, and the quickest was already
+// most of a second behind a screen that changed all over from the start:
+// the gauge took the link to have room, the rate climbed to no limit, and
+// six frames went in flight. Behind 500 kbit/s in TestScreenSimSlowLink a
+// typed key took 1.3 s to show (p50), and frames came 3.8 a second.
+func TestLinkGaugeSeesALinkFullFromTheStart(t *testing.T) {
+	var g linkGauge
+	g.size(1024, 768)
+	g.slow()
+	// 2 Mbit/s before deflate is about 500 kbit/s after, for text.
+	took := playLink(t, &g, 2_000_000, 100*time.Millisecond, 140<<10, 20*time.Second)
+	recent := took[len(took)/2:]
+	p50 := recent[len(recent)/2]
+	t.Logf("%d frames, rate %d bit/s, p50 %v, base %v", len(took), g.rate, p50, g.base)
+	if g.rate >= g.max {
+		t.Errorf("a full link left motion with no limit")
+	}
+	if p50 > 400*time.Millisecond {
+		t.Errorf("frames took %v (p50) behind a 100 ms round trip", p50)
+	}
+	if len(took) < 20*5 {
+		t.Errorf("%d frames in 20 s: fewer than 5 a second", len(took))
+	}
+}
+
+// A rate is not raised on quick acknowledgements of frames far smaller than
+// it: they say nothing about whether the link has room for more.
+func TestLinkGaugeRaisesTheRateOnlyWhenUsed(t *testing.T) {
+	var g linkGauge
+	g.size(1024, 768)
+	g.slow()
+	now, id := time.Unix(1000, 0), uint32(0)
+	gaugeAt(&g, &now, &id, 200, 4<<10, 50*time.Millisecond, 20*time.Millisecond)
+	if g.rate != linkRateSlowStart {
+		t.Fatalf("frames of 650 kbit/s raised the rate to %d bit/s from %d", g.rate, linkRateSlowStart)
 	}
 }
