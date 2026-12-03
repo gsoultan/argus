@@ -275,7 +275,7 @@ const IDENTITY_STATUS = [
  * @param {ServerResponse} res
  * @param {number} code
  * @param {unknown} body
- * @param {Record<string, string>} [headers]
+ * @param {Record<string, string | string[]>} [headers]
  */
 const json = (res, code, body, headers = {}) => {
   const payload = JSON.stringify(body)
@@ -434,8 +434,11 @@ const server = createServer(async (req, res) => {
     // Attributes mirror internal/auth/cookies.go. Secure is the one the dev
     // deployment must not set, because the console is reached over HTTP.
     const cookie = `argus_session=${SESSION}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax`
+    // The control plane places the sign-in itself (sign_in_org.go): one of
+    // Global's users lands in Global, anyone else in their first organization.
+    const org = `argus_org=${globalUser(req) ? GLOBAL_ORG.slug : 'default'}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax`
     return json(res, 200, { email: 'dev@northwind.id', role: 'admin' },
-      { 'set-cookie': SECURE ? `${cookie}; Secure` : cookie })
+      { 'set-cookie': [SECURE ? `${cookie}; Secure` : cookie, org] })
   }
   if (path === '/auth/logout' && req.method === 'POST') {
     return json(res, 200, { status: 'signed out' },
