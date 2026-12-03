@@ -37,6 +37,8 @@ export interface PGPool {
   role: string
   maxConns: number
   maxClients: number
+  /** Replication connections (CDC) passed through, each on a Postgres connection of its own; 0 refuses them. */
+  replication?: number
   createdBy?: string
   createdAt?: string
   running: boolean
@@ -195,6 +197,7 @@ export function nextPoolPort(pgPort: number, pools: PGPool[], poolerPort = 0): n
 
 export const POOL_MAX_CONNS = 500
 export const POOL_MAX_CLIENTS = 20000
+export const POOL_MAX_REPLICATION = 64
 
 /** Connections Postgres has left for anyone who is not a superuser. */
 export function freeConnections(z: PGPoolSizing): number {
@@ -382,6 +385,7 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove, onEdit }: {
             <Table.Td>
               <Text size={FS.meta} fw={600}>{p.role} on port {p.port}</Text>
               {!narrow && <Code fz={FS.micro}>postgres://{p.role}@{hostname}:{p.port}/{p.database}</Code>}
+              {(p.replication ?? 0) > 0 && <Text size={FS.micro} c="dimmed">passes up to {p.replication} replication connections (CDC)</Text>}
             </Table.Td>
             <Table.Td>
               {p.running
@@ -538,6 +542,7 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
   const [port, setPort] = useState<number>(() => nextPoolPort(pgPort, pools, poolerPort))
   const [maxConns, setMaxConns] = useState<number>(suggested?.maxConns ?? 20)
   const [maxClients, setMaxClients] = useState<number>(suggested?.maxClients ?? 1000)
+  const [replication, setReplication] = useState(0)
   const [pinOff, setPinOff] = useState(false)
   const [maxPinned, setMaxPinned] = useState(0)
   const [rulesText, setRulesText] = useState('')
@@ -546,7 +551,8 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
   const roleOk = SAFE.test(role)
   const parsed = parseRules(rulesText)
   const pinOk = pinOff || (!parsed.error && !maxPinnedError(maxPinned, maxConns))
-  const ready = roleOk && password !== '' && port >= 1024 && port <= 65535 && port !== pgPort && port !== poolerPort && maxConns >= 1 && maxClients >= 1 && pinOk
+  const ready = roleOk && password !== '' && port >= 1024 && port <= 65535 && port !== pgPort && port !== poolerPort && maxConns >= 1 && maxClients >= 1 && pinOk &&
+    replication >= 0 && replication <= POOL_MAX_REPLICATION
 
   const submit = async () => {
     setBusy(true)
@@ -554,7 +560,11 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
     const pinning = pinOff ? { off: true } : pinningSpec(false, maxPinned, parsed.rules)
     const r = await admin<PGPooling>({
       kind: 'pooling.setup',
-      pool: { port, role, password, maxConns, maxClients, ...(samePinning(pinning, {}) ? {} : { pinning }) },
+      pool: {
+        port, role, password, maxConns, maxClients,
+        ...(replication > 0 ? { replication } : {}),
+        ...(samePinning(pinning, {}) ? {} : { pinning }),
+      },
     })
     setBusy(false)
     if (r.error || !r.data) { setErr(r.error?.error ?? 'failed'); return }
@@ -583,6 +593,7 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
             suggested={suggested?.maxConns} why={suggested?.connsWhy} warning={connsWarning(maxConns, sizing)} />
           <SizeInput label="Application connections" value={maxClients} onChange={setMaxClients} max={POOL_MAX_CLIENTS}
             suggested={suggested?.maxClients} why={suggested?.clientsWhy} />
+          <ReplicationInput value={replication} onChange={setReplication} />
         </Group>
         <PinningFields off={pinOff} setOff={setPinOff} maxPinned={maxPinned} setMaxPinned={setMaxPinned}
           rules={rulesText} setRules={setRulesText} maxConns={maxConns} rulesError={parsed.error} />
@@ -626,6 +637,26 @@ function SizeInput({ label, value, onChange, max, suggested, why, warning, note 
 }
 
 /**
+ * Replication connections: a CDC consumer's replication=database stream,
+ * which no transaction pool can carry, passed through on a Postgres
+ * connection of its own. Zero refuses them.
+ */
+function ReplicationInput({ value, onChange, note }: { value: number; onChange: (n: number) => void; note?: React.ReactNode }) {
+  return (
+    <Stack gap={4} w={300}>
+      <NumberInput size="xs" label="Replication connections (CDC)" value={value} onChange={(v) => onChange(Number(v) || 0)}
+        min={0} max={POOL_MAX_REPLICATION} allowDecimal={false} />
+      <Text size={FS.micro} c="dimmed">
+        {value > 0
+          ? <>For change data capture, such as Hermod. The role needs the REPLICATION attribute, each one holds one of Postgres’s max_wal_senders, and anyone who can sign in to this pool can read the WAL the role may.</>
+          : <>0 refuses them. Set it for change data capture, which cannot go through a transaction pool.</>}
+        {note && <> {note}</>}
+      </Text>
+    </Stack>
+  )
+}
+
+/**
  * Change a pool in place. A new server connection count is applied live on
  * a pool that can reload; application connections and a new password
  * restart it, because they are the listener's and the service's start-up
@@ -638,6 +669,7 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
   const [suggested] = useState(() => (sizing ? suggestPool(sizing, pool.database) : undefined))
   const [maxConns, setMaxConns] = useState(pool.maxConns)
   const [maxClients, setMaxClients] = useState(pool.maxClients)
+  const [replication, setReplication] = useState(pool.replication ?? 0)
   const [password, setPassword] = useState('')
   const [pinOff, setPinOff] = useState(!!pool.pinning?.off)
   const [maxPinned, setMaxPinned] = useState(pool.pinning?.maxPinned ?? 0)
@@ -648,15 +680,18 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
   const pinning = pinOff ? { off: true } : pinningSpec(false, maxPinned, parsed.rules)
   const connsChanged = maxConns !== pool.maxConns
   const clientsChanged = maxClients !== pool.maxClients
+  const replicationChanged = replication !== (pool.replication ?? 0)
   const pinningChanged = !samePinning(pinning, pool.pinning)
-  const restarts = clientsChanged || password !== '' || ((connsChanged || pinningChanged) && !pool.reloadable)
+  const restarts = clientsChanged || replicationChanged || password !== '' || ((connsChanged || pinningChanged) && !pool.reloadable)
   const pinOk = pinOff || (!parsed.error && !maxPinnedError(maxPinned, maxConns))
-  const valid = maxConns >= 1 && maxConns <= POOL_MAX_CONNS && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS && pinOk
-  const ready = valid && (connsChanged || clientsChanged || pinningChanged || password !== '')
+  const valid = maxConns >= 1 && maxConns <= POOL_MAX_CONNS && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS && pinOk &&
+    replication >= 0 && replication <= POOL_MAX_REPLICATION
+  const ready = valid && (connsChanged || clientsChanged || replicationChanged || pinningChanged || password !== '')
 
   const changes = [
     connsChanged && `server connections ${pool.maxConns} → ${maxConns}`,
     clientsChanged && `application connections ${pool.maxClients} → ${maxClients}`,
+    replicationChanged && `replication connections ${pool.replication ?? 0} → ${replication}`,
     pinningChanged && (pinOff ? 'session pinning off' : 'session pinning settings'),
     password !== '' && 'the role’s new password',
   ].filter(Boolean).join(', ')
@@ -670,6 +705,7 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
         port: pool.port,
         ...(connsChanged ? { maxConns } : {}),
         ...(clientsChanged ? { maxClients } : {}),
+        ...(replicationChanged ? { replication } : {}),
         ...(pinningChanged ? { pinning } : {}),
         ...(password ? { password } : {}),
       },
@@ -693,6 +729,8 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
           <SizeInput label="Application connections" value={maxClients} onChange={setMaxClients} max={POOL_MAX_CLIENTS}
             suggested={suggested?.maxClients} why={suggested?.clientsWhy}
             note={<>Was {pool.maxClients}. Changing this <b>restarts the pool</b>: connected applications reconnect, about a second.</>} />
+          <ReplicationInput value={replication} onChange={setReplication}
+            note={<>Was {pool.replication ?? 0}. Changing this restarts the pool.</>} />
           <Stack gap={4} w={240}>
             <PasswordInput label="New password for the role" size="xs" value={password} onChange={(e) => setPassword(e.currentTarget.value)}
               autoComplete="new-password" placeholder="unchanged" />

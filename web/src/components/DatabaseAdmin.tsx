@@ -48,7 +48,7 @@ export interface ConnInfo {
 export interface AdminOp {
   kind: string
   /** pooling.setup, pooling.edit and pooling.remove (DatabasePooling). The password is redacted from every record. */
-  pool?: { port: number; role?: string; password?: string; maxConns?: number; maxClients?: number }
+  pool?: { port: number; role?: string; password?: string; maxConns?: number; maxClients?: number; replication?: number }
   /** The point-in-time operations (DatabasePITR). */
   pitr?: { keep?: number; restart?: boolean; target?: string; port?: number; copy?: string }
   preview?: boolean

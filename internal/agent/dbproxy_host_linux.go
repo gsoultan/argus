@@ -60,6 +60,7 @@ type dbproxyConfig struct {
 	UpstreamPort int    `json:"upstreamPort"`
 	MaxConns     int    `json:"maxConns"`
 	MaxClients   int    `json:"maxClients"`
+	Replication  int    `json:"replication,omitempty"`
 	CreatedBy    string `json:"createdBy,omitempty"`
 	CreatedAt    string `json:"createdAt,omitempty"`
 	// Pinning is the pool's session pinning; absent is the default, on.
@@ -186,7 +187,7 @@ func (h dbproxyHost) list(ctx context.Context, database string) []tunnel.PGPool 
 			continue
 		}
 		p := tunnel.PGPool{Port: c.Port, Database: c.Database, Role: c.Role, MaxConns: c.MaxConns,
-			MaxClients: c.MaxClients, CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt, Pinning: c.pinning()}
+			MaxClients: c.MaxClients, Replication: c.Replication, CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt, Pinning: c.pinning()}
 		st, err := readDBProxyStats(ctx, h.statsPath(c.Port))
 		if err != nil {
 			p.Error = dbproxyWhy(err, c.Port)
@@ -228,7 +229,7 @@ func (h dbproxyHost) setup(ctx context.Context, db tunnel.GrantDB, spec tunnel.P
 		return fmt.Errorf("Postgres refused %s with that password over 127.0.0.1: %w", spec.Role, err)
 	}
 	c := dbproxyConfig{Database: db.Name, Role: spec.Role, Port: spec.Port, Listen: net.JoinHostPort("", strconv.Itoa(spec.Port)),
-		UpstreamPort: db.Port, MaxConns: spec.MaxConns, MaxClients: spec.MaxClients,
+		UpstreamPort: db.Port, MaxConns: spec.MaxConns, MaxClients: spec.MaxClients, Replication: valueOr(spec.Replication, 0),
 		CreatedBy: by, CreatedAt: time.Now().UTC().Format(time.RFC3339), Pinning: spec.Pinning}
 	files, err := h.files(c, spec.Password)
 	if err != nil {
@@ -317,6 +318,7 @@ func (h dbproxyHost) edit(ctx context.Context, db tunnel.GrantDB, spec tunnel.PG
 	if spec.MaxClients > 0 {
 		next.MaxClients = spec.MaxClients
 	}
+	next.Replication = valueOr(spec.Replication, old.Replication)
 	if spec.Pinning != nil {
 		next.Pinning = spec.Pinning
 	}
@@ -362,7 +364,9 @@ func (h dbproxyHost) apply(ctx context.Context, old, next dbproxyConfig, files [
 	}
 	unit := dbproxyUnitName(next.Port)
 	before, err := readDBProxyStats(ctx, h.statsPath(next.Port))
-	live := err == nil && before.Reloadable && password == "" && next.MaxClients == old.MaxClients
+	// The proxy fixes its listener, and with it the replication limit, at start.
+	live := err == nil && before.Reloadable && password == "" && next.MaxClients == old.MaxClients &&
+		next.Replication == old.Replication
 	if live {
 		if err := h.Systemctl(ctx, "reload", unit); err != nil {
 			return "", err
@@ -537,4 +541,12 @@ func portFree(port int) bool {
 	}
 	ln.Close()
 	return true
+}
+
+// valueOr is *p, or fallback when p is nil.
+func valueOr(p *int, fallback int) int {
+	if p == nil {
+		return fallback
+	}
+	return *p
 }
