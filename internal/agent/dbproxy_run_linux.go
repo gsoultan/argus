@@ -108,6 +108,9 @@ func dbproxyProxyConfig(cfg dbproxyConfig, upstream, creds string) pgproxy.Confi
 		Upstream:   upstream,
 		Userlist:   filepath.Join(creds, "userlist"),
 		MaxClients: cfg.MaxClients,
+		// Each replication client gets a Postgres connection of its own,
+		// outside Pool, for as long as it streams. Zero refuses them.
+		MaxReplicationClients: cfg.Replication,
 		Pool: pooling.Config{
 			MaxConns:      int32(cfg.MaxConns),
 			MaxConnsLimit: tunnel.PoolMaxConnsLimit,

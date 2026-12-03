@@ -161,8 +161,13 @@ Postgres's own local socket.
   held to half of the connections Postgres has free, and application
   connections at 3 times the database's connections now. A pool can be edited
   in place. A new server connection count applies live, by a reload, with no
-  application disconnected. A new application connection count or password
-  restarts the pool. An edit that does not take is put back. A pool does not
+  application disconnected. A new application connection count, replication
+  connection count or password restarts the pool. A pool can also pass
+  replication connections through, for change data capture such as Hermod's,
+  which no transaction pool can carry: each gets a Postgres connection of its
+  own for as long as it streams. That is off (0) unless set, because anyone
+  who can sign in to the pool can then read the WAL its role may; the role
+  needs the REPLICATION attribute. An edit that does not take is put back. A pool does not
   open the firewall; the Network panel does that.
 
 - **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps

@@ -176,6 +176,40 @@ describe('PoolingPanel', () => {
     await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.edit')?.pool).toEqual({ port: 6432, maxClients: 1500, password: 'new-pw' }))
   })
 
+  // CDC (Hermod's logical replication) cannot go through a transaction pool,
+  // so a pool passes replication connections through on Postgres connections
+  // of their own. Off unless asked: every client reaches Postgres as the one
+  // role, so it lets anyone who can sign in read that role's WAL.
+  it('sets up a pool that passes replication through only when asked', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [running] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up a pool' }))
+    fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'hermod' } })
+    fireEvent.change(screen.getByLabelText('Its password'), { target: { value: 'pw' } })
+    expect(screen.getByLabelText(/Replication connections/)).toHaveValue('0')
+    fireEvent.change(screen.getByLabelText(/Replication connections/), { target: { value: '2' } })
+    expect(screen.getByText(/needs the REPLICATION attribute/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Set up' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.setup')?.pool).toEqual(
+      { port: 6433, role: 'hermod', password: 'pw', maxConns: 20, maxClients: 1000, replication: 2 }))
+  })
+
+  it('shows how many replication connections a pool passes through', async () => {
+    const { admin } = fakeAdmin({ supported: true, pools: [{ ...running, replication: 2 }] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    expect(await screen.findByText('passes up to 2 replication connections (CDC)')).toBeInTheDocument()
+  })
+
+  it('turns replication on in an edit, with a restart of the pool', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [{ ...running, reloadable: true, replication: 0 }] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit the pool on port 6432' }))
+    fireEvent.change(screen.getByLabelText(/Replication connections/), { target: { value: '1' } })
+    expect(screen.getByText(/replication connections 0 → 1, with a restart of the pool/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.edit')?.pool).toEqual({ port: 6432, replication: 1 }))
+  })
+
   // A pool from an older agent cannot reload, so even a server connection
   // change restarts it; the form must not promise "live".
   it('does not promise a live change to a pool that cannot reload', async () => {

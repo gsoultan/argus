@@ -56,6 +56,13 @@ type PGPoolSpec struct {
 	// MaxClients how many application connections it accepts.
 	MaxConns   int `json:"maxConns,omitempty"`
 	MaxClients int `json:"maxClients,omitempty"`
+	// Replication is how many replication connections (a CDC consumer's
+	// replication=database stream) the pool passes through, each on a
+	// Postgres connection of its own outside the pool. Zero refuses them,
+	// the default: every client reaches Postgres as the one role, so this
+	// lets anyone who can sign in to the pool read the WAL that role may.
+	// A pointer so an edit can set zero; absent is no change.
+	Replication *int `json:"replication,omitempty"`
 }
 
 // Pooling limits: the pool must stay well under Postgres's own
@@ -65,6 +72,9 @@ const (
 	PoolMaxConnsLimit     = 500
 	PoolMaxClientsDefault = 1000
 	PoolMaxClientsLimit   = 20000
+	// Each replication connection holds a walsender, of which Postgres
+	// has max_wal_senders, ten by default.
+	PoolReplicationLimit = 64
 )
 
 var poolRole = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$-]{0,62}$`)
@@ -103,12 +113,25 @@ func ValidatePGPool(op *PGAdminOp) error {
 	if p.MaxClients < 1 || p.MaxClients > PoolMaxClientsLimit {
 		return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
 	}
+	if p.Replication == nil {
+		p.Replication = new(int)
+	}
+	return validatePoolReplication(p.Replication)
+}
+
+func validatePoolReplication(n *int) error {
+	if n != nil && (*n < 0 || *n > PoolReplicationLimit) {
+		return fmt.Errorf("replication connections must be between 0 and %d", PoolReplicationLimit)
+	}
 	return nil
 }
 
 func validatePoolEdit(p *PGPoolSpec) error {
-	if p.MaxConns == 0 && p.MaxClients == 0 && p.Password == "" {
-		return errors.New("nothing to change: give server connections, application connections or a new password")
+	if p.MaxConns == 0 && p.MaxClients == 0 && p.Password == "" && p.Replication == nil {
+		return errors.New("nothing to change: give server connections, application connections, replication connections or a new password")
+	}
+	if err := validatePoolReplication(p.Replication); err != nil {
+		return err
 	}
 	if p.MaxConns < 0 || p.MaxConns > PoolMaxConnsLimit {
 		return fmt.Errorf("server connections must be between 1 and %d", PoolMaxConnsLimit)
@@ -132,8 +155,19 @@ func PGPoolText(op PGAdminOp, database string) string {
 	if op.Kind == AdminPoolingEdit {
 		return poolEditText(*p)
 	}
-	return fmt.Sprintf("-- argus-dbproxy: pool %s as %s on port %d, up to %d server connections and %d application connections",
+	text := fmt.Sprintf("-- argus-dbproxy: pool %s as %s on port %d, up to %d server connections and %d application connections",
 		database, p.Role, p.Port, p.MaxConns, p.MaxClients)
+	if p.Replication != nil && *p.Replication > 0 {
+		text += fmt.Sprintf(", and %d replication connections", *p.Replication)
+	}
+	return text
+}
+
+func replicationText(n int) string {
+	if n == 0 {
+		return "no replication connections"
+	}
+	return fmt.Sprintf("up to %d replication connections", n)
 }
 
 func poolEditText(p PGPoolSpec) string {
@@ -143,6 +177,9 @@ func poolEditText(p PGPoolSpec) string {
 	}
 	if p.MaxClients > 0 {
 		parts = append(parts, fmt.Sprintf("up to %d application connections", p.MaxClients))
+	}
+	if p.Replication != nil {
+		parts = append(parts, replicationText(*p.Replication))
 	}
 	if p.Password != "" {
 		parts = append(parts, "the role's new password")
@@ -157,8 +194,11 @@ type PGPool struct {
 	Role       string `json:"role"`
 	MaxConns   int    `json:"maxConns"`
 	MaxClients int    `json:"maxClients"`
-	CreatedBy  string `json:"createdBy,omitempty"`
-	CreatedAt  string `json:"createdAt,omitempty"`
+	// Replication is how many replication connections the pool passes
+	// through; zero refuses them.
+	Replication int    `json:"replication"`
+	CreatedBy   string `json:"createdBy,omitempty"`
+	CreatedAt   string `json:"createdAt,omitempty"`
 	// Running is whether the service answers; Error says why not.
 	Running bool   `json:"running"`
 	Error   string `json:"error,omitempty"`
