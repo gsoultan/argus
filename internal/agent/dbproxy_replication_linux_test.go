@@ -210,10 +210,12 @@ func TestDBProxyPassesReplicationToARealPostgres(t *testing.T) {
 		t.Fatalf("query beside the stream: %v", err)
 	}
 	var senders int
-	if err := super.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'walsender' AND usename = $1", role).Scan(&senders); err != nil {
+	if err := super.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'walsender' AND usename = $1 AND application_name = 'argus-repl-test'", role).Scan(&senders); err != nil {
 		t.Fatal(err)
 	}
 	if senders != 1 {
-		t.Errorf("walsenders for the role = %d, want 1", senders)
+		// nextar v1.2.2 carries the client's application_name onto the
+		// walsender, which is how Hermod recognises its own slot holder.
+		t.Errorf("walsenders for the role named argus-repl-test = %d, want 1", senders)
 	}
 }
