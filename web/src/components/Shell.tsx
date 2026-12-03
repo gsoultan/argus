@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { notifyError } from '~/lib/notify'
 import {
   IconAlertTriangle, IconBuilding, IconCheck, IconSettings, IconChevronDown, IconInfoCircle, IconKey, IconLogout,
-  IconSearch, IconShieldLock, IconWorld,
+  IconPin, IconPinnedOff, IconSearch, IconShieldLock, IconWorld,
 } from '@tabler/icons-react'
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { SessionsProvider, useSessions } from '~/lib/sessions'
@@ -66,7 +66,7 @@ import { AlertBell } from '~/components/AlertBell'
 import { ControlUpdatingBanner, useControlUpdating } from '~/components/ControlUpdateBanner'
 import { ColorSchemeMenu } from '~/components/ColorSchemeMenu'
 import {
-  argusVersion, controlPlaneHost, isConfigured, isLive, logout, signOutEverywhere, switchOrganization,
+  argusVersion, controlPlaneHost, isConfigured, isLive, logout, setSignInOrganization, signOutEverywhere, switchOrganization,
   whoami, type Identity,
 } from '~/lib/live'
 import { onSessionExpired } from '~/lib/apiError'
@@ -704,6 +704,19 @@ function OrgSwitcher({ current, orgs }: {
       void queryClient.invalidateQueries({ queryKey: meQuery().queryKey })
     }
   }
+  // Which organization opens at sign-in. Only a choice for someone with
+  // more than one and no Global: Global's users always start in Global.
+  const canChoose = !global && others.length > 1
+  const chosen = others.find((o) => o.signInDefault)
+  const here = others.find((o) => o.id === current.id)
+  const choose = async (o: (typeof orgs)[number] | undefined) => {
+    try {
+      await setSignInOrganization(o?.slug ?? '')
+      void queryClient.invalidateQueries({ queryKey: meQuery().queryKey })
+    } catch (err) {
+      notifyError('Could not save which organization opens at sign-in', err)
+    }
+  }
   const mark = (on: boolean, color: string) => on ? <IconCheck size={14} color={`var(--mantine-color-${color}-6)`} /> : <Box w={14} />
   return (
     <Menu position="bottom-end" withinPortal width={280}>
@@ -749,8 +762,29 @@ function OrgSwitcher({ current, orgs }: {
           >
             {o.name}
             {o.home && others.length > 1 && !global && <Text span size={FS.micro} c="dimmed"> · home</Text>}
+            {canChoose && o.signInDefault && (
+              <Tooltip label="Opens when you sign in" withinPortal>
+                <Box component="span" ml={6} aria-label="opens when you sign in" style={{ verticalAlign: 'middle' }}>
+                  <IconPin size={12} color="var(--mantine-color-dimmed)" />
+                </Box>
+              </Tooltip>
+            )}
           </Menu.Item>
         ))}
+        {canChoose && here && (
+          <>
+            <Menu.Divider />
+            {chosen?.id === here.id ? (
+              <Menu.Item leftSection={<IconPinnedOff size={14} />} onClick={() => void choose(undefined)}>
+                Stop opening this at sign-in
+              </Menu.Item>
+            ) : (
+              <Menu.Item leftSection={<IconPin size={14} />} onClick={() => void choose(here)}>
+                Open {here.name} when I sign in
+              </Menu.Item>
+            )}
+          </>
+        )}
         {global && (
           <>
             <Menu.Divider />

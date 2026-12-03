@@ -31,6 +31,13 @@ context before any handler runs:
 - cookie, ticket or challenge: the `org` claim, read **unverified** by
   `auth.PeekTenant` and used only to choose which key to verify with.
 - `X-Argus-Org` header: sign-in and nothing else; ignored once a cookie exists.
+- a sign-in naming no organization (the console never asks any more) is
+  placed by the address, `sign_in_org.go`: each identity in `memberships`
+  (one per home, at most 4) is tried until the password matches; the
+  identity lands in the expired session's organization if still theirs,
+  else Global for Global's users, else their choice in
+  `argus_platform.sign_in_defaults` (`PUT /auth/sign-in-organization`,
+  set from the organization menu), else the first `OrganizationsFor` lists.
 - the QUIC tunnel has no request, so `admitQUIC` uses `scopeSecret`; `postEnroll`
   re-scopes from the token in its body, which `scope` could not see.
 

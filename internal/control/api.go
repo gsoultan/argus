@@ -378,6 +378,7 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/sessions/revoke", a.handleRevokeSessions)
 	mux.HandleFunc("GET /auth/me", a.handleMe)
 	mux.HandleFunc("POST /auth/switch", a.handleSwitchOrg)
+	mux.HandleFunc("PUT /auth/sign-in-organization", a.handleSignInDefault)
 	// First run: the first account, once, with a token read from the host.
 	mux.HandleFunc("GET /auth/setup", a.handleSetupStatus)
 	mux.HandleFunc("POST /auth/setup", a.limitLogin(a.handleSetup))

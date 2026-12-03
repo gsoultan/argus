@@ -267,6 +267,16 @@ CREATE TABLE IF NOT EXISTS argus_platform.memberships (
 	PRIMARY KEY (email, tenant_id)
 );
 CREATE INDEX IF NOT EXISTS memberships_identity ON argus_platform.memberships (email, home_tenant);
+-- The organization a person chose to open when they sign in, one per
+-- identity (sign_in_org.go). Only a preference: a sign-in checks it is still
+-- one of theirs, and falls back to the first when it is not.
+CREATE TABLE IF NOT EXISTS argus_platform.sign_in_defaults (
+	email       TEXT NOT NULL,
+	home_tenant TEXT NOT NULL REFERENCES argus_platform.tenants(id) ON DELETE CASCADE,
+	tenant_id   TEXT NOT NULL REFERENCES argus_platform.tenants(id) ON DELETE CASCADE,
+	set_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+	PRIMARY KEY (email, home_tenant)
+);
 -- Which organizations a person's home allows to have them, one row each
 -- (shared_people.go). Replaces the old "shareable with any organization"
 -- switch. Created once: on that first creation every organization a person
