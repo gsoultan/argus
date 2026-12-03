@@ -426,6 +426,16 @@ func DescribeUserAgent(ua string) (label, family string) {
 		pick("Chrome", "CriOS/"), pick("Firefox", "FxiOS/"), pick("Chrome", "Chrome/"):
 	case strings.Contains(ua, "Safari/") && pick("Safari", "Version/"):
 	case pick("curl", "curl/"):
+	case strings.Contains(ua, "AppleWebKit/"):
+		// Safari without its Version/ token. Safari leaves it out of some of
+		// its own requests (a web app added to the Dock, a service worker's
+		// fetch), so reading only Version/ made one Safari two browsers: the
+		// session cookie was bound to "Safari on macOS", the next request
+		// named "An unknown browser on macOS", and the binding check signed
+		// the person out as if their cookie had been stolen. Every browser
+		// that is not Safari but runs on WebKit says so above (CriOS/,
+		// FxiOS/, Chrome/, Edg/, OPR/).
+		browser = "Safari"
 	}
 	os := ""
 	switch {
