@@ -283,3 +283,18 @@ for the helper's life once the gauge says the link is under `linkVideoMin`
 1.6 s. The graphics pipeline (Windows' own H.264) is still ~2 fps at 500
 kbit/s; nothing here changes what Windows encodes. CI writes each 500 kbit/s
 run as a `::notice` (check annotations), the readable copy of the numbers.
+
+Screen sharing below 1 Mbit/s (2026-12-03): measure locally first with
+`TestScreenSimSlowLink` (screen_sim_linux_test.go: Xvfb + xterm, env-gated,
+pretended deflated link), not 45-minute CI runs. The gauge counts bytes
+before deflate. It had judged queueing only against the quickest ack, which
+on a link full from the first frame is already late: now also "queueing"
+(acks `linkQueueFor` past the round trip AND what is in flight takes as long
+at the acknowledged rate), the rate climbs only when what got through is
+within half of it (`full`), and `room` holds bytes in flight to the round
+trip (`base`, measured only on frames sent alone) plus `linkQueueFor`.
+`fit` gives its fresh places quietest row first (a typed letter beats a
+busy listing) and leaves half of each frame to owed tiles, so a busy corner
+cannot starve the rest. Busy half-screen + typing, 100 ms RTT, key p50/p95:
+250 kbit/s 2.5/7.1 s -> 0.35/0.6 s, 500 kbit/s 1.3/1.6 s -> 0.23/0.4 s,
+1 Mbit/s 0.68/0.83 -> ~0.35/0.55 s; typing alone 56 ms.

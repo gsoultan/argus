@@ -1331,7 +1331,7 @@ func (c *screenClient) grantLocked(floor bool) {
 	if c.holding || c.closed || c.helper == nil {
 		return
 	}
-	room := !c.acks || c.marked-c.acked < c.link.window()
+	room := !c.acks || c.link.room(c.marked-c.acked, time.Now())
 	if !room && !(floor && time.Since(c.granted) >= screenAckFloor) {
 		return
 	}

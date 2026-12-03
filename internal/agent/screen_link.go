@@ -37,6 +37,11 @@ const (
 	// linkProbeGap and linkProbe are how the rate climbs while the link has
 	// room: by an eighth, four times a second at most.
 	linkProbeGap = 250 * time.Millisecond
+	// linkQueueFor is the most of the link's time what is in flight may
+	// take before frames are taken to be queueing.
+	linkQueueFor = 200 * time.Millisecond
+	// linkBaseMin is the least the round trip is taken to be.
+	linkBaseMin = 5 * time.Millisecond
 	// linkCutGap is the least time between two cuts: one queue is one cut.
 	linkCutGap = 500 * time.Millisecond
 	// linkSpan is how far back what got through is measured over.
@@ -80,6 +85,11 @@ type linkPoint struct {
 	id    uint32
 	at    time.Time
 	bytes int64
+	// alone is every frame before this one having been acknowledged when
+	// it was marked: nothing but its own frame was ahead of it.
+	alone bool
+	// own is its frame's bytes.
+	own int64
 }
 
 // linkGauge reads the link from the browser's acknowledgements. It is the
@@ -92,7 +102,14 @@ type linkGauge struct {
 	least int
 	told  int // what the helper was last told
 
-	sent   int64 // bytes written toward the browser
+	sent  int64 // bytes written toward the browser
+	acked int64 // of those, what the browser has acknowledged
+	// base is the round trip with no queue: the quickest acknowledgement
+	// of a frame that went alone, less the time the frame took to cross.
+	// A frame behind others says nothing of it: on a full link
+	// acknowledgements come at the link's rate whatever the round trip.
+	base   time.Duration
+	marked int64 // g.sent at the last mark
 	points [64]linkPoint
 	// got is what had been delivered at each of the last acknowledgements,
 	// for the rate over linkSpan.
@@ -127,7 +144,9 @@ func screenMotionBits(width, height int) int {
 
 // mark notes that mark id was written now, after everything sent so far.
 func (g *linkGauge) mark(id uint32, now time.Time) {
-	g.points[id%uint32(len(g.points))] = linkPoint{id: id, at: now, bytes: g.sent}
+	g.points[id%uint32(len(g.points))] = linkPoint{id: id, at: now, bytes: g.sent,
+		alone: g.acked >= g.marked, own: g.sent - g.marked}
+	g.marked = g.sent
 }
 
 // ack takes the browser's acknowledgement of mark id and returns how long
@@ -140,14 +159,20 @@ func (g *linkGauge) ack(id uint32, now time.Time) (time.Duration, bool) {
 	took := now.Sub(p.at)
 	g.got[g.gotN%len(g.got)] = linkPoint{id: id, at: now, bytes: p.bytes}
 	g.gotN++
+	g.acked = max(g.acked, p.bytes)
 	if g.best == 0 || took < g.best {
 		g.best = took
+	}
+	if through := g.through(now); through > 0 && p.alone {
+		if b := max(took-bitsFor(p.own, through), linkBaseMin); g.base == 0 || b < g.base {
+			g.base = b
+		}
 	}
 	if g.max == 0 {
 		return took, true
 	}
-	if took <= 2*g.best+linkSlack {
-		if g.rate < g.max && now.Sub(g.probed) >= linkProbeGap {
+	if took <= 2*g.best+linkSlack && !g.queueing(p, took, now) {
+		if g.rate < g.max && now.Sub(g.probed) >= linkProbeGap && g.full(now) {
 			g.rate = min(g.rate+g.rate/8, g.max)
 			g.probed = now
 		}
@@ -166,6 +191,38 @@ func (g *linkGauge) ack(id uint32, now time.Time) (time.Duration, bool) {
 		g.cut, g.probed = now, now
 	}
 	return took, true
+}
+
+// full is what got through over the last linkSpan coming within half of
+// the rate: only then does a quick acknowledgement say much about whether
+// the link has room for more. Frames held back by something else (the
+// window, a quiet screen) are quick whatever the link carries, and a rate
+// raised on them is a guess. Raised that way behind 250 kbit/s it reached
+// no limit at all, and the next frame that changed all over was a second
+// and a half of link.
+func (g *linkGauge) full(now time.Time) bool {
+	through := g.through(now)
+	return through != 0 && through*2 >= g.rate
+}
+
+// queueing is mark p having come back linkQueueFor later than the round
+// trip, with what was written after it taking as long again to cross at
+// the rate the browser has been acknowledging: frames are waiting behind
+// each other, whatever the quickest acknowledgement was. A link that was
+// full from the first frame has no quick one to compare with. Both are
+// asked: a fast link after a quiet spell has acknowledged little, and a
+// burst on it looks long by that measure alone, but comes back at once.
+func (g *linkGauge) queueing(p linkPoint, took time.Duration, now time.Time) bool {
+	through := g.through(now)
+	if through == 0 || took-g.base <= linkQueueFor {
+		return false
+	}
+	return bitsFor(g.sent-p.bytes, through) > linkQueueFor
+}
+
+// bitsFor is how long bytes take to cross at bits a second.
+func bitsFor(bytes int64, bits int) time.Duration {
+	return time.Duration(float64(bytes*8) / float64(bits) * float64(time.Second))
 }
 
 // through is what the browser acknowledged over the last linkSpan, in bits
@@ -221,7 +278,33 @@ func (g *linkGauge) tell() (uint32, bool) {
 // window is how many frames may be in flight: two, and more on a link whose
 // round trip is long, where two would hold the frame rate to the round trip.
 func (g *linkGauge) window() uint32 {
-	return uint32(min(max(1+int(g.best/screenWindowPer), screenWindow), screenWindowMax))
+	rtt := g.best
+	if g.base != 0 {
+		rtt = g.base
+	}
+	return uint32(min(max(1+int(rtt/screenWindowPer), screenWindow), screenWindowMax))
+}
+
+// room says whether another frame may go, with frames in flight: fewer than
+// the window, and what is in flight crossing the link in no more than the
+// round trip and linkQueueFor. Frames of a screen that is changing all over
+// can each be a good part of a second on a slow link, and a window of them
+// is what a keystroke waits behind.
+func (g *linkGauge) room(frames uint32, now time.Time) bool {
+	if frames >= g.window() {
+		return false
+	}
+	if frames == 0 {
+		return true
+	}
+	// After a quiet spell little got through, and a fast link is held to
+	// a frame at a time until acknowledgements say what it carries: a
+	// round trip or two, which on a fast link is nothing.
+	through := g.through(now)
+	if through == 0 {
+		return true
+	}
+	return bitsFor(g.sent-g.acked, through) < g.base+linkQueueFor
 }
 
 func encodeRate(bits uint32) []byte {
