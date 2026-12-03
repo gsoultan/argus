@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ActionIcon, Badge, Box, Button, Code, Group, Loader, NumberInput, PasswordInput, ScrollArea, Stack, Table, Text, TextInput, Tooltip,
 } from '@mantine/core'
-import { IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconPencil, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { AnchorLink } from '~/components/links'
 import { FS, SP } from '~/theme'
 import { PanelFrame, SAFE, type AdminPanelProps } from '~/components/DatabaseAdmin'
@@ -14,10 +14,15 @@ one port; applications connect to it with the role's usual password and
 reach Postgres as that role, through at most "server connections" real
 connections however many of them connect.
 
-Setup and remove are admin operations (pooling.setup, pooling.remove):
-recorded before they run, with the password redacted. The agent proves the
-password before it writes anything, and signs in through the new pool
-before it calls it done; a pool that does not work is taken away again.
+Setup, edit and remove are admin operations (pooling.setup, pooling.edit,
+pooling.remove): recorded before they run, with the password redacted. The
+agent proves the password before it writes anything, and signs in through
+the new pool before it calls it done; a pool that does not work is taken
+away again, and an edit that does not take is put back.
+
+The sizes are suggested from what the agent reads on the server (sizing):
+its cores, and the connections Postgres has free. Each suggestion keeps its
+reason under the field, so a person can see why before they change it.
 */
 
 export interface PGPool {
@@ -39,6 +44,19 @@ export interface PGPool {
   waitedMs: number
   timeouts: number
   startedAt?: string
+  /** The pool takes a new server connection count live; one from an older agent is restarted instead. */
+  reloadable?: boolean
+}
+
+/** What the agent read to suggest sizes from (tunnel.PGPoolSizing). */
+export interface PGPoolSizing {
+  cpus: number
+  maxConnections: number
+  /** superuser_reserved_connections plus reserved_connections. */
+  reserved: number
+  /** Client connections to the whole server now, and to this database. */
+  inUse: number
+  onDatabase: number
 }
 
 export interface PGPooling {
@@ -47,6 +65,8 @@ export interface PGPooling {
   /** Why it cannot run, as a code (tunnel.Pooling*); an older agent sends why alone. */
   reason?: PoolingReason
   pools: PGPool[]
+  /** Absent from an older agent, or when Postgres would not say. */
+  sizing?: PGPoolSizing
 }
 
 export type PoolingReason = 'not_linux' | 'no_systemd' | 'not_root' | 'no_program' | 'elsewhere'
@@ -83,12 +103,66 @@ export function nextPoolPort(pgPort: number, pools: PGPool[], poolerPort = 0): n
   return port
 }
 
+export const POOL_MAX_CONNS = 500
+export const POOL_MAX_CLIENTS = 20000
+
+/** Connections Postgres has left for anyone who is not a superuser. */
+export function freeConnections(z: PGPoolSizing): number {
+  return Math.max(0, z.maxConnections - z.reserved - z.inUse)
+}
+
+export interface PoolSuggestion {
+  maxConns: number
+  maxClients: number
+  connsWhy: string
+  clientsWhy: string
+}
+
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
+
+/**
+ * Suggested sizes and why. Server connections: two per core, which keeps
+ * every core busy while some connections wait on disk or the network, held
+ * to half of what Postgres has free so other applications keep room.
+ * Application connections: three times the connections to this database
+ * now, rounded up to a hundred, for restarts and growth; at least 100.
+ */
+export function suggestPool(z: PGPoolSizing, database: string): PoolSuggestion {
+  const free = freeConnections(z)
+  const perCore = 2 * Math.max(1, z.cpus)
+  const half = Math.floor(free / 2)
+  const maxConns = clamp(Math.min(perCore, half), 1, POOL_MAX_CONNS)
+  const room = `Postgres has ${free} free (${z.maxConnections} max, ${z.reserved} reserved, ${z.inUse} in use)`
+  const connsWhy = perCore <= half
+    ? `2 per CPU core: this server has ${z.cpus}. ${room}, so ${maxConns} leaves plenty for other applications.`
+    : `2 per CPU core would be ${perCore}, but ${room}, so this is held to half of that.`
+  const triple = 3 * z.onDatabase
+  const maxClients = clamp(Math.max(100, Math.ceil(triple / 100) * 100), 1, POOL_MAX_CLIENTS)
+  const clientsWhy = triple > 100
+    ? `3 × the ${z.onDatabase} connections to ${database} now, rounded up, for restarts and growth.`
+    : `At least 100: ${database} has ${z.onDatabase} connection${z.onDatabase === 1 ? '' : 's'} now, and applications open more when they restart.`
+  return { maxConns, maxClients, connsWhy, clientsWhy }
+}
+
+/**
+ * A warning when a pool would take more server connections than Postgres
+ * has free. grown is what the pool adds: all of it for a new pool, the
+ * difference for an edit.
+ */
+export function connsWarning(grown: number, z?: PGPoolSizing): string | undefined {
+  if (!z || grown <= 0) return undefined
+  const free = freeConnections(z)
+  if (grown <= free) return undefined
+  return `Postgres has only ${free} connections free. Past that, the pool and other applications are refused with “too many clients”.`
+}
+
 export function PoolingPanel(props: PoolingPanelProps) {
   const { narrow, onBack, admin, level, hostname, database, pgPort, poolerPort = 0, assetId } = props
   const [data, setData] = useState<PGPooling | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<number | null>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
@@ -154,13 +228,20 @@ export function PoolingPanel(props: PoolingPanelProps) {
               {data.pools.length === 0 && !adding && (
                 <Text size={FS.body} c="dimmed">No pool runs in front of {database} yet.</Text>
               )}
-              {data.pools.length > 0 && <PoolTable pools={data.pools} hostname={hostname} narrow={narrow} busy={busy} onRemove={remove} />}
+              {data.pools.length > 0 && (
+                <PoolTable pools={data.pools} hostname={hostname} narrow={narrow} busy={busy} onRemove={remove}
+                  onEdit={level === 'dba' ? (port) => { setEditing(port); setAdding(false) } : undefined} />
+              )}
+              {editing !== null && data.pools.some((p) => p.port === editing) && (
+                <EditForm key={editing} admin={admin} pool={data.pools.find((p) => p.port === editing)!} sizing={data.sizing}
+                  onDone={(d) => { setData(d); setEditing(null) }} onCancel={() => setEditing(null)} />
+              )}
               {adding ? (
-                <SetupForm admin={admin} pgPort={pgPort} poolerPort={poolerPort} pools={data.pools} database={database}
+                <SetupForm admin={admin} pgPort={pgPort} poolerPort={poolerPort} pools={data.pools} database={database} sizing={data.sizing}
                   onDone={(d) => { setData(d); setAdding(false) }} onCancel={() => setAdding(false)} />
               ) : (
                 <Group>
-                  <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setAdding(true)} disabled={level !== 'dba'}>Set up a pool</Button>
+                  <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => { setAdding(true); setEditing(null) }} disabled={level !== 'dba'}>Set up a pool</Button>
                 </Group>
               )}
             </>
@@ -188,8 +269,8 @@ function Unavailable({ why, reason, assetId }: { why?: string; reason?: PoolingR
   )
 }
 
-function PoolTable({ pools, hostname, narrow, busy, onRemove }: {
-  pools: PGPool[]; hostname: string; narrow: boolean; busy: boolean; onRemove: (port: number) => void
+function PoolTable({ pools, hostname, narrow, busy, onRemove, onEdit }: {
+  pools: PGPool[]; hostname: string; narrow: boolean; busy: boolean; onRemove: (port: number) => void; onEdit?: (port: number) => void
 }) {
   const [confirm, setConfirm] = useState<number | null>(null)
   return (
@@ -226,9 +307,16 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove }: {
                   <Button size="compact-xs" variant="default" onClick={() => setConfirm(null)}>Keep</Button>
                 </Group>
               ) : (
-                <Tooltip label="Stop this pool and remove it from the server. Applications using its port lose their connection." withArrow multiline w={260}>
-                  <ActionIcon variant="subtle" color="rose" aria-label={`Remove the pool on port ${p.port}`} onClick={() => setConfirm(p.port)}><IconTrash size={14} /></ActionIcon>
-                </Tooltip>
+                <Group gap={2} wrap="nowrap">
+                  {onEdit && (
+                    <Tooltip label="Change its sizes or the role’s password" withArrow>
+                      <ActionIcon variant="subtle" aria-label={`Edit the pool on port ${p.port}`} onClick={() => onEdit(p.port)}><IconPencil size={14} /></ActionIcon>
+                    </Tooltip>
+                  )}
+                  <Tooltip label="Stop this pool and remove it from the server. Applications using its port lose their connection." withArrow multiline w={260}>
+                    <ActionIcon variant="subtle" color="rose" aria-label={`Remove the pool on port ${p.port}`} onClick={() => setConfirm(p.port)}><IconTrash size={14} /></ActionIcon>
+                  </Tooltip>
+                </Group>
               )}
             </Table.Td>
           </Table.Tr>
@@ -238,15 +326,16 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove }: {
   )
 }
 
-function SetupForm({ admin, pgPort, poolerPort, pools, database, onDone, onCancel }: {
+function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone, onCancel }: {
   admin: AdminPanelProps['admin']; pgPort: number; poolerPort: number; pools: PGPool[]; database: string
-  onDone: (d: PGPooling) => void; onCancel: () => void
+  sizing?: PGPoolSizing; onDone: (d: PGPooling) => void; onCancel: () => void
 }) {
+  const [suggested] = useState(() => (sizing ? suggestPool(sizing, database) : undefined))
   const [role, setRole] = useState('')
   const [password, setPassword] = useState('')
   const [port, setPort] = useState<number>(() => nextPoolPort(pgPort, pools, poolerPort))
-  const [maxConns, setMaxConns] = useState<number>(20)
-  const [maxClients, setMaxClients] = useState<number>(1000)
+  const [maxConns, setMaxConns] = useState<number>(suggested?.maxConns ?? 20)
+  const [maxClients, setMaxClients] = useState<number>(suggested?.maxClients ?? 1000)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const roleOk = SAFE.test(role)
@@ -277,16 +366,125 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, onDone, onCance
             autoComplete="new-password" />
           <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1024} max={65535} allowDecimal={false}
             error={port === pgPort ? 'Postgres’s own port' : port === poolerPort ? 'PgBouncer’s port' : undefined} />
-          <NumberInput label="Server connections" size="xs" w={150} value={maxConns} onChange={(v) => setMaxConns(Number(v) || 0)} min={1} max={500} allowDecimal={false} />
-          <NumberInput label="Application connections" size="xs" w={170} value={maxClients} onChange={(v) => setMaxClients(Number(v) || 0)} min={1} max={20000} allowDecimal={false} />
+        </Group>
+        <Group gap="md" align="flex-start" wrap="wrap">
+          <SizeInput label="Server connections" value={maxConns} onChange={setMaxConns} max={POOL_MAX_CONNS}
+            suggested={suggested?.maxConns} why={suggested?.connsWhy} warning={connsWarning(maxConns, sizing)} />
+          <SizeInput label="Application connections" value={maxClients} onChange={setMaxClients} max={POOL_MAX_CLIENTS}
+            suggested={suggested?.maxClients} why={suggested?.clientsWhy} />
         </Group>
         <Text size={FS.micro} c="dimmed">
           The pool listens on every interface of the server. Applications on other machines also need the port open: see Network.
-          Keep server connections well under Postgres’s max_connections.
+          {!suggested && ' Keep server connections well under Postgres’s max_connections.'}
         </Text>
         {err && <Text size={FS.meta} c="rose">{err}</Text>}
         <Group gap="xs">
           <Button size="xs" onClick={() => void submit()} loading={busy} disabled={!ready}>Set up</Button>
+          <Button size="xs" variant="default" onClick={onCancel} disabled={busy}>Cancel</Button>
+        </Group>
+      </Stack>
+    </Box>
+  )
+}
+
+/** A size with its suggestion: the reason stays under it, and a value typed over it is marked as the person's own. */
+function SizeInput({ label, value, onChange, max, suggested, why, warning, note }: {
+  label: string; value: number; onChange: (n: number) => void; max: number
+  suggested?: number; why?: string; warning?: string; note?: React.ReactNode
+}) {
+  return (
+    <Stack gap={4} w={300}>
+      <NumberInput size="xs" value={value} onChange={(v) => onChange(Number(v) || 0)} min={1} max={max} allowDecimal={false}
+        label={(
+          <Group gap={6} component="span" wrap="nowrap">
+            <span>{label}</span>
+            {suggested !== undefined && value === suggested && <Badge size="xs" variant="light">Suggested</Badge>}
+          </Group>
+        )}
+        error={warning} />
+      {why && (
+        <Text size={FS.micro} c="dimmed">
+          {value !== suggested && suggested !== undefined ? `Suggested ${suggested}. ` : ''}{why}
+        </Text>
+      )}
+      {note && <Text size={FS.micro} c="dimmed">{note}</Text>}
+    </Stack>
+  )
+}
+
+/**
+ * Change a pool in place. A new server connection count is applied live on
+ * a pool that can reload; application connections and a new password
+ * restart it, because they are the listener's and the service's start-up
+ * credentials. Only what changed is sent.
+ */
+function EditForm({ admin, pool, sizing, onDone, onCancel }: {
+  admin: AdminPanelProps['admin']; pool: PGPool; sizing?: PGPoolSizing
+  onDone: (d: PGPooling) => void; onCancel: () => void
+}) {
+  const [suggested] = useState(() => (sizing ? suggestPool(sizing, pool.database) : undefined))
+  const [maxConns, setMaxConns] = useState(pool.maxConns)
+  const [maxClients, setMaxClients] = useState(pool.maxClients)
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const connsChanged = maxConns !== pool.maxConns
+  const clientsChanged = maxClients !== pool.maxClients
+  const restarts = clientsChanged || password !== '' || (connsChanged && !pool.reloadable)
+  const valid = maxConns >= 1 && maxConns <= POOL_MAX_CONNS && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS
+  const ready = valid && (connsChanged || clientsChanged || password !== '')
+
+  const changes = [
+    connsChanged && `server connections ${pool.maxConns} → ${maxConns}`,
+    clientsChanged && `application connections ${pool.maxClients} → ${maxClients}`,
+    password !== '' && 'the role’s new password',
+  ].filter(Boolean).join(', ')
+
+  const submit = async () => {
+    setBusy(true)
+    setErr(null)
+    const r = await admin<PGPooling>({
+      kind: 'pooling.edit',
+      pool: {
+        port: pool.port,
+        ...(connsChanged ? { maxConns } : {}),
+        ...(clientsChanged ? { maxClients } : {}),
+        ...(password ? { password } : {}),
+      },
+    })
+    setBusy(false)
+    if (r.error || !r.data) { setErr(r.error?.error ?? 'failed'); return }
+    setPassword('')
+    onDone(r.data)
+  }
+
+  return (
+    <Box p="sm" style={{ border: '1px solid var(--mantine-color-default-border)', borderRadius: 8 }}>
+      <Stack gap={SP.cozy}>
+        <Text size={FS.body} fw={600}>Edit the pool on port {pool.port}</Text>
+        <Group gap="md" align="flex-start" wrap="wrap">
+          <SizeInput label="Server connections" value={maxConns} onChange={setMaxConns} max={POOL_MAX_CONNS}
+            suggested={suggested?.maxConns} why={suggested?.connsWhy} warning={connsWarning(maxConns - pool.maxConns, sizing)}
+            note={pool.reloadable
+              ? <>Was {pool.maxConns}. <b>Applied live</b>: no application is disconnected. Lowering it takes effect as connections come free.</>
+              : <>Was {pool.maxConns}. This pool was started by an older agent, so the change <b>restarts it</b> once; after that, changes apply live.</>} />
+          <SizeInput label="Application connections" value={maxClients} onChange={setMaxClients} max={POOL_MAX_CLIENTS}
+            suggested={suggested?.maxClients} why={suggested?.clientsWhy}
+            note={<>Was {pool.maxClients}. Changing this <b>restarts the pool</b>: connected applications reconnect, about a second.</>} />
+          <Stack gap={4} w={240}>
+            <PasswordInput label="New password for the role" size="xs" value={password} onChange={(e) => setPassword(e.currentTarget.value)}
+              autoComplete="new-password" placeholder="unchanged" />
+            <Text size={FS.micro} c="dimmed">Only after the role’s password changed in Postgres. Argus checks it first, then restarts the pool.</Text>
+          </Stack>
+        </Group>
+        {ready && (
+          <Text size={FS.meta}>
+            Will apply: {changes}, {restarts ? 'with a restart of the pool' : 'live'}. Recorded in the audit trail before it runs.
+          </Text>
+        )}
+        {err && <Text size={FS.meta} c="rose">{err}</Text>}
+        <Group gap="xs">
+          <Button size="xs" onClick={() => void submit()} loading={busy} disabled={!ready}>Save</Button>
           <Button size="xs" variant="default" onClick={onCancel} disabled={busy}>Cancel</Button>
         </Group>
       </Stack>

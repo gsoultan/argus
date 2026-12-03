@@ -156,8 +156,14 @@ Postgres's own local socket.
   application. Hundreds of application connections run on a few real ones.
   Argus checks the password before it installs anything, signs in through the
   new pool before calling it done, and removes it again if that fails.
-  Setting up and removing are recorded like any change. A pool does not open
-  the firewall; the Network panel does that.
+  Setting up, editing and removing are recorded like any change. The form
+  suggests sizes, each with its reason: server connections at 2 per CPU core,
+  held to half of the connections Postgres has free, and application
+  connections at 3 times the database's connections now. A pool can be edited
+  in place. A new server connection count applies live, by a reload, with no
+  application disconnected. A new application connection count or password
+  restarts the pool. An edit that does not take is put back. A pool does not
+  open the firewall; the Network panel does that.
 
 - **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps
   them on the server, in control-plane storage or both, and restores any of

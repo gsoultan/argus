@@ -421,7 +421,7 @@ Windows poller, so the runtime is `//go:build linux`).
   as that same role over 127.0.0.1 (a dynamic user cannot pass peer auth),
   so Postgres permissions and audit see the application, never a shared
   pooler account. pgproxy has a single upstream role by design.
-- Admin ops `pooling.list` (read), `pooling.setup`, `pooling.remove`
+- Admin ops `pooling.list` (read), `pooling.setup`, `pooling.edit`, `pooling.remove`
   (tunnel/pgpool.go). `PGAdminOp.Pool.Password` is redacted by `Redacted()`
   and never in `PGPoolText`, the recorded text. Recorded before running.
 - Files: /etc/argus/dbproxy/<port>.json (0644, no secret), .upstream and
@@ -432,6 +432,16 @@ Windows poller, so the runtime is `//go:build linux`).
   through the new port after starting, and removes everything on any
   failure. Remove of a missing pool succeeds. It never opens the firewall;
   the panel points at Network.
+- Edit (`host.edit`): a zero field keeps what the pool has. MaxConns alone
+  on a pool whose stats say `reloadable` = `systemctl reload` (unit has
+  ExecReload=kill -HUP; runDBProxy re-reads the json and calls
+  proxy.Reload, MaxConnsLimit = PoolMaxConnsLimit). Anything else = restart
+  (MaxClients is the listener's, credentials are snapshotted at start). Never
+  SIGHUP a pool without `reloadable`: an old binary dies of it, and
+  Restart=on-failure treats SIGHUP as clean. Success = stats show the new
+  MaxConns after more `reloads`; failure = files put back + restart.
+- `pooling.list` carries `sizing` (cores, max_connections, reserved, in use,
+  on this database); the panel's `suggestPool` turns it into suggestions.
 - `TestDBProxyPoolsARealPostgres` (needs ARGUS_TEST_PG_SUPER_DSN) runs the
   real loop: 5 clients on <= 2 backends, each as its own role.
 - Unavailable is a code as well as words: `PGPooling.Reason` is one of

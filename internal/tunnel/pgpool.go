@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 /*
@@ -30,14 +31,19 @@ const (
 	AdminPoolingSetup = "pooling.setup"
 	// AdminPoolingRemove stops one and removes what setup installed.
 	AdminPoolingRemove = "pooling.remove"
+	// AdminPoolingEdit changes a pool in place: its server connections,
+	// application connections or the role's password.
+	AdminPoolingEdit = "pooling.edit"
 )
 
 // PoolingKind says whether kind is one of the pooling operations.
 func PoolingKind(kind string) bool {
-	return kind == AdminPoolingList || kind == AdminPoolingSetup || kind == AdminPoolingRemove
+	return kind == AdminPoolingList || kind == AdminPoolingSetup || kind == AdminPoolingRemove || kind == AdminPoolingEdit
 }
 
-// PGPoolSpec is what pooling.setup and pooling.remove are given.
+// PGPoolSpec is what pooling.setup, pooling.edit and pooling.remove are
+// given. For an edit, Role is not used, and a zero or empty field keeps what
+// the pool has.
 type PGPoolSpec struct {
 	// Port the pool listens on, on every interface of the server.
 	Port int `json:"port"`
@@ -76,6 +82,9 @@ func ValidatePGPool(op *PGAdminOp) error {
 	if op.Kind == AdminPoolingRemove {
 		return nil
 	}
+	if op.Kind == AdminPoolingEdit {
+		return validatePoolEdit(p)
+	}
 	if !poolRole.MatchString(p.Role) {
 		return errors.New("the role must be a plain Postgres role name")
 	}
@@ -97,6 +106,19 @@ func ValidatePGPool(op *PGAdminOp) error {
 	return nil
 }
 
+func validatePoolEdit(p *PGPoolSpec) error {
+	if p.MaxConns == 0 && p.MaxClients == 0 && p.Password == "" {
+		return errors.New("nothing to change: give server connections, application connections or a new password")
+	}
+	if p.MaxConns < 0 || p.MaxConns > PoolMaxConnsLimit {
+		return fmt.Errorf("server connections must be between 1 and %d", PoolMaxConnsLimit)
+	}
+	if p.MaxClients < 0 || p.MaxClients > PoolMaxClientsLimit {
+		return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
+	}
+	return nil
+}
+
 // PGPoolText is what a pooling change records: what it does, never the
 // password.
 func PGPoolText(op PGAdminOp, database string) string {
@@ -107,8 +129,25 @@ func PGPoolText(op PGAdminOp, database string) string {
 	if op.Kind == AdminPoolingRemove {
 		return fmt.Sprintf("-- argus-dbproxy: stop and remove the pool on port %d", p.Port)
 	}
+	if op.Kind == AdminPoolingEdit {
+		return poolEditText(*p)
+	}
 	return fmt.Sprintf("-- argus-dbproxy: pool %s as %s on port %d, up to %d server connections and %d application connections",
 		database, p.Role, p.Port, p.MaxConns, p.MaxClients)
+}
+
+func poolEditText(p PGPoolSpec) string {
+	var parts []string
+	if p.MaxConns > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d server connections", p.MaxConns))
+	}
+	if p.MaxClients > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d application connections", p.MaxClients))
+	}
+	if p.Password != "" {
+		parts = append(parts, "the role's new password")
+	}
+	return fmt.Sprintf("-- argus-dbproxy: change the pool on port %d to %s", p.Port, strings.Join(parts, ", "))
 }
 
 // PGPool is one pool, as pooling.list reports it.
@@ -134,6 +173,28 @@ type PGPool struct {
 	WaitedMS  int64  `json:"waitedMs"`
 	Timeouts  int64  `json:"timeouts"`
 	StartedAt string `json:"startedAt,omitempty"`
+	// Reloadable is whether the running pool takes a new server connection
+	// count without a restart. A pool started by an older agent does not,
+	// and an edit restarts it instead.
+	Reloadable bool `json:"reloadable,omitempty"`
+}
+
+// PGPoolSizing is what the console suggests a pool's sizes from: the
+// server's cores and what Postgres has room for. Every count is read when
+// the list is; an older agent, or a read that failed, sends none.
+type PGPoolSizing struct {
+	// CPUs is the database server's logical cores.
+	CPUs int `json:"cpus"`
+	// MaxConnections is Postgres's max_connections, and Reserved what of it
+	// only superusers (superuser_reserved_connections) or roles with
+	// pg_use_reserved_connections (reserved_connections, Postgres 16 and
+	// later) may use.
+	MaxConnections int `json:"maxConnections"`
+	Reserved       int `json:"reserved"`
+	// InUse is client connections to the whole server now; OnDatabase those
+	// to this database.
+	InUse      int `json:"inUse"`
+	OnDatabase int `json:"onDatabase"`
 }
 
 // PGPooling answers pooling.list, and a setup or remove with the list after.
@@ -146,6 +207,9 @@ type PGPooling struct {
 	Why       string   `json:"why,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
 	Pools     []PGPool `json:"pools"`
+	// Sizing is what the suggested sizes are worked out from, when it could
+	// be read.
+	Sizing *PGPoolSizing `json:"sizing,omitempty"`
 }
 
 // Why a server cannot run argus-dbproxy, as PGPooling.Reason carries it.

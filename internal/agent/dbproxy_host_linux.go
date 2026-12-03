@@ -108,6 +108,8 @@ func (h dbproxyHost) unit(c dbproxyConfig) string {
 		"",
 		"[Service]",
 		fmt.Sprintf("ExecStart=%s dbproxy %s.json", h.Executable, base),
+		// A reload applies a new server connection count live (pooling.edit).
+		"ExecReload=/bin/kill -HUP $MAINPID",
 		"DynamicUser=yes",
 		fmt.Sprintf("LoadCredential=upstream:%s.upstream", base),
 		fmt.Sprintf("LoadCredential=userlist:%s.userlist", base),
@@ -175,6 +177,7 @@ func (h dbproxyHost) list(ctx context.Context, database string) []tunnel.PGPool 
 			p.Running, p.Clients, p.Waiting = true, st.Clients, st.Waiting
 			p.Total, p.Idle, p.InUse = st.Total, st.Idle, st.InUse
 			p.Acquires, p.WaitedMS, p.Timeouts, p.StartedAt = st.Acquires, st.WaitedMS, st.Timeouts, st.StartedAt
+			p.Reloadable = st.Reloadable
 		}
 		out = append(out, p)
 	}
@@ -205,23 +208,12 @@ func (h dbproxyHost) setup(ctx context.Context, db tunnel.GrantDB, spec tunnel.P
 	if err := h.SignIn(ctx, db.Port, spec.Role, spec.Password, db.Name, 1); err != nil {
 		return fmt.Errorf("Postgres refused %s with that password over 127.0.0.1: %w", spec.Role, err)
 	}
-	verifier, err := pgproxy.HashPassword(spec.Password)
-	if err != nil {
-		return err
-	}
 	c := dbproxyConfig{Database: db.Name, Role: spec.Role, Port: spec.Port, Listen: net.JoinHostPort("", strconv.Itoa(spec.Port)),
 		UpstreamPort: db.Port, MaxConns: spec.MaxConns, MaxClients: spec.MaxClients,
 		CreatedBy: by, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
-	conf, _ := json.MarshalIndent(c, "", "  ")
-	files := []struct {
-		path string
-		body string
-		mode os.FileMode
-	}{
-		{h.path(c.Port, ".upstream"), upstreamURL(c, spec.Password) + "\n", 0o600},
-		{h.path(c.Port, ".userlist"), c.Role + ":" + verifier + "\n", 0o600},
-		{h.path(c.Port, ".json"), string(conf) + "\n", 0o644},
-		{h.unitPath(c.Port), h.unit(c), 0o644},
+	files, err := h.files(c, spec.Password)
+	if err != nil {
+		return err
 	}
 	undo := func() { _ = h.remove(context.WithoutCancel(ctx), c.Port) }
 	if err := os.MkdirAll(h.dir(), 0o755); err != nil {
@@ -248,6 +240,197 @@ func (h dbproxyHost) setup(ctx context.Context, db tunnel.GrantDB, spec tunnel.P
 		return fmt.Errorf("the pool started but signing in through port %d failed, so it was removed again: %w", c.Port, err)
 	}
 	return nil
+}
+
+// poolFile is one file a pool is made of.
+type poolFile struct {
+	path string
+	body string
+	mode os.FileMode
+}
+
+// files is what a pool is installed as. Without a password, the two secrets
+// are left out: an edit that keeps the password keeps the files that hold it.
+func (h dbproxyHost) files(c dbproxyConfig, password string) ([]poolFile, error) {
+	conf, _ := json.MarshalIndent(c, "", "  ")
+	out := []poolFile{
+		{h.path(c.Port, ".json"), string(conf) + "\n", 0o644},
+		{h.unitPath(c.Port), h.unit(c), 0o644},
+	}
+	if password == "" {
+		return out, nil
+	}
+	verifier, err := pgproxy.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	return append([]poolFile{
+		{h.path(c.Port, ".upstream"), upstreamURL(c, password) + "\n", 0o600},
+		{h.path(c.Port, ".userlist"), c.Role + ":" + verifier + "\n", 0o600},
+	}, out...), nil
+}
+
+// edit changes a pool in place and says how: "POOL RELOAD" when a new
+// server connection count was applied live, "POOL RESTART" when the pool
+// was restarted and its clients reconnected. Only the server connection
+// count can change live: the application connection count is the
+// listener's, and systemd hands the password over only at start. A pool
+// started by an older agent cannot reload, and is restarted.
+//
+// The new password is proved before anything is written, as for setup. If
+// the pool does not come back as asked, the files are put back as they were
+// and it is restarted on them.
+func (h dbproxyHost) edit(ctx context.Context, db tunnel.GrantDB, spec tunnel.PGPoolSpec) (string, error) {
+	old, err := readDBProxyConfig(h.path(spec.Port, ".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("no pool listens on port %d", spec.Port)
+	}
+	if err != nil {
+		return "", err
+	}
+	if old.Database != db.Name {
+		return "", fmt.Errorf("the pool on port %d is for %s, not %s", spec.Port, old.Database, db.Name)
+	}
+	next := old
+	if spec.MaxConns > 0 {
+		next.MaxConns = spec.MaxConns
+	}
+	if spec.MaxClients > 0 {
+		next.MaxClients = spec.MaxClients
+	}
+	if next == old && spec.Password == "" {
+		return "", errors.New("nothing to change: the pool already has these sizes")
+	}
+	if spec.Password != "" {
+		if err := h.SignIn(ctx, old.UpstreamPort, old.Role, spec.Password, db.Name, 1); err != nil {
+			return "", fmt.Errorf("Postgres refused %s with that password over 127.0.0.1: %w", old.Role, err)
+		}
+	}
+
+	files, err := h.files(next, spec.Password)
+	if err != nil {
+		return "", err
+	}
+	saved, err := snapshot(files)
+	if err != nil {
+		return "", err
+	}
+	tag, err := h.apply(ctx, old, next, files, spec.Password)
+	if err == nil {
+		return tag, nil
+	}
+	if rerr := h.putBack(context.WithoutCancel(ctx), next.Port, saved); rerr != nil {
+		return "", fmt.Errorf("%w; putting the pool back as it was also failed: %v", err, rerr)
+	}
+	return "", fmt.Errorf("%w; the pool was put back as it was", err)
+}
+
+// apply writes the new files and has the running pool take them.
+func (h dbproxyHost) apply(ctx context.Context, old, next dbproxyConfig, files []poolFile, password string) (string, error) {
+	for _, f := range files {
+		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+			return "", err
+		}
+	}
+	if err := h.Systemctl(ctx, "daemon-reload"); err != nil {
+		return "", err
+	}
+	unit := dbproxyUnitName(next.Port)
+	before, err := readDBProxyStats(ctx, h.statsPath(next.Port))
+	live := err == nil && before.Reloadable && password == "" && next.MaxClients == old.MaxClients
+	if live {
+		if err := h.Systemctl(ctx, "reload", unit); err != nil {
+			return "", err
+		}
+		return "POOL RELOAD", h.await(ctx, next, before.Reloads)
+	}
+	if err := h.Systemctl(ctx, "restart", unit); err != nil {
+		return "", err
+	}
+	if err := h.await(ctx, next, -1); err != nil {
+		return "", err
+	}
+	if password != "" {
+		if err := h.SignIn(ctx, next.Port, next.Role, password, next.Database, 8); err != nil {
+			return "", fmt.Errorf("the pool restarted but signing in through port %d with the new password failed: %w", next.Port, err)
+		}
+	}
+	return "POOL RESTART", nil
+}
+
+// awaitTimeout bounds how long an edit waits for the pool to report the new
+// size, after a reload or a restart.
+var awaitTimeout = 15 * time.Second
+
+// await waits until the pool reports next's server connection count, after
+// more reloads than reloads (-1 for a restart, where any answer is new).
+func (h dbproxyHost) await(ctx context.Context, next dbproxyConfig, reloads int64) error {
+	ctx, cancel := context.WithTimeout(ctx, awaitTimeout)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	last := errors.New("it did not answer")
+	for {
+		st, err := readDBProxyStats(ctx, h.statsPath(next.Port))
+		switch {
+		case err != nil:
+			last = err
+		case st.Reloads > reloads && st.ReloadError != "":
+			return fmt.Errorf("the pool refused the change: %s", st.ReloadError)
+		case st.Reloads > reloads && st.MaxConns == next.MaxConns:
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the pool on port %d did not take the change: %w", next.Port, last)
+		case <-tick.C:
+		}
+	}
+}
+
+// savedFile is a file as it was before an edit; gone if there was none.
+type savedFile struct {
+	poolFile
+	gone bool
+}
+
+func snapshot(files []poolFile) ([]savedFile, error) {
+	out := make([]savedFile, 0, len(files))
+	for _, f := range files {
+		b, err := os.ReadFile(f.path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			out = append(out, savedFile{poolFile: f, gone: true})
+		case err != nil:
+			return nil, err
+		default:
+			out = append(out, savedFile{poolFile: poolFile{f.path, string(b), f.mode}})
+		}
+	}
+	return out, nil
+}
+
+// putBack restores what an edit changed and restarts the pool on it.
+func (h dbproxyHost) putBack(ctx context.Context, port int, saved []savedFile) error {
+	var errs []error
+	for _, f := range saved {
+		if f.gone {
+			if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := h.Systemctl(ctx, "daemon-reload"); err != nil {
+		errs = append(errs, err)
+	}
+	if err := h.Systemctl(ctx, "restart", dbproxyUnitName(port)); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // remove stops a pool and deletes what setup wrote. Removing one that is
