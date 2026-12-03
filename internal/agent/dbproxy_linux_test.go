@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -285,8 +286,57 @@ func TestDBProxyPoolsARealPostgres(t *testing.T) {
 			t.Fatalf("application %d after the reload: %v", i, err)
 		}
 	}
+
+	// Pinning is on by default: a session advisory lock keeps its client on
+	// its server connection, and the list says who and why.
+	if _, err := conns[0].Exec(ctx, "SELECT pg_advisory_lock(4711)"); err != nil {
+		t.Fatal(err)
+	}
+	p := awaitPinned(t, h, cfg.Database, 1)
+	if !p.PinningKnown || p.MaxPinned != 1 || len(p.PinnedClients) != 1 ||
+		!slices.Contains(p.PinnedClients[0].Reasons, "advisory lock") || p.PinnedClients[0].User != role || p.PinnedClients[0].BackendPID == 0 {
+		t.Errorf("pinning as listed: %+v", p)
+	}
+	if _, err := conns[0].Exec(ctx, "SELECT pg_advisory_unlock(4711)"); err != nil {
+		t.Fatal(err)
+	}
+	awaitPinned(t, h, cfg.Database, 0)
+
+	// Turning it off is a reload too.
+	if err := os.WriteFile(h.path(port, ".json"), []byte(strings.NewReplacer(`"maxConns":2`, `"maxConns":3`, `"maxClients":20}`, `"maxClients":20,"pinning":{"off":true}}`).Replace(conf)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.await(ctx, dbproxyConfig{Port: port, MaxConns: 3}, 1); err != nil {
+		t.Fatalf("the reload: %v", err)
+	}
+	if _, err := conns[1].Exec(ctx, "SELECT pg_advisory_lock(4712); SELECT pg_advisory_unlock(4712)"); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.list(ctx, cfg.Database)[0]; p.Pinned != 0 || !p.Pinning.Off {
+		t.Errorf("with pinning off: %+v", p)
+	}
 	for _, c := range conns {
 		_ = c.Close(context.WithoutCancel(ctx))
+	}
+}
+
+// awaitPinned waits for a pool to report n pinned clients: an unpin lands at
+// the boundary after the statement that cleared the state.
+func awaitPinned(t *testing.T, h dbproxyHost, database string, n int) tunnel.PGPool {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pools := h.list(t.Context(), database)
+		if len(pools) == 1 && pools[0].Pinned == n {
+			return pools[0]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for %d pinned: %+v", n, pools)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

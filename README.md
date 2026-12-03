@@ -162,13 +162,22 @@ Postgres's own local socket.
   connections at 3 times the database's connections now. A pool can be edited
   in place. A new server connection count applies live, by a reload, with no
   application disconnected. A new application connection count, replication
-  connection count or password restarts the pool. A pool can also pass
-  replication connections through, for change data capture such as Hermod's,
-  which no transaction pool can carry: each gets a Postgres connection of its
-  own for as long as it streams. That is off (0) unless set, because anyone
-  who can sign in to the pool can then read the WAL its role may; the role
-  needs the REPLICATION attribute. An edit that does not take is put back. A pool does not
-  open the firewall; the Network panel does that.
+  connection count or password restarts the pool. An edit that does not take
+  is put back. Session pinning
+  is on by default: an application that takes a session advisory lock,
+  LISTENs, SETs a setting or creates a temporary table keeps its server
+  connection until that state is gone, so Flyway and Liquibase work through
+  the pool. A cap (a quarter of the server connections unless set) refuses
+  statements past it with SQLSTATE 53300, and "always a session" rules pin
+  applications by role or application_name. The panel shows how many are
+  pinned, what was refused, and each pinned application with its reason and
+  backend PID. Pinning settings apply live. A pool can also pass replication
+  connections through, for change data capture such as Hermod's, which no
+  transaction pool can carry: each gets a Postgres connection of its own for
+  as long as it streams. That is off (0) unless set, because anyone who can
+  sign in to the pool can then read the WAL its role may; the role needs the
+  REPLICATION attribute. A pool does not open the firewall; the Network panel
+  does that.
 
 - **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps
   them on the server, in control-plane storage or both, and restores any of

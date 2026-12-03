@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ActionIcon, Badge, Box, Button, Code, Group, Loader, NumberInput, PasswordInput, ScrollArea, Stack, Table, Text, TextInput, Tooltip,
+  ActionIcon, Badge, Box, Button, Checkbox, Code, Group, Loader, NumberInput, PasswordInput, ScrollArea, Stack, Table, Text, Textarea, TextInput, Tooltip,
 } from '@mantine/core'
 import { IconPencil, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { AnchorLink } from '~/components/links'
@@ -19,6 +19,12 @@ pooling.remove): recorded before they run, with the password redacted. The
 agent proves the password before it writes anything, and signs in through
 the new pool before it calls it done; a pool that does not work is taken
 away again, and an edit that does not take is put back.
+
+Session pinning keeps a client on its server connection while it holds
+session state (an advisory lock, LISTEN, SET, a temporary table), so that a
+migration tool works through a transaction pool. It is on by default; the
+table shows how many connections pinned clients hold, and the list under it
+who, why and on which backend, for pg_stat_activity.
 
 The sizes are suggested from what the agent reads on the server (sizing):
 its cores, and the connections Postgres has free. Each suggestion keeps its
@@ -48,6 +54,90 @@ export interface PGPool {
   startedAt?: string
   /** The pool takes a new server connection count live; one from an older agent is restarted instead. */
   reloadable?: boolean
+  /** Session pinning as configured; the default (on, automatic cap) is {}. */
+  pinning?: PGPinning
+  /** The running pool reports pinning; one from an older agent neither pins nor reports. */
+  pinningKnown?: boolean
+  pinned?: number
+  maxPinned?: number
+  pinsRefused?: number
+  pinnedClients?: PGPinnedClient[]
+}
+
+/** tunnel.PGPinning. */
+export interface PGPinning {
+  off?: boolean
+  /** 0 is automatic: a quarter of the server connections. */
+  maxPinned?: number
+  always?: PGSessionRule[]
+}
+
+export interface PGSessionRule {
+  user?: string
+  applicationName?: string
+}
+
+/** tunnel.PGPinnedClient. */
+export interface PGPinnedClient {
+  user: string
+  applicationName?: string
+  address?: string
+  since: string
+  reasons: string[]
+  backendPid?: number
+  overCap?: boolean
+}
+
+/** The proxy's own default cap for a pool of maxConns (pgproxy Pinning.limit). */
+export function autoMaxPinned(maxConns: number): number {
+  let n = Math.max(1, Math.floor(maxConns / 4))
+  if (maxConns > 1) n = Math.min(n, maxConns - 1)
+  return Math.max(1, n)
+}
+
+/** Always-session rules as typed, one per line: "role:migrate", "app:flyway*", or both. */
+export function formatRules(rules: PGSessionRule[] = []): string {
+  return rules.map((r) => [r.user && `role:${r.user}`, r.applicationName && `app:${r.applicationName}`].filter(Boolean).join(' ')).join('\n')
+}
+
+export function parseRules(text: string): { rules: PGSessionRule[]; error?: string } {
+  const rules: PGSessionRule[] = []
+  for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const r: PGSessionRule = {}
+    for (const word of line.split(/\s+/)) {
+      const m = /^(role|app):(.+)$/.exec(word)
+      if (!m) return { rules, error: `“${word}”: write role:NAME, app:NAME or both on a line` }
+      if (m[1] === 'role') r.user = m[2]
+      else r.applicationName = m[2]
+    }
+    if (r.applicationName && r.applicationName.slice(0, -1).includes('*')) return { rules, error: `“${r.applicationName}”: * only at the end` }
+    if (r.user && !SAFE.test(r.user)) return { rules, error: `“${r.user}”: a plain role name` }
+    rules.push(r)
+  }
+  if (rules.length > POOL_MAX_SESSION_RULES) return { rules, error: `at most ${POOL_MAX_SESSION_RULES} rules` }
+  return { rules }
+}
+
+export const POOL_MAX_SESSION_RULES = 20
+
+const sameRules = (a: PGSessionRule[] = [], b: PGSessionRule[] = []) =>
+  a.length === b.length && a.every((r, i) => (r.user ?? '') === (b[i]?.user ?? '') && (r.applicationName ?? '') === (b[i]?.applicationName ?? ''))
+
+/** Whether two pinning settings say the same. */
+export function samePinning(a: PGPinning = {}, b: PGPinning = {}): boolean {
+  return !!a.off === !!b.off && (a.maxPinned ?? 0) === (b.maxPinned ?? 0) && sameRules(a.always, b.always)
+}
+
+/** The pinning to send: only what is set. */
+function pinningSpec(off: boolean, maxPinned: number, rules: PGSessionRule[]): PGPinning {
+  return { ...(off ? { off: true } : {}), ...(maxPinned > 0 ? { maxPinned } : {}), ...(rules.length ? { always: rules } : {}) }
+}
+
+/** A reason a cap would be refused, for a pool of maxConns. */
+export function maxPinnedError(maxPinned: number, maxConns: number): string | undefined {
+  if (maxPinned < 0) return 'zero or more'
+  if (maxConns > 1 && maxPinned >= maxConns) return `fewer than the ${maxConns} server connections, so one is left to share`
+  return undefined
 }
 
 /** What the agent read to suggest sizes from (tunnel.PGPoolSizing). */
@@ -235,6 +325,7 @@ export function PoolingPanel(props: PoolingPanelProps) {
                 <PoolTable pools={data.pools} hostname={hostname} narrow={narrow} busy={busy} onRemove={remove}
                   onEdit={level === 'dba' ? (port) => { setEditing(port); setAdding(false) } : undefined} />
               )}
+              <PinnedClients pools={data.pools} narrow={narrow} />
               {editing !== null && data.pools.some((p) => p.port === editing) && (
                 <EditForm key={editing} admin={admin} pool={data.pools.find((p) => p.port === editing)!} sizing={data.sizing}
                   onDone={(d) => { setData(d); setEditing(null) }} onCancel={() => setEditing(null)} />
@@ -284,6 +375,7 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove, onEdit }: {
           <Table.Th>State</Table.Th>
           <Table.Th>Applications</Table.Th>
           <Table.Th>Server connections</Table.Th>
+          {!narrow && <Table.Th>Session pinning</Table.Th>}
           <Table.Th />
         </Table.Tr>
       </Table.Thead>
@@ -304,6 +396,7 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove, onEdit }: {
             </Table.Td>
             <Table.Td>{p.running ? `${p.clients} of up to ${p.maxClients}` : '—'}</Table.Td>
             <Table.Td>{p.running ? `${p.inUse} busy, ${p.idle} idle, of ${p.maxConns}` : `up to ${p.maxConns}`}</Table.Td>
+            {!narrow && <Table.Td><PinningCell pool={p} /></Table.Td>}
             <Table.Td>
               {confirm === p.port ? (
                 <Group gap={4} wrap="nowrap">
@@ -313,7 +406,7 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove, onEdit }: {
               ) : (
                 <Group gap={2} wrap="nowrap">
                   {onEdit && (
-                    <Tooltip label="Change its sizes or the role’s password" withArrow>
+                    <Tooltip label="Change its sizes, session pinning or the role’s password" withArrow>
                       <ActionIcon variant="subtle" aria-label={`Edit the pool on port ${p.port}`} onClick={() => onEdit(p.port)}><IconPencil size={14} /></ActionIcon>
                     </Tooltip>
                   )}
@@ -330,6 +423,115 @@ function PoolTable({ pools, hostname, narrow, busy, onRemove, onEdit }: {
   )
 }
 
+/** How many connections pinned clients hold, of how many they may, and what was refused. */
+function PinningCell({ pool: p }: { pool: PGPool }) {
+  if (p.pinning?.off) return <Text size={FS.meta} c="dimmed">off</Text>
+  if (!p.running) return <Text size={FS.meta} c="dimmed">on</Text>
+  if (!p.pinningKnown) {
+    return (
+      <Tooltip label="Started by an agent from before session pinning. Restart it (edit it, or update the agent) to pin." withArrow multiline w={260}>
+        <Text size={FS.meta} c="dimmed">not yet</Text>
+      </Tooltip>
+    )
+  }
+  return (
+    <Group gap={4} wrap="nowrap">
+      <Text size={FS.meta}>{p.pinned ?? 0} of {p.maxPinned ?? 0} pinned</Text>
+      {(p.pinsRefused ?? 0) > 0 && (
+        <Tooltip label="Statements refused at the cap since the pool started (SQLSTATE 53300). Raise the cap, or end a session that holds a connection." withArrow multiline w={260}>
+          <Badge size="sm" variant="light" color="amber">{p.pinsRefused} refused</Badge>
+        </Tooltip>
+      )}
+    </Group>
+  )
+}
+
+/** The clients each pool holds a server connection for, oldest first, with why. */
+function PinnedClients({ pools, narrow }: { pools: PGPool[]; narrow: boolean }) {
+  const rows = pools.flatMap((p) => (p.pinnedClients ?? []).map((c) => ({ pool: p, c })))
+  if (rows.length === 0) return null
+  return (
+    <Box p="sm" style={{ border: '1px solid var(--mantine-color-default-border)', borderRadius: 8 }}>
+      <Stack gap={SP.cozy}>
+        <Text size={FS.body} fw={600}>Pinned applications</Text>
+        <Text size={FS.meta} c="dimmed">
+          Each holds one server connection until its session state is gone or it disconnects. The backend PID is what
+          pg_stat_activity and pg_terminate_backend take.
+        </Text>
+        <Table verticalSpacing={6} fz={FS.meta}>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>Application</Table.Th>
+              <Table.Th>Why</Table.Th>
+              <Table.Th>Since</Table.Th>
+              {!narrow && <Table.Th>Backend PID</Table.Th>}
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {rows.map(({ pool, c }) => (
+              <Table.Tr key={`${pool.port}-${c.address}-${c.since}`}>
+                <Table.Td>
+                  <Text size={FS.meta} fw={600}>{c.user}{c.applicationName ? ` · ${c.applicationName}` : ''}</Text>
+                  {!narrow && <Text size={FS.micro} c="dimmed">{c.address} on port {pool.port}</Text>}
+                </Table.Td>
+                <Table.Td>
+                  <Group gap={4}>
+                    <Text size={FS.meta}>{c.reasons.join(', ')}</Text>
+                    {c.overCap && (
+                      <Tooltip label="Pinned past the cap: the statement had already gone to Postgres when it was read." withArrow multiline w={260}>
+                        <Badge size="sm" variant="light" color="amber">over cap</Badge>
+                      </Tooltip>
+                    )}
+                  </Group>
+                </Table.Td>
+                <Table.Td>{new Date(c.since).toLocaleString()}</Table.Td>
+                {!narrow && <Table.Td>{c.backendPid ?? '—'}</Table.Td>}
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Stack>
+    </Box>
+  )
+}
+
+/** Session pinning's settings, in setup and edit alike. */
+function PinningFields({ off, setOff, maxPinned, setMaxPinned, rules, setRules, maxConns, rulesError, note }: {
+  off: boolean; setOff: (b: boolean) => void; maxPinned: number; setMaxPinned: (n: number) => void
+  rules: string; setRules: (s: string) => void; maxConns: number; rulesError?: string; note?: React.ReactNode
+}) {
+  return (
+    <Stack gap={SP.tight}>
+      <Checkbox size="xs" label="Session pinning" checked={!off} onChange={(e) => setOff(!e.currentTarget.checked)} />
+      <Text size={FS.micro} c="dimmed">
+        A client that takes a session advisory lock, LISTENs, SETs a setting, or creates a temporary table keeps its server
+        connection until that is gone, so migration tools such as Flyway and Liquibase work through the pool.
+        {note && <> {note}</>}
+      </Text>
+      {!off && (
+        <Group gap="md" align="flex-start" wrap="wrap">
+          <Stack gap={4} w={300}>
+            <NumberInput size="xs" label="Pinned server connections at most" value={maxPinned} onChange={(v) => setMaxPinned(Number(v) || 0)}
+              min={0} max={POOL_MAX_CONNS} allowDecimal={false} error={maxPinnedError(maxPinned, maxConns)} />
+            <Text size={FS.micro} c="dimmed">
+              0 is automatic: {autoMaxPinned(maxConns)} for {maxConns} server connections. Past it, a statement that would pin
+              is refused with SQLSTATE 53300 and the application can retry.
+            </Text>
+          </Stack>
+          <Stack gap={4} w={300}>
+            <Textarea size="xs" label="Always a session for" value={rules} onChange={(e) => setRules(e.currentTarget.value)}
+              autosize minRows={2} maxRows={6} placeholder={'app:flyway*\nrole:migrate'} error={rulesError} />
+            <Text size={FS.micro} c="dimmed">
+              One per line: role:NAME, app:NAME (application_name, * at the end for a prefix), or both. For what the proxy
+              cannot see, such as a SET inside a function.
+            </Text>
+          </Stack>
+        </Group>
+      )}
+    </Stack>
+  )
+}
+
 function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone, onCancel }: {
   admin: AdminPanelProps['admin']; pgPort: number; poolerPort: number; pools: PGPool[]; database: string
   sizing?: PGPoolSizing; onDone: (d: PGPooling) => void; onCancel: () => void
@@ -341,16 +543,29 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
   const [maxConns, setMaxConns] = useState<number>(suggested?.maxConns ?? 20)
   const [maxClients, setMaxClients] = useState<number>(suggested?.maxClients ?? 1000)
   const [replication, setReplication] = useState(0)
+  const [pinOff, setPinOff] = useState(false)
+  const [maxPinned, setMaxPinned] = useState(0)
+  const [rulesText, setRulesText] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const roleOk = SAFE.test(role)
-  const ready = roleOk && password !== '' && port >= 1024 && port <= 65535 && port !== pgPort && port !== poolerPort && maxConns >= 1 && maxClients >= 1 &&
+  const parsed = parseRules(rulesText)
+  const pinOk = pinOff || (!parsed.error && !maxPinnedError(maxPinned, maxConns))
+  const ready = roleOk && password !== '' && port >= 1024 && port <= 65535 && port !== pgPort && port !== poolerPort && maxConns >= 1 && maxClients >= 1 && pinOk &&
     replication >= 0 && replication <= POOL_MAX_REPLICATION
 
   const submit = async () => {
     setBusy(true)
     setErr(null)
-    const r = await admin<PGPooling>({ kind: 'pooling.setup', pool: { port, role, password, maxConns, maxClients, ...(replication > 0 ? { replication } : {}) } })
+    const pinning = pinOff ? { off: true } : pinningSpec(false, maxPinned, parsed.rules)
+    const r = await admin<PGPooling>({
+      kind: 'pooling.setup',
+      pool: {
+        port, role, password, maxConns, maxClients,
+        ...(replication > 0 ? { replication } : {}),
+        ...(samePinning(pinning, {}) ? {} : { pinning }),
+      },
+    })
     setBusy(false)
     if (r.error || !r.data) { setErr(r.error?.error ?? 'failed'); return }
     setPassword('')
@@ -380,6 +595,8 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
             suggested={suggested?.maxClients} why={suggested?.clientsWhy} />
           <ReplicationInput value={replication} onChange={setReplication} />
         </Group>
+        <PinningFields off={pinOff} setOff={setPinOff} maxPinned={maxPinned} setMaxPinned={setMaxPinned}
+          rules={rulesText} setRules={setRulesText} maxConns={maxConns} rulesError={parsed.error} />
         <Text size={FS.micro} c="dimmed">
           The pool listens on every interface of the server. Applications on other machines also need the port open: see Network.
           {!suggested && ' Keep server connections well under Postgres’s max_connections.'}
@@ -454,20 +671,28 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
   const [maxClients, setMaxClients] = useState(pool.maxClients)
   const [replication, setReplication] = useState(pool.replication ?? 0)
   const [password, setPassword] = useState('')
+  const [pinOff, setPinOff] = useState(!!pool.pinning?.off)
+  const [maxPinned, setMaxPinned] = useState(pool.pinning?.maxPinned ?? 0)
+  const [rulesText, setRulesText] = useState(() => formatRules(pool.pinning?.always))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const parsed = parseRules(rulesText)
+  const pinning = pinOff ? { off: true } : pinningSpec(false, maxPinned, parsed.rules)
   const connsChanged = maxConns !== pool.maxConns
   const clientsChanged = maxClients !== pool.maxClients
   const replicationChanged = replication !== (pool.replication ?? 0)
-  const restarts = clientsChanged || replicationChanged || password !== '' || (connsChanged && !pool.reloadable)
-  const valid = maxConns >= 1 && maxConns <= POOL_MAX_CONNS && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS &&
+  const pinningChanged = !samePinning(pinning, pool.pinning)
+  const restarts = clientsChanged || replicationChanged || password !== '' || ((connsChanged || pinningChanged) && !pool.reloadable)
+  const pinOk = pinOff || (!parsed.error && !maxPinnedError(maxPinned, maxConns))
+  const valid = maxConns >= 1 && maxConns <= POOL_MAX_CONNS && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS && pinOk &&
     replication >= 0 && replication <= POOL_MAX_REPLICATION
-  const ready = valid && (connsChanged || clientsChanged || replicationChanged || password !== '')
+  const ready = valid && (connsChanged || clientsChanged || replicationChanged || pinningChanged || password !== '')
 
   const changes = [
     connsChanged && `server connections ${pool.maxConns} → ${maxConns}`,
     clientsChanged && `application connections ${pool.maxClients} → ${maxClients}`,
     replicationChanged && `replication connections ${pool.replication ?? 0} → ${replication}`,
+    pinningChanged && (pinOff ? 'session pinning off' : 'session pinning settings'),
     password !== '' && 'the role’s new password',
   ].filter(Boolean).join(', ')
 
@@ -481,6 +706,7 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
         ...(connsChanged ? { maxConns } : {}),
         ...(clientsChanged ? { maxClients } : {}),
         ...(replicationChanged ? { replication } : {}),
+        ...(pinningChanged ? { pinning } : {}),
         ...(password ? { password } : {}),
       },
     })
@@ -511,6 +737,9 @@ function EditForm({ admin, pool, sizing, onDone, onCancel }: {
             <Text size={FS.micro} c="dimmed">Only after the role’s password changed in Postgres. Argus checks it first, then restarts the pool.</Text>
           </Stack>
         </Group>
+        <PinningFields off={pinOff} setOff={setPinOff} maxPinned={maxPinned} setMaxPinned={setMaxPinned}
+          rules={rulesText} setRules={setRulesText} maxConns={maxConns} rulesError={parsed.error}
+          note={pool.reloadable ? <b>Applied live.</b> : undefined} />
         {ready && (
           <Text size={FS.meta}>
             Will apply: {changes}, {restarts ? 'with a restart of the pool' : 'live'}. Recorded in the audit trail before it runs.

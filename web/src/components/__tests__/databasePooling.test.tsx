@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders as ui } from '~/test/render'
-import { PoolingPanel, connsWarning, nextPoolPort, suggestPool, type PGPool, type PGPooling, type PGPoolSizing } from '~/components/DatabasePooling'
+import { PoolingPanel, autoMaxPinned, connsWarning, formatRules, nextPoolPort, parseRules, suggestPool, type PGPool, type PGPooling, type PGPoolSizing } from '~/components/DatabasePooling'
 import type { Admin, AdminOp, Collect } from '~/components/DatabaseAdmin'
 
 // The fixes link to the server's page; no router here.
@@ -219,5 +219,63 @@ describe('PoolingPanel', () => {
     fireEvent.change(screen.getByLabelText(/Server connections/), { target: { value: '24' } })
     expect(screen.getByText(/with a restart of the pool/)).toBeInTheDocument()
     expect(screen.getByText(/started by an older agent/)).toBeInTheDocument()
+  })
+
+  // A pinned client holds a server connection between transactions; the
+  // table says how many are held of how many may be, and the list says who
+  // and why, with the backend PID a DBA would act on.
+  it('shows who is pinned, why, and what was refused at the cap', async () => {
+    const pinned: PGPool = {
+      ...running, reloadable: true, pinningKnown: true, pinned: 1, maxPinned: 5, pinsRefused: 2,
+      pinnedClients: [{ user: 'shop_app', applicationName: 'flyway', address: '10.0.0.7:51234', since: '2026-12-03T01:00:00Z', reasons: ['advisory lock'], backendPid: 4242 }],
+    }
+    const { admin } = fakeAdmin({ supported: true, pools: [pinned] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    expect(await screen.findByText('1 of 5 pinned')).toBeInTheDocument()
+    expect(screen.getByText('2 refused')).toBeInTheDocument()
+    expect(screen.getByText('shop_app · flyway')).toBeInTheDocument()
+    expect(screen.getByText('advisory lock')).toBeInTheDocument()
+    expect(screen.getByText('4242')).toBeInTheDocument()
+  })
+
+  it('says pinning is off, or not yet running on a pool from an older agent', async () => {
+    const { admin } = fakeAdmin({ supported: true, pools: [{ ...running, pinning: { off: true } }, { ...running, port: 6433 }] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    expect(await screen.findByText('off')).toBeInTheDocument()
+    expect(screen.getByText('not yet')).toBeInTheDocument()
+    expect(screen.queryByText('Pinned applications')).not.toBeInTheDocument()
+  })
+
+  it('changes session pinning live, sending only the pinning', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [{ ...running, reloadable: true, pinningKnown: true }] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit the pool on port 6432' }))
+    fireEvent.change(screen.getByLabelText('Pinned server connections at most'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText('Always a session for'), { target: { value: 'app:flyway*\nrole:migrate app:liquibase' } })
+    expect(screen.getByText(/session pinning settings, live/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.edit')?.pool).toEqual({
+      port: 6432, pinning: { maxPinned: 4, always: [{ applicationName: 'flyway*' }, { user: 'migrate', applicationName: 'liquibase' }] },
+    }))
+  })
+
+  it('refuses a cap that leaves no connection to share, and turns pinning off', async () => {
+    const { admin, ops } = fakeAdmin({ supported: true, pools: [{ ...running, reloadable: true }] })
+    ui(<PoolingPanel {...base} admin={admin} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit the pool on port 6432' }))
+    fireEvent.change(screen.getByLabelText('Pinned server connections at most'), { target: { value: '20' } })
+    expect(screen.getByText(/fewer than the 20 server connections/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Session pinning'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(ops.find((o) => o.kind === 'pooling.edit')?.pool).toEqual({ port: 6432, pinning: { off: true } }))
+  })
+
+  it('reads always-session rules as typed, and matches the proxy\'s automatic cap', () => {
+    expect(parseRules('app:flyway*\n\n role:migrate app:liquibase ').rules).toEqual([{ applicationName: 'flyway*' }, { user: 'migrate', applicationName: 'liquibase' }])
+    expect(parseRules('flyway').error).toMatch(/role:NAME/)
+    expect(parseRules('app:fly*way').error).toMatch(/only at the end/)
+    expect(formatRules([{ applicationName: 'flyway*' }, { user: 'migrate', applicationName: 'x' }])).toBe('app:flyway*\nrole:migrate app:x')
+    expect([autoMaxPinned(20), autoMaxPinned(2), autoMaxPinned(1), autoMaxPinned(3)]).toEqual([5, 1, 1, 1])
   })
 })
