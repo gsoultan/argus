@@ -440,6 +440,15 @@ Windows poller, so the runtime is `//go:build linux`).
   SIGHUP a pool without `reloadable`: an old binary dies of it, and
   Restart=on-failure treats SIGHUP as clean. Success = stats show the new
   MaxConns after more `reloads`; failure = files put back + restart.
+- Session pinning: `PGPinning` (tunnel/pgpinning.go) on `PGPoolSpec.Pinning`
+  (nil = default for setup, keep for edit) and `dbproxyConfig.Pinning`
+  (absent = on). Compare configs with `same()`, never `==` (pointer).
+  A pinning-only edit is a reload like MaxConns. The cap is validated against
+  the pool's own MaxConns in `host.edit` (must stay < MaxConns), so shrinking
+  a pool under its cap is refused. Stats line adds `pinningKnown`, `pinned`,
+  `maxPinned`, `pinsRefused`, `pinnedClients` (≤100, oldest first) from
+  `Proxy.RouteStats`/`Proxy.Pinned`; a pool from an older agent lacks
+  `pinningKnown` and the panel shows "not yet".
 - `pooling.list` carries `sizing` (cores, max_connections, reserved, in use,
   on this database); the panel's `suggestPool` turns it into suggestions.
 - `TestDBProxyPoolsARealPostgres` (needs ARGUS_TEST_PG_SUPER_DSN) runs the

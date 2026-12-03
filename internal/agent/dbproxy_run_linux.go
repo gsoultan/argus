@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -115,7 +116,31 @@ func dbproxyProxyConfig(cfg dbproxyConfig, upstream, creds string) pgproxy.Confi
 			MaxConnLifetime: time.Hour,
 			MaxConnIdleTime: 10 * time.Minute,
 		},
+		Pinning: dbproxyPinning(cfg.pinning()),
 	}
+}
+
+func dbproxyPinning(p tunnel.PGPinning) pgproxy.Pinning {
+	out := pgproxy.Pinning{Off: p.Off, MaxPinned: p.MaxPinned}
+	for _, r := range p.Always {
+		out.Always = append(out.Always, pgproxy.SessionRule{User: r.User, ApplicationName: r.ApplicationName})
+	}
+	return out
+}
+
+// dbproxyPinnedShown bounds the pinned clients the stats line lists, which
+// MaxPinned already bounds in all but the over-cap case.
+const dbproxyPinnedShown = 100
+
+func dbproxyPinnedClients(p *pgproxy.Proxy) []tunnel.PGPinnedClient {
+	pinned := p.Pinned()
+	slices.SortFunc(pinned, func(a, b pgproxy.PinnedClient) int { return a.Since.Compare(b.Since) })
+	out := make([]tunnel.PGPinnedClient, 0, min(len(pinned), dbproxyPinnedShown))
+	for _, c := range pinned[:min(len(pinned), dbproxyPinnedShown)] {
+		out = append(out, tunnel.PGPinnedClient{User: c.User, ApplicationName: c.ApplicationName, Address: c.Address,
+			Since: c.Since.UTC().Format(time.RFC3339), Reasons: c.Reasons, BackendPID: c.BackendPID, OverCap: c.OverCap})
+	}
+	return out
 }
 
 // dbproxyState is what the stats socket says about reloads: the server
@@ -183,6 +208,12 @@ type dbproxyStats struct {
 	MaxConns    int    `json:"maxConns"`
 	Reloads     int64  `json:"reloads"`
 	ReloadError string `json:"reloadError,omitempty"`
+	// PinningKnown says this pool reports session pinning; the rest is it.
+	PinningKnown  bool                    `json:"pinningKnown"`
+	Pinned        int                     `json:"pinned"`
+	MaxPinned     int                     `json:"maxPinned"`
+	PinsRefused   int64                   `json:"pinsRefused"`
+	PinnedClients []tunnel.PGPinnedClient `json:"pinnedClients,omitempty"`
 }
 
 func (s *dbproxyState) reloadError() string {
@@ -216,6 +247,11 @@ func serveStats(ln net.Listener, p *pgproxy.Proxy, state *dbproxyState, started 
 		// in maxConns and reloadErr already.
 		reloads := state.reloads.Load()
 		st := p.Stat()
+		var pinned, maxPinned int
+		var refused int64
+		for _, r := range p.RouteStats() {
+			pinned, maxPinned, refused = pinned+r.Pinned, maxPinned+r.MaxPinned, refused+r.PinsRefused
+		}
 		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_ = json.NewEncoder(c).Encode(dbproxyStats{
 			Clients: p.Clients(), Waiting: p.Waiting(),
@@ -223,6 +259,7 @@ func serveStats(ln net.Listener, p *pgproxy.Proxy, state *dbproxyState, started 
 			Max: int(st.MaxConnections()), Acquires: st.AcquireCount(), WaitedMS: st.AcquireDuration().Milliseconds(),
 			Timeouts: st.CanceledAcquireCount(), StartedAt: started.Format(time.RFC3339),
 			Reloadable: true, MaxConns: int(state.maxConns.Load()), Reloads: reloads, ReloadError: state.reloadError(),
+			PinningKnown: true, Pinned: pinned, MaxPinned: maxPinned, PinsRefused: refused, PinnedClients: dbproxyPinnedClients(p),
 		})
 		c.Close()
 	}
@@ -240,6 +277,6 @@ func readDBProxyStats(ctx context.Context, path string) (dbproxyStats, error) {
 	defer c.Close()
 	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var st dbproxyStats
-	err = json.NewDecoder(io.LimitReader(c, 1<<16)).Decode(&st)
+	err = json.NewDecoder(io.LimitReader(c, 1<<18)).Decode(&st)
 	return st, err
 }

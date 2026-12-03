@@ -62,6 +62,23 @@ type dbproxyConfig struct {
 	MaxClients   int    `json:"maxClients"`
 	CreatedBy    string `json:"createdBy,omitempty"`
 	CreatedAt    string `json:"createdAt,omitempty"`
+	// Pinning is the pool's session pinning; absent is the default, on.
+	Pinning *tunnel.PGPinning `json:"pinning,omitempty"`
+}
+
+// pinning is the config's session pinning, the default when it has none.
+func (c dbproxyConfig) pinning() tunnel.PGPinning {
+	if c.Pinning == nil {
+		return tunnel.PGPinning{}
+	}
+	return *c.Pinning
+}
+
+// same reports whether two configs say the same thing.
+func (c dbproxyConfig) same(o dbproxyConfig) bool {
+	a, b := c, o
+	a.Pinning, b.Pinning = nil, nil
+	return a == b && c.pinning().Equal(o.pinning())
 }
 
 func readDBProxyConfig(path string) (dbproxyConfig, error) {
@@ -169,7 +186,7 @@ func (h dbproxyHost) list(ctx context.Context, database string) []tunnel.PGPool 
 			continue
 		}
 		p := tunnel.PGPool{Port: c.Port, Database: c.Database, Role: c.Role, MaxConns: c.MaxConns,
-			MaxClients: c.MaxClients, CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt}
+			MaxClients: c.MaxClients, CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt, Pinning: c.pinning()}
 		st, err := readDBProxyStats(ctx, h.statsPath(c.Port))
 		if err != nil {
 			p.Error = dbproxyWhy(err, c.Port)
@@ -178,6 +195,8 @@ func (h dbproxyHost) list(ctx context.Context, database string) []tunnel.PGPool 
 			p.Total, p.Idle, p.InUse = st.Total, st.Idle, st.InUse
 			p.Acquires, p.WaitedMS, p.Timeouts, p.StartedAt = st.Acquires, st.WaitedMS, st.Timeouts, st.StartedAt
 			p.Reloadable = st.Reloadable
+			p.PinningKnown, p.Pinned, p.MaxPinned, p.PinsRefused = st.PinningKnown, st.Pinned, st.MaxPinned, st.PinsRefused
+			p.PinnedClients = st.PinnedClients
 		}
 		out = append(out, p)
 	}
@@ -210,7 +229,7 @@ func (h dbproxyHost) setup(ctx context.Context, db tunnel.GrantDB, spec tunnel.P
 	}
 	c := dbproxyConfig{Database: db.Name, Role: spec.Role, Port: spec.Port, Listen: net.JoinHostPort("", strconv.Itoa(spec.Port)),
 		UpstreamPort: db.Port, MaxConns: spec.MaxConns, MaxClients: spec.MaxClients,
-		CreatedBy: by, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+		CreatedBy: by, CreatedAt: time.Now().UTC().Format(time.RFC3339), Pinning: spec.Pinning}
 	files, err := h.files(c, spec.Password)
 	if err != nil {
 		return err
@@ -298,8 +317,14 @@ func (h dbproxyHost) edit(ctx context.Context, db tunnel.GrantDB, spec tunnel.PG
 	if spec.MaxClients > 0 {
 		next.MaxClients = spec.MaxClients
 	}
-	if next == old && spec.Password == "" {
-		return "", errors.New("nothing to change: the pool already has these sizes")
+	if spec.Pinning != nil {
+		next.Pinning = spec.Pinning
+	}
+	if err := next.pinning().Validate(next.MaxConns); err != nil {
+		return "", err
+	}
+	if next.same(old) && spec.Password == "" {
+		return "", errors.New("nothing to change: the pool already has these settings")
 	}
 	if spec.Password != "" {
 		if err := h.SignIn(ctx, old.UpstreamPort, old.Role, spec.Password, db.Name, 1); err != nil {
