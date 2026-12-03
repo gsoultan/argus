@@ -213,8 +213,9 @@ export interface Identity {
   /** Whether a person added now can be emailed their first password. */
   canEmailPeople?: boolean
   /**
-   * True when more than one organization shares this control plane, so the
-   * sign-in form has to ask which one. Until then nobody is asked.
+   * True when more than one organization shares this control plane. The
+   * sign-in form never asks which: the control plane finds it from the
+   * address.
    */
   multiOrg?: boolean
   /** The organization this sign-in, or this session, is in. */
@@ -249,6 +250,8 @@ export interface OrganizationMembership extends Organization {
   role: string
   /** The organization that holds their password and second factor. */
   home: boolean
+  /** The organization they chose to open when they sign in. */
+  signInDefault?: boolean
 }
 
 /** One organization sharing the control plane. */
@@ -309,17 +312,6 @@ export async function services(): Promise<{ assets: true; services: ServiceState
 /** Switches one service on or off for an organization. Platform administrators only. */
 export async function setOrganizationService(id: string, service: ServiceName, on: boolean): Promise<OrganizationServices> {
   return post(`/api/v1/platform/organizations/${encodeURIComponent(id)}/services/${service}`, { on })
-}
-
-/**
- * The organization a sign-in is for, sent as a header on the sign-in
- * requests. Everything after sign-in carries it inside the cookie instead,
- * and the control plane ignores the header once a cookie is present.
- */
-let signInOrg = ''
-export function setSignInOrg(slug: string): void { signInOrg = slug.trim().toLowerCase() }
-function orgHeader(): Record<string, string> {
-  return signInOrg ? { 'X-Argus-Org': signInOrg } : {}
 }
 
 /** What a password sign-in returns: a session, or a demand for a second factor. */
@@ -527,7 +519,6 @@ export async function post<T>(path: string, body: unknown): Promise<T> {
     headers: {
       'Content-Type': 'application/json',
       ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
-      ...orgHeader(),
     },
     body: JSON.stringify(body),
   })
@@ -1569,6 +1560,14 @@ export async function createSharedAccount(input: {
  */
 export async function switchOrganization(slug: string): Promise<void> {
   await post('/auth/switch', { org: slug })
+}
+
+/**
+ * Chooses which of their organizations a person opens when they sign in;
+ * blank goes back to the first one. Global's users open Global regardless.
+ */
+export async function setSignInOrganization(slug: string): Promise<void> {
+  await send('PUT', '/auth/sign-in-organization', { org: slug })
 }
 
 /** Changes someone's role. Not your own; only an owner makes an owner. */

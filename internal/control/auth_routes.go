@@ -175,11 +175,20 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
 	orgs := []map[string]any{}
 	superAdmin := t != nil && t.Global
 	if list, err := a.store.OrganizationsFor(r.Context(), sess.Email); err == nil {
+		// signInDefault marks the organization this person chose to open
+		// when they sign in (sign_in_org.go), for the menu to show.
+		chosen := ""
+		for i := range list {
+			if list[i].Home {
+				chosen, _ = a.store.SignInDefault(r.Context(), sess.Email, list[i].ID)
+			}
+		}
 		for i := range list {
 			superAdmin = superAdmin || list[i].Global
 			m := tenantSummary(r.Context(), &list[i].Tenant)
 			m["role"] = list[i].Role
 			m["home"] = list[i].Home
+			m["signInDefault"] = chosen != "" && list[i].ID == chosen
 			orgs = append(orgs, m)
 		}
 	} else {

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -63,7 +64,12 @@ func (a *API) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	acct, err := a.store.Authenticate(r.Context(), in.Email, in.Password)
+	acct, signedInto, err := a.authenticateAnywhere(r, in.Email, in.Password)
+	if err == nil {
+		// From here the request is the organization the password opened:
+		// its signer, its cookie, its audit chain.
+		r = r.WithContext(signedInto)
+	}
 	if err != nil {
 		// Deliberately the same message whatever went wrong. Telling someone
 		// the address exists but the password is wrong hands them half the
@@ -109,6 +115,49 @@ func (a *API) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	a.completeSignIn(w, r, auth.Session{
 		Email: acct.Email, Name: acct.DisplayName, Role: acct.Role,
 	}, "password")
+}
+
+// authenticateAnywhere checks a password and says which organization it
+// signs in to.
+//
+// A sign-in that named its organization (the X-Argus-Org header, which the
+// console no longer sends but an older one or a script may) is checked
+// there and nowhere else, as it always was. One that named none is placed
+// by the address (sign_in_org.go): each identity using it is tried, in
+// order, until a password matches. An address in no organization is
+// checked against the request's own, so it costs one argon2 verification
+// and is refused like any other.
+func (a *API) authenticateAnywhere(r *http.Request, email, password string) (*Account, context.Context, error) {
+	ctx := r.Context()
+	if a.store == nil || r.Header.Get(OrgHeader) != "" {
+		acct, err := a.store.Authenticate(ctx, email, password)
+		return acct, ctx, err
+	}
+	// A cookie, from a session that ended while a page was open, put the
+	// request in its organization; landing there again is preferred.
+	var prefer *Tenant
+	if _, err := r.Cookie(auth.SessionCookieName); err == nil {
+		prefer = TenantOf(ctx)
+	}
+	targets, err := a.store.SignInTenants(ctx, email, prefer)
+	if err != nil {
+		a.log.Warn("sign-in: could not find the address's organizations; checking the request's own",
+			"error", err)
+		targets = nil
+	}
+	if len(targets) == 0 {
+		acct, err := a.store.Authenticate(ctx, email, password)
+		return acct, ctx, err
+	}
+	err = ErrNoAccount
+	for _, t := range targets {
+		tctx := WithTenant(ctx, t)
+		var acct *Account
+		if acct, err = a.store.Authenticate(tctx, email, password); err == nil {
+			return acct, tctx, nil
+		}
+	}
+	return nil, ctx, err
 }
 
 type mfaRequest struct {

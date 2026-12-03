@@ -280,8 +280,9 @@ func TestConsoleSessionsAreScopedToTheirTenant(t *testing.T) {
 		`{"email":"`+owner+`","password":"`+pw+`"}`); code != http.StatusNotFound {
 		t.Errorf("sign-in to an unknown organization = %d, want 404", code)
 	}
-	// Its owner's password does not work in the default organization.
-	if code, _ := h.call(t, &http.Client{}, "", http.MethodPost, "/auth/password",
+	// Its owner's password does not work in the default organization when
+	// that is the one named. Naming none finds theirs (sign_in_org_test.go).
+	if code, _ := h.call(t, &http.Client{}, "default", http.MethodPost, "/auth/password",
 		`{"email":"`+owner+`","password":"`+pw+`"}`); code != http.StatusUnauthorized {
 		t.Errorf("an organization's account signed in to the default one: %d", code)
 	}

@@ -4,7 +4,7 @@ import {
 } from '@mantine/core'
 import { IconAlertTriangle, IconClock, IconKey } from '@tabler/icons-react'
 import {
-  passwordLogin, setSignInOrg, switchOrganization, verifyMFA, whoami, type Identity,
+  passwordLogin, verifyMFA, whoami, type Identity,
 } from '~/lib/live'
 import { FS } from '~/theme'
 import { Logo } from '~/components/Logo'
@@ -16,6 +16,10 @@ import { AuthLayout } from '~/components/AuthLayout'
  * Argus holds its own accounts, so this is a real form rather than a handoff.
  * A deployment holding none has no way in at all, so the screen says so rather
  * than rendering an empty card.
+ *
+ * Nobody is asked which organization: the control plane finds it from the
+ * address. One of Global's users lands in Global; anyone else in the
+ * organization they chose to open at sign-in, or else their first.
  *
  * Two steps when a second factor is enrolled. The password screen never learns
  * whether an address exists — the control plane returns one message for every
@@ -29,7 +33,6 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
   expired?: boolean
 }) {
   const [email, setEmail] = useState('')
-  const [org, setOrg] = useState('')
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
   const [challenge, setChallenge] = useState<string>()
@@ -37,17 +40,15 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  // One of Global's users who named no organization lands in Global, the
-  // place that is theirs; anyone else, or a session that expired on a page,
-  // goes where the sign-in put them. Landing elsewhere is not worth failing
-  // a sign-in that worked, so any error here just continues.
+  // The control plane put the session where it belongs. Global has pages
+  // of its own, so a sign-in that landed there opens them; a session that
+  // expired on a page returns to it. Not knowing where it landed is not
+  // worth failing a sign-in that worked, so any error here just continues.
   const signedIn = async () => {
-    if (!expired && org.trim() === '') {
+    if (!expired) {
       try {
         const me = await whoami()
-        const global = me.orgs?.find((o) => o.global)
-        if (global && me.org?.global !== true) {
-          await switchOrganization(global.slug)
+        if (me.org?.global === true) {
           window.location.replace('/global')
           return
         }
@@ -61,9 +62,6 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
     setBusy(true)
     setError(undefined)
     try {
-      // Which organization's accounts the password is checked against. Only
-      // asked once a second organization exists; blank is the default one.
-      setSignInOrg(org)
       const res = await passwordLogin(email, password)
       if (res.mfaRequired && res.challenge) {
         // The password is right, but it is not a sign-in on its own. Held only
@@ -224,19 +222,8 @@ export function SignIn({ identity, onSignedIn, expired = false }: {
                 )}
                 {error && <ErrorNote>{error}</ErrorNote>}
                 <Stack gap="sm">
-                  {identity.multiOrg && (
-                    <TextInput
-                      autoFocus
-                      size="sm"
-                      label="Organization"
-                      description="The short name your organization signs in with. Leave blank for the default."
-                      autoComplete="organization"
-                      value={org}
-                      onChange={(e) => setOrg(e.currentTarget.value)}
-                    />
-                  )}
                   <TextInput
-                    autoFocus={!identity.multiOrg}
+                    autoFocus
                     size="sm"
                     label="Email"
                     type="email"
