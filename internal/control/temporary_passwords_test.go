@@ -251,6 +251,29 @@ func TestACookieCopiedIntoAnotherBrowserIsRefusedAndRevoked(t *testing.T) {
 	}
 }
 
+// Safari leaves Version/ out of some of its own requests. That was read as
+// another browser: switching organization in Safari issued a cookie bound to
+// "Safari on macOS", the next request without Version/ named "An unknown
+// browser on macOS", and the person was signed out with a critical
+// auth.session_hijack_refused, though nobody had copied anything.
+func TestSafariWithoutItsVersionIsStillSafari(t *testing.T) {
+	h := newSecHarness(t)
+	h.api.RequireMFA = MFAOff
+	email, pw := newAccount(t, h.store, "operator")
+	b := h.browser("")
+	const safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
+	const bare = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+	if c, _ := b.do(t, "POST", "/auth/password", loginRequest{email, pw}, "User-Agent", safari); c != 200 {
+		t.Fatalf("sign-in = %d", c)
+	}
+	if c, _ := b.do(t, "GET", "/api/v1/assets", nil, "User-Agent", bare); c != 200 {
+		t.Fatalf("Safari without Version/ was refused as another browser: %d", c)
+	}
+	if c, _ := b.do(t, "GET", "/api/v1/assets", nil, "User-Agent", safari); c != 200 {
+		t.Fatalf("Safari was signed out after a request without Version/: %d", c)
+	}
+}
+
 /* ── Server connected ──────────────────────────────────────────────────── */
 
 // A server's first connection tells administrators; a reconnection does not

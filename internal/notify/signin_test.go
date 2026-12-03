@@ -102,6 +102,15 @@ func TestDescribeUserAgent(t *testing.T) {
 			"Safari 18 on iOS", "Safari on iOS"},
 		{"Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
 			"Chrome 130 on Android", "Chrome on Android"},
+		{"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+			"Safari 18 on macOS", "Safari on macOS"},
+		// Safari without Version/, as it sends from a Dock web app and some
+		// service worker fetches. Read as "An unknown browser", which made the
+		// cookie binding sign Safari users out as if their cookie were stolen.
+		{"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+			"Safari on macOS", "Safari on macOS"},
+		{"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari/605.1.15",
+			"Safari on macOS", "Safari on macOS"},
 		{"curl/8.5.0", "curl 8", "curl"},
 		{"", "An unknown browser", "An unknown browser"},
 	}
