@@ -441,6 +441,8 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	a.secretsRoutes(mux)
 	mux.HandleFunc("GET /api/v1/assets/{id}/databases/create-options", a.dbAdmin(a.getCreateOptions))
 	mux.HandleFunc("POST /api/v1/assets/{id}/databases/create", a.dbAdmin(a.postCreateDatabase))
+	mux.HandleFunc("GET /api/v1/assets/{id}/dbproxy", a.dbAdmin(a.getDBProxy))
+	mux.HandleFunc("POST /api/v1/assets/{id}/dbproxy", a.dbAdmin(a.postDBProxy))
 	mux.HandleFunc("POST /api/v1/databases/{id}/owner", a.dbAdmin(a.postDatabaseOwner))
 	mux.HandleFunc("POST /api/v1/databases/{id}/owner/password", a.dbAdmin(a.postOwnerPassword))
 	mux.HandleFunc("GET /api/v1/databases/{id}", a.getDatabase)

@@ -25,6 +25,9 @@ type DBProxyConfig struct {
 	Verifier   *tunnel.GrantVerifier
 	Log        *slog.Logger
 	Executable string
+	// Do runs one verified operation; nil is this server's own proxies.
+	// Tests of the control plane stand in for the server with it.
+	Do func(ctx context.Context, op tunnel.DBProxyOp, by, pw string) tunnel.DBProxyResult
 }
 
 // dbproxyOpTimeout bounds one operation: proving a route on each of its
@@ -77,7 +80,13 @@ func DBProxy(cfg DBProxyConfig) TunnelService {
 			pw = p
 		}
 		if res.Error == "" {
-			res = dbproxyDo(octx, cfg, op, g.Email, pw)
+			do := cfg.Do
+			if do == nil {
+				do = func(ctx context.Context, op tunnel.DBProxyOp, by, pw string) tunnel.DBProxyResult {
+					return dbproxyDo(ctx, cfg, op, by, pw)
+				}
+			}
+			res = do(octx, op, g.Email, pw)
 		}
 		pw = ""
 		log.Info("tunnel: database proxy", "op", op.Op, "port", op.Port, "ok", res.OK, "applied", res.Applied,

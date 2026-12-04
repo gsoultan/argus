@@ -178,6 +178,29 @@ Postgres's own local socket.
   sign in to the pool can then read the WAL its role may; the role needs the
   REPLICATION attribute. A pool does not open the firewall; the Network panel
   does that.
+- **Database proxy** (admins, a Linux server's own tab) runs argus-dbproxy on
+  a server with no database of its own, in front of Postgres databases on
+  other servers and their replicas. One proxy listens on one port and holds
+  up to 64 databases. Each database has a name applications ask for, which
+  always reaches whichever of its servers is the primary now: the proxy asks
+  each server whether it is in recovery, so it follows a failover without a
+  change in Argus. With replicas, it also has a read name (`<name>_ro` unless
+  set) that spreads connections over the replicas and falls back to the
+  primary when none answers. There is no SQL parsing: an application chooses
+  writes or reads by the name it connects to. Applications sign in as the
+  database's role with its usual password; one role has one password on a
+  proxy. Argus checks every server from the proxy's server before writing
+  anything, signs in through the proxy before calling a change done, and puts
+  the files back if that fails. Adding, changing or removing a database is
+  applied live, without dropping a connection. The connection to each server
+  is encrypted unless set to "not encrypted" for a private network, which
+  saves the proxy about half its CPU per query; a CA certificate can be given
+  for verify-ca and verify-full. The proxy can offer TLS to applications with
+  a certificate the agent makes, and pass replication (CDC) connections to the
+  primary. Each query crosses one more hop, about 0.1 to 0.5 ms within one
+  zone. For several proxies behind one address, put a TCP load balancer in
+  front of them; Argus does not build one. Passwords go to the agent in a
+  frame of their own, never in a grant, a log or Activity.
 
 - **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps
   them on the server, in control-plane storage or both, and restores any of

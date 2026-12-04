@@ -31,6 +31,7 @@ import { TABS_BY_TYPE, tabLabel } from '~/components/server/tabsByType'
 import { SoftwareTab } from '~/components/server/SoftwareTab'
 import { ASSET_TYPE_LABEL, assetHostnameAside, assetName, assetShortName, assetTypeOf } from '~/lib/assetType'
 import { AgentTab } from '~/components/server/AgentTab'
+import { DBProxyTab } from '~/components/server/DBProxyTab'
 import { assetQuery, meQuery, sessionsQuery } from '~/lib/queries'
 import { assetPackagesQuery } from '~/lib/packageQueries'
 import { isConfigured } from '~/lib/live'
@@ -116,6 +117,9 @@ function AssetDetail() {
   const seesSoftware = isConfigured() && asset.protocol !== 'rdp'
   const shown = TABS_BY_TYPE[assetTypeOf(asset)].filter((t) => {
     if (t === 'software') return seesSoftware
+    // A database proxy is set up by admins, on Linux servers the agent
+    // reaches; it asks the agent, so it needs a control plane.
+    if (t === 'dbproxy') return canEdit && isConfigured() && asset.protocol !== 'rdp'
     // Updates, disks, logs and the firewall are for those who may act on
     // them, or audit; a map of open ports is not for every operator.
     return (t !== 'updates' && t !== 'disks' && t !== 'logs' && t !== 'metrics' && t !== 'firewall') || seesUpdates
@@ -236,6 +240,7 @@ function AssetDetail() {
         {tab === 'updates' && seesUpdates && <UpdatesTab asset={asset} canEdit={canEdit} />}
         {tab === 'disks' && seesUpdates && <DisksTab asset={asset} canEdit={canEdit} />}
         {tab === 'firewall' && seesUpdates && <FirewallTab asset={asset} />}
+        {tab === 'dbproxy' && canEdit && <DBProxyTab asset={asset} />}
         {tab === 'logs' && seesUpdates && <LogsTab asset={asset} canEdit={canEdit} />}
         {tab === 'agent' && <AgentTab asset={asset} canEdit={canEdit} />}
         {tab === 'settings' && (
