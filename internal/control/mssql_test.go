@@ -190,6 +190,12 @@ func TestMSSQLSessionThroughTheTunnel(t *testing.T) {
 	if a := ask(tunnel.PGRequest{ID: 3, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminExtensionList}}); a.Type != "error" {
 		t.Fatalf("admin on sql server: %+v", a)
 	}
+	// The relay used to refuse every admin request that was not Postgres's
+	// or MySQL's, so each SQL Server Manage panel answered "extensions and
+	// replication are Postgres's" before the agent saw it.
+	if a := ask(tunnel.PGRequest{ID: 6, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminMSActivity}}); a.Type != "admin" {
+		t.Fatalf("SQL Server's own admin read was refused in the relay: %+v", a)
+	}
 	var n int
 	_ = root.QueryRow("SELECT COUNT(*) FROM argus_t_ctl.dbo.items").Scan(&n)
 	if n != 2 {
