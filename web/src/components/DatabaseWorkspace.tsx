@@ -327,7 +327,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // Statements the administration panels run: collected whole, by request
   // id, without touching the editor's result.
   const collectors = useRef(new Map<number, Collected>())
-  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'mssql') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) ? initialPanel as Panel : 'query')
+  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || initialPanel === 'network' || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) ? initialPanel as Panel : 'query')
   const [view, setView] = useState<'query' | 'diagram'>('query')
   // Where the Indexes page opens when another panel sends the person there.
   const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
@@ -1701,7 +1701,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'replication' && dialect === 'postgres' && <ReplicationPanel {...adminProps} database={database}
           onOpenSlot={dialect === 'postgres' ? (name) => { setCdcSlot(name); setPanel('cdc') } : undefined}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
-        {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} />}
+        {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect} />}
         {view === 'query' && panel === 'trash' && <TrashPanel collect={collect} level={level} narrow={narrow} />}
         {view === 'query' && panel === 'changes' && <ChangesPanel databaseId={database.id} narrow={Boolean(narrow)} />}
         {view === 'query' && panel === 'backups' && <BackupsPanel database={database} level={level} narrow={narrow} admin={Boolean(orgAdmin)} />}
@@ -2178,6 +2178,7 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Availability group replicas and lag, publications and subscribers, log shipping', dba: true, group: 'dba' },
   { key: 'roles', label: 'Logins & access', icon: IconUsersGroup, hint: 'Users and roles, grant, revoke and deny, and what each can do', dba: true, group: 'dba' },
   { key: 'dbsettings', label: 'Settings', icon: IconSettings, hint: 'Recovery model, compatibility and other options; files; server options', dba: true, group: 'dba' },
+  { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: the address SQL Server listens on and the server’s firewall', dba: true, group: 'dba' },
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What max server memory, parallelism, the plan cache and backup compression should be on this server, with the statements to set and undo them', dba: true, group: 'dba' },
 ]
 

@@ -156,6 +156,18 @@ Postgres's own local socket.
   and I/O settings and the in-memory temporary table limits. On MySQL 8 the
   statements are `SET PERSIST`; MariaDB and MySQL 5.7 have none, so they are
   `SET GLOBAL` plus the lines to put in the server's config file.
+  SQL Server's Tuning sets max server memory (leaving the system 1 GB, plus
+  1 GB per 4 GB up to 16 GB and 1 GB per 8 GB above), max degree of
+  parallelism, cost threshold for parallelism, optimize for ad hoc workloads
+  and backup compression, as `sp_configure` and `RECONFIGURE`; the
+  statements turn advanced options on only while they run.
+- **Network** (DBA) on SQL Server on Linux chooses between the loopback and
+  every address with `network.ipaddress` in `/var/opt/mssql/mssql.conf`,
+  and lets the firewall choose the machines. It never writes a list of
+  addresses: SQL Server refuses to start with one. It stops at a SQL login
+  with no password, and at the loopback while Argus reaches the server as
+  anything but `127.0.0.1`. SQL Server on Windows is read only here; its
+  addresses are set with SQL Server Configuration Manager.
 - **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
   database's server: argus-dbproxy, the pooler from
   [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd

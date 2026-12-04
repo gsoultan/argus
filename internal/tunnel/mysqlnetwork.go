@@ -39,8 +39,11 @@ func MySQLNetworkText(op PGAdminOp) string {
 // NetworkText is a network.set as the lines an approval is given for, on
 // the engine it is for.
 func NetworkText(engine string, op PGAdminOp) string {
-	if engine == EngineMySQL {
+	switch engine {
+	case EngineMySQL:
 		return MySQLNetworkText(op)
+	case EngineMSSQL:
+		return MSSQLNetworkText(op)
 	}
 	return PGNetworkText(op)
 }

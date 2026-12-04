@@ -196,6 +196,9 @@ func TestMSSQLSessionThroughTheTunnel(t *testing.T) {
 	if a := ask(tunnel.PGRequest{ID: 6, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminMSActivity}}); a.Type != "admin" {
 		t.Fatalf("SQL Server's own admin read was refused in the relay: %+v", a)
 	}
+	if a := ask(tunnel.PGRequest{ID: 7, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminNetwork}}); a.Type != "admin" {
+		t.Fatalf("which machines can connect, through the relay: %+v", a)
+	}
 	var n int
 	_ = root.QueryRow("SELECT COUNT(*) FROM argus_t_ctl.dbo.items").Scan(&n)
 	if n != 2 {

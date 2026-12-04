@@ -94,3 +94,22 @@ roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, caduceus/mssql),
   mcr.microsoft.com/mssql/server:2022-latest`; `TestMSSQLHealthOnARealServer`
   needs `ARGUS_TEST_MSSQL_SA_PASSWORD`. `TestMSSQLReplication` fails on such
   a plain container on main too ("no recording at dba").
+
+## Network, Tuning and the relay (2026-12)
+
+- The session relay (`control/postgres.go`, browser to agent) refused every
+  admin request on engines other than Postgres and MySQL, so all SQL Server
+  Manage panels failed in production. It now passes `MSSQLAdminKind` and
+  network kinds for MSSQL. Covered by `TestMSSQLSessionThroughTheTunnel`.
+- Network (`agent/mssqlnetwork.go`, `tunnel/mssqlnetwork.go`): runtime from
+  `sys.dm_tcp_listener_states` (type TSQL, the grant's port), next start from
+  `network.ipaddress` in `mssqlConfPath` (a var for tests). Tested on SQL
+  Server 2022: unset listens on `::` and `0.0.0.0`; one address listens there
+  only; a comma list makes sqlservr fail to start (TDSSNIClient 0x2af9 "No
+  such host is known"); with 127.0.0.1 alone a sign-in to "localhost" can
+  hang on ::1. So only loopback or unset are written, selected machines are
+  the firewall's, and local is refused unless the grant's host is 127.0.0.1.
+  The file is rewritten line by line, keeping mode and owner (`chownLike`).
+- Tuning is console only (`lib/mssqlTuning.ts`, `DatabaseMSSQLTuning.tsx`):
+  reads `sys.configurations` (names keep their case, "max server memory
+  (MB)") and opens `sp_configure` statements in an editor tab.
