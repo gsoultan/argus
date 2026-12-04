@@ -101,6 +101,13 @@ func (d *GrantDiscover) Validate() error {
 		if d.ConfigPath != "" && !ValidMSSQLAdminFile(d.ConfigPath) {
 			return errors.New("the admin file must be an absolute path to a .conf file on the server")
 		}
+	case EngineClickHouse:
+		if !LocalLoopback(d.Host) {
+			return fmt.Errorf("ClickHouse must be on this server; %s is not", d.Host)
+		}
+		if d.ConfigPath != "" && !ValidClickHouseAdminFile(d.ConfigPath) {
+			return errors.New("the admin file must be an absolute path to a .conf file on the server")
+		}
 	default:
 		return errors.New("unknown engine " + d.Engine)
 	}

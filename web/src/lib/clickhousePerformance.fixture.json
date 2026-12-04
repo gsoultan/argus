@@ -1,0 +1,285 @@
+{
+  "version": "24.8.14",
+  "uptime": 1254,
+  "metrics": {
+    "BackgroundMergesAndMutationsPoolSize": "64",
+    "BackgroundMergesAndMutationsPoolTask": "0",
+    "DelayedInserts": "0",
+    "HTTPConnection": "0",
+    "LoadAverage1": "0.99",
+    "MaxPartCountForPartition": "4",
+    "MemoryTracking": "668615097",
+    "Merge": "0",
+    "NumberOfDatabases": "5",
+    "NumberOfTables": "141",
+    "OSMemoryAvailable": "14731018240",
+    "OSMemoryTotal": "16868786176",
+    "PartMutation": "0",
+    "Query": "1",
+    "ReplicasMaxAbsoluteDelay": "0",
+    "ReplicasMaxQueueSize": "0",
+    "ReplicatedFetch": "0",
+    "TCPConnection": "3",
+    "TotalPartsOfMergeTreeTables": "24",
+    "Uptime": "1253.602087119"
+  },
+  "events": {
+    "FailedInsertQuery": "3",
+    "FailedQuery": "25",
+    "FailedSelectQuery": "17",
+    "InsertQuery": "105",
+    "InsertedRows": "416063",
+    "MergedRows": "7244601",
+    "Query": "537",
+    "SelectQuery": "186",
+    "SelectedMarks": "429",
+    "SelectedParts": "429",
+    "SelectedRows": "49063209"
+  },
+  "settings": {
+    "async_insert": "0",
+    "background_pool_size": "16",
+    "log_queries": "1",
+    "max_concurrent_queries": "1000",
+    "max_execution_time": "0",
+    "max_insert_block_size": "1048449",
+    "max_memory_usage": "0",
+    "max_server_memory_usage": "15181907558",
+    "max_server_memory_usage_to_ram_ratio": "0.9",
+    "max_threads": "'auto(4)'",
+    "merge_tree.async_insert": "0",
+    "merge_tree.max_concurrent_queries": "0",
+    "merge_tree.parts_to_delay_insert": "1000",
+    "merge_tree.parts_to_throw_insert": "3000",
+    "parts_to_delay_insert": "0",
+    "parts_to_throw_insert": "0"
+  },
+  "queries": {
+    "cols": [
+      "query",
+      "calls",
+      "total_ms",
+      "avg_ms",
+      "max_ms",
+      "read_rows",
+      "read_bytes",
+      "result_rows",
+      "written_rows",
+      "max_memory",
+      "failed",
+      "kind",
+      "last_seen"
+    ],
+    "rows": [
+      [
+        "INSERT INTO argus_t_perf.items VALUES ",
+        "80",
+        "57",
+        "0",
+        "1",
+        "80",
+        "3020",
+        "80",
+        "80",
+        "138552",
+        "0",
+        "Insert",
+        "2026-12-04 18:39:50"
+      ],
+      [
+        "SELECT name, count() FROM items WHERE note IS NULL GROUP BY name",
+        "10",
+        "36",
+        "3",
+        "4",
+        "430",
+        "5510",
+        "410",
+        "0",
+        "173656",
+        "0",
+        "Select",
+        "2026-12-04 18:39:50"
+      ],
+      [
+        "CREATE DATABASE `argus_t_perf`",
+        "4",
+        "8",
+        "2",
+        "6",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "Create",
+        "2026-12-04 18:39:50"
+      ],
+      [
+        "CREATE TABLE `argus_t_perf`.items (id UInt64, name String, note Nullable(String), tags Array(String)) ENGINE = MergeTree ORDER BY id",
+        "4",
+        "8",
+        "2",
+        "2",
+        "0",
+        "0",
+        "0",
+        "0",
+        "672",
+        "0",
+        "Create",
+        "2026-12-04 18:39:50"
+      ],
+      [
+        "DROP DATABASE IF EXISTS `argus_t_perf`",
+        "7",
+        "5",
+        "0",
+        "3",
+        "0",
+        "0",
+        "0",
+        "0",
+        "592",
+        "0",
+        "Drop",
+        "2026-12-04 18:39:50"
+      ],
+      [
+        "INSERT INTO `argus_t_perf`.items VALUES ",
+        "4",
+        "4",
+        "1",
+        "1",
+        "12",
+        "592",
+        "12",
+        "12",
+        "53240",
+        "0",
+        "Insert",
+        "2026-12-04 18:39:50"
+      ]
+    ]
+  },
+  "tables": {
+    "cols": [
+      "table",
+      "engine",
+      "rows",
+      "bytes",
+      "parts",
+      "partitions",
+      "compressed",
+      "uncompressed",
+      "sorting_key",
+      "primary_key",
+      "partition_key"
+    ],
+    "rows": [
+      [
+        "items",
+        "MergeTree",
+        "43",
+        "16095",
+        "41",
+        "1",
+        "5189",
+        "946",
+        "id",
+        "id",
+        ""
+      ]
+    ]
+  },
+  "partitions": {
+    "cols": [
+      "table",
+      "partition_id",
+      "parts",
+      "rows",
+      "oldest"
+    ],
+    "rows": [
+      [
+        "items",
+        "all",
+        "41",
+        "43",
+        "2026-12-04 18:39:50"
+      ]
+    ]
+  },
+  "merges": {
+    "cols": [
+      "table",
+      "elapsed_s",
+      "progress",
+      "parts",
+      "bytes",
+      "is_mutation"
+    ],
+    "rows": []
+  },
+  "mutations": {
+    "cols": [
+      "table",
+      "mutation_id",
+      "command",
+      "created",
+      "parts_to_do",
+      "is_done",
+      "fail_reason",
+      "failed_at"
+    ],
+    "rows": []
+  },
+  "replicas": {
+    "cols": [
+      "table",
+      "is_readonly",
+      "is_session_expired",
+      "absolute_delay",
+      "queue_size",
+      "inserts_in_queue",
+      "merges_in_queue",
+      "total_replicas",
+      "active_replicas",
+      "exception"
+    ],
+    "rows": []
+  },
+  "processes": {
+    "cols": [
+      "user",
+      "queries",
+      "longest_s",
+      "memory"
+    ],
+    "rows": [
+      [
+        "default",
+        "1",
+        "0",
+        "0"
+      ]
+    ]
+  },
+  "disks": {
+    "cols": [
+      "name",
+      "path",
+      "free_space",
+      "total_space"
+    ],
+    "rows": [
+      [
+        "default",
+        "/var/lib/clickhouse/",
+        "58964987904",
+        "270553174016"
+      ]
+    ]
+  }
+}

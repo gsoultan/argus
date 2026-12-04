@@ -45,6 +45,8 @@ type DiscoverDBConfig struct {
 	Redis func(ctx context.Context, d tunnel.GrantDiscover) tunnel.DiscoverResult
 	// MySQLSockets replaces where MySQL's socket is looked for; tests.
 	MySQLSockets []string
+	// ClickHouseAdminFile replaces tunnel.ClickHouseAdminFile; tests.
+	ClickHouseAdminFile string
 	// PGRoot is where the server's /proc and /etc are read to find Postgres
 	// (pglocate.go); empty is "/". Tests point it at a made-up server.
 	PGRoot string
@@ -131,6 +133,8 @@ func discover(ctx context.Context, cfg DiscoverDBConfig, d tunnel.GrantDiscover,
 		return discoverNATS(ctx, d)
 	case tunnel.EngineMSSQL:
 		return discoverMSSQL(ctx, d)
+	case tunnel.EngineClickHouse:
+		return discoverClickHouse(ctx, d, cfg.ClickHouseAdminFile)
 	}
 	return tunnel.DiscoverResult{Error: "unknown engine " + d.Engine}
 }

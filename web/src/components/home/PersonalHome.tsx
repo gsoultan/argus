@@ -211,5 +211,5 @@ function YourSessions() {
 
 
 function engineName(e: string): string {
-  return e === 'postgres' ? 'PostgreSQL' : e === 'mysql' ? 'MySQL' : e === 'mssql' ? 'SQL Server' : e === 'mongodb' ? 'MongoDB' : e === 'redis' ? 'Redis' : e === 'rabbitmq' ? 'RabbitMQ' : e === 'kafka' ? 'Kafka' : e === 'nats' ? 'NATS' : e
+  return e === 'postgres' ? 'PostgreSQL' : e === 'mysql' ? 'MySQL' : e === 'mssql' ? 'SQL Server' : e === 'clickhouse' ? 'ClickHouse' : e === 'mongodb' ? 'MongoDB' : e === 'redis' ? 'Redis' : e === 'rabbitmq' ? 'RabbitMQ' : e === 'kafka' ? 'Kafka' : e === 'nats' ? 'NATS' : e
 }

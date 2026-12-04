@@ -178,6 +178,15 @@ describe('MySQL backups', () => {
     expect(suggestName('Shop', 'mysql')).toMatch(/^Shop_\d{4}_\d{2}_\d{2}$/)
   })
 
+  it('names a restored database as ClickHouse allows', () => {
+    expect(restoreNameOk('Events copy', 'clickhouse')).toBe(true)
+    expect(restoreNameOk('system', 'clickhouse')).toBe(false)
+    expect(restoreNameOk('events.copy', 'clickhouse')).toBe(false)
+    expect(restoreNameOk('a`b', 'clickhouse')).toBe(false)
+    expect(restoreNameOk('x'.repeat(64), 'clickhouse')).toBe(false)
+    expect(suggestName('ev.log', 'clickhouse')).toMatch(/^ev_log_\d{4}_\d{2}_\d{2}$/)
+  })
+
   it('takes full backups only, with mysqldump, and no test restores', async () => {
     live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
     renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)

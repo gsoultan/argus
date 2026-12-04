@@ -980,6 +980,8 @@ func restoreNameRule(engine string) string {
 		return "the new database's name must be up to 63 characters, not a system database's"
 	case tunnel.EngineMySQL:
 		return "the new database's name must be up to 64 characters, with no . / or \\, not a system database's"
+	case tunnel.EngineClickHouse:
+		return "the new database's name must be up to 63 characters, with no . / \\ or `, not a system database's"
 	}
 	return "the new database's name must be lower-case letters, digits and underscores, up to 63"
 }

@@ -52,7 +52,7 @@ function describeAccess(acc: DBAccess | undefined): string {
 const LABEL_ORDER: DBLabel[] = ['production', 'staging', 'development']
 const LABEL_TITLE: Record<DBLabel, string> = { production: 'Production', staging: 'Staging', development: 'Development' }
 // RabbitMQ is a message broker and is listed under Brokers.
-const ENGINE_ORDER: DBEngine[] = ['postgres', 'mysql', 'mssql', 'mongodb', 'redis']
+const ENGINE_ORDER: DBEngine[] = ['postgres', 'mysql', 'mssql', 'clickhouse', 'mongodb', 'redis']
 
 function displayName(d: Database): string {
   return d.engine === 'redis' ? `db ${d.dbname}` : d.dbname
@@ -289,9 +289,9 @@ function Databases() {
                         <Text size={FS.micro} c="dimmed">{describeAccess(acc)}</Text>
                       </Group></Table.Td>
                       <Table.Td>
-                        {d.engine === 'postgres' || d.engine === 'mssql' || d.engine === 'mysql'
+                        {d.engine === 'postgres' || d.engine === 'mssql' || d.engine === 'mysql' || d.engine === 'clickhouse'
                           ? <LastBackupCell b={data?.lastBackups?.[d.id]} />
-                          : <Text size={FS.meta} c="dimmed" title="Backups are for Postgres, SQL Server and MySQL databases">—</Text>}
+                          : <Text size={FS.meta} c="dimmed" title="Backups are for Postgres, SQL Server, MySQL and ClickHouse databases">—</Text>}
                       </Table.Td>
                       <Table.Td>
                         <Group gap={6} wrap="nowrap">

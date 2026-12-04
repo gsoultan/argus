@@ -1196,7 +1196,7 @@ export interface ChangeApproval {
 }
 
 /** What a database entry is: a Postgres database, a Redis server or a RabbitMQ vhost. */
-export type DBEngine = 'postgres' | 'mysql' | 'mssql' | 'mongodb' | 'redis' | 'rabbitmq' | 'kafka' | 'nats'
+export type DBEngine = 'postgres' | 'mysql' | 'mssql' | 'clickhouse' | 'mongodb' | 'redis' | 'rabbitmq' | 'kafka' | 'nats'
 
 /** One database on one server. */
 export interface Database {

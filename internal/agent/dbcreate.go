@@ -136,6 +136,11 @@ func createOn(ctx context.Context, cfg CreateDBConfig, c tunnel.GrantCreate, ema
 			return ownMSSQL(ctx, c, pw)
 		}
 		return createMSSQL(ctx, c, pw)
+	case tunnel.EngineClickHouse:
+		if c.Op == tunnel.CreateOpSetOwner || c.Op == tunnel.CreateOpSetPassword {
+			return ownClickHouse(ctx, cfg.ClickHouseAdminFile, c, pw)
+		}
+		return createClickHouse(ctx, cfg.ClickHouseAdminFile, c, pw)
 	}
 	return tunnel.CreateResult{Error: "Argus cannot create on engine " + c.Engine}
 }

@@ -2,10 +2,11 @@
  * Who owns an object in the tree and when it was made, as each engine records
  * it. Where the engine keeps nothing the line says so in words rather than
  * staying blank: Postgres records no creation time for anything, and MySQL
- * tables have no owner.
+ * and ClickHouse tables have no owner. ClickHouse's date is when the table's
+ * definition last changed (metadata_modification_time).
  */
 
-export type FactsDialect = 'postgres' | 'mssql' | 'mysql'
+export type FactsDialect = 'postgres' | 'mssql' | 'mysql' | 'clickhouse'
 
 export interface ObjectMeta {
   kind: string
@@ -37,13 +38,15 @@ export function serverTime(s: string | undefined, withTime = true): string {
   return withTime && m[4] ? `${date}, ${m[4]}:${m[5]}` : date
 }
 
-const ENGINE: Record<FactsDialect, string> = { postgres: 'Postgres', mssql: 'SQL Server', mysql: 'MySQL' }
+const ENGINE: Record<FactsDialect, string> = { postgres: 'Postgres', mssql: 'SQL Server', mysql: 'MySQL', clickhouse: 'ClickHouse' }
 
 /** The lines shown under an opened object, before its columns. */
 export function objectFacts(dialect: FactsDialect, o: ObjectMeta): Fact[] {
   const out: Fact[] = []
   if (dialect === 'mysql') {
     out.push({ label: 'Owner', value: o.kind === 'table' || o.kind === 'view' ? 'MySQL tables have no owner' : 'MySQL has no owners', missing: true })
+  } else if (dialect === 'clickhouse') {
+    out.push({ label: 'Owner', value: 'ClickHouse has no owners', missing: true })
   } else if (o.owner) {
     out.push({ label: 'Owner', value: o.owner, note: o.ownerViaSchema ? 'through its schema' : undefined })
   }

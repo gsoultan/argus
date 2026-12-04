@@ -250,8 +250,8 @@ type GrantBackup struct {
 	BackupID string `json:"backupId,omitempty"`
 	// Organization is bound into the archive header too.
 	Organization string `json:"org,omitempty"`
-	// Engine is the database's engine: postgres (the default) or mssql.
-	// ConfigPath is SQL Server's admin file.
+	// Engine is the database's engine: postgres (the default), mssql, mysql
+	// or clickhouse. ConfigPath is the admin or option file it signs in with.
 	Engine     string `json:"engine,omitempty"`
 	ConfigPath string `json:"configPath,omitempty"`
 	// The database on this server, as a postgres grant names it.
@@ -467,7 +467,7 @@ var ValidDBName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 // ValidBackupDBName is a database name Argus backs up, restores into or
 // keeps a copy under, on engine: ValidDBName for Postgres, ValidMSSQLDB for
-// SQL Server, ValidMySQLDB for MySQL.
+// SQL Server, ValidMySQLDB for MySQL, ValidClickHouseDB for ClickHouse.
 func ValidBackupDBName(engine, name string) bool {
 	switch engine {
 	case EngineMSSQL:
@@ -476,6 +476,8 @@ func ValidBackupDBName(engine, name string) bool {
 		return ValidMySQLDB(name)
 	case EngineMongoDB:
 		return ValidMongoDB(name)
+	case EngineClickHouse:
+		return ValidClickHouseDB(name)
 	}
 	return ValidDBName.MatchString(name)
 }
@@ -530,6 +532,21 @@ func (b *GrantBackup) Validate() error {
 		}
 		if b.ConfigPath != "" && !ValidMySQLOptionFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an option file the agent will read", b.ConfigPath)
+		}
+	case EngineClickHouse:
+		if (b.Kind != "" && b.Kind != BackupKindFull) || (b.Format != "" && b.Format != BackupFormatLogical) || len(b.Parts) > 0 {
+			return errors.New("ClickHouse backups are full backups only, for now")
+		}
+		switch b.Job {
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune:
+		default:
+			return fmt.Errorf("ClickHouse has no %s job", b.Job)
+		}
+		if b.Restore != nil && b.Restore.Mode != RestoreNew {
+			return errors.New("a ClickHouse restore goes into a new database, for now")
+		}
+		if b.ConfigPath != "" && !ValidClickHouseAdminFile(b.ConfigPath) {
+			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
 		}
 	case EngineMongoDB:
 		// Only the change capture watch's reading: MongoDB backups are not

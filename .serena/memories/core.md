@@ -41,6 +41,7 @@ enforces all of it and CI runs it by name.
 | [change-capture](change-capture.md) | Postgres replication slots, SQL Server change data capture, MySQL binlog and MongoDB change stream readers: the watch, its bell, the disk guard, autofix of stopped jobs, the Change capture panel |
 | [mysql-access](mysql-access.md) | MySQL/MariaDB entries: per-person users, admin sign-in, how they reuse the Postgres session frames |
 | [mssql-access](mssql-access.md) | SQL Server entries: per-person logins per database, the admin file, T-SQL batches and approvals |
+| [clickhouse-access](clickhouse-access.md) | ClickHouse entries: per-person users on db.* only, the admin file, native protocol via caduceus, Performance and BACKUP DATABASE backups |
 | [mongodb-access](mongodb-access.md) | MongoDB entries: per-person users, the admin file, the mongosh-style command line |
 | [kafka-access](kafka-access.md) | Kafka under Brokers: topic scopes, per-person SCRAM users and ACLs, the admin file |
 | [nats-access](nats-access.md) | NATS under Brokers: one account per entry, operator mode, per-session signed user JWTs, streams and consumers |

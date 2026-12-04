@@ -91,7 +91,7 @@ type CreateOwner struct {
 // OwnerEngine says whether an engine's databases have an owner Argus sets.
 func OwnerEngine(engine string) bool {
 	switch engine {
-	case EnginePostgres, EngineMySQL, EngineMSSQL, EngineMongoDB:
+	case EnginePostgres, EngineMySQL, EngineMSSQL, EngineMongoDB, EngineClickHouse:
 		return true
 	}
 	return false
@@ -127,13 +127,14 @@ var (
 	reMSSQLLogin  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.@#$-]{0,127}$`)
 	reMSSQLWinLog = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,63}\\[A-Za-z0-9_.$ -]{1,63}$`)
 	reMongoUser   = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,64}$`)
+	reCHUser      = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,64}$`)
 )
 
 // reservedOwner are names no owner may have: the engines' own superusers
 // and principals, and Argus's.
 var reservedOwner = map[string]bool{"postgres": true, "root": true, "sa": true, "dbo": true, "guest": true,
 	"sys": true, "public": true, "information_schema": true, "admin": true, "mysql.sys": true,
-	"mysql.session": true, "mysql.infoschema": true, "mariadb.sys": true, "__system": true}
+	"mysql.session": true, "mysql.infoschema": true, "mariadb.sys": true, "__system": true, "default": true}
 
 // normalizeOwner settles Owner and, for Postgres, PGCreate.Owner, which
 // carries the role for the statements: an older console sends only the
@@ -246,6 +247,13 @@ func (c *GrantCreate) validateOwner() error {
 		if o.From != "" {
 			return errors.New("a Kafka user has no host part")
 		}
+	case EngineClickHouse:
+		if !reCHUser.MatchString(o.Name) {
+			return errors.New("a ClickHouse user name is 1 to 64 letters, digits, _ . @ or -")
+		}
+		if o.From != "" {
+			return errors.New("a ClickHouse user has no host part here; it may sign in from anywhere ClickHouse listens")
+		}
 	case EngineMongoDB:
 		if !reMongoUser.MatchString(o.Name) {
 			return errors.New("a MongoDB user name is 1 to 64 letters, digits, _ . @ or -")
@@ -354,6 +362,11 @@ func OwnerPlan(c GrantCreate, secret string) (pre, post []string) {
 		}
 		post = append(post, "CreateACLs User:"+o.Name+" ALLOW READ, WRITE, DESCRIBE on topic LITERAL "+c.Name,
 			"CreateACLs User:"+o.Name+" ALLOW READ on group PREFIXED "+c.Name)
+	case EngineClickHouse:
+		if newUser {
+			pre = append(pre, "CREATE USER "+ClickHouseIdent(o.Name)+" IDENTIFIED WITH sha256_hash BY "+secret)
+		}
+		post = append(post, "GRANT ALL ON "+ClickHouseIdent(c.Name)+".* TO "+ClickHouseIdent(o.Name))
 	case EngineMongoDB:
 		if newUser {
 			post = append(post, fmt.Sprintf(`db.createUser({ user: %q, pwd: %s, roles: [{ role: "dbOwner", db: %q }] })`,
@@ -431,6 +444,8 @@ func SetPasswordPlanWith(c GrantCreate, secret string) []string {
 		return []string{"ALTER USER " + mysqlAccount(o) + " IDENTIFIED BY " + secret}
 	case EngineMSSQL:
 		return []string{"ALTER LOGIN " + MSSQLIdent(o.Name) + " WITH PASSWORD = " + secret + " HASHED"}
+	case EngineClickHouse:
+		return []string{"ALTER USER " + ClickHouseIdent(o.Name) + " IDENTIFIED WITH sha256_hash BY " + secret}
 	case EngineMongoDB:
 		return []string{"use " + o.From, fmt.Sprintf(`db.updateUser(%q, { pwd: %s })`, o.Name, secret)}
 	}

@@ -57,6 +57,19 @@ export const ENGINES: Record<DBEngine, EngineInfo> = {
       dba: 'db_owner of this database, and see every connection on the server. Never sysadmin, nothing on other databases.',
     },
   },
+  clickhouse: {
+    label: 'ClickHouse',
+    noun: 'database',
+    nameLabel: 'Database name',
+    nameHint: 'As ClickHouse knows it. The agent signs in over the native protocol with the admin file on the server, or as the default user on a fresh install.',
+    defaults: { dbname: '', host: '127.0.0.1', port: 9000, configPath: '/etc/argus/clickhouse.conf' },
+    levels: {
+      read: 'SELECT, SHOW and dictGet on this database, in read-only mode. The default.',
+      write: 'Insert rows too, and ALTER UPDATE and ALTER DELETE.',
+      owner: 'Create, alter, drop, truncate and optimize tables, views and dictionaries too.',
+      dba: 'Every privilege on this database, and grant them to others. Nothing on other databases, and no url, file, s3 or remote table functions.',
+    },
+  },
   mongodb: {
     label: 'MongoDB',
     noun: 'database',
@@ -125,14 +138,14 @@ export const ENGINES: Record<DBEngine, EngineInfo> = {
 }
 
 /** The engines the Add database form offers, in its order. */
-export const DATABASE_ENGINES: DBEngine[] = ['postgres', 'mysql', 'mssql', 'mongodb', 'redis']
+export const DATABASE_ENGINES: DBEngine[] = ['postgres', 'mysql', 'mssql', 'clickhouse', 'mongodb', 'redis']
 
 /** The engines the Add broker form offers, in its order. */
 export const BROKER_ENGINES: DBEngine[] = ['rabbitmq', 'kafka', 'nats']
 
 /** The kinds the agent's "what runs here" report uses for an engine. */
 export const ENGINE_APPS: Record<DBEngine, string[]> = {
-  postgres: ['postgres'], mysql: ['mysql', 'mariadb'], mssql: ['mssql'], mongodb: ['mongodb'],
+  postgres: ['postgres'], mysql: ['mysql', 'mariadb'], mssql: ['mssql'], clickhouse: ['clickhouse'], mongodb: ['mongodb'],
   redis: ['redis', 'valkey'], rabbitmq: ['rabbitmq'], kafka: ['kafka'], nats: ['nats'],
 }
 
@@ -147,24 +160,26 @@ export function engineOf(e: string | undefined): EngineInfo {
 
 /** A sessions-list protocol that is a database's statement recording. */
 export function isStatementProtocol(protocol: string | undefined): boolean {
-  return protocol === 'postgres' || protocol === 'mysql' || protocol === 'mssql' || protocol === 'mongodb' || protocol === 'redis' || protocol === 'rabbitmq' || protocol === 'kafka' || protocol === 'nats'
+  return protocol === 'postgres' || protocol === 'mysql' || protocol === 'mssql' || protocol === 'clickhouse' || protocol === 'mongodb' || protocol === 'redis' || protocol === 'rabbitmq' || protocol === 'kafka' || protocol === 'nats'
 }
 
-/** An engine the SQL workspace opens: Postgres, MySQL and MariaDB, or SQL Server. */
+/** An engine the SQL workspace opens: Postgres, MySQL and MariaDB, SQL Server, or ClickHouse. */
 export function isSQLEngine(e: string | undefined): boolean {
-  return e === undefined || e === '' || e === 'postgres' || e === 'mysql' || e === 'mssql'
+  return e === undefined || e === '' || e === 'postgres' || e === 'mysql' || e === 'mssql' || e === 'clickhouse'
 }
 
 // engineVersion names the server a session reached from the version its agent
 // reported: "Postgres 16.4", "MySQL 8.0.46" or "MariaDB 10.11.14" (MariaDB
 // reports itself as "10.11.14-MariaDB-…"). SQL Server reports its build,
-// "16.0.4135.4", which reads as "SQL Server 2022 (16.0.4135.4)".
+// "16.0.4135.4", which reads as "SQL Server 2022 (16.0.4135.4)". ClickHouse
+// reports "24.8.14.39", read as "ClickHouse 24.8.14.39".
 export function engineVersion(engine: string | undefined, version: string): string {
   const v = version.split(' ')[0] ?? ''
   if (engine === 'mssql') {
     const y = ({ 13: 2016, 14: 2017, 15: 2019, 16: 2022, 17: 2025 } as Record<string, number>)[v.split('.')[0] ?? '']
     return y ? `SQL Server ${y} (${v})` : `SQL Server ${v}`
   }
+  if (engine === 'clickhouse') return `ClickHouse ${v}`
   if (engine !== 'mysql') return `Postgres ${v}`
   const n = v.split('-')[0]
   return /mariadb/i.test(version) ? `MariaDB ${n}` : `MySQL ${n}`

@@ -57,6 +57,10 @@ type BackupConfig struct {
 	// Tool runs one pg-backup request; nil runs the helper as AdminUser.
 	// stderr sees the tool's progress lines.
 	Tool func(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdout, stderr io.Writer) error
+	// ClickHouseAdminFile is where a ClickHouse backup finds the admin
+	// sign-in when the entry names no file; empty is
+	// tunnel.ClickHouseAdminFile.
+	ClickHouseAdminFile string
 	// Units stops and starts the Postgres service for a replica clone; nil
 	// is systemctl and /proc.
 	Units *pgUnits
@@ -289,6 +293,8 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.msRun(ctx, data)
 	case tunnel.EngineMySQL:
 		return j.myRun(ctx, data)
+	case tunnel.EngineClickHouse:
+		return j.chRun(ctx, data)
 	case tunnel.EngineMongoDB:
 		return j.mongoCDC(ctx)
 	}
