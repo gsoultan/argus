@@ -53,6 +53,14 @@ the agent, so it goes on if the agent restarts or loses the control plane.
    way through. The helper sets the disk `/boot` (or `/`) is on. If it cannot
    tell, for example with RAID across disks, it stops and asks for
    `sudo dpkg-reconfigure grub-pc` first.
+   A disk on record by a name built from a SCSI vendor identifier
+   (`/dev/disk/by-id/scsi-0…`, `scsi-1…`, `scsi-S…`, as on Nutanix and some
+   VMware disks) can be there when the check runs and gone by the time the new
+   `grub-pc` is configured, because the upgrade installs the new release's
+   udev rules part way through. Before the upgrade the helper swaps such a
+   name for another of the same disk (`wwn-…`, `ata-…`, `nvme-…`,
+   `virtio-…`, `scsi-3…`), or for the kernel's name (`/dev/sda`), which
+   cannot change before the reboot.
    Every ordinary update and every repair after an interrupted run does the
    same before apt runs, because `grub-pc` asks again whenever a new version
    of it is configured. Without that, the next update after a release upgrade
@@ -193,9 +201,16 @@ so do not judge by that file alone.
 
 If the upgrade tool fails part way, the server is **not** rebooted. The
 helper runs `dpkg --configure -a` and `apt-get -f install` to finish what can
-be finished, and the run's message says what to do next. Do not reboot until
-`sudo dpkg --configure -a` and `sudo apt-get -f install` finish cleanly and
-`sudo apt full-upgrade` has completed the release.
+be finished (giving `grub-pc` the boot disk first), then reads the server
+again, and the run's message says what that achieved rather than what the
+tool said when it stopped. If every package is configured, `/etc/os-release`
+names the new release, apt's sources name its archive, and a simulated
+`apt-get full-upgrade` has nothing left, the release is finished: the run
+ends **done**, says so, and asks for a reboot, which is left to a person
+because the tool itself did not finish. Otherwise the run fails and says what
+is left. Do not reboot until `sudo dpkg --configure -a` and
+`sudo apt-get -f install` finish cleanly and `sudo apt full-upgrade` has
+completed the release.
 
 The run's message names the package dpkg failed on (read from
 `/var/log/dist-upgrade/apt-term.log`, or apt's output on Debian) and what is

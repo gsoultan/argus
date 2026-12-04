@@ -77,6 +77,9 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 		if err := a.answerGrub(ctx); err != nil {
 			return a.unchanged(err.Error())
 		}
+		if err := a.lastingGrub(ctx); err != nil {
+			return a.unchanged(err.Error())
+		}
 		if err := a.fixLibpq(ctx); err != nil {
 			a.lw.Flush()
 			a.writeReport(ctx, m)
@@ -114,6 +117,12 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 		err = errors.New(releaseUnsupported)
 	}
 	a.lw.Flush()
+	var recovered *releaseRecovered
+	if errors.As(err, &recovered) {
+		a.writeReport(ctx, m)
+		fmt.Fprintln(a.lw, "argus: "+recovered.msg)
+		return a.finish(RunDone, recovered.msg, func(s *PackageRunStatus) { s.RebootRequired = true })
+	}
 	if err != nil {
 		a.writeReport(ctx, m)
 		return a.failErr(a.withCaughtUp(err, info), &RunOutcome{Changed: ChangedUnknown})
@@ -194,13 +203,23 @@ func orUnknown(s string) string {
 	return s
 }
 
+// releaseRecovered is a release upgrade whose tool stopped part way, which
+// Argus's repair then finished: every package configured, the server on the
+// new release, and nothing left for apt to do. It is reported as done, with
+// the reboot left to a person, since the tool itself did not finish.
+type releaseRecovered struct{ msg string }
+
+func (e *releaseRecovered) Error() string { return e.msg }
+
 // aptPartWay is what to say when an apt upgrade itself failed: first
 // whether dpkg changed any package since the run started, read from its log.
 // Nothing changed is said as that, with the tool's reason, and nothing is
 // repaired. Otherwise Argus tries to finish what dpkg left half done and
-// says whether that worked and what a person does next. The server is not
-// rebooted: a boot loader left unconfigured may not boot.
-func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, out, term []byte, log string) error {
+// says what that achieved and what a person does next, read after the
+// repair rather than from the tool's failure: when to (the release the run
+// is for, "" for none) is reached and nothing is left, a *releaseRecovered.
+// The server is not rebooted: a boot loader left unconfigured may not boot.
+func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, out, term []byte, log, to string) error {
 	why := tail(out, 400)
 	failed := dpkgFailed(term)
 	since := a.snapshot().StartedAt
@@ -229,9 +248,22 @@ func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, 
 	if len(left) > 0 {
 		failedOn += " Still half configured: " + strings.Join(left, ", ") + "."
 	}
-	if hasString(failed, "grub-pc") || hasString(left, "grub-pc") {
+	switch {
+	case hasString(left, "grub-pc") || (hasString(failed, "grub-pc") && !repaired):
 		failedOn += " grub-pc is among them, so the boot loader may not be installed: the server may not start " +
 			"again if it reboots now."
+	case hasString(failed, "grub-pc"):
+		failedOn += " Argus then configured grub-pc, which installed the boot loader."
+	}
+	if repaired && to != "" {
+		left := a.releaseLeft(ctx, to)
+		if left == "" {
+			return &releaseRecovered{msg: fmt.Sprintf("upgraded to %s: %s stopped part way (exit %d).%s Argus "+
+				"finished configuring every package, /etc/os-release names %s, and apt has nothing left to "+
+				"install, so the release is finished. The server has not rebooted: reboot it when you are ready. "+
+				"Its log is %s", to, tool, code, failedOn, to, log)}
+		}
+		failedOn += " " + left
 	}
 	next := []string{
 		"Do not reboot yet.",
@@ -258,6 +290,49 @@ func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, 
 		msg:     fmt.Sprintf("%s failed (exit %d), %s.%s %s Its log is %s. %s", tool, code, where, failedOn, said, log, why),
 		outcome: RunOutcome{Changed: changed, Why: why, Next: next},
 	}
+}
+
+// releaseLeft says what keeps the release to from being finished, after a
+// repair left dpkg with nothing half done: "" when /etc/os-release names it,
+// apt reads the new release's archive, and a full upgrade has nothing to
+// install or remove. os-release alone is not enough: Ubuntu's upgrader
+// writes it early, and one that put the old sources back would leave apt
+// with nothing to offer.
+func (a *PackageApplier) releaseLeft(ctx context.Context, to string) string {
+	osr := osRelease()
+	if now := osr["VERSION_ID"]; !versionIs(now, to) {
+		return "/etc/os-release still names " + orUnknown(now) + ", not " + to + "."
+	}
+	if code := osr["VERSION_CODENAME"]; code == "" || !sourcesName(code) {
+		return "/etc/os-release names " + to + ", but apt's sources do not name its archive (" +
+			orUnknown(osr["VERSION_CODENAME"]) + ")."
+	}
+	sim, _, err := simulateFullUpgrade(ctx, a.Run)
+	switch {
+	case err != nil:
+		return "/etc/os-release names " + to + ", but apt could not say whether anything is left to install."
+	case len(sim.Install) > 0 || len(sim.Remove) > 0:
+		return fmt.Sprintf("/etc/os-release names %s, but apt still has %d package%s to install and %d to remove.",
+			to, len(sim.Install), plural(len(sim.Install)), len(sim.Remove))
+	}
+	return ""
+}
+
+// sourcesName says whether any of apt's sources names codename as a suite.
+func sourcesName(codename string) bool {
+	re := regexp.MustCompile(`(^|\s)` + regexp.QuoteMeta(codename) + `(-[a-z]+)?(\s|$)`)
+	for _, f := range sourceFiles(aptSourcesRoot) {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") && re.MatchString(line) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *PackageApplier) upgradeUbuntu(ctx context.Context, info *ReleaseInfo) error {
@@ -318,7 +393,7 @@ func (a *PackageApplier) upgradeUbuntu(ctx context.Context, info *ReleaseInfo) e
 	termLog.read(&term)
 	term.Write(b.Bytes())
 	return a.aptPartWay(ctx, "do-release-upgrade", code, []byte(why), term.Bytes(),
-		"/var/log/dist-upgrade/main.log (what dpkg printed is in apt-term.log beside it)")
+		"/var/log/dist-upgrade/main.log (what dpkg printed is in apt-term.log beside it)", info.Next)
 }
 
 // reDistUpgradeError is a line the upgrader logs when something is wrong:
@@ -443,7 +518,7 @@ func (a *PackageApplier) upgradeDebian(ctx context.Context, m pkgManager, info *
 			return err
 		}
 		if code != 0 {
-			err := a.aptPartWay(ctx, "apt-get "+step[0], code, b.Bytes(), b.Bytes(), "/var/log/apt/term.log")
+			err := a.aptPartWay(ctx, "apt-get "+step[0], code, b.Bytes(), b.Bytes(), "/var/log/apt/term.log", info.Next)
 			var oe *outcomeError
 			if errors.As(err, &oe) && oe.outcome.Changed == ChangedNo {
 				// Nothing was installed: apt goes back on the old release,
