@@ -7,6 +7,9 @@ import (
 	"net/http/cookiejar"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gsoultan/argus/internal/auth"
 )
 
 // The sign-in form used to ask for an organization's short name, and a
@@ -180,4 +183,66 @@ func (s *Store) mustOrganizationsFor(t *testing.T, home *Tenant, email string) [
 		t.Fatalf("OrganizationsFor: %v %v", list, err)
 	}
 	return list
+}
+
+// A super administrator with a second factor could not finish signing in.
+// The password placed them in Global and the challenge was signed for
+// Global, but the code step, which names no organization, ran in the
+// default one and refused the challenge: every authenticator and recovery
+// code was rejected, right or wrong, until the failure limit locked them
+// out. Here a stale cookie from another organization is in the jar too,
+// as one is after switching organizations.
+func TestSuperAdministratorsFinishTheSecondFactorInGlobal(t *testing.T) {
+	h := newTenantHarness(t)
+	_, admin, pw := globalUser(t, h.store)
+	org, owner, ownerPW := newTenant(t, h.store)
+	gctx, err := h.store.CredentialsContext(PlatformContext(context.Background()), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := h.store.BeginMFAEnrolment(gctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	code, _ := auth.TOTPCode(secret, now)
+	recovery, err := h.store.ConfirmMFAEnrolment(gctx, admin, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, code, recovery string }{
+		{"recovery code", recovery[0], "true"},
+		{"authenticator", mustTOTP(t, secret, now.Add(30*time.Second)), "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := h.signIn(t, org.Slug, owner, ownerPW) // the stale cookie
+			code, body := h.call(t, c, "", http.MethodPost, "/auth/password",
+				`{"email":"`+admin+`","password":"`+pw+`"}`)
+			var res struct {
+				MFARequired bool   `json:"mfaRequired"`
+				Challenge   string `json:"challenge"`
+			}
+			if code != http.StatusOK || json.Unmarshal([]byte(body), &res) != nil || !res.MFARequired {
+				t.Fatalf("password = %d: %s", code, body)
+			}
+			code, body = h.call(t, c, "", http.MethodPost, "/auth/mfa",
+				`{"challenge":"`+res.Challenge+`","code":"`+tc.code+`","recovery":`+tc.recovery+`}`)
+			if code != http.StatusOK {
+				t.Fatalf("second factor = %d: %s", code, body)
+			}
+			if got := h.landedIn(t, c); got["global"] != true {
+				t.Errorf("landed in %v, want Global", got["slug"])
+			}
+		})
+	}
+}
+
+func mustTOTP(t *testing.T, secret string, at time.Time) string {
+	t.Helper()
+	code, err := auth.TOTPCode(secret, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
 }

@@ -38,6 +38,10 @@ context before any handler runs:
   else Global for Global's users, else their choice in
   `argus_platform.sign_in_defaults` (`PUT /auth/sign-in-organization`,
   set from the organization menu), else the first `OrganizationsFor` lists.
+- `POST /auth/mfa`: the challenge in its body, ahead of any cookie
+  (`challengeTenant`). The challenge is the only thing that knows where the
+  password placed the sign-in; without it a Global user's code step ran in
+  the default organization and every code was refused.
 - the QUIC tunnel has no request, so `admitQUIC` uses `scopeSecret`; `postEnroll`
   re-scopes from the token in its body, which `scope` could not see.
 
