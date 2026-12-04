@@ -141,6 +141,16 @@ func claimedTenant(r *http.Request) (id, slug string, ok bool) {
 		id, ok = secretTenant(tok)
 		return id, "", ok
 	}
+	if r.Method == http.MethodPost && r.URL.Path == mfaVerifyPath {
+		// The second-factor step belongs to the organization the password
+		// opened, which only its challenge names: the console sends no
+		// header since the sign-in form lost its organization box, and a
+		// cookie left from another organization would point elsewhere.
+		// Before this, one of Global's users had every code refused
+		// against the default organization's key, right or wrong, until
+		// the failure limit locked them out.
+		return challengeTenant(r)
+	}
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil {
 		if id = auth.PeekTenant(c.Value); id != "" {
 			return id, "", validTenantID(id)
@@ -210,20 +220,50 @@ func hasSecretPrefix(tok string) bool {
 	return false
 }
 
+// mfaVerifyPath completes a sign-in that owed a second factor.
+const mfaVerifyPath = "/auth/mfa"
+
+// challengeTenant is the organization the second-factor challenge in r's
+// body was issued for. A challenge with no org claim is the default
+// organization's. The claim only picks the key: RedeemMFAChallenge still
+// verifies the signature and refuses a challenge from anywhere else.
+func challengeTenant(r *http.Request) (id, slug string, ok bool) {
+	var in struct {
+		Challenge string `json:"challenge"`
+	}
+	_ = json.Unmarshal(peekBody(r), &in)
+	if id = auth.PeekTenant(in.Challenge); id != "" {
+		return id, "", validTenantID(id)
+	}
+	return "", "", true
+}
+
 // peekEnrollToken reads the token from an enrolment's body and puts the
 // body back for the handler.
 func peekEnrollToken(r *http.Request) string {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
-	_ = r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	if err != nil {
-		return ""
-	}
+	raw := peekBody(r)
 	var in struct {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(raw, &in)
 	return in.Token
+}
+
+// peekBody reads up to 4 KiB of r's body and puts it back, whole, for the
+// handler. Nil when it cannot be read; the handler then sees the failure.
+func peekBody(r *http.Request) []byte {
+	if r.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), r.Body), r.Body}
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 // secretPrefixFor is the routing prefix a secret minted in ctx's organization
