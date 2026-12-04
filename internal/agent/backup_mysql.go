@@ -348,7 +348,7 @@ func (j *backupJob) mySource(ctx context.Context, a *mysqlAdmin, path string, ke
 	stderr := &tailLine{}
 	j.progress("restoring", target, 0)
 	cmd := exec.CommandContext(ctx, "mysql", "--defaults-file="+defaults, "--binary-mode", "--database="+target)
-	cmd.Stdin, cmd.Stderr = &countReader{r: in, job: j}, stderr
+	cmd.Stdin, cmd.Stderr = &countReader{r: unqualifyTriggers(in), job: j}, stderr
 	if err := cmd.Run(); err != nil {
 		why := stderr.last
 		if why == "" {
