@@ -639,10 +639,6 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 		writeErr(w, http.StatusConflict, "only a finished backup can be restored")
 		return
 	}
-	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineMySQL {
-		writeErr(w, http.StatusBadRequest, "MySQL cannot rename a database, so a restore goes into a new database for now; restore into a new one and point the application at it")
-		return
-	}
 	if !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
 		return

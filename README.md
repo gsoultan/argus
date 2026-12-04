@@ -240,9 +240,13 @@ Postgres's own local socket.
   it, in order. On MySQL, a backup is a full of one database with
   `mysqldump --single-transaction` (writes keep going), compressed with zstd
   and encrypted; it is verified by reading it back to mysqldump's closing
-  line. MySQL cannot rename a database, so a MySQL backup restores into a
-  new database only, loaded with the `mysql` client; the agent passes the
-  password in a 0600 option file, never on the command line. Differentials
+  line. A MySQL backup restores into a new database or over the existing
+  one, loaded with the `mysql` client. MySQL cannot rename a database, so a
+  replace first copies the current database to the kept name, checks the
+  copy holds the same tables, views, routines, triggers and events, and
+  only then empties it; the copy needs as much room again on the server.
+  The agent passes the password in a 0600 option file, never on the
+  command line. Differentials
   and incrementals of MySQL are not in Argus yet. MongoDB takes no backups
   in Argus yet.
 - **Change capture** (Postgres, SQL Server, MySQL / MariaDB and MongoDB) lists every replication slot on the

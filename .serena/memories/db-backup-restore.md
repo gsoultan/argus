@@ -265,10 +265,21 @@ format logical only (tunnel `Validate` refuses anything else for MySQL).
   and `--column-statistics=0` against a MariaDB server. Piped through zstd
   SpeedFastest into the encrypted writer. Verified = the decompressed tail
   holds `-- Dump completed`.
-- Restore: new database only (MySQL has no RENAME DATABASE, so no safe
-  replace; control refuses it before the tunnel check). Checks the hash,
-  that the name is free, CREATE DATABASE, `mysql --binary-mode
-  --database=<new>`; on failure DROP DATABASE IF EXISTS.
+- Restore new: checks the hash, that the name is free, CREATE DATABASE,
+  `mysql --binary-mode --database=<new>`; on failure DROP DATABASE IF EXISTS.
+- Restore replace (`backup_mysql_replace.go`): MySQL has no RENAME
+  DATABASE and RENAME TABLE will not move triggers or views across
+  databases, so "rename" is a copy: KILL sessions with DB=name, mysqldump
+  name | mysql into RenameTo (created with name's charset/collation),
+  compare `myShape` (tables, views, routines, triggers, events) before
+  DROP DATABASE name, CREATE it again, load the archive. A failure after the
+  drop copies the kept one back (`myPutBack`). Undo = drop name, copy kept
+  back, drop kept; Drop = DROP DATABASE kept. Grants live in mysql.db, so
+  they stay on the name.
+- The restore stream goes through `unqualifyTriggers`
+  (`mysql_triggers.go`): MariaDB's mysqldump keeps a trigger's CREATE as
+  written (CREATE TRIGGER src.t ... ON src.tbl), which restored into src
+  (ERROR 1359). MySQL 8 writes the names bare.
 - Credentials: the grant's ConfigPath option file, else root over the
   socket (`adminConn`). Never on argv.
 - No test restores, presets, or diff/incr rows in the console (`isPG`,

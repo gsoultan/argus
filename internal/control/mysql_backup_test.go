@@ -11,8 +11,9 @@ import (
 )
 
 // MySQL databases are backed up through the same routes: full backups with
-// mysqldump, restored into a new database; no chains, replaces or test
-// restores yet.
+// mysqldump, restored into a new database or over this one (the agent keeps
+// a copy, since MySQL cannot rename a database); no chains or test restores
+// yet.
 func TestMySQLBackupRoutes(t *testing.T) {
 	_, s, h, pg, admin := dbFixture(t)
 	ctx := context.Background()
@@ -39,8 +40,10 @@ func TestMySQLBackupRoutes(t *testing.T) {
 		t.Fatalf("a test restore of MySQL: %d %s", w.Code, w.Body)
 	}
 	if w := do(t, h, http.MethodPost, base+"/backups/"+b.ID+"/restore", "admin-token",
-		`{"mode":"replace","confirm":"Shop","reason":"roll back the import"}`); w.Code != http.StatusBadRequest ||
-		!strings.Contains(w.Body.String(), "new database") {
+		`{"mode":"replace","confirm":"Shop","reason":"roll back the import"}`); !strings.Contains(w.Body.String(), "not connected") {
+		// It used to be refused: MySQL cannot rename a database, and the
+		// agent could not keep the one replaced. It copies it now, so the
+		// route goes on to the agent, which is not connected here.
 		t.Fatalf("a MySQL replace: %d %s", w.Code, w.Body)
 	}
 	// MySQL's names: mixed case is a name, a system schema is not.

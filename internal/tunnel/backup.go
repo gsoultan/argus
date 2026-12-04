@@ -521,12 +521,9 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("MySQL backups are full backups only, for now")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobCDC:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC:
 		default:
 			return fmt.Errorf("MySQL has no %s job", b.Job)
-		}
-		if b.Restore != nil && b.Restore.Mode != RestoreNew {
-			return errors.New("a MySQL restore goes into a new database, for now")
 		}
 		if b.ConfigPath != "" && !ValidMySQLOptionFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an option file the agent will read", b.ConfigPath)

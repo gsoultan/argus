@@ -837,7 +837,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
 
 /** What a backup of this kind and format is, in a line. */
 function details(engine: string, kind: BackupKind, format: BackupFormat, database: Database, compression?: string): React.ReactNode {
-  if (engine === 'mysql') return <>this database only (mysqldump --single-transaction, so writes keep going) · zstd · encrypted. Restores into a new database with the mysql client.</>
+  if (engine === 'mysql') return <>this database only (mysqldump --single-transaction, so writes keep going) · zstd · encrypted. Restores with the mysql client, into a new database or over this one.</>
   if (engine === 'mssql') {
     if (format !== 'native') return <>a copy-only BACKUP DATABASE, so the backups you already take are not affected · checked, encrypted, SQL Server’s file deleted. Sessions keep running.</>
     if (kind === 'incremental') return <>BACKUP LOG: what happened since the last backup. It truncates the log, so Argus takes log backups only when no other tool does · encrypted.</>
@@ -943,15 +943,11 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                   error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
               </Group>
             </Box>
-            {my ? (
-              <Text size={FS.micro} c="dimmed">
-                Replacing {database.dbname} is not offered for MySQL yet: MySQL cannot rename a database, so there is no safe way to keep the current one for putting back.
-                Restore into a new database, check it, then point the application at it.
-              </Text>
-            ) : (
             <Box p="sm" style={{ border: `1px solid ${mode === 'replace' ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8, opacity: dba ? 1 : .6 }}>
               <Radio value="replace" disabled={!dba} label={<Group gap={6}><Text fw={600} size={FS.body}>Replace {database.dbname}</Text>{!dba && <Badge size="xs" variant="light" color="slate" leftSection={<IconLock size={10} />}>DBA</Badge>}</Group>}
-                description={<>Every open session on {database.dbname} ends now. The current database is <b>renamed to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. Needs an approver.</>} />
+                description={my
+                  ? <>Every open session on {database.dbname} ends now. MySQL cannot rename a database, so the current one is <b>copied to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. The copy takes about as long as a backup and needs as much room again on {database.hostname}. Needs an approver.</>
+                  : <>Every open session on {database.dbname} ends now. The current database is <b>renamed to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. Needs an approver.</>} />
               {mode === 'replace' && (
                 <Stack gap="xs" mt="xs" pl={28}>
                   <TextInput label={<>Type <Code>{database.dbname}</Code> to confirm</>} value={confirm} onChange={(e) => setConfirm(e.currentTarget.value)} ff="monospace" w={260} />
@@ -960,13 +956,12 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 </Stack>
               )}
             </Box>
-            )}
           </Stack>
         </Radio.Group>
         {compatible && (
           <Alert color="teal" variant="light" icon={<IconCheck size={14} />} p="xs">
             {my
-              ? <>MySQL {compatible} on {database.hostname} loads it into the new database with the mysql client.</>
+              ? <>MySQL {compatible} on {database.hostname} loads it {mode === 'new' ? 'into the new database' : `into ${database.dbname}`} with the mysql client.</>
               : ms
               ? <>{compatible} on {database.hostname} restores it with RESTORE DATABASE, into new files beside the current ones.</>
               : <>pg_restore {compatible} on {database.hostname} can read this backup{picked.serverVersion ? ` (Postgres ${picked.serverVersion})` : ''}.</>}

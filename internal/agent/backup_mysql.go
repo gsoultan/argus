@@ -25,7 +25,7 @@ MySQL and MariaDB backups, through the same service, grants and archive as
 Postgres's.
 
 	dump:    mysqldump --single-transaction ─SQL─▶ this daemon ─▶ zstd ─▶ encrypt ─▶ <dir>/<db>/<id>.argusdump
-	restore: archive ─hash─▶ decrypt ─▶ unzstd ─▶ mysql, into a new database
+	restore: archive ─hash─▶ decrypt ─▶ unzstd ─▶ mysql, into a new database or over this one
 
 mysqldump signs in the way the agent's administrator connection does (root
 over the socket, or the entry's option file), through an option file of
@@ -37,10 +37,9 @@ database, without CREATE DATABASE or USE, so it restores under any name.
 "Verified" means the archive decrypts and decompresses to the end and the
 end is mysqldump's own "-- Dump completed" line: a dump cut short has none.
 
-A restore goes into a new database. Replacing a database in place needs
-MySQL to rename one, which it cannot (RENAME TABLE across databases fails
-on tables with triggers), so that is refused for now with what to do
-instead.
+A restore goes into a new database, or over this one, which is copied to
+a kept name first because MySQL cannot rename a database
+(backup_mysql_replace.go).
 */
 
 // myDumpFormat is the archive's format: mysqldump's SQL, zstd-compressed.
@@ -60,6 +59,8 @@ func (j *backupJob) myRun(ctx context.Context, data <-chan []byte) tunnel.Backup
 		return j.myDump(ctx)
 	case tunnel.BackupJobRestore:
 		return j.myRestore(ctx, data)
+	case tunnel.BackupJobDrop, tunnel.BackupJobUndo:
+		return j.myKept(ctx)
 	case tunnel.BackupJobCDC:
 		return j.myCDC(ctx)
 	}
@@ -283,11 +284,12 @@ func lastBytes(r io.Reader, n int) ([]byte, error) {
 	}
 }
 
-// myRestore restores the archive into a new database.
+// myRestore restores the archive into a new database, or over the grant's
+// (backup_mysql_replace.go).
 func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
 	r := j.b.Restore
-	if r.Mode != tunnel.RestoreNew {
-		return j.fail("start", errors.New("MySQL cannot rename a database, so a restore goes into a new database for now; restore into a new one and point the application at it"))
+	if r.Mode != tunnel.RestoreNew && r.Mode != tunnel.RestoreReplace {
+		return j.fail("start", fmt.Errorf("unknown restore mode %q", r.Mode))
 	}
 	key, err := base64.StdEncoding.DecodeString(j.b.DataKey)
 	if err != nil || len(key) != 32 {
@@ -307,11 +309,14 @@ func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 		return j.fail("start", err)
 	}
 	defer a.close()
-	var n int
-	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", r.NewName).Scan(&n); err != nil {
+	if r.Mode == tunnel.RestoreReplace {
+		return j.myReplace(ctx, a, path, key)
+	}
+	there, err := myExists(ctx, a, r.NewName)
+	if err != nil {
 		return j.fail("start", err)
 	}
-	if n > 0 {
+	if there {
 		return j.fail("start", fmt.Errorf("%s already has a database called %s", j.g.Host, r.NewName))
 	}
 	if err := a.exec(ctx, "CREATE DATABASE "+tunnel.MySQLIdent(r.NewName)); err != nil {
@@ -326,11 +331,7 @@ func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 		}
 		return j.fail("restoring", err)
 	}
-	var size int64
-	if fi, err := os.Stat(path); err == nil {
-		size = fi.Size()
-	}
-	return tunnel.BackupResult{OK: true, Bytes: size}
+	return tunnel.BackupResult{OK: true, Bytes: fileSize(path)}
 }
 
 // mySource feeds the dump to the mysql client, into target.

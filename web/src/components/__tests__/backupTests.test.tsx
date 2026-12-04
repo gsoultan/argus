@@ -188,12 +188,15 @@ describe('MySQL backups', () => {
     expect((await screen.findAllByText('MySQL takes full backups only in Argus, for now.')).length).toBe(2)
   })
 
-  it('restores into a new database only', async () => {
+  // Replacing used to be refused for MySQL, which cannot rename a database;
+  // the agent copies the current one to the kept name now, and says so.
+  it('replaces the database, saying the current one is copied and kept', async () => {
     live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
     renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
     fireEvent.click((await screen.findAllByText('Restore'))[0]!)
-    expect(await screen.findByText(/MySQL cannot rename a database/)).toBeTruthy()
-    expect(screen.queryByText(/Replace Shop/)).toBeNull()
+    expect(await screen.findByText(/Replace Shop/)).toBeTruthy()
+    expect(screen.getByText(/MySQL cannot rename a database, so the current one is/)).toBeTruthy()
+    expect(screen.getByText(/copied to Shop_before_restore_/)).toBeTruthy()
   })
 
   it('saves a schedule without differentials, incrementals or test restores', async () => {
