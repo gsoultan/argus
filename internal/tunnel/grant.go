@@ -79,6 +79,9 @@ type Grant struct {
 	Check *GrantCheck `json:"check,omitempty"`
 	// Logons is what a logons grant may ask; nil for every other service.
 	Logons *GrantLogons `json:"logons,omitempty"`
+	// Hostname is what a hostname grant may ask; nil for every other
+	// service.
+	Hostname *GrantHostname `json:"hostname,omitempty"`
 	// Ask is who must be asked or told at a workstation before a terminal,
 	// desktop or screen opens; nil opens without asking anyone.
 	Ask *GrantAsk `json:"ask,omitempty"`

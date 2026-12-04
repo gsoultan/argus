@@ -72,8 +72,10 @@ func DefaultDiscoverConfig() DiscoverConfig {
 func Discover(cfg DiscoverConfig) Facts {
 	f := Facts{SSHPorts: sshPorts(cfg.SSHDConfig)}
 
+	// The name it reports under is its enrolled one (identity.go); the
+	// full name is looked up from what the machine calls itself.
+	f.Hostname = Hostname()
 	if h, err := os.Hostname(); err == nil {
-		f.Hostname = h
 		if fqdn, err := net.LookupCNAME(h); err == nil {
 			f.FQDN = strings.TrimSuffix(fqdn, ".")
 		}

@@ -151,6 +151,36 @@ and refused every terminal, desktop, file and database session.
 - A removed server keeps its name (`hostname` is unique across archived
   rows); renaming to it says so (`hostnameTaken`).
 
+## Changing the server's own hostname (2026-12)
+
+Settings › Hostname on the server renames the Linux machine itself, through
+its agent: `tunnel/hostname.go` (the "hostname" service, grant field
+`Hostname`), `agent/hostname.go` (helper `argus-agent hostname`, root via
+systemd-run), `control/hostname_routes.go`, `web/.../HostnameChange.tsx`.
+
+- **The agent goes by its enrolled name, not os.Hostname()**
+  (`agent/identity.go`, `SetIdentity(enr.Hostname)` at start). Before this,
+  renaming a machine by any means got every report refused by
+  `mayReportFor` until the agent was enrolled again. The collector stamps
+  that name on shim logins too. A hostname set is refused on an agent with no
+  enrollment file, which still names itself by the machine.
+- Plan first (`/hostname/plan`, changes nothing), then set with `expect` =
+  the plan's name; the agent refuses if the server is called something else
+  by then. Admin/owner; refused for Windows, devices and the control host.
+- On the server: /etc/hosts lines naming the old full or short name are
+  rewritten (a `127.0.1.1` line is added when none names the new one), then
+  `hostnamectl set-hostname --static --transient` (falls back to
+  /etc/hostname + sethostname(2) without hostnamed), then
+  `/etc/cloud/cloud.cfg.d/99-argus-hostname.cfg` (`preserve_hostname: true`,
+  hostname/fqdn) when cloud-init is installed. A failed set puts /etc/hosts
+  back.
+- In Argus it is renamed through `updateAsset`, so agent_hostname and open
+  requests follow as in a manual rename. `argusNameAfter` keeps the Argus
+  name's shape (full name in Argus, short on the server keeps its domain).
+  An alias that only repeated the old name is cleared. A taken Argus name is
+  refused before the server is touched unless `keepArgusName`. Audited as
+  `asset.hostname_changed` / `asset.hostname_change_failed`.
+
 ## Alias (2026-11)
 
 `assets.alias` (migration 077) is free text an administrator gives an asset,
