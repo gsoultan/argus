@@ -178,7 +178,7 @@ function Summary({ view: v }: { view: PackagesView }) {
         sub={security > 0 ? 'fix a known issue' : 'none waiting'} />
       <Stat label={auto ? 'Next automatic run' : 'Automatic updates'}
         value={auto ? (v.nextWindow ? serverClock(v.nextWindow, r?.utc_offset_minutes ?? 0) : '—') : MODE_LABEL[v.rule.mode]}
-        sub={auto ? `${MODE_LABEL[v.rule.mode].toLowerCase()} · ${windowText(v.rule)}` : 'Settings, Updates turns them on'} />
+        sub={auto ? `${MODE_LABEL[v.rule.mode].toLowerCase()} · ${windowText(v.rule)}, server time` : 'Settings, Updates turns them on'} />
       {r?.unfinished?.length ? (
         <Stat label="Reboot" tone="warn" value="Not yet" sub="packages are half configured" />
       ) : (

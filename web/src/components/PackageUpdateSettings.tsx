@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  ActionIcon, Alert, Button, Group, NumberInput, Select, Skeleton, Stack, Switch, TagsInput, Text, TextInput,
+  ActionIcon, Alert, Button, Group, Input, NumberInput, Select, Skeleton, Stack, Switch, TagsInput, Text, TextInput,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import { IconArrowBigUpLines, IconArrowDown, IconArrowUp, IconPackage, IconPlus, IconTrash } from '@tabler/icons-react'
@@ -193,12 +193,12 @@ function RuleEditor({ rule: r, canEdit, onChange }: {
       {auto && (
         <Group gap="sm" align="flex-end" wrap="wrap">
           <DayPicker label="Window days" days={r.windowDays} canEdit={canEdit} onChange={(windowDays) => onChange({ windowDays })} />
-          <Select label="Starts" w={100} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
+          <Select label="Starts (server time)" w={170} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
             value={String(r.windowStartMinute - (r.windowStartMinute % 30))}
             onChange={(v) => v && onChange({ windowStartMinute: Number(v) })} />
-          <NumberInput label="Lasts (hours)" w={120} min={0.5} max={24} step={0.5} disabled={!canEdit}
+          <NumberInput label="Lasts (hours)" w={130} min={0.5} max={24} step={0.5} disabled={!canEdit}
             value={r.windowMinutes / 60} onChange={(v) => onChange({ windowMinutes: Math.round(Number(v || 0.5) * 60) })} />
-          <Select label="Reboot" w={200} allowDeselect={false} disabled={!canEdit} value={r.reboot}
+          <Select label="Reboot" w={240} allowDeselect={false} disabled={!canEdit} value={r.reboot}
             data={[{ value: 'never', label: 'Never; tell me' }, { value: 'if_needed', label: 'If needed, in the window' }]}
             onChange={(v) => v && onChange({ reboot: v as PackageReboot })} />
         </Group>
@@ -221,20 +221,25 @@ function DayPicker({ days, label, canEdit, onChange }: {
   onChange: (days: number[]) => void
 }) {
   return (
-    <Stack gap={SP.hair}>
-      <Text size={FS.meta} fw={500}>{label}</Text>
-      <Group gap={SP.tight} role="group" aria-label={label}>
+    // Labelled and sized as the inputs beside it, so the row lines up: the
+    // same label, and buttons as tall as a field.
+    <Input.Wrapper label={label} component="div">
+      <Group gap={SP.tight} role="group" aria-label={label} wrap="wrap">
         {DAYS.map((d, i) => {
           const on = days.includes(i)
           return (
-            <Button key={d} size="compact-xs" variant={on ? 'filled' : 'default'} disabled={!canEdit} aria-pressed={on}
+            <Button key={d} size="sm" px={10} fw={500} variant={on ? 'filled' : 'default'} disabled={!canEdit} aria-pressed={on}
               onClick={() => onChange(on ? days.filter((x) => x !== i) : [...days, i].sort((a, b) => a - b))}>
               {d}
             </Button>
           )
         })}
+        <Button size="sm" px={10} fw={500} variant={days.length === 7 ? 'light' : 'subtle'} disabled={!canEdit || days.length === 7}
+          onClick={() => onChange([0, 1, 2, 3, 4, 5, 6])}>
+          Every day
+        </Button>
       </Group>
-    </Stack>
+    </Input.Wrapper>
   )
 }
 
@@ -267,11 +272,11 @@ function ReleaseEditor({ rule, canEdit, onChange }: {
           <Group gap="sm" align="flex-end" wrap="wrap">
             <DayPicker label="Release window days" days={r.releaseWindowDays} canEdit={canEdit}
               onChange={(releaseWindowDays) => set({ releaseWindowDays })} />
-            <Select label="Starts" w={100} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
+            <Select label="Starts (server time)" w={170} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
               aria-label="Release window starts"
               value={String(r.releaseWindowStartMinute - (r.releaseWindowStartMinute % 30))}
               onChange={(v) => v && set({ releaseWindowStartMinute: Number(v) })} />
-            <NumberInput label="Lasts (hours)" w={120} min={2} max={24} step={1} disabled={!canEdit}
+            <NumberInput label="Lasts (hours)" w={130} min={2} max={24} step={1} disabled={!canEdit}
               aria-label="Release window lasts (hours)" value={r.releaseWindowMinutes / 60}
               onChange={(v) => set({ releaseWindowMinutes: Math.round(Number(v || 2) * 60) })} />
             <NumberInput label="Wait after it is offered (days)" w={220} min={0} max={365} step={1} disabled={!canEdit}
