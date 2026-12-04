@@ -433,7 +433,8 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 				}
 				network := req.Admin != nil && (req.Admin.Kind == tunnel.AdminNetwork || req.Admin.Kind == tunnel.AdminNetworkSet)
 				mysqlPerf := req.Admin != nil && req.Admin.Kind == tunnel.AdminMySQLPerf
-				if req.Op == "admin" && !pg && !((network || mysqlPerf) && db.Engine == tunnel.EngineMySQL) {
+				mysqlAdmin := req.Admin != nil && (tunnel.MySQLAdminRead(req.Admin.Kind) || tunnel.MySQLAdminKind(req.Admin.Kind))
+				if req.Op == "admin" && !pg && !((network || mysqlAdmin) && db.Engine == tunnel.EngineMySQL) {
 					ans, _ := json.Marshal(tunnel.PGAnswer{ID: req.ID, Type: "error",
 						Error: "extensions and replication are Postgres's"})
 					_ = sendJSON(pgBrowserMessage{Type: "ans", Ans: ans})
@@ -449,6 +450,9 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 					}
 					if mysqlPerf {
 						what = "reading the server's performance statistics is"
+					}
+					if mysqlAdmin && !mysqlPerf {
+						what = "other people's threads are"
 					}
 					ans, _ := json.Marshal(tunnel.PGAnswer{ID: req.ID, Type: "error", Code: "42501",
 						Error: what + " DBA work; this session is at " + level})

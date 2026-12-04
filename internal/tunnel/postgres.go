@@ -307,6 +307,8 @@ type PGAdminOp struct {
 	// SQL Server's DBA tools (see mssqldba.go).
 	MSDBA  *MSSQLDBASpec  `json:"msdba,omitempty"`
 	MSRepl *MSSQLReplSpec `json:"msrepl,omitempty"`
+	// MyKill is the thread a MySQL kill stops (see mysqlactivity.go).
+	MyKill *MySQLKillSpec `json:"myKill,omitempty"`
 }
 
 // PGConnInfo is a publisher, as fields. The helper turns it into a libpq
@@ -325,7 +327,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,

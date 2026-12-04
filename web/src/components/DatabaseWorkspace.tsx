@@ -47,6 +47,7 @@ import { PoolingPanel } from '~/components/DatabasePooling'
 import { PITRPanel } from '~/components/DatabasePITR'
 import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
+import { MySQLActivityPanel } from '~/components/DatabaseMySQLActivity'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { SqlIndexes } from '~/components/indexes/SqlIndexes'
@@ -1620,7 +1621,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             )}
           </Box>
         )}
-        {view === 'query' && panel === 'activity' && dialect !== 'mssql' && <ActivityPanel {...adminProps} />}
+        {view === 'query' && panel === 'activity' && dialect === 'postgres' && <ActivityPanel {...adminProps} />}
+        {view === 'query' && panel === 'activity' && dialect === 'mysql' && <MySQLActivityPanel {...adminProps} />}
         {view === 'query' && panel === 'performance' && dialect === 'postgres' && (
           <PerformancePanel {...adminProps} database={database.dbname} viaPooler={ready?.via === 'pgbouncer'}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
@@ -2109,6 +2111,7 @@ after and DBA. Each engine lists only the panels it has.
 */
 const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: string; dba?: boolean; group: 'care' | 'dba'; only?: Dialect }[] = [
   { key: 'activity', label: 'Activity & locks', icon: IconActivity, hint: 'What is running on this database now, and what waits on what', group: 'care' },
+  { key: 'activity', label: 'Activity & locks', icon: IconActivity, hint: 'Every connection here, who waits on whose lock, and stopping a statement or a connection', dba: true, group: 'care', only: 'mysql' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
@@ -2159,9 +2162,9 @@ const WORK_SQL: RailItem[] = [
 const WORK_DIAGRAM: RailItem = { key: 'diagram', label: 'Diagram', icon: IconSchema, hint: 'Tables and how they link', group: 'work' }
 
 /**
- * The rail of one SQL engine. MySQL has its Performance and Network panels
- * only: the others read Postgres's own catalogs. They used to open from a
- * link alone, as MySQL had no Manage tab.
+ * The rail of one SQL engine. MySQL and MariaDB have the panels the agent
+ * answers for them (Activity, Performance, Tuning, Change capture), and the
+ * shared Indexes, Backups and Network; the rest read Postgres's own catalogs.
  */
 export type RailCounts = Record<string, NonNullable<RailItem['count']>>
 

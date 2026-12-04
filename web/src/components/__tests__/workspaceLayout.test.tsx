@@ -136,6 +136,16 @@ describe('Workspace layout', () => {
     expect(railFit(items, last, 420).shown.map((i) => i.key)).toContain(last)
   })
 
+  it('gives MySQL and MariaDB their own Activity & locks, once, at DBA', () => {
+    // MySQL had no Activity panel: Postgres's reads pg_stat_activity, and the
+    // person's MySQL user sees only its own threads.
+    const my = railFor('mysql').filter((i) => i.key === 'activity')
+    expect(my).toHaveLength(1)
+    expect(my[0]!.dba).toBe(true)
+    expect(railFor('postgres').filter((i) => i.key === 'activity')).toHaveLength(1)
+    expect(railFor('postgres').find((i) => i.key === 'activity')!.dba).toBeFalsy()
+  })
+
   it('opens on the panel a link names', async () => {
     await open('owner', db, 'backups')
     expect(within(rail()).getByRole('button', { name: /Backups/ })).toHaveAttribute('aria-current', 'page')
@@ -169,10 +179,10 @@ describe('MySQL workspace', () => {
   beforeEach(() => { localStorage.clear(); vi.stubGlobal('WebSocket', FakeSocket) })
   afterEach(() => { vi.unstubAllGlobals(); FakeSocket.last = null })
 
-  it('shows the Performance and Network panels it has on the rail', async () => {
+  it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Tuning', 'Network'])
+    expect(names).toEqual(['Query', 'Activity & locks', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Tuning', 'Network'])
   })
 })
 

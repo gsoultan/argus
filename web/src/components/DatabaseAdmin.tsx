@@ -110,6 +110,8 @@ export interface AdminOp {
     session?: number; schema?: string; table?: string; index?: string; online?: boolean; fullScan?: boolean; sample?: number
     physicalOnly?: boolean; job?: string; enabled?: boolean; sort?: string; setting?: string; value?: string
   }
+  /** MySQL and MariaDB: the thread mysql.kill stops (see DatabaseMySQLActivity). */
+  myKill?: { thread: number; query?: boolean }
   /** SQL Server replication (see DatabaseMSSQLRepl and internal/tunnel/mssqlrepl.go). */
   msrepl?: {
     group?: string; force?: boolean; enabled?: boolean; publication?: string; kind?: 'transactional' | 'snapshot'

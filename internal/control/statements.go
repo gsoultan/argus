@@ -360,6 +360,9 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	if req.Op == "admin" && req.Admin != nil && tunnel.MSSQLAdminKind(req.Admin.Kind) {
 		return a.mssqlAdminGate(ctx, email, db, req)
 	}
+	if req.Op == "admin" && req.Admin != nil && tunnel.MySQLAdminKind(req.Admin.Kind) {
+		return a.mysqlAdminGate(ctx, email, db, req)
+	}
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSubscriptionSkip {
 		return a.pgSkipGate(ctx, email, db, req)
 	}
@@ -678,6 +681,39 @@ func (a *API) mssqlAdminGate(ctx context.Context, email string, db Database, req
 			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
 		}
 		a.log.Error("checking an access change approval failed", "database", db.Name, "email", email, "error", err)
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
+	}
+	return nil
+}
+
+// mysqlAdminGate decides whether a MySQL administrative change (ending
+// another thread) may pass: it waits where this database's changes wait.
+func (a *API) mysqlAdminGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+	op := req.Admin
+	if op.Preview || !op.Mutates() {
+		return nil
+	}
+	if db.Engine != tunnel.EngineMySQL {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "this is MySQL administration"}
+	}
+	text, err := tunnel.MySQLAdminText(op)
+	if err != nil {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
+	}
+	if !db.WritesNeedApproval() {
+		req.Approval = ""
+		return nil
+	}
+	if req.Approval == "" {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
+			Error: db.Name + approvalWhy(db) + ": this change runs once someone else approves it", Approve: text}
+	}
+	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
+		var why errNoApproval
+		if errors.As(err, &why) {
+			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
+		}
+		a.log.Error("checking a MySQL change approval failed", "database", db.Name, "email", email, "error", err)
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
 	}
 	return nil
