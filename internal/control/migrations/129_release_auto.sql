@@ -24,10 +24,15 @@ ALTER TABLE package_update_rules ADD COLUMN IF NOT EXISTS release_window_days IN
 ALTER TABLE package_update_rules ADD COLUMN IF NOT EXISTS release_window_start_minute INTEGER NOT NULL DEFAULT 120;
 ALTER TABLE package_update_rules ADD COLUMN IF NOT EXISTS release_window_minutes INTEGER NOT NULL DEFAULT 240;
 ALTER TABLE package_update_rules ADD COLUMN IF NOT EXISTS release_delay_days INTEGER NOT NULL DEFAULT 30;
-ALTER TABLE package_update_rules DROP CONSTRAINT IF EXISTS package_update_rules_release_window_check;
-ALTER TABLE package_update_rules ADD CONSTRAINT package_update_rules_release_window_check
-    CHECK (release_window_start_minute BETWEEN 0 AND 1439 AND release_window_minutes BETWEEN 120 AND 1440
-           AND release_delay_days BETWEEN 0 AND 365);
+ALTER TABLE package_update_rules DROP CONSTRAINT IF EXISTS package_update_rules_release_window_start_minute_check;
+ALTER TABLE package_update_rules ADD CONSTRAINT package_update_rules_release_window_start_minute_check
+    CHECK (release_window_start_minute >= 0 AND release_window_start_minute <= 1439);
+ALTER TABLE package_update_rules DROP CONSTRAINT IF EXISTS package_update_rules_release_window_minutes_check;
+ALTER TABLE package_update_rules ADD CONSTRAINT package_update_rules_release_window_minutes_check
+    CHECK (release_window_minutes >= 120 AND release_window_minutes <= 1440);
+ALTER TABLE package_update_rules DROP CONSTRAINT IF EXISTS package_update_rules_release_delay_days_check;
+ALTER TABLE package_update_rules ADD CONSTRAINT package_update_rules_release_delay_days_check
+    CHECK (release_delay_days >= 0 AND release_delay_days <= 365);
 
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS release_offered TEXT;
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS release_offered_at TIMESTAMPTZ;

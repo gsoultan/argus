@@ -22,18 +22,23 @@ var (
 // Row is what a full read returns: the model struct with relations
 // replaced by their scalar foreign keys and *T rewritten to Null[T].
 type Row struct {
-	ID                [16]byte
-	Position          int32
-	Tag               string
-	Mode              string
-	WindowDays        []int32
-	WindowStartMinute int32
-	WindowMinutes     int32
-	Reboot            string
-	NeedsApproval     bool
+	ID                       [16]byte
+	Position                 int32
+	Tag                      string
+	Mode                     string
+	WindowDays               []int32
+	WindowStartMinute        int32
+	WindowMinutes            int32
+	Reboot                   string
+	NeedsApproval            bool
+	ReleaseMode              string
+	ReleaseWindowDays        []int32
+	ReleaseWindowStartMinute int32
+	ReleaseWindowMinutes     int32
+	ReleaseDelayDays         int32
 }
 
-const nCols = 9
+const nCols = 14
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -117,6 +122,14 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.strs[:], &q.ns, r.Reboot)
 	case 8:
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.NeedsApproval)
+	case 9:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.ReleaseMode)
+	case 11:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ReleaseWindowStartMinute))
+	case 12:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ReleaseWindowMinutes))
+	case 13:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ReleaseDelayDays))
 	}
 	q.over = q.over || !ok
 }
@@ -272,15 +285,20 @@ func ord(dir uint32, c uint8) Sort { return Sort(runtime.MakeOrder(dir, uint32(c
 // Typed column handles. The type of the handle is what makes
 // Age.Like(...) fail to compile.
 var (
-	ID                = UUIDCol{0}
-	Position          = Int32Col{1}
-	Tag               = TextCol{2}
-	Mode              = TextCol{3}
-	WindowDays        = Int32ArrayCol{4}
-	WindowStartMinute = Int32Col{5}
-	WindowMinutes     = Int32Col{6}
-	Reboot            = TextCol{7}
-	NeedsApproval     = BoolCol{8}
+	ID                       = UUIDCol{0}
+	Position                 = Int32Col{1}
+	Tag                      = TextCol{2}
+	Mode                     = TextCol{3}
+	WindowDays               = Int32ArrayCol{4}
+	WindowStartMinute        = Int32Col{5}
+	WindowMinutes            = Int32Col{6}
+	Reboot                   = TextCol{7}
+	NeedsApproval            = BoolCol{8}
+	ReleaseMode              = TextCol{9}
+	ReleaseWindowDays        = Int32ArrayCol{10}
+	ReleaseWindowStartMinute = Int32Col{11}
+	ReleaseWindowMinutes     = Int32Col{12}
+	ReleaseDelayDays         = Int32Col{13}
 )
 
 // UUIDCol addresses a uuid column.
@@ -513,18 +531,18 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 1, 4, 5, 6:
+		case 1, 4, 5, 6, 10, 11, 12, 13:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
-		case 2, 3, 7:
+		case 2, 3, 7, 9:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		}
 	default:
 		switch p.col {
 		case 0:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 1, 5, 6:
+		case 1, 5, 6, 11, 12, 13:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 2, 3, 7:
+		case 2, 3, 7, 9:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 8:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
@@ -615,8 +633,77 @@ func (q Query) RebootHasSuffix(v string) Query      { return q.Where(Reboot.HasS
 func (q Query) RebootContains(v string) Query       { return q.Where(Reboot.Contains(v)) }
 func (q Query) NeedsApprovalEq(v bool) Query        { return q.Where(NeedsApproval.Eq(v)) }
 func (q Query) NeedsApprovalNotEq(v bool) Query     { return q.Where(NeedsApproval.NotEq(v)) }
+func (q Query) ReleaseModeEq(v string) Query        { return q.Where(ReleaseMode.Eq(v)) }
+func (q Query) ReleaseModeNotEq(v string) Query     { return q.Where(ReleaseMode.NotEq(v)) }
+func (q Query) ReleaseModeGt(v string) Query        { return q.Where(ReleaseMode.Gt(v)) }
+func (q Query) ReleaseModeGte(v string) Query       { return q.Where(ReleaseMode.Gte(v)) }
+func (q Query) ReleaseModeLt(v string) Query        { return q.Where(ReleaseMode.Lt(v)) }
+func (q Query) ReleaseModeLte(v string) Query       { return q.Where(ReleaseMode.Lte(v)) }
+func (q Query) ReleaseModeEqLower(v string) Query   { return q.Where(ReleaseMode.EqLower(v)) }
+func (q Query) ReleaseModeLike(v string) Query      { return q.Where(ReleaseMode.Like(v)) }
+func (q Query) ReleaseModeILike(v string) Query     { return q.Where(ReleaseMode.ILike(v)) }
+func (q Query) ReleaseModeIn(v ...string) Query     { return q.Where(ReleaseMode.In(v...)) }
+func (q Query) ReleaseModeNotIn(v ...string) Query  { return q.Where(ReleaseMode.NotIn(v...)) }
+func (q Query) ReleaseModeHasPrefix(v string) Query { return q.Where(ReleaseMode.HasPrefix(v)) }
+func (q Query) ReleaseModeHasSuffix(v string) Query { return q.Where(ReleaseMode.HasSuffix(v)) }
+func (q Query) ReleaseModeContains(v string) Query  { return q.Where(ReleaseMode.Contains(v)) }
+func (q Query) ReleaseWindowDaysContains(v ...int32) Query {
+	return q.Where(ReleaseWindowDays.Contains(v...))
+}
+func (q Query) ReleaseWindowDaysContainedBy(v ...int32) Query {
+	return q.Where(ReleaseWindowDays.ContainedBy(v...))
+}
+func (q Query) ReleaseWindowDaysOverlaps(v ...int32) Query {
+	return q.Where(ReleaseWindowDays.Overlaps(v...))
+}
+func (q Query) ReleaseWindowStartMinuteEq(v int32) Query {
+	return q.Where(ReleaseWindowStartMinute.Eq(v))
+}
+func (q Query) ReleaseWindowStartMinuteNotEq(v int32) Query {
+	return q.Where(ReleaseWindowStartMinute.NotEq(v))
+}
+func (q Query) ReleaseWindowStartMinuteGt(v int32) Query {
+	return q.Where(ReleaseWindowStartMinute.Gt(v))
+}
+func (q Query) ReleaseWindowStartMinuteGte(v int32) Query {
+	return q.Where(ReleaseWindowStartMinute.Gte(v))
+}
+func (q Query) ReleaseWindowStartMinuteLt(v int32) Query {
+	return q.Where(ReleaseWindowStartMinute.Lt(v))
+}
+func (q Query) ReleaseWindowStartMinuteLte(v int32) Query {
+	return q.Where(ReleaseWindowStartMinute.Lte(v))
+}
+func (q Query) ReleaseWindowStartMinuteIn(v ...int32) Query {
+	return q.Where(ReleaseWindowStartMinute.In(v...))
+}
+func (q Query) ReleaseWindowStartMinuteNotIn(v ...int32) Query {
+	return q.Where(ReleaseWindowStartMinute.NotIn(v...))
+}
+func (q Query) ReleaseWindowMinutesEq(v int32) Query { return q.Where(ReleaseWindowMinutes.Eq(v)) }
+func (q Query) ReleaseWindowMinutesNotEq(v int32) Query {
+	return q.Where(ReleaseWindowMinutes.NotEq(v))
+}
+func (q Query) ReleaseWindowMinutesGt(v int32) Query  { return q.Where(ReleaseWindowMinutes.Gt(v)) }
+func (q Query) ReleaseWindowMinutesGte(v int32) Query { return q.Where(ReleaseWindowMinutes.Gte(v)) }
+func (q Query) ReleaseWindowMinutesLt(v int32) Query  { return q.Where(ReleaseWindowMinutes.Lt(v)) }
+func (q Query) ReleaseWindowMinutesLte(v int32) Query { return q.Where(ReleaseWindowMinutes.Lte(v)) }
+func (q Query) ReleaseWindowMinutesIn(v ...int32) Query {
+	return q.Where(ReleaseWindowMinutes.In(v...))
+}
+func (q Query) ReleaseWindowMinutesNotIn(v ...int32) Query {
+	return q.Where(ReleaseWindowMinutes.NotIn(v...))
+}
+func (q Query) ReleaseDelayDaysEq(v int32) Query       { return q.Where(ReleaseDelayDays.Eq(v)) }
+func (q Query) ReleaseDelayDaysNotEq(v int32) Query    { return q.Where(ReleaseDelayDays.NotEq(v)) }
+func (q Query) ReleaseDelayDaysGt(v int32) Query       { return q.Where(ReleaseDelayDays.Gt(v)) }
+func (q Query) ReleaseDelayDaysGte(v int32) Query      { return q.Where(ReleaseDelayDays.Gte(v)) }
+func (q Query) ReleaseDelayDaysLt(v int32) Query       { return q.Where(ReleaseDelayDays.Lt(v)) }
+func (q Query) ReleaseDelayDaysLte(v int32) Query      { return q.Where(ReleaseDelayDays.Lte(v)) }
+func (q Query) ReleaseDelayDaysIn(v ...int32) Query    { return q.Where(ReleaseDelayDays.In(v...)) }
+func (q Query) ReleaseDelayDaysNotIn(v ...int32) Query { return q.Where(ReleaseDelayDays.NotIn(v...)) }
 
-const selectPrefix = `SELECT "id", "position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval" FROM "package_update_rules"`
+const selectPrefix = `SELECT "id", "position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval", "release_mode", "release_window_days", "release_window_start_minute", "release_window_minutes", "release_delay_days" FROM "package_update_rules"`
 const countPrefix = `SELECT count(*) FROM "package_update_rules"`
 const existsPrefix = `SELECT 1 FROM "package_update_rules"`
 const existsSuffix = ` LIMIT 1`
@@ -660,6 +747,11 @@ var orderTable = [nCols][4]string{
 	{"\"window_minutes\"", "\"window_minutes\" DESC", "\"window_minutes\" ASC NULLS FIRST", "\"window_minutes\" DESC NULLS LAST"},
 	{"\"reboot\"", "\"reboot\" DESC", "\"reboot\" ASC NULLS FIRST", "\"reboot\" DESC NULLS LAST"},
 	{"\"needs_approval\"", "\"needs_approval\" DESC", "\"needs_approval\" ASC NULLS FIRST", "\"needs_approval\" DESC NULLS LAST"},
+	{"\"release_mode\"", "\"release_mode\" DESC", "\"release_mode\" ASC NULLS FIRST", "\"release_mode\" DESC NULLS LAST"},
+	{"\"release_window_days\"", "\"release_window_days\" DESC", "\"release_window_days\" ASC NULLS FIRST", "\"release_window_days\" DESC NULLS LAST"},
+	{"\"release_window_start_minute\"", "\"release_window_start_minute\" DESC", "\"release_window_start_minute\" ASC NULLS FIRST", "\"release_window_start_minute\" DESC NULLS LAST"},
+	{"\"release_window_minutes\"", "\"release_window_minutes\" DESC", "\"release_window_minutes\" ASC NULLS FIRST", "\"release_window_minutes\" DESC NULLS LAST"},
+	{"\"release_delay_days\"", "\"release_delay_days\" DESC", "\"release_delay_days\" ASC NULLS FIRST", "\"release_delay_days\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -674,6 +766,11 @@ var identTable = [nCols]string{
 	"\"window_minutes\"",
 	"\"reboot\"",
 	"\"needs_approval\"",
+	"\"release_mode\"",
+	"\"release_window_days\"",
+	"\"release_window_start_minute\"",
+	"\"release_window_minutes\"",
+	"\"release_delay_days\"",
 }
 
 var lowering = runtime.Lowering{
@@ -696,7 +793,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [9][34]runtime.Frag{
+var fragTable = [14][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -790,6 +887,57 @@ var fragTable = [9][34]runtime.Frag{
 		runtime.OpEq:    {A: "\"needs_approval\" = $"},
 		runtime.OpNotEq: {A: "\"needs_approval\" <> $"},
 	},
+	{ // release_mode
+		runtime.OpEq:            {A: "\"release_mode\" = $"},
+		runtime.OpNotEq:         {A: "\"release_mode\" <> $"},
+		runtime.OpGt:            {A: "\"release_mode\" > $"},
+		runtime.OpGte:           {A: "\"release_mode\" >= $"},
+		runtime.OpLt:            {A: "\"release_mode\" < $"},
+		runtime.OpLte:           {A: "\"release_mode\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"release_mode\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"release_mode\" LIKE $"},
+		runtime.OpILike:         {A: "\"release_mode\" ILIKE $"},
+		runtime.OpIn:            {A: "\"release_mode\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"release_mode\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"release_mode\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"release_mode\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"release_mode\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
+	{ // release_window_days
+		runtime.OpArrayContains:    {A: "\"release_window_days\" @> $"},
+		runtime.OpArrayContainedBy: {A: "\"release_window_days\" <@ $"},
+		runtime.OpArrayOverlaps:    {A: "\"release_window_days\" && $"},
+	},
+	{ // release_window_start_minute
+		runtime.OpEq:    {A: "\"release_window_start_minute\" = $"},
+		runtime.OpNotEq: {A: "\"release_window_start_minute\" <> $"},
+		runtime.OpGt:    {A: "\"release_window_start_minute\" > $"},
+		runtime.OpGte:   {A: "\"release_window_start_minute\" >= $"},
+		runtime.OpLt:    {A: "\"release_window_start_minute\" < $"},
+		runtime.OpLte:   {A: "\"release_window_start_minute\" <= $"},
+		runtime.OpIn:    {A: "\"release_window_start_minute\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"release_window_start_minute\" <> ALL($", B: ")"},
+	},
+	{ // release_window_minutes
+		runtime.OpEq:    {A: "\"release_window_minutes\" = $"},
+		runtime.OpNotEq: {A: "\"release_window_minutes\" <> $"},
+		runtime.OpGt:    {A: "\"release_window_minutes\" > $"},
+		runtime.OpGte:   {A: "\"release_window_minutes\" >= $"},
+		runtime.OpLt:    {A: "\"release_window_minutes\" < $"},
+		runtime.OpLte:   {A: "\"release_window_minutes\" <= $"},
+		runtime.OpIn:    {A: "\"release_window_minutes\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"release_window_minutes\" <> ALL($", B: ")"},
+	},
+	{ // release_delay_days
+		runtime.OpEq:    {A: "\"release_delay_days\" = $"},
+		runtime.OpNotEq: {A: "\"release_delay_days\" <> $"},
+		runtime.OpGt:    {A: "\"release_delay_days\" > $"},
+		runtime.OpGte:   {A: "\"release_delay_days\" >= $"},
+		runtime.OpLt:    {A: "\"release_delay_days\" < $"},
+		runtime.OpLte:   {A: "\"release_delay_days\" <= $"},
+		runtime.OpIn:    {A: "\"release_delay_days\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"release_delay_days\" <> ALL($", B: ")"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -871,7 +1019,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"position\", \"tag\", \"mode\", \"window_days\", \"window_start_minute\", \"window_minutes\", \"reboot\", \"needs_approval\" FROM \"package_update_rules\""
+	distinctTail = ") \"id\", \"position\", \"tag\", \"mode\", \"window_days\", \"window_start_minute\", \"window_minutes\", \"reboot\", \"needs_approval\", \"release_mode\", \"release_window_days\", \"release_window_start_minute\", \"release_window_minutes\", \"release_delay_days\" FROM \"package_update_rules\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1056,6 +1204,23 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("needs_approval", "bool", 1, rv[8])
 	}
 	r.NeedsApproval = runtime.Bool(rv[8])
+	r.ReleaseMode = sl.Str(rv[9])
+	r.ReleaseWindowDays, decErr = runtime.Int4Array(rv[10])
+	if decErr != nil {
+		return decErr
+	}
+	if len(rv[11]) != 4 {
+		return runtime.ShapeErr("release_window_start_minute", "int4", 4, rv[11])
+	}
+	r.ReleaseWindowStartMinute = runtime.Int4(rv[11])
+	if len(rv[12]) != 4 {
+		return runtime.ShapeErr("release_window_minutes", "int4", 4, rv[12])
+	}
+	r.ReleaseWindowMinutes = runtime.Int4(rv[12])
+	if len(rv[13]) != 4 {
+		return runtime.ShapeErr("release_delay_days", "int4", 4, rv[13])
+	}
+	r.ReleaseDelayDays = runtime.Int4(rv[13])
 	return decErr
 }
 
@@ -1109,9 +1274,9 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 1, 4, 5, 6:
+			case 1, 4, 5, 6, 10, 11, 12, 13:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
-			case 2, 3, 7:
+			case 2, 3, 7, 9:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			}
 			continue
@@ -1119,9 +1284,9 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 1, 5, 6:
+		case 1, 5, 6, 11, 12, 13:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 2, 3, 7:
+		case 2, 3, 7, 9:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 8:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
@@ -1332,7 +1497,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "package_update_rules" ("id", "position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING "id", "position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval"`
+const insertSQL = `INSERT INTO "package_update_rules" ("id", "position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval", "release_mode", "release_window_days", "release_window_start_minute", "release_window_minutes", "release_delay_days") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING "id", "position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval", "release_mode", "release_window_days", "release_window_start_minute", "release_window_minutes", "release_delay_days"`
 
 const updatePrefix = `UPDATE "package_update_rules" SET `
 const deletePrefix = `DELETE FROM "package_update_rules"`
@@ -1340,28 +1505,38 @@ const deletePrefix = `DELETE FROM "package_update_rules"`
 // Dirty bits. One per updatable column; the set of them is an UPDATE's
 // identity, exactly as a token stream is a SELECT's.
 const (
-	dPosition          uint64 = 1 << 0
-	dTag               uint64 = 1 << 1
-	dMode              uint64 = 1 << 2
-	dWindowDays        uint64 = 1 << 3
-	dWindowStartMinute uint64 = 1 << 4
-	dWindowMinutes     uint64 = 1 << 5
-	dReboot            uint64 = 1 << 6
-	dNeedsApproval     uint64 = 1 << 7
+	dPosition                 uint64 = 1 << 0
+	dTag                      uint64 = 1 << 1
+	dMode                     uint64 = 1 << 2
+	dWindowDays               uint64 = 1 << 3
+	dWindowStartMinute        uint64 = 1 << 4
+	dWindowMinutes            uint64 = 1 << 5
+	dReboot                   uint64 = 1 << 6
+	dNeedsApproval            uint64 = 1 << 7
+	dReleaseMode              uint64 = 1 << 8
+	dReleaseWindowDays        uint64 = 1 << 9
+	dReleaseWindowStartMinute uint64 = 1 << 10
+	dReleaseWindowMinutes     uint64 = 1 << 11
+	dReleaseDelayDays         uint64 = 1 << 12
 )
 
-const nUpdatable = 8
+const nUpdatable = 13
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
-	{A: "\"position\" = $", B: ""},            // position
-	{A: "\"tag\" = $", B: ""},                 // tag
-	{A: "\"mode\" = $", B: ""},                // mode
-	{A: "\"window_days\" = $", B: ""},         // window_days
-	{A: "\"window_start_minute\" = $", B: ""}, // window_start_minute
-	{A: "\"window_minutes\" = $", B: ""},      // window_minutes
-	{A: "\"reboot\" = $", B: ""},              // reboot
-	{A: "\"needs_approval\" = $", B: ""},      // needs_approval
+	{A: "\"position\" = $", B: ""},                    // position
+	{A: "\"tag\" = $", B: ""},                         // tag
+	{A: "\"mode\" = $", B: ""},                        // mode
+	{A: "\"window_days\" = $", B: ""},                 // window_days
+	{A: "\"window_start_minute\" = $", B: ""},         // window_start_minute
+	{A: "\"window_minutes\" = $", B: ""},              // window_minutes
+	{A: "\"reboot\" = $", B: ""},                      // reboot
+	{A: "\"needs_approval\" = $", B: ""},              // needs_approval
+	{A: "\"release_mode\" = $", B: ""},                // release_mode
+	{A: "\"release_window_days\" = $", B: ""},         // release_window_days
+	{A: "\"release_window_start_minute\" = $", B: ""}, // release_window_start_minute
+	{A: "\"release_window_minutes\" = $", B: ""},      // release_window_minutes
+	{A: "\"release_delay_days\" = $", B: ""},          // release_delay_days
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1376,6 +1551,11 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"window_minutes\" = \"window_minutes\" + 1", B: ""},           // window_minutes = its own value plus one
 	{}, // reboot has no server-side form
 	{}, // needs_approval has no server-side form
+	{}, // release_mode has no server-side form
+	{}, // release_window_days has no server-side form
+	{A: "\"release_window_start_minute\" = \"release_window_start_minute\" + 1", B: ""}, // release_window_start_minute = its own value plus one
+	{A: "\"release_window_minutes\" = \"release_window_minutes\" + 1", B: ""},           // release_window_minutes = its own value plus one
+	{A: "\"release_delay_days\" = \"release_delay_days\" + 1", B: ""},                   // release_delay_days = its own value plus one
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1392,6 +1572,11 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{A: "\"window_minutes\" = \"window_minutes\" + $", B: ""},           // window_minutes = its own value plus an amount
 	{}, // reboot cannot be added to
 	{}, // needs_approval cannot be added to
+	{}, // release_mode cannot be added to
+	{}, // release_window_days cannot be added to
+	{A: "\"release_window_start_minute\" = \"release_window_start_minute\" + $", B: ""}, // release_window_start_minute = its own value plus an amount
+	{A: "\"release_window_minutes\" = \"release_window_minutes\" + $", B: ""},           // release_window_minutes = its own value plus an amount
+	{A: "\"release_delay_days\" = \"release_delay_days\" + $", B: ""},                   // release_delay_days = its own value plus an amount
 }
 
 // pkFrags addresses one row.
@@ -1403,18 +1588,23 @@ var pkFrags = [1]runtime.Frag{
 // assigned, so every other column takes its database default — which is
 // the only way a DEFAULT gen_random_uuid() can ever fire.
 const (
-	iID                uint64 = 1 << 0
-	iPosition          uint64 = 1 << 1
-	iTag               uint64 = 1 << 2
-	iMode              uint64 = 1 << 3
-	iWindowDays        uint64 = 1 << 4
-	iWindowStartMinute uint64 = 1 << 5
-	iWindowMinutes     uint64 = 1 << 6
-	iReboot            uint64 = 1 << 7
-	iNeedsApproval     uint64 = 1 << 8
+	iID                       uint64 = 1 << 0
+	iPosition                 uint64 = 1 << 1
+	iTag                      uint64 = 1 << 2
+	iMode                     uint64 = 1 << 3
+	iWindowDays               uint64 = 1 << 4
+	iWindowStartMinute        uint64 = 1 << 5
+	iWindowMinutes            uint64 = 1 << 6
+	iReboot                   uint64 = 1 << 7
+	iNeedsApproval            uint64 = 1 << 8
+	iReleaseMode              uint64 = 1 << 9
+	iReleaseWindowDays        uint64 = 1 << 10
+	iReleaseWindowStartMinute uint64 = 1 << 11
+	iReleaseWindowMinutes     uint64 = 1 << 12
+	iReleaseDelayDays         uint64 = 1 << 13
 )
 
-const nInsertable = 9
+const nInsertable = 14
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1427,6 +1617,11 @@ var insCols = [nInsertable]string{
 	"\"window_minutes\"",
 	"\"reboot\"",
 	"\"needs_approval\"",
+	"\"release_mode\"",
+	"\"release_window_days\"",
+	"\"release_window_start_minute\"",
+	"\"release_window_minutes\"",
+	"\"release_delay_days\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1435,7 +1630,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"package_update_rules\""
-const insReturning = " RETURNING \"id\", \"position\", \"tag\", \"mode\", \"window_days\", \"window_start_minute\", \"window_minutes\", \"reboot\", \"needs_approval\""
+const insReturning = " RETURNING \"id\", \"position\", \"tag\", \"mode\", \"window_days\", \"window_start_minute\", \"window_minutes\", \"reboot\", \"needs_approval\", \"release_mode\", \"release_window_days\", \"release_window_start_minute\", \"release_window_minutes\", \"release_delay_days\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -1454,7 +1649,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"position\", \"tag\", \"mode\", \"window_days\", \"window_start_minute\", \"window_minutes\", \"reboot\", \"needs_approval\""
+const updReturning = " RETURNING \"id\", \"position\", \"tag\", \"mode\", \"window_days\", \"window_start_minute\", \"window_minutes\", \"reboot\", \"needs_approval\", \"release_mode\", \"release_window_days\", \"release_window_start_minute\", \"release_window_minutes\", \"release_delay_days\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -1606,6 +1801,87 @@ func (m *Mut) SetNeedsApproval(v bool) {
 	m.expr &^= dNeedsApproval
 }
 
+func (m *Mut) SetReleaseMode(v string) {
+	m.row.ReleaseMode = v
+	m.dirty |= dReleaseMode
+	m.expr &^= dReleaseMode
+}
+
+func (m *Mut) SetReleaseWindowDays(v []int32) {
+	m.row.ReleaseWindowDays = v
+	m.dirty |= dReleaseWindowDays
+	m.expr &^= dReleaseWindowDays
+}
+
+func (m *Mut) SetReleaseWindowStartMinute(v int32) {
+	m.row.ReleaseWindowStartMinute = v
+	m.dirty |= dReleaseWindowStartMinute
+	m.expr &^= dReleaseWindowStartMinute
+}
+
+// IncReleaseWindowStartMinute adds one to the column's own value, in the database.
+func (m *Mut) IncReleaseWindowStartMinute() {
+	m.expr |= dReleaseWindowStartMinute
+	m.dirty &^= dReleaseWindowStartMinute
+}
+
+// AddReleaseWindowStartMinute adds n to the column's OWN value, in the database, for
+// the same reason IncReleaseWindowStartMinute does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddReleaseWindowStartMinute(n int32) {
+	m.row.ReleaseWindowStartMinute = n
+	m.dirty |= dReleaseWindowStartMinute
+	m.expr |= dReleaseWindowStartMinute
+}
+
+func (m *Mut) SetReleaseWindowMinutes(v int32) {
+	m.row.ReleaseWindowMinutes = v
+	m.dirty |= dReleaseWindowMinutes
+	m.expr &^= dReleaseWindowMinutes
+}
+
+// IncReleaseWindowMinutes adds one to the column's own value, in the database.
+func (m *Mut) IncReleaseWindowMinutes() {
+	m.expr |= dReleaseWindowMinutes
+	m.dirty &^= dReleaseWindowMinutes
+}
+
+// AddReleaseWindowMinutes adds n to the column's OWN value, in the database, for
+// the same reason IncReleaseWindowMinutes does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddReleaseWindowMinutes(n int32) {
+	m.row.ReleaseWindowMinutes = n
+	m.dirty |= dReleaseWindowMinutes
+	m.expr |= dReleaseWindowMinutes
+}
+
+func (m *Mut) SetReleaseDelayDays(v int32) {
+	m.row.ReleaseDelayDays = v
+	m.dirty |= dReleaseDelayDays
+	m.expr &^= dReleaseDelayDays
+}
+
+// IncReleaseDelayDays adds one to the column's own value, in the database.
+func (m *Mut) IncReleaseDelayDays() {
+	m.expr |= dReleaseDelayDays
+	m.dirty &^= dReleaseDelayDays
+}
+
+// AddReleaseDelayDays adds n to the column's OWN value, in the database, for
+// the same reason IncReleaseDelayDays does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddReleaseDelayDays(n int32) {
+	m.row.ReleaseDelayDays = n
+	m.dirty |= dReleaseDelayDays
+	m.expr |= dReleaseDelayDays
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -1655,6 +1931,16 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.Reboot)
 		case 8:
 			args = append(args, n.row.NeedsApproval)
+		case 9:
+			args = append(args, n.row.ReleaseMode)
+		case 10:
+			args = append(args, n.row.ReleaseWindowDays)
+		case 11:
+			args = append(args, n.row.ReleaseWindowStartMinute)
+		case 12:
+			args = append(args, n.row.ReleaseWindowMinutes)
+		case 13:
+			args = append(args, n.row.ReleaseDelayDays)
 		}
 	}
 	return args
@@ -1735,6 +2021,61 @@ func (n *Ins) SetNeedsApproval(v bool) {
 	n.set |= iNeedsApproval
 }
 
+func (n *Ins) SetReleaseMode(v string) {
+	n.row.ReleaseMode = v
+	n.set |= iReleaseMode
+}
+
+func (n *Ins) SetReleaseWindowDays(v []int32) {
+	n.row.ReleaseWindowDays = v
+	n.set |= iReleaseWindowDays
+}
+
+func (n *Ins) SetReleaseWindowStartMinute(v int32) {
+	n.row.ReleaseWindowStartMinute = v
+	n.set |= iReleaseWindowStartMinute
+	n.add &^= iReleaseWindowStartMinute
+}
+
+// AddReleaseWindowStartMinuteOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetReleaseWindowStartMinute.
+func (n *Ins) AddReleaseWindowStartMinuteOnConflict(v int32) {
+	n.row.ReleaseWindowStartMinute = v
+	n.set |= iReleaseWindowStartMinute
+	n.add |= iReleaseWindowStartMinute
+}
+
+func (n *Ins) SetReleaseWindowMinutes(v int32) {
+	n.row.ReleaseWindowMinutes = v
+	n.set |= iReleaseWindowMinutes
+	n.add &^= iReleaseWindowMinutes
+}
+
+// AddReleaseWindowMinutesOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetReleaseWindowMinutes.
+func (n *Ins) AddReleaseWindowMinutesOnConflict(v int32) {
+	n.row.ReleaseWindowMinutes = v
+	n.set |= iReleaseWindowMinutes
+	n.add |= iReleaseWindowMinutes
+}
+
+func (n *Ins) SetReleaseDelayDays(v int32) {
+	n.row.ReleaseDelayDays = v
+	n.set |= iReleaseDelayDays
+	n.add &^= iReleaseDelayDays
+}
+
+// AddReleaseDelayDaysOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetReleaseDelayDays.
+func (n *Ins) AddReleaseDelayDaysOnConflict(v int32) {
+	n.row.ReleaseDelayDays = v
+	n.set |= iReleaseDelayDays
+	n.add |= iReleaseDelayDays
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -1771,7 +2112,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 8)
+	set := make([]string, 0, 13)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -1784,13 +2125,13 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [2][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8},
-	{1, 3, 4, 5, 6, 7, 8},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13},
+	{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13},
 }
 
 var assignNames = [2][]string{
-	{"position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval"},
-	{"position", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval"},
+	{"position", "tag", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval", "release_mode", "release_window_days", "release_window_start_minute", "release_window_minutes", "release_delay_days"},
+	{"position", "mode", "window_days", "window_start_minute", "window_minutes", "reboot", "needs_approval", "release_mode", "release_window_days", "release_window_start_minute", "release_window_minutes", "release_delay_days"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -1848,19 +2189,30 @@ func assignAdded(c string, add uint64) (string, bool) {
 		return "\"window_start_minute\" = \"package_update_rules\".\"window_start_minute\" + EXCLUDED.\"window_start_minute\"", add&iWindowStartMinute != 0
 	case "window_minutes":
 		return "\"window_minutes\" = \"package_update_rules\".\"window_minutes\" + EXCLUDED.\"window_minutes\"", add&iWindowMinutes != 0
+	case "release_window_start_minute":
+		return "\"release_window_start_minute\" = \"package_update_rules\".\"release_window_start_minute\" + EXCLUDED.\"release_window_start_minute\"", add&iReleaseWindowStartMinute != 0
+	case "release_window_minutes":
+		return "\"release_window_minutes\" = \"package_update_rules\".\"release_window_minutes\" + EXCLUDED.\"release_window_minutes\"", add&iReleaseWindowMinutes != 0
+	case "release_delay_days":
+		return "\"release_delay_days\" = \"package_update_rules\".\"release_delay_days\" + EXCLUDED.\"release_delay_days\"", add&iReleaseDelayDays != 0
 	}
 	return "", false
 }
 
 var assignFor = map[string]string{
-	"position":            "\"position\" = EXCLUDED.\"position\"",
-	"tag":                 "\"tag\" = EXCLUDED.\"tag\"",
-	"mode":                "\"mode\" = EXCLUDED.\"mode\"",
-	"window_days":         "\"window_days\" = EXCLUDED.\"window_days\"",
-	"window_start_minute": "\"window_start_minute\" = EXCLUDED.\"window_start_minute\"",
-	"window_minutes":      "\"window_minutes\" = EXCLUDED.\"window_minutes\"",
-	"reboot":              "\"reboot\" = EXCLUDED.\"reboot\"",
-	"needs_approval":      "\"needs_approval\" = EXCLUDED.\"needs_approval\"",
+	"position":                    "\"position\" = EXCLUDED.\"position\"",
+	"tag":                         "\"tag\" = EXCLUDED.\"tag\"",
+	"mode":                        "\"mode\" = EXCLUDED.\"mode\"",
+	"window_days":                 "\"window_days\" = EXCLUDED.\"window_days\"",
+	"window_start_minute":         "\"window_start_minute\" = EXCLUDED.\"window_start_minute\"",
+	"window_minutes":              "\"window_minutes\" = EXCLUDED.\"window_minutes\"",
+	"reboot":                      "\"reboot\" = EXCLUDED.\"reboot\"",
+	"needs_approval":              "\"needs_approval\" = EXCLUDED.\"needs_approval\"",
+	"release_mode":                "\"release_mode\" = EXCLUDED.\"release_mode\"",
+	"release_window_days":         "\"release_window_days\" = EXCLUDED.\"release_window_days\"",
+	"release_window_start_minute": "\"release_window_start_minute\" = EXCLUDED.\"release_window_start_minute\"",
+	"release_window_minutes":      "\"release_window_minutes\" = EXCLUDED.\"release_window_minutes\"",
+	"release_delay_days":          "\"release_delay_days\" = EXCLUDED.\"release_delay_days\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -1948,7 +2300,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x1ff}
+		n := Ins{row: *r, set: 0x3fff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -1961,7 +2313,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 9)
+	args := make([]any, 0, 14)
 	args = append(args, r.ID)
 	args = append(args, r.Position)
 	args = append(args, r.Tag)
@@ -1971,6 +2323,11 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.WindowMinutes)
 	args = append(args, r.Reboot)
 	args = append(args, r.NeedsApproval)
+	args = append(args, r.ReleaseMode)
+	args = append(args, r.ReleaseWindowDays)
+	args = append(args, r.ReleaseWindowStartMinute)
+	args = append(args, r.ReleaseWindowMinutes)
+	args = append(args, r.ReleaseDelayDays)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2006,13 +2363,18 @@ var copyCols = []string{
 	"window_minutes",
 	"reboot",
 	"needs_approval",
+	"release_mode",
+	"release_window_days",
+	"release_window_start_minute",
+	"release_window_minutes",
+	"release_delay_days",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [9]any
+	buf  [14]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2033,6 +2395,11 @@ func (s *rowSource) Values() []any {
 	s.buf[6] = &r.WindowMinutes
 	s.buf[7] = &r.Reboot
 	s.buf[8] = &r.NeedsApproval
+	s.buf[9] = &r.ReleaseMode
+	s.buf[10] = &r.ReleaseWindowDays
+	s.buf[11] = &r.ReleaseWindowStartMinute
+	s.buf[12] = &r.ReleaseWindowMinutes
+	s.buf[13] = &r.ReleaseDelayDays
 	return s.buf[:]
 }
 
@@ -2053,7 +2420,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 9)
+	args := make([]any, 0, 14)
 	args = append(args, r.ID)
 	args = append(args, r.Position)
 	args = append(args, r.Tag)
@@ -2063,6 +2430,11 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.WindowMinutes)
 	args = append(args, r.Reboot)
 	args = append(args, r.NeedsApproval)
+	args = append(args, r.ReleaseMode)
+	args = append(args, r.ReleaseWindowDays)
+	args = append(args, r.ReleaseWindowStartMinute)
+	args = append(args, r.ReleaseWindowMinutes)
+	args = append(args, r.ReleaseDelayDays)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -2318,6 +2690,16 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.Reboot)
 		case 7:
 			args = append(args, m.row.NeedsApproval)
+		case 8:
+			args = append(args, m.row.ReleaseMode)
+		case 9:
+			args = append(args, m.row.ReleaseWindowDays)
+		case 10:
+			args = append(args, m.row.ReleaseWindowStartMinute)
+		case 11:
+			args = append(args, m.row.ReleaseWindowMinutes)
+		case 12:
+			args = append(args, m.row.ReleaseDelayDays)
 		}
 	}
 	return args

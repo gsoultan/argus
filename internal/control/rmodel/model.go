@@ -119,6 +119,10 @@ type Agent struct {
 	// FirewallBeat is whether the agent can change the firewall and how
 	// its last change went (migration 114).
 	FirewallBeat *storm.JSON
+	// ReleaseOffered is the release the server offers and since when, which
+	// an automatic release upgrade's wait counts from (migration 129).
+	ReleaseOffered   *string
+	ReleaseOfferedAt *time.Time
 }
 
 func (m *Agent) Schema(t *storm.Table) {
@@ -593,6 +597,9 @@ type GatewayPolicy struct {
 	// (migration 091).
 	OutageLoginsAfter  int32
 	OutageLoginsGroups []string
+	// ReleaseAutoResumedAt is when an admin last resumed automatic release
+	// upgrades after one failed (migration 129).
+	ReleaseAutoResumedAt *time.Time
 }
 
 func (m *GatewayPolicy) Schema(t *storm.Table) {
@@ -2196,7 +2203,7 @@ func (m *PackageRun) Schema(t *storm.Table) {
 	t.Index(&m.BatchID, &m.BatchPosition).Where("batch_id IS NOT NULL").Named("package_runs_batch")
 	t.Index(storm.Lower(&m.Hostname), storm.Desc(&m.RequestedAt)).Named("package_runs_host")
 	t.Index(storm.Lower(&m.Hostname)).Unique().Where("state = ANY (ARRAY['queued'::text, 'running'::text, 'rebooting'::text])").Named("package_runs_one_active")
-	t.Index(storm.Lower(&m.Hostname), &m.WindowStart).Unique().Where("trigger = 'automatic'::text").Named("package_runs_one_per_window")
+	t.Index(storm.Lower(&m.Hostname), &m.WindowStart, storm.IndexExpr(&m.Mode, "(%s = 'release_upgrade'::text)")).Unique().Where("trigger = 'automatic'::text").Named("package_runs_one_per_window_kind")
 }
 
 // PackageUpdateRule is table package_update_rules: when servers with a tag
@@ -2211,6 +2218,13 @@ type PackageUpdateRule struct {
 	WindowMinutes     int32
 	Reboot            string
 	NeedsApproval     bool
+	// Release is whether servers move to their next OS release on their
+	// own, in a window of their own, after a wait (migration 129).
+	ReleaseMode              string
+	ReleaseWindowDays        []int32
+	ReleaseWindowStartMinute int32
+	ReleaseWindowMinutes     int32
+	ReleaseDelayDays         int32
 }
 
 func (m *PackageUpdateRule) Schema(t *storm.Table) {
@@ -2226,6 +2240,15 @@ func (m *PackageUpdateRule) Schema(t *storm.Table) {
 	t.CheckNamed("package_update_rules_reboot_check", "reboot = ANY (ARRAY['never'::text, 'if_needed'::text])")
 	t.CheckNamed("package_update_rules_window_minutes_check", "(window_minutes >= 30) AND (window_minutes <= 1440)")
 	t.CheckNamed("package_update_rules_window_start_minute_check", "(window_start_minute >= 0) AND (window_start_minute <= 1439)")
+	t.Col(&m.ReleaseMode).Default("'manual'::text")
+	t.Col(&m.ReleaseWindowDays).Default("'{0}'::integer[]")
+	t.Col(&m.ReleaseWindowStartMinute).Default("120")
+	t.Col(&m.ReleaseWindowMinutes).Default("240")
+	t.Col(&m.ReleaseDelayDays).Default("30")
+	t.CheckNamed("package_update_rules_release_mode_check", "release_mode = ANY (ARRAY['manual'::text, 'auto'::text])")
+	t.CheckNamed("package_update_rules_release_window_start_minute_check", "(release_window_start_minute >= 0) AND (release_window_start_minute <= 1439)")
+	t.CheckNamed("package_update_rules_release_window_minutes_check", "(release_window_minutes >= 120) AND (release_window_minutes <= 1440)")
+	t.CheckNamed("package_update_rules_release_delay_days_check", "(release_delay_days >= 0) AND (release_delay_days <= 365)")
 }
 
 // SoftwarePreview is table software_previews: what installing or removing
