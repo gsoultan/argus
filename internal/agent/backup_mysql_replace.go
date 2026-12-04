@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"time"
 
@@ -180,7 +179,7 @@ func myDropQuietly(ctx context.Context, a *mysqlAdmin, name string) {
 
 // myReplace restores the archive at path over the grant's database, keeping
 // what was there as RenameTo.
-func (j *backupJob) myReplace(ctx context.Context, a *mysqlAdmin, path string, key []byte) tunnel.BackupResult {
+func (j *backupJob) myReplace(ctx context.Context, a *mysqlAdmin, load *myLoader) tunnel.BackupResult {
 	r, name := j.b.Restore, j.b.Name
 	if r.ApprovalID == "" {
 		return j.fail("start", errors.New("replacing a database needs an approval"))
@@ -212,13 +211,13 @@ func (j *backupJob) myReplace(ctx context.Context, a *mysqlAdmin, path string, k
 	if err := myCreateLike(ctx, a, name, r.RenameTo); err != nil {
 		return j.myPutBack(ctx, a, j.fail("preparing", err))
 	}
-	if err := j.mySource(ctx, a, path, key, name); err != nil {
+	if err := load.into(ctx, a, name); err != nil {
 		if ctx.Err() != nil {
 			err = errors.New("cancelled")
 		}
 		return j.myPutBack(ctx, a, j.fail("restoring", err))
 	}
-	return tunnel.BackupResult{OK: true, RenamedTo: r.RenameTo, Bytes: fileSize(path)}
+	return tunnel.BackupResult{OK: true, RenamedTo: r.RenameTo, Bytes: load.bytes}
 }
 
 // myPutBack puts the kept copy back as the grant's database after a replace
@@ -274,11 +273,4 @@ func (j *backupJob) myKept(ctx context.Context) tunnel.BackupResult {
 		return j.fail("rollback-replace", fmt.Errorf("putting %s back failed: %w (the copy is still there under %s)", j.b.Name, err, j.b.Kept))
 	}
 	return tunnel.BackupResult{OK: true, RenamedTo: j.b.Kept}
-}
-
-func fileSize(path string) int64 {
-	if fi, err := os.Stat(path); err == nil {
-		return fi.Size()
-	}
-	return 0
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -93,8 +92,17 @@ func (j *backupJob) myCatalog(ctx context.Context) tunnel.BackupResult {
 		return j.fail("catalog", err)
 	}
 	defer a.close()
-	c := tunnel.BackupCatalog{ServerVersion: a.version, RestoreVersion: a.version, Compression: tunnel.CompressionZstd,
-		PhysicalWhy: "differentials and incrementals of MySQL are not in Argus yet"}
+	c := tunnel.BackupCatalog{ServerVersion: a.version, RestoreVersion: a.version, Compression: tunnel.CompressionZstd}
+	// Differentials and incrementals are the binary log
+	// (backup_mysql_chain.go); Physical says the server's log can make them.
+	if why, err := myBinlogWhy(ctx, a); err != nil {
+		c.PhysicalWhy = mysqlMessage(err)
+	} else if why != "" {
+		c.PhysicalWhy = why
+	} else {
+		c.Physical = true
+	}
+	c.LogWhy = c.PhysicalWhy
 	if v, err := myTool(ctx, "mysqldump"); err == nil {
 		c.DumpVersion = v
 	} else {
@@ -138,7 +146,9 @@ func (j *backupJob) myDefaults(a *mysqlAdmin) (string, func(), error) {
 	} else {
 		b.WriteString("host=" + myOptionValue(w.host) + "\nport=" + strconv.Itoa(w.port) + "\nprotocol=TCP\n")
 	}
-	b.WriteString("default-character-set=utf8mb4\n")
+	// Not under [client]: mysqlbinlog reads that group too, and refuses
+	// an option it does not have.
+	b.WriteString("[mysql]\ndefault-character-set=utf8mb4\n[mysqldump]\ndefault-character-set=utf8mb4\n")
 	path := filepath.Join(dir, "client.cnf")
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
 		done()
@@ -176,9 +186,6 @@ func (t *tailLine) Write(p []byte) (int, error) {
 }
 
 func (j *backupJob) myDump(ctx context.Context) tunnel.BackupResult {
-	if j.b.Kind != "" && j.b.Kind != tunnel.BackupKindFull {
-		return j.fail("start", errors.New("MySQL takes full backups only, for now"))
-	}
 	tool, err := myTool(ctx, "mysqldump")
 	if err != nil {
 		return j.fail("start", err)
@@ -188,11 +195,26 @@ func (j *backupJob) myDump(ctx context.Context) tunnel.BackupResult {
 		return j.fail("start", err)
 	}
 	defer a.close()
+	shot, err := j.myPlan(ctx, a)
+	if err != nil {
+		return j.fail("start", err)
+	}
+	if shot.kind != tunnel.BackupKindFull {
+		return j.myBinlogDump(ctx, a, shot)
+	}
 	defaults, done, err := j.myDefaults(a)
 	if err != nil {
 		return j.fail("start", err)
 	}
 	defer done()
+	args := myDumpArgs(defaults, j.b.Name, tool, a.mariaDB())
+	native := shot.format == tunnel.BackupFormatNative
+	if native {
+		// Where in the binary log the dump stands, as a comment at its
+		// head: what the first incremental starts from.
+		args = append([]string{args[0], mySourceDataFlag(tool)}, args[1:]...)
+	}
+	head := &myHead{}
 	stderr := &tailLine{}
 	res := j.writeArchive(ctx, archiveSpec{
 		format:      myDumpFormat,
@@ -203,8 +225,8 @@ func (j *backupJob) myDump(ctx context.Context) tunnel.BackupResult {
 				return err
 			}
 			j.progress("data", "mysqldump", -1)
-			cmd := exec.CommandContext(ctx, "mysqldump", myDumpArgs(defaults, j.b.Name, tool, a.mariaDB())...)
-			cmd.Stdout, cmd.Stderr = enc, stderr
+			cmd := exec.CommandContext(ctx, "mysqldump", args...)
+			cmd.Stdout, cmd.Stderr = io.MultiWriter(enc, head), stderr
 			if err := cmd.Run(); err != nil {
 				_ = enc.Close()
 				return err
@@ -223,8 +245,18 @@ func (j *backupJob) myDump(ctx context.Context) tunnel.BackupResult {
 	if !res.OK {
 		return res
 	}
+	if native {
+		pos, ok := head.position()
+		if !ok {
+			return j.fail("verifying", errors.New("mysqldump did not write where in the binary log it stands"))
+		}
+		pos.Server, pos.Flavor = shot.server, shot.flavor
+		if err := j.myKeep(myChainInfo{End: pos}); err != nil {
+			return j.fail("verifying", err)
+		}
+	}
 	res.ServerVersion, res.DumpVersion = a.version, tool
-	res.Kind, res.Format = tunnel.BackupKindFull, tunnel.BackupFormatLogical
+	res.Kind, res.Format, res.Note = tunnel.BackupKindFull, shot.format, shot.note
 	return j.ship(ctx, res)
 }
 
@@ -291,15 +323,10 @@ func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 	if r.Mode != tunnel.RestoreNew && r.Mode != tunnel.RestoreReplace {
 		return j.fail("start", fmt.Errorf("unknown restore mode %q", r.Mode))
 	}
-	key, err := base64.StdEncoding.DecodeString(j.b.DataKey)
-	if err != nil || len(key) != 32 {
-		return j.fail("start", errors.New("the grant's key is not readable"))
-	}
-	defer zero(key)
 	if _, err := myTool(ctx, "mysql"); err != nil {
 		return j.fail("start", err)
 	}
-	path, cleanup, res := j.archive(ctx, r.Source, data)
+	load, cleanup, res := j.myParts(ctx, data)
 	defer cleanup()
 	if res != nil {
 		return *res
@@ -310,7 +337,7 @@ func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 	}
 	defer a.close()
 	if r.Mode == tunnel.RestoreReplace {
-		return j.myReplace(ctx, a, path, key)
+		return j.myReplace(ctx, a, load)
 	}
 	there, err := myExists(ctx, a, r.NewName)
 	if err != nil {
@@ -322,7 +349,7 @@ func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 	if err := a.exec(ctx, "CREATE DATABASE "+tunnel.MySQLIdent(r.NewName)); err != nil {
 		return j.fail("start", fmt.Errorf("could not create %s: %w", r.NewName, err))
 	}
-	if err := j.mySource(ctx, a, path, key, r.NewName); err != nil {
+	if err := load.into(ctx, a, r.NewName); err != nil {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
 		_ = a.exec(dctx, "DROP DATABASE IF EXISTS "+tunnel.MySQLIdent(r.NewName))
@@ -331,12 +358,17 @@ func (j *backupJob) myRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 		}
 		return j.fail("restoring", err)
 	}
-	return tunnel.BackupResult{OK: true, Bytes: fileSize(path)}
+	return tunnel.BackupResult{OK: true, Bytes: load.bytes}
 }
 
 // mySource feeds the dump to the mysql client, into target.
 func (j *backupJob) mySource(ctx context.Context, a *mysqlAdmin, path string, key []byte, target string) error {
-	in, done, err := j.mySQLReader(path, key, j.b.BackupID)
+	return j.mySourceFrom(ctx, a, path, key, j.b.BackupID, target)
+}
+
+// mySourceFrom is mySource for backup id, one part of a chain.
+func (j *backupJob) mySourceFrom(ctx context.Context, a *mysqlAdmin, path string, key []byte, id, target string) error {
+	in, done, err := j.mySQLReader(path, key, id)
 	if err != nil {
 		return err
 	}

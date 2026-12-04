@@ -72,7 +72,12 @@ func TestRestoreStopAt(t *testing.T) {
 		b    *GrantBackup
 		want string
 	}{
-		{grant(EngineMySQL, "2026-11-06T14:30:05Z", 0), "only SQL Server"},
+		{grant(EngineMySQL, "2026-11-06T14:30:05Z", 0), "log backup after it"},
+		{func() *GrantBackup {
+			b := grant(EnginePostgres, "2026-11-06T14:30:05Z", 2)
+			b.Name, b.Restore.NewName = "sales", "sales_at"
+			return b
+		}(), "only SQL Server and MySQL"},
 		{grant(EngineMSSQL, "yesterday", 2), "not a moment"},
 		{grant(EngineMSSQL, "2999-01-01T00:00:00Z", 2), "not happened yet"},
 		{grant(EngineMSSQL, "2026-11-06T14:30:05Z", 1), "log backup after it"},

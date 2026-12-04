@@ -77,7 +77,7 @@ const (
 // ChainFormat is the format an engine's differentials and incrementals, and
 // the fulls they build on, are written in.
 func ChainFormat(engine string) string {
-	if engine == EngineMSSQL {
+	if engine == EngineMSSQL || engine == EngineMySQL {
 		return BackupFormatNative
 	}
 	return BackupFormatPhysical
@@ -361,9 +361,10 @@ type GrantRestore struct {
 	// RenameTo is where the replaced database goes; the agent uses it as
 	// given so the control plane knows the name without a round trip.
 	RenameTo string `json:"renameTo,omitempty"`
-	// StopAt, RFC 3339, stops a SQL Server restore at that moment inside
-	// the chain's last backup, which is a log backup (RESTORE LOG ...
-	// STOPAT). Empty restores all of it.
+	// StopAt, RFC 3339, stops a restore at that moment inside the chain's
+	// last backup, which is a log backup: RESTORE LOG ... STOPAT on SQL
+	// Server, mysqlbinlog --stop-datetime on MySQL. Empty restores all of
+	// it.
 	StopAt string `json:"stopAt,omitempty"`
 }
 
@@ -373,8 +374,8 @@ func (b *GrantBackup) validateStopAt() error {
 	if b.Restore == nil || b.Restore.StopAt == "" {
 		return nil
 	}
-	if b.Engine != EngineMSSQL {
-		return errors.New("only SQL Server restores to a moment between backups")
+	if b.Engine != EngineMSSQL && b.Engine != EngineMySQL {
+		return errors.New("only SQL Server and MySQL restore to a moment between backups")
 	}
 	t, err := time.Parse(time.RFC3339, b.Restore.StopAt)
 	if err != nil {
@@ -383,7 +384,8 @@ func (b *GrantBackup) validateStopAt() error {
 	if t.After(time.Now().Add(time.Minute)) {
 		return errors.New("that moment has not happened yet")
 	}
-	// The agent checks the last is a log backup, from its header.
+	// The agent checks the last is a log backup, from its header or its
+	// archive's format.
 	if len(b.Parts) < 2 {
 		return errors.New("a restore to a moment needs the log backup after it")
 	}
@@ -544,8 +546,10 @@ func (b *GrantBackup) Validate() error {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
 		}
 	case EngineMySQL:
-		if (b.Kind != "" && b.Kind != BackupKindFull) || (b.Format != "" && b.Format != BackupFormatLogical) || len(b.Parts) > 0 {
-			return errors.New("MySQL backups are full backups only, for now")
+		// A native MySQL chain is a mysqldump that records its binary log
+		// position, and the binary log after it (backup_mysql_chain.go).
+		if b.Format == BackupFormatPhysical {
+			return errors.New("MySQL backups are not whole-server backups")
 		}
 		switch b.Job {
 		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC:
