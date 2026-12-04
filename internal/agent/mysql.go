@@ -18,7 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-sql-driver/mysql"
+	"github.com/gsoultan/caduceus/mysql"
+	mysqlstd "github.com/gsoultan/caduceus/mysql/stdlib"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
@@ -172,19 +173,20 @@ type mysqlWay struct {
 	pw     string
 }
 
-func (w mysqlWay) dsn(user, pw, db string) string {
-	c := mysql.NewConfig()
-	c.User, c.Passwd, c.DBName = user, pw, db
+// open is a pool signed in as user on db, this way, on caduceus's MySQL
+// driver. Arguments are bound by the server, never interpolated.
+func (w mysqlWay) open(user, pw, db string) *sql.DB {
+	c := &mysql.Config{User: user, Password: pw, Database: db, DialTimeout: 10 * time.Second,
+		// Only ever the loopback or a socket on this server: TLS adds
+		// nothing, and caching_sha2_password's full login may ask for the
+		// server's key, which here cannot be anyone else's.
+		TLSMode: mysql.TLSDisabled, AllowPublicKeyRetrieval: true}
 	if w.socket != "" {
-		c.Net, c.Addr = "unix", w.socket
+		c.Network, c.Address = "unix", w.socket
 	} else {
-		c.Net, c.Addr = "tcp", netJoin(w.host, w.port)
+		c.Network, c.Address = "tcp", netJoin(w.host, w.port)
 	}
-	c.InterpolateParams = true
-	c.Timeout = 10 * time.Second
-	c.AllowNativePasswords = true
-	c.Params = map[string]string{"charset": "utf8mb4"}
-	return c.FormatDSN()
+	return sql.OpenDB(mysqlstd.NewConnector(c))
 }
 
 func netJoin(host string, port int) string {
@@ -268,15 +270,11 @@ func adminConn(ctx context.Context, sockets []string, db tunnel.GrantDB) (*mysql
 			}
 		}
 		tried++
-		h, err := sql.Open("mysql", w.dsn(w.user, w.pw, ""))
-		if err != nil {
-			last = err
-			continue
-		}
+		h := w.open(w.user, w.pw, "")
 		h.SetMaxOpenConns(1)
 		var port int
 		var version, who string
-		err = h.QueryRowContext(ctx, "SELECT @@port, VERSION(), USER()").Scan(&port, &version, &who)
+		err := h.QueryRowContext(ctx, "SELECT @@port, VERSION(), USER()").Scan(&port, &version, &who)
 		if err != nil {
 			_ = h.Close()
 			last = err
@@ -579,10 +577,7 @@ func (s *mysqlSession) takeUser(ctx context.Context) {
 
 // connect signs in as the person's user in the entry's database.
 func (s *mysqlSession) connect(ctx context.Context) error {
-	pool, err := sql.Open("mysql", s.way.dsn(s.user, s.pw, s.db.Name))
-	if err != nil {
-		return err
-	}
+	pool := s.way.open(s.user, s.pw, s.db.Name)
 	// One connection for the session, one more to stop what it runs.
 	pool.SetMaxOpenConns(2)
 	pool.SetMaxIdleConns(2)
@@ -1053,9 +1048,9 @@ func (s *mysqlSession) inTransaction(ctx context.Context) (bool, error) {
 }
 
 func mysqlErrNo(err error) uint16 {
-	var me *mysql.MySQLError
+	var me *mysql.Error
 	if errors.As(err, &me) {
-		return me.Number
+		return me.Code
 	}
 	return 0
 }
@@ -1063,7 +1058,7 @@ func mysqlErrNo(err error) uint16 {
 // mysqlMessage is MySQL's own message for an error, without the driver's
 // "Error 1045 (28000):" in front.
 func mysqlMessage(err error) string {
-	var me *mysql.MySQLError
+	var me *mysql.Error
 	if errors.As(err, &me) {
 		return me.Message
 	}
@@ -1074,13 +1069,13 @@ func mysqlMessage(err error) string {
 // passed on as it is; a lost connection ends the session.
 func (s *mysqlSession) failed(ctx context.Context, id uint32, err error, rows, elapsed int64) error {
 	a := tunnel.PGAnswer{ID: id, Type: "error", Error: err.Error(), MS: elapsed}
-	var me *mysql.MySQLError
+	var me *mysql.Error
 	if errors.As(err, &me) {
-		a.Error, a.Code, a.Detail = me.Message, string(me.SQLState[:]), "MySQL error "+strconv.Itoa(int(me.Number))
+		a.Error, a.Code, a.Detail = me.Message, me.SQLState, "MySQL error "+strconv.Itoa(int(me.Code))
 		s.cmu.Lock()
 		killed := s.killed
 		s.cmu.Unlock()
-		switch me.Number {
+		switch me.Code {
 		case myQueryInterrupted, myMaxExecTime, myMariaStmtTime:
 			if killed == "" {
 				killed = "the statement ran longer than the timeout"
