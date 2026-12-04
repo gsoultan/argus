@@ -534,6 +534,14 @@ func runDaemon(args []string) int {
 		})
 		services[agent.CreateDBService] = createDBs
 		services[agent.CreateDBOwnedService] = createDBs
+		// A database proxy of its own on this server, in front of Postgres
+		// databases on other servers and their replicas; see
+		// internal/agent/dbproxy_hub_linux.go.
+		services[agent.DBProxyService] = agent.DBProxy(agent.DBProxyConfig{
+			Verifier:   &tunnel.GrantVerifier{Host: hostname},
+			Log:        log,
+			Executable: exe,
+		})
 		// What is installed here, what the repositories offer, and what a
 		// change would do; the change itself is a package run on the
 		// heartbeat. See internal/agent/software.go.

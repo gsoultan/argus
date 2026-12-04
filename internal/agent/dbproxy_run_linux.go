@@ -58,6 +58,9 @@ func RunDBProxy(args []string, stderr io.Writer) int {
 }
 
 func runDBProxy(ctx context.Context, configPath, creds, runtime string) error {
+	if _, err := readHubConfig(configPath); err == nil {
+		return runHub(ctx, configPath, creds, runtime)
+	}
 	cfg, err := readDBProxyConfig(configPath)
 	if err != nil {
 		return err

@@ -32,7 +32,7 @@ require (
 	github.com/gosnmp/gosnmp v1.43.2
 	github.com/gsoultan/caduceus v0.2.3
 	github.com/gsoultan/gsmail v0.11.0
-	github.com/gsoultan/nextar v1.2.3
+	github.com/gsoultan/nextar v1.2.4-0.20261204081620-bfa68296746e
 	github.com/gsoultan/panmail-sdk v0.1.1
 	github.com/gsoultan/storm/v2 v2.0.0-20261128060413-3a670af7df24
 	github.com/hashicorp/yamux v0.1.2

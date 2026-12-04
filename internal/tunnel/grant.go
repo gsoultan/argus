@@ -79,6 +79,9 @@ type Grant struct {
 	Check *GrantCheck `json:"check,omitempty"`
 	// Logons is what a logons grant may ask; nil for every other service.
 	Logons *GrantLogons `json:"logons,omitempty"`
+	// DBProxy is the database proxy operation a dbproxy grant allows; nil
+	// for every other service.
+	DBProxy *DBProxyOp `json:"dbproxy,omitempty"`
 	// Ask is who must be asked or told at a workstation before a terminal,
 	// desktop or screen opens; nil opens without asking anyone.
 	Ask *GrantAsk `json:"ask,omitempty"`
