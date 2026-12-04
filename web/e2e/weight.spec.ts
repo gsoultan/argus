@@ -187,6 +187,9 @@ const BUDGET_KB = {
    * "e?.map is not a function": sharing a fresh server status now rewrites
    * only the asset lists, not the sign-ins and outage-logins caches that
    * share their 'assets' prefix. It is in queries, which the shell reads.
+   * Plus 26 bytes for lib/timeZones, the zone list Settings › Updates now
+   * shares with cloud schedules: its own chunk, named in the entry's preload
+   * map.
    */
   overview: 332,
   /**
