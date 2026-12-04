@@ -183,8 +183,12 @@ const BUDGET_KB = {
    * has, read once, hiding the sidebar entries and routes of the rest.
    * 331.53 kB (331.45 before) with the SectionCard levelling rule, which
    * replaced cards' fixed height 100% so they stop clipping their content.
+   * 331.7 kB (331.53 before) with a server's page no longer crashing on
+   * "e?.map is not a function": sharing a fresh server status now rewrites
+   * only the asset lists, not the sign-ins and outage-logins caches that
+   * share their 'assets' prefix. It is in queries, which the shell reads.
    */
-  overview: 331.7,
+  overview: 332,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
