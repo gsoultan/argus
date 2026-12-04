@@ -461,6 +461,41 @@ Windows poller, so the runtime is `//go:build linux`).
   that port out of the setup form, and the PgBouncer row under Applications
   links to the database's Pooling panel.
 
+## Database proxy: argus-dbproxy hub (2026-12)
+
+A server's **Database proxy** tab (admins, Linux, control plane only) runs
+argus-dbproxy in front of Postgres databases on *other* servers ("hub"),
+beside the per-database Pooling above, which stays on the database's own
+server.
+
+- Wire: tunnel service `dbproxy` (tunnel/dbproxy.go). `DBProxyOp` is in the
+  grant and carries no secret; ops list/create/delete/route.add/route.edit/
+  route.remove. The password follows as `FrameDBProxyPassword`, read once;
+  the answer is one `FrameDBProxyResult`. Control: GET/POST
+  /api/v1/assets/{id}/dbproxy (`dbAdmin`), Activity `dbproxy.*` (+`.failed`).
+- An edit sends only what changes; `Role` cannot change on an edit, and
+  `Replicas` replaces only with `ReplicasSet`.
+- Files: /etc/argus/dbproxy/<port>.json kind "hub", `<port>.secrets` (0600,
+  passwords by route name), `<port>-<name>.ca.pem`, `<port>.tls.crt/.key`.
+  Unit `argus-dbproxy-<port>.service` with LoadCredential secrets + tlskey.
+  The unit is enabled with the first route and disabled with the last
+  (pgproxy needs one route).
+- Live changes: the agent writes the json, then sends the secrets over the
+  root-only `control.sock` in the runtime dir (one JSON line each way); the
+  proxy re-reads and calls `pgproxy.Reload`. No client is dropped.
+- Routes (dbproxy_hub_run_linux.go `hubRoutes`): the name is
+  `pgproxy.TargetPrimary` over Host + Replicas; with replicas the read name
+  is `TargetStandby` (round-robin over standbys, primary fallback).
+  MaxConnLifetime 30m and idle 10m recover after a failover.
+- nextar pgproxy (Route.Hosts/Target, PR 14) learns each server's role from
+  `in_hot_standby`, or `pg_is_in_recovery()` before PG 14; a host that failed
+  a dial is tried last for 3 s; a cancel goes to the backend's own server.
+- One verifier per role in the userlist, so one password per role per proxy;
+  a new password reaches every route of that role.
+- Tests: `TestHubRunsAPrimaryAndItsReplica` (needs ARGUS_TEST_PG_SUPER_DSN and
+  ARGUS_TEST_PG_REPLICA_ADDR), `TestDatabaseProxyThroughTheAgent` (control),
+  `dbProxyTab.test.tsx`.
+
 ## Tuning (2026-11)
 
 DBA › Tuning (Postgres, DBA) recommends memory, WAL, planner and parallel

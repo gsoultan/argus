@@ -1,0 +1,146 @@
+import { get, send } from '~/lib/live'
+import type { PGPinning, PoolingReason } from '~/components/DatabasePooling'
+
+/*
+ * A database proxy: argus-dbproxy on a server of its own, in front of
+ * Postgres databases on other servers and their replicas
+ * (internal/control/dbproxy.go). Admins only. A role's password goes in the
+ * request once and is kept nowhere: not in the grant, the log or Activity.
+ */
+
+/** One pool's live counts (tunnel.DBProxyPoolStat). */
+export interface DBProxyPoolStat {
+  total: number
+  idle: number
+  inUse: number
+  waiting: number
+  acquires: number
+  waitedMs: number
+  timeouts: number
+  pinned: number
+  maxPinned: number
+  pinsRefused: number
+}
+
+/** A server behind a database, as the proxy last found it. */
+export interface DBProxyServer {
+  address: string
+  /** Empty before any connection reached it. */
+  role?: 'primary' | 'standby' | ''
+  /** Its last dial failed, a few seconds ago at most. */
+  down?: boolean
+}
+
+/** A database behind a proxy (tunnel.DBProxyRouteAt). */
+export interface DBProxyRoute extends DBProxyPoolStat {
+  name: string
+  host: string
+  port: number
+  database: string
+  role: string
+  sslmode: SSLMode
+  hasCa?: boolean
+  maxConns: number
+  pinning: PGPinning
+  replicas?: string[]
+  readName?: string
+  readMaxConns?: number
+  read?: DBProxyPoolStat
+  servers?: DBProxyServer[]
+}
+
+export interface DBProxy {
+  port: number
+  maxClients: number
+  clientTls?: boolean
+  replication?: number
+  createdBy?: string
+  createdAt?: string
+  running: boolean
+  error?: string
+  clients: number
+  startedAt?: string
+  routes: DBProxyRoute[]
+}
+
+export interface DBProxyResult {
+  ok: boolean
+  error?: string
+  supported: boolean
+  why?: string
+  reason?: PoolingReason
+  proxies: DBProxy[]
+  /** live: taken without dropping a connection; restart: the proxy restarted. */
+  applied?: 'live' | 'restart' | 'stopped'
+}
+
+/** ok: the agent answered, and result says how it went. */
+export interface DBProxyAnswer {
+  state: 'ok' | 'offline' | 'unsupported' | 'failed'
+  error?: string
+  result?: DBProxyResult
+}
+
+export type SSLMode = 'disable' | 'require' | 'verify-ca' | 'verify-full'
+
+/** A database to add or change; on a change only what changes is set. */
+export interface DBProxyRouteInput {
+  name: string
+  host?: string
+  port?: number
+  database?: string
+  role?: string
+  sslmode?: SSLMode
+  caCert?: string
+  maxConns?: number
+  replicas?: string[]
+  replicasSet?: boolean
+  readName?: string
+  readMaxConns?: number
+}
+
+export type DBProxyRequest =
+  | { op: 'create'; port: number; maxClients: number; clientTls?: boolean; replication?: number }
+  | { op: 'delete'; port: number }
+  | { op: 'route.add'; port: number; route: DBProxyRouteInput; password: string }
+  | { op: 'route.edit'; port: number; route: DBProxyRouteInput; password?: string }
+  | { op: 'route.remove'; port: number; route: { name: string } }
+
+/** Limits the control plane holds a request to (tunnel/dbproxy.go). */
+export const DBPROXY_MAX_ROUTES = 64
+export const DBPROXY_MAX_REPLICAS = 15
+export const DBPROXY_PORT_DEFAULT = 6432
+
+/** The read name a database gets unless one is given. */
+export const readNameOf = (name: string) => `${name}_ro`
+
+/** A plain name, as applications type it for the database. */
+export const DBPROXY_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,62}$/
+
+/** host:port per line or comma, as typed; empty lines dropped. */
+export function parseReplicas(text: string): { replicas: string[]; error?: string } {
+  const replicas = text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean)
+  if (replicas.length > DBPROXY_MAX_REPLICAS) return { replicas, error: `at most ${DBPROXY_MAX_REPLICAS} servers` }
+  for (const r of replicas) {
+    if (!/^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?$/.test(r)) return { replicas, error: `“${r}”: write host or host:port` }
+  }
+  return { replicas }
+}
+
+/** What each TLS mode does, and what it costs the proxy. */
+export const SSL_MODES: { value: SSLMode; label: string; note: string }[] = [
+  { value: 'require', label: 'Encrypted', note: 'Encrypted, without checking whose certificate it is. The default.' },
+  { value: 'verify-ca', label: 'Encrypted, certificate checked', note: 'The server’s certificate must come from the CA below, or a public one.' },
+  { value: 'verify-full', label: 'Encrypted, certificate and name checked', note: 'As above, and the certificate must name the server.' },
+  { value: 'disable', label: 'Not encrypted', note: 'Only on a private network you trust. Saves the proxy about half its CPU per query.' },
+]
+
+const path = (assetId: string) => `/api/v1/assets/${encodeURIComponent(assetId)}/dbproxy`
+
+export async function dbProxies(assetId: string): Promise<DBProxyAnswer> {
+  return get(path(assetId))
+}
+
+export async function changeDBProxy(assetId: string, req: DBProxyRequest): Promise<DBProxyAnswer> {
+  return send('POST', path(assetId), req)
+}

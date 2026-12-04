@@ -49,6 +49,11 @@ type dbproxyHost struct {
 	SignIn func(ctx context.Context, port int, user, pw, database string, tries int) error
 	// Free reports whether a port can be listened on.
 	Free func(port int) bool
+	// Prove signs in to one server of a database proxy's route, as the
+	// proxy will (dbproxy_hub_linux.go); Push hands a running proxy its
+	// passwords and has it reload.
+	Prove func(ctx context.Context, r hubRoute, server, pw, ca string) error
+	Push  func(ctx context.Context, path string, s hubSecrets) error
 }
 
 // dbproxyConfig is <port>.json.
@@ -509,6 +514,7 @@ func writeExact(path string, body []byte, mode os.FileMode) error {
 // defaultDBProxyHost is the real server.
 func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree,
+		Prove: proveServer, Push: pushHubSecrets,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()

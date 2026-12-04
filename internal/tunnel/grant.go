@@ -79,6 +79,9 @@ type Grant struct {
 	Check *GrantCheck `json:"check,omitempty"`
 	// Logons is what a logons grant may ask; nil for every other service.
 	Logons *GrantLogons `json:"logons,omitempty"`
+	// DBProxy is the database proxy operation a dbproxy grant allows; nil
+	// for every other service.
+	DBProxy *DBProxyOp `json:"dbproxy,omitempty"`
 	// Hostname is what a hostname grant may ask; nil for every other
 	// service.
 	Hostname *GrantHostname `json:"hostname,omitempty"`

@@ -10,7 +10,7 @@ import { assetTypeOf } from '~/lib/assetType'
 describe('tabs by type', () => {
   it('gives a server every tab, with the agent out of Settings', () => {
     expect(TABS_BY_TYPE.server.map((t) => tabLabel(t, 'server'))).toEqual(
-      ['Overview', 'Metrics', 'Access', 'Sessions', 'Apps', 'Software', 'Updates', 'Disks', 'Firewall', 'Logs', 'Agent', 'Settings'])
+      ['Overview', 'Metrics', 'Access', 'Sessions', 'Apps', 'Software', 'Updates', 'Disks', 'Firewall', 'Database proxy', 'Logs', 'Agent', 'Settings'])
   })
 
   it('gives a workstation updates but no log cleanup or disk growing', () => {

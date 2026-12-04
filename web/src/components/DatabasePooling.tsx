@@ -172,7 +172,7 @@ export const POOLING_FIX: Record<PoolingReason, { fix: string; server: boolean }
   no_systemd: { fix: 'argus-dbproxy runs as a systemd service. A server without systemd, such as a container, cannot run it.', server: false },
   not_root: { fix: 'Run the agent as root, as its packaged service does, then read again.', server: true },
   no_program: { fix: 'Update or reinstall the agent from the server’s page, then read again.', server: true },
-  elsewhere: { fix: 'A pool runs on the database’s own server. Add that server’s Postgres to Argus and set the pool up there.', server: false },
+  elsewhere: { fix: 'A pool here runs on the database’s own server. Add that server’s Postgres to Argus and set the pool up there, or pool it from another server through that server’s Database proxy tab.', server: false },
 }
 
 export interface PoolingPanelProps extends AdminPanelProps {
