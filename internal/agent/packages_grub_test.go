@@ -392,3 +392,97 @@ func TestApplyAllStopsWhenHalfConfiguredCannotBeFinished(t *testing.T) {
 		t.Error("installed on top of half-configured packages")
 	}
 }
+
+// byIDHost makes byIDDir a directory of links to two fake disks, sda and
+// sdb, named as listed: name → disk ("sda", "sda1", ...).
+func byIDHost(t *testing.T, links map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "by-id")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"sda", "sda1", "sdb"} {
+		if err := os.WriteFile(filepath.Join(root, d), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, disk := range links {
+		if err := os.Symlink(filepath.Join("..", disk), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := byIDDir
+	byIDDir = dir
+	t.Cleanup(func() { byIDDir = old })
+	return root
+}
+
+// In Gembit's upgrade to 26.04 on 2026-12-04 the disk on record,
+// scsi-1NUTANIX_NFS_…, was there when Argus checked it before the upgrade,
+// so it was kept, and gone by the time the new grub-pc was configured:
+// dpkg failed on grub-pc and do-release-upgrade stopped part way. A name
+// built from a SCSI vendor identifier is now swapped, before the upgrade,
+// for one of the same disk that udev's rules do not make that way.
+func TestDurableName(t *testing.T) {
+	root := byIDHost(t, map[string]string{
+		"scsi-1NUTANIX_NFS_4_0_2079":       "sda",
+		"scsi-1NUTANIX_NFS_4_0_2079-part1": "sda1",
+		"scsi-SNUTANIX_VDISK_2079":         "sda",
+		"wwn-0x6000c29d":                   "sda",
+		"wwn-0x6000c29d-part1":             "sda1",
+		"scsi-3600c29d":                    "sda",
+		"scsi-1NUTANIX_NFS_9_other":        "sdb",
+		"ata-QEMU_HARDDISK_QM00001":        "sdb",
+	})
+	for _, c := range []struct {
+		dev, want string
+		changed   bool
+	}{
+		{"scsi-1NUTANIX_NFS_4_0_2079", "wwn-0x6000c29d", true},
+		{"scsi-1NUTANIX_NFS_9_other", "ata-QEMU_HARDDISK_QM00001", true},
+		{"ata-QEMU_HARDDISK_QM00001", "ata-QEMU_HARDDISK_QM00001", false},
+		{"scsi-3600c29d", "scsi-3600c29d", false},
+	} {
+		got, changed := durableName(filepath.Join(byIDDir, c.dev))
+		if got != filepath.Join(byIDDir, c.want) || changed != c.changed {
+			t.Errorf("durableName(%s) = %s, %v; want %s, %v", c.dev, got, changed, c.want, c.changed)
+		}
+	}
+	if got, _ := durableName("/dev/sda"); got != "/dev/sda" {
+		t.Errorf("a kernel name was changed to %s", got)
+	}
+	_ = root
+}
+
+// A disk with no lasting name of its own gets its kernel name, which cannot
+// change before the reboot, and grub-pc is configured well before that.
+func TestDurableNameFallsBackToKernelName(t *testing.T) {
+	root := byIDHost(t, map[string]string{
+		"scsi-1NUTANIX_NFS_4_0_2079": "sda",
+		"scsi-0NUTANIX_VDISK_2079":   "sda",
+	})
+	got, changed := durableName(filepath.Join(byIDDir, "scsi-1NUTANIX_NFS_4_0_2079"))
+	want, _ := filepath.EvalSymlinks(filepath.Join(root, "sda"))
+	if got != want || !changed {
+		t.Errorf("durableName = %s, %v; want %s", got, changed, want)
+	}
+}
+
+func TestApplyReleaseGivesGrubALastingNameFirst(t *testing.T) {
+	byIDHost(t, map[string]string{"scsi-1NUTANIX_NFS_4_0_2079": "sda", "wwn-0x6000c29d": "sda"})
+	onRecord := filepath.Join(byIDDir, "scsi-1NUTANIX_NFS_4_0_2079")
+	sr, answered := grubHost(t, onRecord, nil)
+	deviceExists = func(p string) bool { return p == onRecord }
+	var atUpgrade string
+	sr.on["do-release-upgrade -f DistUpgradeViewNonInteractive"] = func(io.Writer, []string) int {
+		atUpgrade = *answered
+		return 1
+	}
+	a, _ := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "26.04")
+	a.Apply(context.Background())
+	want := "grub-pc grub-pc/install_devices multiselect " + filepath.Join(byIDDir, "wwn-0x6000c29d") + "\n"
+	if atUpgrade != want {
+		t.Errorf("GRUB was told %q before the upgrade, want %q", atUpgrade, want)
+	}
+}
