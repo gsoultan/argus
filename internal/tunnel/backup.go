@@ -361,6 +361,33 @@ type GrantRestore struct {
 	// RenameTo is where the replaced database goes; the agent uses it as
 	// given so the control plane knows the name without a round trip.
 	RenameTo string `json:"renameTo,omitempty"`
+	// StopAt, RFC 3339, stops a SQL Server restore at that moment inside
+	// the chain's last backup, which is a log backup (RESTORE LOG ...
+	// STOPAT). Empty restores all of it.
+	StopAt string `json:"stopAt,omitempty"`
+}
+
+// validateStopAt checks a restore's StopAt: SQL Server, a chain that ends
+// in a log backup, and a moment that has been.
+func (b *GrantBackup) validateStopAt() error {
+	if b.Restore == nil || b.Restore.StopAt == "" {
+		return nil
+	}
+	if b.Engine != EngineMSSQL {
+		return errors.New("only SQL Server restores to a moment between backups")
+	}
+	t, err := time.Parse(time.RFC3339, b.Restore.StopAt)
+	if err != nil {
+		return fmt.Errorf("%q is not a moment", b.Restore.StopAt)
+	}
+	if t.After(time.Now().Add(time.Minute)) {
+		return errors.New("that moment has not happened yet")
+	}
+	// The agent checks the last is a log backup, from its header.
+	if len(b.Parts) < 2 {
+		return errors.New("a restore to a moment needs the log backup after it")
+	}
+	return nil
 }
 
 // BackupRequest is what the control plane may ask of a running job.
@@ -622,6 +649,9 @@ func (b *GrantBackup) Validate() error {
 			return fmt.Errorf("unknown restore source %q", b.Restore.Source)
 		}
 		if err := b.validateParts(); err != nil {
+			return err
+		}
+		if err := b.validateStopAt(); err != nil {
 			return err
 		}
 	case BackupJobTest:

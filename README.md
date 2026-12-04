@@ -237,7 +237,9 @@ Postgres's own local socket.
   checks that the chain is still its own: another tool's full or log backup
   makes the next run a full, and Argus leaves the log alone while another
   tool backs it up. A restore applies the full and then each backup after
-  it, in order. On MySQL, a backup is a full of one database with
+  it, in order, and from a log backup it can stop at any moment inside it
+  (`RESTORE LOG … STOPAT`), so a database goes back to the second before a
+  bad change rather than to the last backup. On MySQL, a backup is a full of one database with
   `mysqldump --single-transaction` (writes keep going), compressed with zstd
   and encrypted; it is verified by reading it back to mysqldump's closing
   line. A MySQL backup restores into a new database or over the existing

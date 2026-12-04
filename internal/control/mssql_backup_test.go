@@ -111,3 +111,57 @@ func TestMSSQLChainsArePlanned(t *testing.T) {
 		t.Fatalf("a native backup of Postgres: %d %s", w.Code, w.Body)
 	}
 }
+
+// A SQL Server restore can stop at a moment inside a log backup (STOPAT):
+// only inside that log backup, after the backup it builds on, and only on
+// SQL Server. The moment is kept with the restore and handed to the agent.
+func TestMSSQLRestoreToAMoment(t *testing.T) {
+	_, s, h, pg, admin := dbFixture(t)
+	ctx := context.Background()
+	m, err := s.CreateDatabase(ctx, Database{AssetID: pg.AssetID, Engine: tunnel.EngineMSSQL, Name: "Sales",
+		ConfigPath: "/etc/argus/mssql.conf"}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	full := finishedBackup(t, s, m.ID, admin, t0, false)
+	log := finishedBackup(t, s, m.ID, admin, t0.Add(time.Hour), false)
+	if _, err := s.db(ctx).Exec(ctx, `UPDATE database_backups SET kind = 'incremental', base_id = $2::uuid, chain_id = $2::uuid,
+		finished_at = started_at + interval '1 minute' WHERE id = $1::uuid`, log.ID, full.ID); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/databases/" + m.ID + "/backups/"
+	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	for _, c := range []struct {
+		backup, moment, want string
+	}{
+		{full.ID, at(t0.Add(30 * time.Minute)), "log backup"},
+		{log.ID, at(t0.Add(-time.Minute)), "pick a moment in between"},
+		{log.ID, at(t0.Add(2 * time.Hour)), "pick a moment in between"},
+	} {
+		w := do(t, h, http.MethodPost, base+c.backup+"/restore", "admin-token",
+			`{"mode":"new","newName":"Sales_at","stopAt":"`+c.moment+`"}`)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), c.want) {
+			t.Fatalf("stop at %s in %s: %d %s", c.moment, c.backup, w.Code, w.Body)
+		}
+	}
+	// Inside the log backup it goes on, to the agent (not connected here).
+	if w := do(t, h, http.MethodPost, base+log.ID+"/restore", "admin-token",
+		`{"mode":"new","newName":"Sales_at","stopAt":"`+at(t0.Add(30*time.Minute))+`"}`); !strings.Contains(w.Body.String(), "not connected") {
+		t.Fatalf("a moment inside the log: %d %s", w.Code, w.Body)
+	}
+	// Not on another engine.
+	if why := (&API{store: s}).stopAtRule(ctx, Database{Engine: tunnel.EngineMySQL}, log, t0.Add(30*time.Minute)); !strings.Contains(why, "only SQL Server") {
+		t.Fatalf("a moment on MySQL: %q", why)
+	}
+	// The moment is kept with the restore, and said in its description.
+	moment := t0.Add(30 * time.Minute)
+	r, err := s.CreateRestore(ctx, DatabaseRestore{BackupID: log.ID, DatabaseID: m.ID, Mode: tunnel.RestoreNew,
+		NewName: "Sales_at", RequestedBy: admin, State: "running", StopAt: &moment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.StopAt == nil || !r.StopAt.Equal(moment) || !strings.Contains(describeRestore(r, m), "as it was at "+at(moment)) {
+		t.Fatalf("restore: %+v", r)
+	}
+}

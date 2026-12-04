@@ -39,6 +39,28 @@ export function KindBadge({ kind, size = 'xs' }: { kind: BackupKind; size?: 'xs'
   )
 }
 
+/** The span a SQL Server log backup can be stopped inside (STOPAT): after
+ *  the backup it builds on started, up to when it finished. Null for any
+ *  other backup. */
+export function stopWindow(backups: DatabaseBackup[], b: DatabaseBackup): { from: string; to: string } | null {
+  if (b.format !== 'native' || kindOf(b) !== 'incremental' || !b.baseId) return null
+  const base = backups.find((x) => x.id === b.baseId)
+  if (!base) return null
+  return { from: base.startedAt, to: b.finishedAt ?? b.startedAt }
+}
+
+/** Whether a moment (a datetime-local value, the viewer's time) is inside
+ *  the window, as the ISO time the control plane takes. */
+export function stopAtCheck(w: { from: string; to: string }, localValue: string): { ok: boolean; iso?: string; why?: string } {
+  const t = new Date(localValue)
+  if (!localValue || Number.isNaN(t.getTime())) return { ok: false, why: 'Choose a date and time.' }
+  const iso = new Date(Math.floor(t.getTime() / 1000) * 1000).toISOString().replace('.000Z', 'Z')
+  if (t.getTime() <= new Date(w.from).getTime() || t.getTime() > new Date(w.to).getTime()) {
+    return { ok: false, why: `Pick a moment between ${absTime(w.from)} and ${absTime(w.to)}; another backup covers the rest.` }
+  }
+  return { ok: true, iso }
+}
+
 /** The backups a restore of b reads, the full first, by following what each builds on. */
 export function chainOf(backups: DatabaseBackup[], b: DatabaseBackup): { parts: DatabaseBackup[]; missing: boolean } {
   const byId = new Map(backups.map((x) => [x.id, x]))

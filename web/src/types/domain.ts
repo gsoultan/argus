@@ -1483,6 +1483,8 @@ export interface DatabaseRestore {
   error: string
   /** replace: where the previous database went, until keepUntil. */
   renamedTo: string
+  /** SQL Server: the moment inside the log backup the restore stopped at. */
+  stopAt?: string
   keepUntil?: string
   keptDropped: boolean
   createdDatabaseId?: string

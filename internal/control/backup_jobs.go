@@ -562,6 +562,9 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 		return fail("start", err.Error())
 	}
 	gr := tunnel.GrantRestore{Mode: r.Mode, NewName: r.NewName, Source: source, ApprovalID: approvalID}
+	if r.StopAt != nil {
+		gr.StopAt = r.StopAt.UTC().Format(time.RFC3339)
+	}
 	if r.Mode == tunnel.RestoreReplace {
 		gr.RenameTo = fmt.Sprintf("%s%s%s", db.Name, tunnel.KeptMarker, time.Now().UTC().Format("20060102t1504"))
 		if len(gr.RenameTo) > 63 {
@@ -634,10 +637,14 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 }
 
 func describeRestore(r DatabaseRestore, db Database) string {
-	if r.Mode == tunnel.RestoreNew {
-		return "into a new database " + r.NewName + " on " + db.Hostname
+	at := ""
+	if r.StopAt != nil {
+		at = ", as it was at " + r.StopAt.UTC().Format(time.RFC3339)
 	}
-	return "replacing " + db.Name + " on " + db.Hostname
+	if r.Mode == tunnel.RestoreNew {
+		return "into a new database " + r.NewName + " on " + db.Hostname + at
+	}
+	return "replacing " + db.Name + " on " + db.Hostname + at
 }
 
 // streamDown sends a stored backup to the agent in chunks.

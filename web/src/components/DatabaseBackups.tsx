@@ -24,8 +24,10 @@ import {
 } from '~/lib/queries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
 import {
-  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence, wholeServer,
+  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence,
+  stopAtCheck, stopWindow, wholeServer,
 } from '~/components/BackupKinds'
+import { toLocalInput } from '~/components/DatabasePITR'
 import { FS, SP, INK } from '~/theme'
 import type {
   BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupTest, BackupsView, CheckResult, DBLevel, Database,
@@ -234,7 +236,7 @@ function RestoreCard({ r, view, database, dba }: { r: DatabaseRestore; view: Bac
           {r.mode === 'new' ? `Restoring into ${r.newName}` : `Replacing ${r.dbname}`}
         </Text>
         <StateBadge state={r.state} />
-        <Text size={FS.micro} c="dimmed" lineClamp={1}>from the backup of {absTime(r.backupStartedAt)} · asked by {r.requestedBy}</Text>
+        <Text size={FS.micro} c="dimmed" lineClamp={1}>from the backup of {absTime(r.backupStartedAt)}{r.stopAt ? `, stopped at ${absTime(r.stopAt)}` : ''} · asked by {r.requestedBy}</Text>
         {r.state === 'running' && dba && (
           <Button size="compact-xs" variant="subtle" color="rose" ml="auto" onClick={() => void onCancel()} loading={cancel.isPending}>Stop</Button>
         )}
@@ -892,11 +894,18 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const [confirm, setConfirm] = useState('')
   const [why, setWhy] = useState('')
   const nameOk = restoreNameOk(name, database.engine) && name !== database.dbname
-  const canSubmit = !broken && (mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10)
+  // SQL Server stops a log backup's restore at a moment inside it (STOPAT).
+  const span = stopWindow(list?.backups ?? [b], picked)
+  const [stopOn, setStopOn] = useState(false)
+  const [at, setAt] = useState('')
+  const stopping = !!span && stopOn
+  const stop = span ? stopAtCheck(span, at) : null
+  const canSubmit = !broken && (!stopping || !!stop?.ok) && (mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10)
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', 'T')
   const submit = async () => {
     try {
-      const r = await restore.mutateAsync({ id: database.id, backupId: picked.id, mode, newName: name, reason: why.trim(), confirm })
+      const r = await restore.mutateAsync({ id: database.id, backupId: picked.id, mode, newName: name, reason: why.trim(), confirm,
+        stopAt: stopping ? stop?.iso : undefined })
       if (mode === 'new') notifyOk('Restoring', `${name} is being created on ${database.hostname}. It is added to Argus with nobody assigned when it finishes.`)
       else notifyOk('Sent to approvers', `An approver has ${r.state === 'pending' ? '30 minutes to decide' : 'it'}. Nothing changes until they say yes.`)
       onClose()
@@ -914,6 +923,22 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
         <Text size={FS.micro} c="dimmed" mt={-6}>
           {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${ms ? 'SQL Server' : my ? 'MySQL' : 'Postgres'} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
         </Text>
+        {span && (
+          <Box>
+            <Switch size="xs" checked={stopOn} label="Stop at an exact moment inside this log backup"
+              onChange={(e) => { const on = e.currentTarget.checked; setStopOn(on); if (on && !at) setAt(toLocalInput(span.to)) }} />
+            {stopOn && (
+              <Stack gap={4} mt="xs" pl={28}>
+                <TextInput type="datetime-local" step={1} label="Moment (your time)" size="xs" w={230} value={at} onChange={(e) => setAt(e.currentTarget.value)} />
+                <Text size={FS.micro} c="dimmed">
+                  {stop?.ok
+                    ? `SQL Server replays the log up to this moment and stops (STOPAT); anything written after it is not in the restored database.`
+                    : stop?.why}
+                </Text>
+              </Stack>
+            )}
+          </Box>
+        )}
         {(chain.parts.length > 1 || wholeServer(picked) || broken) && (
           <Box p="sm" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
             <Text size={FS.meta} fw={600} mb={6}>2 · Argus puts these together for you</Text>

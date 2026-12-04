@@ -617,6 +617,39 @@ func describeChecks(c []tunnel.TestCheck) string {
 	return "[" + strings.Join(parts, "; ") + "]"
 }
 
+// stopAtRule says why a restore cannot stop at t inside backup b, or "".
+// SQL Server stops a log backup's restore at a moment (STOPAT); the moment
+// must be inside this log backup, after the backup it builds on. The agent
+// checks again against the log itself.
+func (a *API) stopAtRule(ctx context.Context, db Database, b DatabaseBackup, t time.Time) string {
+	if db.Engine != tunnel.EngineMSSQL {
+		return "only SQL Server restores to a moment between backups"
+	}
+	if b.Kind != tunnel.BackupKindIncremental || b.BaseID == "" {
+		return "a restore to a moment starts from the log backup taken after it"
+	}
+	base, err := a.store.Backup(ctx, b.BaseID)
+	if err != nil {
+		return "the backup this one builds on is gone, so it cannot be restored to a moment"
+	}
+	end := b.StartedAt
+	if b.FinishedAt != nil {
+		end = *b.FinishedAt
+	}
+	if !t.After(base.StartedAt) || t.After(end) {
+		return fmt.Sprintf("this log backup covers %s to %s (UTC); pick a moment in between",
+			base.StartedAt.UTC().Format(time.DateTime), end.UTC().Format(time.DateTime))
+	}
+	return ""
+}
+
+func stopAtWords(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return ", as it was at " + t.Local().Format("Jan 2, 15:04:05")
+}
+
 // POST /api/v1/databases/{id}/backups/{backup}/restore
 func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, db Database, level string) {
 	b, err := a.store.Backup(r.Context(), r.PathValue("backup"))
@@ -630,6 +663,9 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 		Reason  string `json:"reason"`
 		// Confirm is the database's name, typed, for a replace.
 		Confirm string `json:"confirm"`
+		// StopAt stops a SQL Server restore at a moment inside this log
+		// backup.
+		StopAt *time.Time `json:"stopAt"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -638,6 +674,12 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 	if b.State != "done" {
 		writeErr(w, http.StatusConflict, "only a finished backup can be restored")
 		return
+	}
+	if in.StopAt != nil {
+		if why := a.stopAtRule(r.Context(), db, b, *in.StopAt); why != "" {
+			writeErr(w, http.StatusBadRequest, why)
+			return
+		}
 	}
 	if !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
@@ -659,7 +701,7 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			return
 		}
 		row, err := a.store.CreateRestore(r.Context(), DatabaseRestore{BackupID: b.ID, DatabaseID: db.ID, Mode: in.Mode,
-			NewName: in.NewName, RequestedBy: email, Reason: in.Reason, State: "running"})
+			NewName: in.NewName, RequestedBy: email, Reason: in.Reason, State: "running", StopAt: in.StopAt})
 		if err != nil {
 			a.dbErr(w, "restore", err)
 			return
@@ -684,14 +726,14 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			return
 		}
 		row, err := a.store.CreateRestore(r.Context(), DatabaseRestore{BackupID: b.ID, DatabaseID: db.ID, Mode: in.Mode,
-			RequestedBy: email, Reason: in.Reason, State: "pending"})
+			RequestedBy: email, Reason: in.Reason, State: "pending", StopAt: in.StopAt})
 		if err != nil {
 			a.dbErr(w, "restore", err)
 			return
 		}
 		req, err := a.store.CreateRequest(r.Context(), AccessRequest{RequesterEmail: email, AssetHostnames: []string{db.Hostname},
 			Principal: "db:restore", Justification: "Replace " + db.Name + " from the backup of " +
-				b.StartedAt.Local().Format("Jan 2, 15:04") + ": " + in.Reason, DurationMinutes: restoreApprovalMin})
+				b.StartedAt.Local().Format("Jan 2, 15:04") + stopAtWords(in.StopAt) + ": " + in.Reason, DurationMinutes: restoreApprovalMin})
 		if err != nil {
 			a.fail(w, "restore request", err)
 			return

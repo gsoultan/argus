@@ -250,6 +250,16 @@ backup is restored from parts.
 - Restore of a chain: each part decrypted into staging in turn, `RESTORE
   HEADERONLY` says its type (1 full, 5 diff, 2 log), the first WITH MOVE,
   all WITH NORECOVERY but the last. A replace renames just before the full.
+- Restore to a moment (migration 131, `database_restores.stop_at`,
+  `GrantRestore.StopAt` RFC 3339): only SQL Server, only from an
+  incremental (log) backup with a base; control's `stopAtRule` keeps it in
+  (base.started_at, backup.finished_at]. The agent converts it to the
+  server's local time at its current offset (`msServerTime`; STOPAT reads
+  local time), adds `STOPAT` to every RESTORE LOG, and refuses a chain not
+  ending in a log. A moment after the log ends only warns and leaves the
+  database RESTORING, so the agent checks `state_desc` = ONLINE after the
+  last part and fails (the caller drops it) otherwise. Console:
+  `stopWindow`/`stopAtCheck` in BackupKinds.tsx, the switch in RestoreModal.
 - Test: `TestMSSQLChainBacksUpAndRestoresEachMoment` (SQL Server 2022 in
   docker; the staging folder must belong to uid 10001; it clears this
   database's msdb history first or an earlier run reads as another tool).
