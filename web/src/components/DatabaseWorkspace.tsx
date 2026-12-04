@@ -43,6 +43,7 @@ import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
 import { TuningPanel } from '~/components/DatabaseTuning'
 import { MySQLTuningPanel } from '~/components/DatabaseMySQLTuning'
+import { MSSQLTuningPanel } from '~/components/DatabaseMSSQLTuning'
 import { PoolingPanel } from '~/components/DatabasePooling'
 import { PITRPanel } from '~/components/DatabasePITR'
 import { ClusterPanel } from '~/components/DatabaseCluster'
@@ -1663,6 +1664,10 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <MySQLTuningPanel {...adminProps} assetId={database.assetId}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
+        {view === 'query' && panel === 'tuning' && dialect === 'mssql' && (level === 'dba'
+          ? <MSSQLTuningPanel {...adminProps} assetId={database.assetId}
+            onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
+          : <NeedsDBA what="Tuning" onAskForAccess={onAskForAccess} />)}
         {view === 'query' && panel === 'tuning' && dialect === 'postgres' && (
           <TuningPanel {...adminProps} assetId={database.assetId} />
         )}
@@ -2173,6 +2178,7 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Availability group replicas and lag, publications and subscribers, log shipping', dba: true, group: 'dba' },
   { key: 'roles', label: 'Logins & access', icon: IconUsersGroup, hint: 'Users and roles, grant, revoke and deny, and what each can do', dba: true, group: 'dba' },
   { key: 'dbsettings', label: 'Settings', icon: IconSettings, hint: 'Recovery model, compatibility and other options; files; server options', dba: true, group: 'dba' },
+  { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What max server memory, parallelism, the plan cache and backup compression should be on this server, with the statements to set and undo them', dba: true, group: 'dba' },
 ]
 
 /** What a Manage panel says to someone below DBA. */

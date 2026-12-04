@@ -222,9 +222,9 @@ describe('SQL Server workspace', () => {
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
       'Query', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups',
-      'Agent jobs', 'Replication', 'Logins & access', 'Settings',
+      'Agent jobs', 'Replication', 'Logins & access', 'Settings', 'Tuning',
     ])
-    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(8)
+    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(9)
     expect(await screen.findByText('Activity & blocking needs DBA access')).toBeInTheDocument()
     fireEvent.click(within(rail()).getByRole('button', { name: /Logins & access/ }))
     expect(await screen.findByText('Logins & access needs DBA access')).toBeInTheDocument()
