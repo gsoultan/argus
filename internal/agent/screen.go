@@ -184,8 +184,10 @@ type screenDiffer struct {
 	cols, rows    int
 	hashes        []uint64
 	seed          maphash.Seed
-	// scratch is one encoding buffer per worker.
+	// scratch is one encoding buffer per worker; mosaics one tile of
+	// mosaic per worker (screen_preview.go).
 	scratch [][]byte
+	mosaics [][]byte
 	// scrollOn looks for scrolling (screen_scroll.go), in scroll's rows.
 	scrollOn bool
 	scroll   *scrollRows
@@ -206,6 +208,9 @@ type tileJob struct {
 	// is held back.
 	prev  uint64
 	frame []byte
+	// preview is the tile going as a mosaic, to be sharpened later
+	// (screen_preview.go).
+	preview bool
 }
 
 // changed returns the changed tiles as display frames (rdp.EncodeBitmap),
@@ -333,6 +338,7 @@ func (d *screenDiffer) encode(s screenShot, jobs []tileJob) {
 	}
 	for len(d.scratch) < workers {
 		d.scratch = append(d.scratch, nil)
+		d.mosaics = append(d.mosaics, make([]byte, screenTile*screenTile*4))
 	}
 	if workers <= 1 {
 		for i := range jobs {
@@ -354,6 +360,12 @@ func (d *screenDiffer) encode(s screenShot, jobs []tileJob) {
 }
 
 func (d *screenDiffer) encodeOne(worker int, s screenShot, j tileJob) []byte {
+	if j.frame != nil {
+		return j.frame // encoded already (screenDiffer.preview)
+	}
+	if j.preview {
+		return d.encodeMosaic(worker, s, j)
+	}
 	b := rdp.CompressRect(d.scratch[worker], s.fb, s.stride, j.x, j.y, j.w, j.h)
 	d.scratch[worker] = b.Data[:0]
 	return rdp.EncodeBitmap(b)
@@ -606,13 +618,27 @@ func serveScreen(c screenCapturer, newInput func() screenInputer, in io.Reader, 
 		}
 		// What goes exactly is no more than the link carries in a moment;
 		// the rest is owed, and sharpening waits until nothing is.
-		jobs = diff.fit(jobs, budget.frame())
+		// A whole screen goes as a preview where its tiles are costly, all
+		// of it in this frame, and is sharpened after (screen_preview.go).
+		previews := 0
+		if repaint && !sent && last.fb != nil {
+			over := previewOver
+			if budget.rate != 0 {
+				over = previewOverSlow
+			}
+			previews = diff.preview(last, jobs, &sharp, over, now)
+		}
+		if previews > 0 {
+			jobs = diff.fit(jobs, 0)
+		} else {
+			jobs = diff.fit(jobs, budget.frame())
+		}
 		diff.commit()
 		// Tiles that settled after video go again, exactly.
 		busy := make(map[int]bool, len(jobs))
 		for _, j := range jobs {
 			busy[j.index] = true
-			if sharp.blurry != nil {
+			if sharp.blurry != nil && !j.preview {
 				sharp.clear(j.index)
 			}
 		}
@@ -662,7 +688,10 @@ func serveScreen(c screenCapturer, newInput func() screenInputer, in io.Reader, 
 				return err
 			}
 		}
-		budget.sized(len(jobs), exact)
+		if previews == 0 {
+			// Mosaics say nothing of what a tile costs.
+			budget.sized(len(jobs), exact)
+		}
 		if err := writeScreenMsg(out, scrFrame, nil); err != nil {
 			return err
 		}
