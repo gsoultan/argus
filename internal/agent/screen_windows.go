@@ -598,6 +598,9 @@ type consoleCapturer struct {
 	retry   time.Time
 	// fresh says the buffer was refilled whole and every tile must be looked at.
 	fresh bool
+	// whole is a whole screen of this size having been captured once:
+	// until one has, there is nothing to show.
+	wholeW, wholeH int
 }
 
 func newConsoleCapturer(gdiOnly bool) *consoleCapturer {
@@ -651,23 +654,54 @@ func (c *consoleCapturer) captureDup(wait time.Duration) (screenShot, bool, erro
 	if r := c.pointer.draw(&c.buf, c.dup.originX, c.dup.originY); !r.Empty() {
 		dirty = append(dirty, r)
 	}
+	if !got && all && (c.wholeW != w || c.wholeH != h) {
+		// Duplication gives its first frame when something on the screen
+		// is next drawn, and a still screen draws nothing: the picture
+		// waited for a clock to tick or a pointer to move over something,
+		// which on an idle console is the better part of a minute. GDI
+		// copies the same output now; Duplication's first frame, when it
+		// comes, is still copied whole.
+		return c.captureGDIOutput()
+	}
 	if !got && (all || !moved) {
-		// Nothing new; and a buffer still waiting for its first whole
-		// frame has nothing to show yet.
+		// Nothing new.
 		return screenShot{}, false, nil
 	}
 	shot := screenShot{fb: c.buf.bits, stride: w * 4, width: w, height: h, dirty: dirty}
 	if all {
 		shot.dirty, c.fresh = nil, false
+		c.wholeW, c.wholeH = w, h
 	}
 	return shot, true, nil
+}
+
+// captureGDIOutput copies the duplicated output with GDI, for a first
+// picture Duplication has not given yet. The buffer is left fresh, so
+// Duplication's own first frame is copied whole too.
+func (c *consoleCapturer) captureGDIOutput() (screenShot, bool, error) {
+	d := c.dup
+	shot, changed, err := c.captureGDIRect(d.originX, d.originY, d.width, d.height)
+	if err != nil {
+		return screenShot{}, false, err
+	}
+	c.wholeW, c.wholeH = d.width, d.height
+	return shot, changed, nil
 }
 
 // captureGDI copies the whole virtual screen and draws the pointer on it.
 func (c *consoleCapturer) captureGDI() (screenShot, bool, error) {
 	x, y := metric(smXVirtualScreen), metric(smYVirtualScreen)
 	w, h := metric(smCXVirtualScreen), metric(smCYVirtualScreen)
-	w, h = min(w, rdp.MaxDimension), min(h, rdp.MaxDimension)
+	shot, changed, err := c.captureGDIRect(x, y, min(w, rdp.MaxDimension), min(h, rdp.MaxDimension))
+	if err == nil {
+		c.wholeW, c.wholeH = shot.width, shot.height
+	}
+	return shot, changed, err
+}
+
+// captureGDIRect copies w by h of the desktop from x, y with GDI and draws
+// the pointer on it.
+func (c *consoleCapturer) captureGDIRect(x, y, w, h int) (screenShot, bool, error) {
 	if w <= 0 || h <= 0 {
 		return screenShot{}, false, errors.New("the screen has no size")
 	}
