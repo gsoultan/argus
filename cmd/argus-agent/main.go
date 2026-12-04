@@ -158,6 +158,11 @@ func main() {
 		// allows on one database port, or the change to who may connect.
 		// Only rules Argus added are ever removed.
 		os.Exit(agent.RunFirewall(os.Stdin, os.Stdout))
+	case "hostname":
+		// Run by the daemon outside its sandbox: the server's hostname,
+		// planned or changed from the console, with /etc/hosts and
+		// cloud-init kept in step. See internal/agent/hostname.go.
+		os.Exit(agent.RunHostname(os.Stdin, os.Stdout))
 	case "firewall-read":
 		// Run by the daemon outside its sandbox: the whole firewall, read
 		// only, for the server page's Firewall tab.
@@ -304,12 +309,14 @@ func runDaemon(args []string) int {
 					"detail", "reports will stop when its key changes; re-enroll with "+
 						"--control-ca to trust its CA instead")
 			}
+			// The credential may speak only for the name it was issued to,
+			// so that is the name this agent reports under, whatever the
+			// machine is called now (agent/identity.go).
+			agent.SetIdentity(enr.Hostname)
 			if h, _ := os.Hostname(); !strings.EqualFold(h, enr.Hostname) {
-				// The control plane will refuse every report: the credential
-				// may speak only for the name it was issued to.
-				log.Error("this host was enrolled under another name",
+				log.Info("this server has been renamed since its agent was enrolled",
 					"enrolled_as", enr.Hostname, "hostname", h,
-					"detail", "reports will be refused; revoke it in the console and enroll again")
+					"detail", "the agent keeps reporting as "+enr.Hostname+", and Argus shows the server's new name beside it")
 			}
 		} else if *controlToken == "" {
 			log.Warn("not enrolled: running standalone",
@@ -392,7 +399,7 @@ func runDaemon(args []string) int {
 
 	if *useTunnel && strings.HasPrefix(*controlToken, "argus-agent-") {
 		updater.NeedTunnel = true
-		hostname, _ := os.Hostname()
+		hostname := agent.Hostname()
 		services := agent.DefaultTunnelServices()
 		// Browser sessions open here, as the account, recorded by this
 		// daemon before anything is shown.
@@ -557,6 +564,14 @@ func runDaemon(args []string) int {
 			Verifier: &tunnel.GrantVerifier{Host: hostname},
 			Log:      log,
 		})
+		// The server's own hostname, changed from its Settings tab. The
+		// agent keeps reporting under its enrolled name (agent/identity.go).
+		services[agent.HostnameService] = agent.HostnameChange(agent.HostnameConfig{
+			Verifier:   &tunnel.GrantVerifier{Host: hostname},
+			Log:        log,
+			Executable: exe,
+			Enrolled:   agent.Identity(),
+		})
 		// Remote Desktop, to this host's own listener, on Windows: the agent is
 		// the RDP client and records the session before it is shown.
 		if runtime.GOOS == "windows" {
@@ -688,7 +703,7 @@ func runDaemon(args []string) int {
 		return askDirectApproval(ctx, rep, m, log)
 	}
 	col.OnAllowed = func(m agent.SessionStart) {
-		hostname, _ := os.Hostname()
+		hostname := agent.Hostname()
 		rep.Login(ctx, map[string]any{
 			"hostname":    hostname,
 			"principal":   m.Principal,
@@ -704,7 +719,7 @@ func runDaemon(args []string) int {
 		})
 	}
 	col.OnRefused = func(m agent.SessionStart) {
-		hostname, _ := os.Hostname()
+		hostname := agent.Hostname()
 		rep.Login(ctx, map[string]any{
 			"hostname":    hostname,
 			"principal":   m.Principal,
@@ -815,7 +830,7 @@ func runDaemon(args []string) int {
 	heartbeat := func() {
 		beating.Lock()
 		defer beating.Unlock()
-		hostname, _ := os.Hostname()
+		hostname := agent.Hostname()
 		beat := map[string]any{
 			"at":              time.Now().UTC(),
 			"version":         version,
@@ -1321,7 +1336,7 @@ func askDirectApproval(ctx context.Context, rep *reporter.Client, m agent.Sessio
 		DecidedBy               string `json:"decidedBy"`
 		Note                    string
 	}
-	hostname, _ := os.Hostname()
+	hostname := agent.Hostname()
 	var a answer
 	if err := rep.Ask(ctx, "/api/v1/report/direct-login", map[string]any{
 		"hostname":    hostname,

@@ -97,6 +97,7 @@ func main() {
 	if *noDeflate {
 		compression = websocket.CompressionDisabled
 	}
+	dialed = time.Now()
 	c, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
 		HTTPClient: client, HTTPHeader: http.Header{"Origin": {origin}},
 		CompressionMode: compression})
@@ -175,6 +176,9 @@ func main() {
 		}
 	}
 }
+
+// dialed is when the drill dialled the control plane, for Report.OpenMS.
+var dialed time.Time
 
 // linkWait is the extra time a measurement behind a pretended link may take:
 // its first paint and what is still queued when the busy window stops.

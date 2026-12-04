@@ -238,3 +238,119 @@ func setGrubDevices(ctx context.Context, run cmdRunner, dir string, devs []strin
 	}
 	return nil
 }
+
+/* ── A name for GRUB's disk that lasts through the upgrade ───────────────── */
+
+// A disk on record can be there when the upgrade starts and gone by the time
+// the new grub-pc is configured: /dev/disk/by-id names are made by udev rules
+// (systemd's, and sg3-utils-udev's for SCSI), and the upgrade installs the new
+// release's rules part way through. The names built from a SCSI disk's
+// vendor-specific identifier, scsi-0…, scsi-1… and scsi-S…, are the ones
+// most exposed to that: on a Nutanix VM in December 2026, Argus's check
+// before the upgrade to 26.04 kept scsi-1NUTANIX_NFS_… as still there, and
+// grub-pc's new version found it gone, so dpkg failed on grub-pc and
+// do-release-upgrade stopped part way. Before a release upgrade those names
+// are swapped for one the disk carries that does not depend on such a rule
+// (wwn-…, a bus's serial, scsi-3… from the disk's NAA identifier), or for
+// the kernel's own name for it, which cannot change until the reboot, and
+// grub-pc is configured well before that.
+
+// byIDDir holds udev's names for disks by identifier. A var for tests.
+var byIDDir = "/dev/disk/by-id"
+
+// fragileByID says whether name, a link in byIDDir, is built from a SCSI
+// vendor-specific identifier that a new release's udev rules may name
+// differently.
+func fragileByID(name string) bool {
+	return strings.HasPrefix(name, "scsi-") && !strings.HasPrefix(name, "scsi-3")
+}
+
+// byIDRank orders the names a disk has, lowest first: the world-wide name,
+// then a serial the bus gives, then the rest.
+func byIDRank(name string) int {
+	switch {
+	case strings.HasPrefix(name, "wwn-"):
+		return 0
+	case strings.HasPrefix(name, "nvme-"), strings.HasPrefix(name, "ata-"), strings.HasPrefix(name, "virtio-"):
+		return 1
+	case strings.HasPrefix(name, "scsi-3"):
+		return 2
+	}
+	return 3
+}
+
+// durableName is a name for dev, a link in byIDDir with a fragile name, that
+// will still be there when grub-pc is configured: the best other link to the
+// same disk, or its kernel name. dev itself, and false, when it is not a
+// fragile link or what it names cannot be read.
+func durableName(dev string) (string, bool) {
+	if filepath.Dir(dev) != byIDDir || !fragileByID(filepath.Base(dev)) {
+		return dev, false
+	}
+	target, err := filepath.EvalSymlinks(dev)
+	if err != nil {
+		return dev, false
+	}
+	entries, _ := os.ReadDir(byIDDir)
+	best, bestRank := "", 0
+	for _, e := range entries {
+		n := e.Name()
+		if fragileByID(n) || strings.Contains(n, "-part") {
+			continue
+		}
+		p := filepath.Join(byIDDir, n)
+		if t, err := filepath.EvalSymlinks(p); err != nil || t != target {
+			continue
+		}
+		if r := byIDRank(n); best == "" || r < bestRank || (r == bestRank && n < filepath.Base(best)) {
+			best, bestRank = p, r
+		}
+	}
+	if best == "" {
+		best = target
+	}
+	return best, true
+}
+
+// lastingGrub makes sure every disk grub-pc has on record has a name that
+// lasts through a release upgrade, and says what it changed. Run after
+// answerGrub, which has left only whole disks that are there. An error means
+// nothing was changed.
+func (a *PackageApplier) lastingGrub(ctx context.Context) error {
+	if _, err := a.Look("dpkg-query"); err != nil {
+		return nil
+	}
+	return lastingGrub(ctx, a.Run, filepath.Join(a.Plan.StateDir, packagesDir), a.lw)
+}
+
+func lastingGrub(ctx context.Context, run cmdRunner, dir string, w io.Writer) error {
+	if w == nil {
+		w = io.Discard
+	}
+	if why := grubNeedsNoAnswer(ctx, run); why != "" {
+		return nil
+	}
+	b, _, err := output(ctx, run, nil, "debconf-show", "grub-pc")
+	if err != nil {
+		return err
+	}
+	var out, swapped []string
+	for _, d := range parseGrubDevices(b) {
+		n, changed := durableName(d)
+		if changed {
+			swapped = append(swapped, d+" → "+n)
+		}
+		if !hasString(out, n) {
+			out = append(out, n)
+		}
+	}
+	if len(swapped) == 0 {
+		return nil
+	}
+	if err := setGrubDevices(ctx, run, dir, out); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "argus: GRUB's disk on record has a name the new release's udev rules may change during the "+
+		"upgrade; it now installs to the same disk by a name that lasts (%s)\n", strings.Join(swapped, ", "))
+	return nil
+}

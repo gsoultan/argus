@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,7 +39,7 @@ type ReachCheckConfig struct {
 func reach(ctx context.Context, dial func(context.Context, string) (net.Conn, error), g tunnel.GrantReach) tunnel.ReachResult {
 	start := time.Now()
 	res := tunnel.ReachResult{}
-	if h, err := os.Hostname(); err == nil {
+	if h := Hostname(); h != "" {
 		res.From = h
 	}
 	cctx, cancel := context.WithTimeout(ctx, reachTimeout)

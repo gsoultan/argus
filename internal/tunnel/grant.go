@@ -82,6 +82,9 @@ type Grant struct {
 	// DBProxy is the database proxy operation a dbproxy grant allows; nil
 	// for every other service.
 	DBProxy *DBProxyOp `json:"dbproxy,omitempty"`
+	// Hostname is what a hostname grant may ask; nil for every other
+	// service.
+	Hostname *GrantHostname `json:"hostname,omitempty"`
 	// Ask is who must be asked or told at a workstation before a terminal,
 	// desktop or screen opens; nil opens without asking anyone.
 	Ask *GrantAsk `json:"ask,omitempty"`

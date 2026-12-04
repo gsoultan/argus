@@ -384,7 +384,7 @@ func (a *PackageApplier) fixLibpq(ctx context.Context) error {
 		return err
 	}
 	if code != 0 {
-		return a.aptPartWay(ctx, "apt-get install libpq5", code, nil, nil, "/var/log/apt/term.log")
+		return a.aptPartWay(ctx, "apt-get install libpq5", code, nil, nil, "/var/log/apt/term.log", "")
 	}
 	a.caughtUp += len(pkgs)
 	return nil

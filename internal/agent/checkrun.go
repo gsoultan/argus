@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"os"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
@@ -76,7 +75,7 @@ func CheckRun(cfg CheckRunConfig) TunnelService {
 			dr := snmp.Discover(ctx, *q.Discover)
 			res = tunnel.AttemptResult{Kind: q.Kind, OK: dr.Found, Discovery: &dr}
 		}
-		if h, err := os.Hostname(); err == nil {
+		if h := Hostname(); h != "" {
 			res.From = h
 		}
 		log.Info("tunnel: ran a monitoring check", "kind", q.Kind, "ok", res.OK, "fail", res.Fail)

@@ -298,3 +298,15 @@ busy listing) and leaves half of each frame to owed tiles, so a busy corner
 cannot starve the rest. Busy half-screen + typing, 100 ms RTT, key p50/p95:
 250 kbit/s 2.5/7.1 s -> 0.35/0.6 s, 500 kbit/s 1.3/1.6 s -> 0.23/0.4 s,
 1 Mbit/s 0.68/0.83 -> ~0.35/0.55 s; typing alone 56 ms.
+
+First screen picture (2026-12-04): exact RLE of a wallpaper or photo is
+nearly raw (~12 KB a tile, ~6 MB at 1080p), so the first picture used to
+fill in bands from the top. On a whole-screen frame (`repaint`, not sent
+as video) `screenDiffer.preview` (screen_preview.go) turns tiles whose
+exact encoding is over `previewOver` (6 KB; 1 KB once a link rate is
+known) into 8x8-block-average mosaics and marks them in the sharpener,
+which sends them exactly later. Mosaics skip `budget.sized`. Windows DXGI
+can give no first frame on a still screen, so the first whole capture of a
+size goes through GDI (`captureGDIOutput`). CI annotations `open <name>`
+(deskdrill) and `screen opening` (agent log `asked_ms`, `connected_ms`,
+`recording_ms`) time the opening.

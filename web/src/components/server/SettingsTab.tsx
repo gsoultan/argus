@@ -7,6 +7,8 @@ import { usePin } from '~/components/server/hostKey'
 import { SettingsSection, SettingsSections } from '~/components/server/layout'
 import { connectsBy } from '~/components/server/OverviewTab'
 import { CONTROL_HOST_SSH, ControlHostRemove } from '~/components/server/controlHost'
+import { HostnameCard } from '~/components/server/HostnameChange'
+import { hostnameChangeable } from '~/lib/hostnameApi'
 import { run } from '~/lib/notify'
 import { useArchiveAsset } from '~/lib/queries'
 import { FS, SP } from '~/theme'
@@ -82,6 +84,15 @@ export function SettingsTab({ asset, canEdit, onEdit }: {
           </Stack>
         </Card>
       </SettingsSection>
+
+      {canEdit && hostnameChangeable(asset) && (
+        <SettingsSection
+          title="Hostname on the server"
+          description="What the server calls itself. Changed through its agent, as you would at its shell."
+        >
+          <HostnameCard asset={asset} />
+        </SettingsSection>
+      )}
 
       {!device && (
         <SettingsSection

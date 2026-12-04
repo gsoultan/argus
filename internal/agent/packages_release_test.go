@@ -249,6 +249,19 @@ func newReleaseHost(t *testing.T, osr string) *releaseHost {
 	return h
 }
 
+// sourcesNow writes apt's sources.list naming codename's archive.
+func (h *releaseHost) sourcesNow(t *testing.T, codename string) {
+	t.Helper()
+	if err := os.MkdirAll(h.sources, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := "deb http://archive.ubuntu.com/ubuntu " + codename + " main\ndeb http://archive.ubuntu.com/ubuntu " +
+		codename + "-updates main\n"
+	if err := os.WriteFile(filepath.Join(h.sources, "sources.list"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (h *releaseHost) setOS(t *testing.T, osr string) {
 	t.Helper()
 	if err := os.WriteFile(h.osr, []byte(osr), 0o644); err != nil {
@@ -258,7 +271,7 @@ func (h *releaseHost) setOS(t *testing.T, osr string) {
 
 const (
 	jammy    = "ID=ubuntu\nVERSION_ID=\"22.04\"\nPRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\n"
-	noble    = "ID=ubuntu\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n"
+	noble    = "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n"
 	bookworm = "ID=debian\nVERSION_ID=\"12\"\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n"
 	trixie   = "ID=debian\nVERSION_ID=\"13\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n"
 	alma8    = "ID=\"almalinux\"\nVERSION_ID=\"8.10\"\nPRETTY_NAME=\"AlmaLinux 8.10 (Cerulean Leopard)\"\n"
@@ -389,9 +402,10 @@ func TestReleaseCheckOthers(t *testing.T) {
 func releaseApplier(t *testing.T, sr *scriptRun, look lookPathFunc, expect string) (*PackageApplier, *bool) {
 	t.Helper()
 	dir := t.TempDir()
-	old := rebootRequiredFile
+	old, oldGrace := rebootRequiredFile, recoveredRebootGrace
 	rebootRequiredFile = filepath.Join(dir, "reboot-required")
-	t.Cleanup(func() { rebootRequiredFile = old })
+	recoveredRebootGrace = 0
+	t.Cleanup(func() { rebootRequiredFile, recoveredRebootGrace = old, oldGrace })
 	rebooted := false
 	a := &PackageApplier{
 		Plan: PackagePlan{PackageRunRequest: PackageRunRequest{ID: "release-run-1", Mode: PackagesRelease,
@@ -503,7 +517,7 @@ func TestApplyReleaseUbuntuFails(t *testing.T) {
 	a, rebooted := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
 	st := a.Apply(context.Background())
 	if st.State != RunFailed || *rebooted || !strings.Contains(st.Message, "part way between releases") ||
-		!strings.Contains(st.Message, "/var/log/dist-upgrade/main.log") || !strings.Contains(st.Message, "Do not reboot") {
+		!strings.Contains(st.Message, "/var/log/dist-upgrade/main.log") || !strings.Contains(st.Message, "the release is not complete") {
 		t.Fatalf("run = %+v", st)
 	}
 	if !sr.ran("dpkg --force-confdef --force-confold --configure -a") {
@@ -1133,9 +1147,18 @@ func TestApplyReleaseUbuntuReadsTheNewMainLogWhole(t *testing.T) {
 }
 
 // Part way: the reason is the upgrader's error, not its download chatter.
+// apt still has the rest of the release to install afterwards, so the run
+// stays failed.
 func TestApplyReleaseUbuntuPartWayGivesTheLogsReason(t *testing.T) {
 	h := newReleaseHost(t, jammy)
+	upgraded := false
 	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{
+		simFullUpgrade: func(w io.Writer, _ []string) int {
+			if upgraded {
+				fmt.Fprintln(w, "Inst openssl [3.0.2-0ubuntu1.19] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble [amd64])")
+			}
+			return 0
+		},
 		"do-release-upgrade -c": func(w io.Writer, _ []string) int {
 			fmt.Fprintln(w, "New release '24.04.1 LTS' available.")
 			return 0
@@ -1143,6 +1166,7 @@ func TestApplyReleaseUbuntuPartWayGivesTheLogsReason(t *testing.T) {
 		"do-release-upgrade -f DistUpgradeViewNonInteractive": func(w io.Writer, _ []string) int {
 			fmt.Fprintln(w, "authenticate 'noble.tar.gz' against 'noble.tar.gz.gpg'")
 			h.setOS(t, noble)
+			upgraded = true
 			if err := os.WriteFile(ubuntuUpgradeLogs[0],
 				[]byte("2026-11-13 13:40:00,000 ERROR got an error from dpkg for pkg: 'grub-pc'\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -1154,6 +1178,162 @@ func TestApplyReleaseUbuntuPartWayGivesTheLogsReason(t *testing.T) {
 	st := a.Apply(context.Background())
 	if st.State != RunFailed || !strings.Contains(st.Message, "part way") ||
 		!strings.Contains(st.Message, "error from dpkg for pkg: 'grub-pc'") || strings.Contains(st.Message, "authenticate") {
+		t.Fatalf("run = %+v", st)
+	}
+}
+
+// grubPCFailed is what dpkg printed in Gembit's upgrade to 26.04 on
+// 2026-12-04, on a Nutanix VM.
+const grubPCFailed = `Setting up grub-pc (2.14-2ubuntu2.1)…
+/dev/disk/by-id/scsi-1NUTANIX_NFS_4_0_2079_93432d82 does not exist, so cannot grub-install to it!
+dpkg: error processing package grub-pc (--configure):
+ old grub-pc package postinst maintainer script subprocess failed with exit status 1
+dpkg: error processing package grub-gfxpayload-lists (--configure):
+ dependency problems - leaving unconfigured
+Errors were encountered while processing:
+ grub-pc
+ grub-gfxpayload-lists
+E:Sub-process /usr/bin/dpkg returned an error code (1)
+`
+
+// do-release-upgrade stopped on grub-pc, and Argus's repair then installed
+// GRUB and configured everything, leaving the server on 26.04 with nothing
+// for apt to do. The run used to fail with the message written before the
+// repair ("the boot loader may not be installed ... Do not reboot yet"),
+// which was no longer true and sent a person to redo finished work, and
+// left the server waiting for a reboot nobody was told was safe. Now it
+// reads the server after the repair, says the release is finished, and
+// reboots into it after a short pause, as after a clean upgrade.
+func TestApplyReleaseFinishedByRepairIsDone(t *testing.T) {
+	h := newReleaseHost(t, jammy)
+	h.sourcesNow(t, "noble")
+	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{
+		"do-release-upgrade -c": func(w io.Writer, _ []string) int {
+			fmt.Fprintln(w, "New release '24.04.1 LTS' available.")
+			return 0
+		},
+		"do-release-upgrade -f": func(w io.Writer, _ []string) int {
+			dpkgSaid(t, "upgrade libc6:amd64 2.35-0ubuntu3.8 2.39-0ubuntu8")
+			h.setOS(t, noble)
+			fmt.Fprint(w, grubPCFailed)
+			return 1
+		},
+	}}
+	a, rebooted := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
+	st := a.Apply(context.Background())
+	if st.State != RunRebooting || !*rebooted || st.Release == nil ||
+		!strings.Contains(st.Message, "after Argus finished what do-release-upgrade left") {
+		t.Fatalf("run = %+v", st)
+	}
+	for _, want := range []string{"upgraded to 24.04", "dpkg failed on grub-pc, grub-gfxpayload-lists",
+		"configured grub-pc, which installed the boot loader", "the release is finished", "safe to reboot",
+		"Argus reboots it into 24.04"} {
+		if !strings.Contains(st.Log, want) {
+			t.Errorf("log lacks %q: %s", want, st.Log)
+		}
+	}
+	steps := ""
+	for _, s := range st.Steps {
+		steps += s.Step + ","
+	}
+	if !strings.Contains(steps, "upgrade,reboot") {
+		t.Errorf("steps = %s", steps)
+	}
+	if strings.Contains(st.Message, "may not be installed") || strings.Contains(st.Message, "Do not reboot") {
+		t.Errorf("message still warns about what the repair fixed: %s", st.Message)
+	}
+}
+
+// The repair finished grub-pc but the release is not all there: the warning
+// about the boot loader goes, and what is left is said instead.
+func TestApplyReleaseRepairedButUnfinishedSaysWhatIsLeft(t *testing.T) {
+	h := newReleaseHost(t, jammy)
+	h.sourcesNow(t, "noble")
+	upgraded := false
+	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{
+		"do-release-upgrade -c": func(w io.Writer, _ []string) int {
+			fmt.Fprintln(w, "New release '24.04.1 LTS' available.")
+			return 0
+		},
+		simFullUpgrade: func(w io.Writer, _ []string) int {
+			if upgraded {
+				fmt.Fprintln(w, "Inst openssl [3.0.2-0ubuntu1.19] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble [amd64])")
+			}
+			return 0
+		},
+		"do-release-upgrade -f": func(w io.Writer, _ []string) int {
+			dpkgSaid(t, "upgrade libc6:amd64 2.35-0ubuntu3.8 2.39-0ubuntu8")
+			h.setOS(t, noble)
+			upgraded = true
+			fmt.Fprint(w, grubPCFailed)
+			return 1
+		},
+	}}
+	a, rebooted := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
+	st := a.Apply(context.Background())
+	if st.State != RunFailed || *rebooted || st.Outcome == nil || st.Outcome.Changed != ChangedYes {
+		t.Fatalf("run = %+v", st)
+	}
+	if !strings.Contains(st.Message, "apt still has 1 package to install") ||
+		!strings.Contains(st.Message, "configured grub-pc") || strings.Contains(st.Message, "may not be installed") {
+		t.Errorf("message = %s", st.Message)
+	}
+}
+
+// os-release names the new release, but apt is still on the old one (an
+// upgrader that put the sources back): not finished.
+func TestApplyReleaseRepairedWithOldSourcesIsNotFinished(t *testing.T) {
+	h := newReleaseHost(t, jammy)
+	h.sourcesNow(t, "jammy")
+	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{
+		"do-release-upgrade -c": func(w io.Writer, _ []string) int {
+			fmt.Fprintln(w, "New release '24.04.1 LTS' available.")
+			return 0
+		},
+		"do-release-upgrade -f": func(w io.Writer, _ []string) int {
+			dpkgSaid(t, "upgrade libc6:amd64 2.35-0ubuntu3.8 2.39-0ubuntu8")
+			h.setOS(t, noble)
+			fmt.Fprint(w, grubPCFailed)
+			return 1
+		},
+	}}
+	a, _ := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
+	st := a.Apply(context.Background())
+	if st.State != RunFailed || !strings.Contains(st.Message, "apt's sources do not name its archive (noble)") {
+		t.Fatalf("run = %+v", st)
+	}
+}
+
+// grub-pc still half configured after the repair keeps the warning.
+func TestApplyReleaseGrubStillBrokenKeepsTheWarning(t *testing.T) {
+	h := newReleaseHost(t, jammy)
+	upgraded := false
+	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{
+		"do-release-upgrade -c": func(w io.Writer, _ []string) int {
+			fmt.Fprintln(w, "New release '24.04.1 LTS' available.")
+			return 0
+		},
+		"do-release-upgrade -f": func(w io.Writer, _ []string) int {
+			dpkgSaid(t, "upgrade libc6:amd64 2.35-0ubuntu3.8 2.39-0ubuntu8")
+			h.setOS(t, noble)
+			upgraded = true
+			fmt.Fprint(w, grubPCFailed)
+			return 1
+		},
+		"dpkg --audit": func(w io.Writer, _ []string) int {
+			if !upgraded {
+				return 0
+			}
+			fmt.Fprintln(w, "The following packages are only half configured, probably due to problems\n"+
+				"configuring them the first time.  The configuration should be retried using\n"+
+				"dpkg --configure <package> or the configure menu option in dselect:\n"+
+				" grub-pc              GRand Unified Bootloader, version 2 (PC/BIOS version)")
+			return 0
+		},
+	}}
+	a, rebooted := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
+	st := a.Apply(context.Background())
+	if st.State != RunFailed || *rebooted || !strings.Contains(st.Message, "may not be installed") {
 		t.Fatalf("run = %+v", st)
 	}
 }
@@ -1238,8 +1418,11 @@ func TestApplyReleaseUbuntuPartWayOutcome(t *testing.T) {
 	if st.State != RunFailed || !strings.Contains(st.Message, "so the server is part way between releases") {
 		t.Fatalf("run = %+v", st)
 	}
-	if st.Outcome == nil || st.Outcome.Changed != ChangedYes || st.Outcome.Next[0] != "Do not reboot yet." {
-		t.Fatalf("outcome = %+v", st.Outcome)
+	// The repair left nothing half installed, so the run does not say not
+	// to reboot: only that the release is unfinished.
+	if st.Outcome == nil || st.Outcome.Changed != ChangedYes || !strings.Contains(st.Outcome.Next[0], "apt full-upgrade") ||
+		strings.Contains(st.Message, "Do not reboot") || !strings.Contains(st.Message, "a reboot would not harm") {
+		t.Fatalf("outcome = %+v, message = %s", st.Outcome, st.Message)
 	}
 	if !sr.ran("dpkg --force-confdef --force-confold --configure -a") {
 		t.Error("what dpkg left half done was not finished")

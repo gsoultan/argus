@@ -45,6 +45,15 @@ type Report struct {
 
 	FirstPaintMS    float64
 	FirstPaintBytes int
+	// OpenMS is from dialling the control plane to the desktop saying it
+	// is ready: the ticket, the agent's tunnel, a question at the console,
+	// and the desktop (or screen helper) starting. FirstUpdateMS is from
+	// ready to the first update arriving, and WholeScreenMS to updates
+	// having covered as many pixels as the screen has: what someone
+	// waiting for the picture waits for.
+	OpenMS        float64
+	FirstUpdateMS float64
+	WholeScreenMS float64
 
 	IdleBitsPerSec float64
 
@@ -145,8 +154,10 @@ func measure(ctx context.Context, c *websocket.Conn, send func(any), busyFor tim
 			m.height = int(binary.LittleEndian.Uint16(data[8:10]))
 		}
 	}
+	ready := time.Now()
 	go m.read()
-	r := Report{Width: m.width, Height: m.height, Depth: 16, LinkKbit: linkKbit}
+	r := Report{Width: m.width, Height: m.height, Depth: 16, LinkKbit: linkKbit,
+		OpenMS: ms(ready.Sub(dialed))}
 	fmt.Fprintf(os.Stderr, "ready %dx%d\n", m.width, m.height)
 
 	// First paint: everything until the desktop stops changing. A new
@@ -156,8 +167,14 @@ func measure(ctx context.Context, c *websocket.Conn, send func(any), busyFor tim
 		fail("the desktop never drew")
 	}
 	r.FirstPaintMS = ms(got[len(got)-1].at.Sub(start))
+	r.FirstUpdateMS = ms(got[0].at.Sub(ready))
+	area := 0
 	for _, u := range got {
 		r.FirstPaintBytes += u.bytes
+		area += u.pixels
+		if r.WholeScreenMS == 0 && area >= m.width*m.height {
+			r.WholeScreenMS = ms(u.at.Sub(ready))
+		}
 	}
 
 	// Idle: what a desktop nobody touches costs.
