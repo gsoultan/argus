@@ -402,9 +402,10 @@ func TestReleaseCheckOthers(t *testing.T) {
 func releaseApplier(t *testing.T, sr *scriptRun, look lookPathFunc, expect string) (*PackageApplier, *bool) {
 	t.Helper()
 	dir := t.TempDir()
-	old := rebootRequiredFile
+	old, oldGrace := rebootRequiredFile, recoveredRebootGrace
 	rebootRequiredFile = filepath.Join(dir, "reboot-required")
-	t.Cleanup(func() { rebootRequiredFile = old })
+	recoveredRebootGrace = 0
+	t.Cleanup(func() { rebootRequiredFile, recoveredRebootGrace = old, oldGrace })
 	rebooted := false
 	a := &PackageApplier{
 		Plan: PackagePlan{PackageRunRequest: PackageRunRequest{ID: "release-run-1", Mode: PackagesRelease,
@@ -516,7 +517,7 @@ func TestApplyReleaseUbuntuFails(t *testing.T) {
 	a, rebooted := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
 	st := a.Apply(context.Background())
 	if st.State != RunFailed || *rebooted || !strings.Contains(st.Message, "part way between releases") ||
-		!strings.Contains(st.Message, "/var/log/dist-upgrade/main.log") || !strings.Contains(st.Message, "Do not reboot") {
+		!strings.Contains(st.Message, "/var/log/dist-upgrade/main.log") || !strings.Contains(st.Message, "the release is not complete") {
 		t.Fatalf("run = %+v", st)
 	}
 	if !sr.ran("dpkg --force-confdef --force-confold --configure -a") {
@@ -1199,8 +1200,10 @@ E:Sub-process /usr/bin/dpkg returned an error code (1)
 // GRUB and configured everything, leaving the server on 26.04 with nothing
 // for apt to do. The run used to fail with the message written before the
 // repair ("the boot loader may not be installed ... Do not reboot yet"),
-// which was no longer true and sent a person to redo finished work. Now
-// it reads the server after the repair and says the release is finished.
+// which was no longer true and sent a person to redo finished work, and
+// left the server waiting for a reboot nobody was told was safe. Now it
+// reads the server after the repair, says the release is finished, and
+// reboots into it after a short pause, as after a clean upgrade.
 func TestApplyReleaseFinishedByRepairIsDone(t *testing.T) {
 	h := newReleaseHost(t, jammy)
 	h.sourcesNow(t, "noble")
@@ -1218,14 +1221,23 @@ func TestApplyReleaseFinishedByRepairIsDone(t *testing.T) {
 	}}
 	a, rebooted := releaseApplier(t, sr, looks("apt-get", "dpkg-query", "do-release-upgrade"), "24.04")
 	st := a.Apply(context.Background())
-	if st.State != RunDone || !st.RebootRequired || *rebooted || st.Release == nil {
+	if st.State != RunRebooting || !*rebooted || st.Release == nil ||
+		!strings.Contains(st.Message, "after Argus finished what do-release-upgrade left") {
 		t.Fatalf("run = %+v", st)
 	}
 	for _, want := range []string{"upgraded to 24.04", "dpkg failed on grub-pc, grub-gfxpayload-lists",
-		"configured grub-pc, which installed the boot loader", "the release is finished", "reboot it when you are ready"} {
-		if !strings.Contains(st.Message, want) {
-			t.Errorf("message lacks %q: %s", want, st.Message)
+		"configured grub-pc, which installed the boot loader", "the release is finished", "safe to reboot",
+		"Argus reboots it into 24.04"} {
+		if !strings.Contains(st.Log, want) {
+			t.Errorf("log lacks %q: %s", want, st.Log)
 		}
+	}
+	steps := ""
+	for _, s := range st.Steps {
+		steps += s.Step + ","
+	}
+	if !strings.Contains(steps, "upgrade,reboot") {
+		t.Errorf("steps = %s", steps)
 	}
 	if strings.Contains(st.Message, "may not be installed") || strings.Contains(st.Message, "Do not reboot") {
 		t.Errorf("message still warns about what the repair fixed: %s", st.Message)
@@ -1406,8 +1418,11 @@ func TestApplyReleaseUbuntuPartWayOutcome(t *testing.T) {
 	if st.State != RunFailed || !strings.Contains(st.Message, "so the server is part way between releases") {
 		t.Fatalf("run = %+v", st)
 	}
-	if st.Outcome == nil || st.Outcome.Changed != ChangedYes || st.Outcome.Next[0] != "Do not reboot yet." {
-		t.Fatalf("outcome = %+v", st.Outcome)
+	// The repair left nothing half installed, so the run does not say not
+	// to reboot: only that the release is unfinished.
+	if st.Outcome == nil || st.Outcome.Changed != ChangedYes || !strings.Contains(st.Outcome.Next[0], "apt full-upgrade") ||
+		strings.Contains(st.Message, "Do not reboot") || !strings.Contains(st.Message, "a reboot would not harm") {
+		t.Fatalf("outcome = %+v, message = %s", st.Outcome, st.Message)
 	}
 	if !sr.ran("dpkg --force-confdef --force-confold --configure -a") {
 		t.Error("what dpkg left half done was not finished")

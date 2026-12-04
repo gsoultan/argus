@@ -206,11 +206,12 @@ again, and the run's message says what that achieved rather than what the
 tool said when it stopped. If every package is configured, `/etc/os-release`
 names the new release, apt's sources name its archive, and a simulated
 `apt-get full-upgrade` has nothing left, the release is finished: the run
-ends **done**, says so, and asks for a reboot, which is left to a person
-because the tool itself did not finish. Otherwise the run fails and says what
-is left. Do not reboot until `sudo dpkg --configure -a` and
-`sudo apt-get -f install` finish cleanly and `sudo apt full-upgrade` has
-completed the release.
+says so, waits 30 seconds, and reboots into it as after a clean upgrade.
+Otherwise the run fails and says what is left. The message says "do not
+reboot" only while dpkg still has something half installed or half
+configured, which is when a reboot can leave a server that does not start.
+When the repair left nothing half done but the release is incomplete, it
+says a reboot is safe and to run `sudo apt full-upgrade` to finish first.
 
 The run's message names the package dpkg failed on (read from
 `/var/log/dist-upgrade/apt-term.log`, or apt's output on Debian) and what is

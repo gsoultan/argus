@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 /* ── The helper: a release upgrade ───────────────────────────────────────── */
@@ -119,9 +120,17 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 	a.lw.Flush()
 	var recovered *releaseRecovered
 	if errors.As(err, &recovered) {
-		a.writeReport(ctx, m)
+		// The release is finished and nothing is half installed: the same
+		// state a clean upgrade reaches, so the server reboots into it as one
+		// would, after a pause in which the console says why.
 		fmt.Fprintln(a.lw, "argus: "+recovered.msg)
-		return a.finish(RunDone, recovered.msg, func(s *PackageRunStatus) { s.RebootRequired = true })
+		a.lw.Flush()
+		a.update(func(s *PackageRunStatus) { s.Message = recovered.msg })
+		select {
+		case <-ctx.Done():
+		case <-time.After(recoveredRebootGrace):
+		}
+		err = nil
 	}
 	if err != nil {
 		a.writeReport(ctx, m)
@@ -155,6 +164,9 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 	}
 
 	msg := "upgraded to " + info.NextName + "; rebooting into it"
+	if recovered != nil {
+		msg = "upgraded to " + info.NextName + " after Argus finished what " + info.Tool + " left; rebooting into it"
+	}
 	if info.Tool == releaseToolLeapp {
 		msg = "leapp is ready; rebooting into the upgrade, which runs before the server comes back"
 	}
@@ -205,9 +217,14 @@ func orUnknown(s string) string {
 
 // releaseRecovered is a release upgrade whose tool stopped part way, which
 // Argus's repair then finished: every package configured, the server on the
-// new release, and nothing left for apt to do. It is reported as done, with
-// the reboot left to a person, since the tool itself did not finish.
+// new release, and nothing left for apt to do. The run goes on to reboot as
+// after a clean upgrade, recoveredRebootGrace later, so the console shows
+// why first.
 type releaseRecovered struct{ msg string }
+
+// recoveredRebootGrace is how long a recovered release upgrade waits before
+// it reboots. A var for tests.
+var recoveredRebootGrace = 30 * time.Second
 
 func (e *releaseRecovered) Error() string { return e.msg }
 
@@ -260,8 +277,8 @@ func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, 
 		if left == "" {
 			return &releaseRecovered{msg: fmt.Sprintf("upgraded to %s: %s stopped part way (exit %d).%s Argus "+
 				"finished configuring every package, /etc/os-release names %s, and apt has nothing left to "+
-				"install, so the release is finished. The server has not rebooted: reboot it when you are ready. "+
-				"Its log is %s", to, tool, code, failedOn, to, log)}
+				"install, so the release is finished and the server is safe to reboot. Argus reboots it into %s "+
+				"in %s. Its log is %s", to, tool, code, failedOn, to, to, recoveredRebootGrace, log)}
 		}
 		failedOn += " " + left
 	}
@@ -277,10 +294,10 @@ func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, 
 		"fails, `sudo dpkg-reconfigure grub-pc` and tick the disk the server boots from), then run " +
 		"`sudo apt full-upgrade` to finish the release, and only then reboot."
 	if repaired {
-		next = append(next[:1:1], next[2:]...)
-		said = "Argus then finished configuring the packages (dpkg --configure -a, apt-get -f install). Do not " +
-			"reboot yet: run `sudo apt full-upgrade` to finish the release, check /etc/os-release names it, " +
-			"and only then reboot."
+		next = next[2:]
+		said = "Argus then finished configuring the packages (dpkg --configure -a, apt-get -f install), so " +
+			"nothing is half installed and a reboot would not harm the server, but the release is not complete: " +
+			"run `sudo apt full-upgrade` to finish it, check /etc/os-release names it, then reboot."
 	}
 	where := "so the server is part way between releases"
 	if changed == ChangedUnknown {
