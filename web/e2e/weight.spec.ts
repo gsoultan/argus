@@ -183,11 +183,15 @@ const BUDGET_KB = {
    * has, read once, hiding the sidebar entries and routes of the rest.
    * 331.53 kB (331.45 before) with the SectionCard levelling rule, which
    * replaced cards' fixed height 100% so they stop clipping their content.
-   * 331.7 kB with the Database proxy tab (331.53 before): its name in the
-   * server tab list, which the shell's search rule reads. The tab itself
-   * and its label are in the asset route's chunk.
+   * 331.7 kB (331.53 before) with a server's page no longer crashing on
+   * "e?.map is not a function": sharing a fresh server status now rewrites
+   * only the asset lists, not the sign-ins and outage-logins caches that
+   * share their 'assets' prefix. It is in queries, which the shell reads.
+   * About 0.1 kB more with the Database proxy tab: its name in the server
+   * tab list, which the shell's search rule reads. The tab itself and its
+   * label are in the asset route's chunk. Both fit under 332.
    */
-  overview: 331.8,
+  overview: 332,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most

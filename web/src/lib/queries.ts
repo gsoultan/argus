@@ -113,10 +113,14 @@ export const ASSETS_EVERY = 30_000
  * is written into the other, so every view of a server holds the newest
  * reading and they cannot disagree.
  */
-function shareAssets(client: QueryClient, fresh: Asset[]) {
+export function shareAssets(client: QueryClient, fresh: Asset[]) {
   const byId = new Map(fresh.map((a) => [a.id, a]))
-  client.setQueriesData<Asset[]>({ queryKey: ['assets'] }, (list) =>
-    list?.map((a) => byId.get(a.id) ?? a))
+  // Only the lists, ['assets', query]. A server's sign-ins and outage logins
+  // (['assets', id, 'logons'], ['assets', id, 'outage-logins']) share the
+  // prefix and hold an object: mapping over one threw "e?.map is not a
+  // function" and took the server's page down.
+  client.setQueriesData<Asset[]>({ queryKey: ['assets'], predicate: (q) => q.queryKey.length === 2 }, (list) =>
+    Array.isArray(list) ? list.map((a) => byId.get(a.id) ?? a) : list)
   for (const a of fresh) {
     if (client.getQueryData(qk.asset(a.id)) !== undefined) client.setQueryData(qk.asset(a.id), a)
   }
