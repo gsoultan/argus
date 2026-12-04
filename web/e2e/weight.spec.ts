@@ -184,8 +184,8 @@ const BUDGET_KB = {
    * 331.53 kB (331.45 before) with the SectionCard levelling rule, which
    * replaced cards' fixed height 100% so they stop clipping their content.
    * 331.7 kB with the Database proxy tab (331.53 before): its name in the
-   * server tab list and its label, which the shell's search rule reads. The
-   * tab itself is in the asset route's chunk.
+   * server tab list, which the shell's search rule reads. The tab itself
+   * and its label are in the asset route's chunk.
    */
   overview: 331.8,
   /**
