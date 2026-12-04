@@ -746,6 +746,9 @@ jobs:
                 "| Scrolling back: frame sent to frame shown | p50 \(.ScrollLagP50MS) ms, p95 \(.ScrollLagP95MS) ms |",
                 "| Scrolling back: drawn as moves, still moving after the wheel stopped | \(.ScrollMovesPerSec * 10 | floor / 10) per s, \(.ScrollStopMS / 100 | floor / 10) s |"' \
                 "$tmp/$name.json" >> "$GITHUB_STEP_SUMMARY"
+              # How long the picture took to come, for every run, as an
+              # annotation: the summary is not readable through the API.
+              jq -r --arg name "$name" '"::notice title=open \($name)::open \(.OpenMS | floor) ms; first update \(.FirstUpdateMS | floor) ms; whole screen \(.WholeScreenMS | floor) ms after ready"' "$tmp/$name.json"
               # The slowest link again as one line each, as annotations: the
               # summary is not readable through the API, and these are what a
               # change to pacing is compared by.
@@ -859,6 +862,7 @@ jobs:
                 "| Busy window: sent as H.264 | \((.BusyVideoShare // 0) * 100 | floor) % of the bytes |",
                 "| Busy window: longest wait | p95 \(.BusyGapP95MS) ms, max \(.BusyGapMaxMS) ms |"' \
                 "$tmp/$name.json" >> "$GITHUB_STEP_SUMMARY"
+              jq -r --arg name "$name" '"::notice title=open \($name)::open \(.OpenMS | floor) ms; first update \(.FirstUpdateMS | floor) ms; whole screen \(.WholeScreenMS | floor) ms after ready"' "$tmp/$name.json"
             else
               cat "$tmp/$name.err"; tail -40 "$log"
               echo "::warning::screen sharing ($title) could not be measured on this runner: $(tail -c 400 "$tmp/$name.err" | tr '\r\n' '  ')"
@@ -890,6 +894,10 @@ jobs:
           if ! grep -aq "sends motion as.*codec=h264" "$log"; then
             echo "::warning::screen sharing did not send motion as H.264 on this runner"
           fi
+          # Where each screen sharing session's opening went, on the agent:
+          # the question at the console, the helper starting, the recording.
+          echo "::notice title=screen opening::$(grep -a "tunnel: desktop opened" "$log" | grep -a "screen" | \
+            grep -oa "asked_ms=[0-9]* connected_ms=[0-9]* recording_ms=[0-9]*" | tail -10 | tr '\r\n' '; ')"
           touch "$tmp/answer-ask.stop"; wait "$answerer" 2>/dev/null || true
           cat "$tmp/answer-ask.log" || true
           # Whether the console was asked (and said yes), or had nobody to ask,

@@ -225,6 +225,9 @@ func desktopService(cfg DesktopConfig, service string) TunnelService {
 			}
 			asker = consoleAsker{asker}
 		}
+		// How long opening took, by part, for the log: a first picture that
+		// is slow to come is one of these.
+		asking := time.Now()
 		if err := askAtMachineFor(ctx, asker, g, what, log); err != nil {
 			call.Refuse(err.Error())
 			return
@@ -234,6 +237,8 @@ func desktopService(cfg DesktopConfig, service string) TunnelService {
 			open = *call.Header.Desktop
 		}
 		dlog := log.With("principal", g.Principal, "for", g.Email)
+		asked := time.Since(asking)
+		connecting := time.Now()
 		client, info, err := cfg.Connect(cfg, g, open, dlog)
 		// Gone from memory as soon as the logon is done with it.
 		open.Password = ""
@@ -246,6 +251,8 @@ func desktopService(cfg DesktopConfig, service string) TunnelService {
 			return
 		}
 
+		connected := time.Since(connecting)
+		recording := time.Now()
 		width, height := client.Size()
 		var d *DesktopRecording
 		hangup := func() { _ = client.Close() }
@@ -317,7 +324,9 @@ func desktopService(cfg DesktopConfig, service string) TunnelService {
 			}
 		})
 		dlog.Info("tunnel: desktop opened", "session", d.ID(), "client", g.ClientAddr,
-			"protocol", protocol, "console", console, "size", [2]int{width, height})
+			"protocol", protocol, "console", console, "size", [2]int{width, height},
+			"asked_ms", asked.Milliseconds(), "connected_ms", connected.Milliseconds(),
+			"recording_ms", time.Since(recording).Milliseconds())
 		if err := call.Accept(d.ID()); err != nil {
 			_ = client.Close()
 		}

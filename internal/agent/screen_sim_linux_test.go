@@ -7,6 +7,7 @@ import (
 	"compress/flate"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -35,7 +36,10 @@ ARGUS_SCREEN_SIM_RTT sets the round trip (100ms), ARGUS_SCREEN_SIM_FOR how
 long to measure (20s), and ARGUS_SCREEN_SIM_LOAD what keeps the screen busy:
 "scroll", a terminal filling the screen with a directory listing, or "type"
 (the default), the same in the top half while keys are typed into a shell in
-the bottom half, about eight a second, or "quiet", the typing alone.
+the bottom half, about eight a second, "quiet", the typing alone, or
+"still", a screen of text that does not change, for the first paint.
+ARGUS_SCREEN_SIM_SIZE sets the screen (1024x768), and ARGUS_SCREEN_SIM_SLOW=0
+opens it as for a browser that did not say its link is slow.
 ARGUS_SCREEN_SIM_TRACE=1 logs the gauge each second, and =frames each frame.
 
 The link is the one deskdrill pretends in CI (-link, -rtt): the bytes the
@@ -56,7 +60,10 @@ func TestScreenSimSlowLink(t *testing.T) {
 	if _, err := exec.LookPath("xterm"); err != nil {
 		t.Skip("xterm is not installed")
 	}
-	const w, h = 1024, 768
+	w, h := 1024, 768
+	if _, err := fmt.Sscanf(os.Getenv("ARGUS_SCREEN_SIM_SIZE"), "%dx%d", &w, &h); err != nil {
+		w, h = 1024, 768
+	}
 	display := startXvfb(t, w, h)
 	cookie, _ := hex.DecodeString(os.Getenv(x11CookieEnv))
 	auth := filepath.Join(t.TempDir(), "auth")
@@ -82,21 +89,35 @@ func TestScreenSimSlowLink(t *testing.T) {
 		xterm("160x22+0+0", "while :; do ls -laR /usr/share; done")
 		xterm("160x28+0+420", "PS1='$ ' bash --norc")
 		typeTop = 430
+	case "still":
+		// A screen full of text that does not change: what the first
+		// paint has to carry.
+		xterm("320x90+0+0", "ls -laR /usr/share | head -300; sleep 1000")
 	case "quiet":
 		xterm("160x28+0+420", "PS1='$ ' bash --norc")
 		typeTop = 430
 	default:
-		t.Fatalf("ARGUS_SCREEN_SIM_LOAD %q is not scroll, type or quiet", load)
+		t.Fatalf("ARGUS_SCREEN_SIM_LOAD %q is not scroll, type, quiet or still", load)
 	}
 	time.Sleep(time.Second)
 
-	c, err := openScreenOn(x11HelperHost{}, screenWants{slow: true, scroll: true}, slog.New(slog.DiscardHandler))
+	opened := time.Now()
+	slow := os.Getenv("ARGUS_SCREEN_SIM_SLOW") != "0"
+	c, err := openScreenOn(x11HelperHost{}, screenWants{slow: slow, scroll: true}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
 
 	l := newSimLink(kbit, rtt)
+	ready := time.Since(opened)
+	// First paint: the browser has had every part of the screen once.
+	var (
+		paintMu           sync.Mutex
+		covered           = make([]bool, ((w+63)/64)*((h+63)/64))
+		left              = len(covered)
+		firstAny, painted time.Duration
+	)
 	warm := 5 * time.Second
 	started := time.Now()
 	measuring := func() bool { return time.Since(started) > warm }
@@ -155,9 +176,14 @@ func TestScreenSimSlowLink(t *testing.T) {
 			}
 		}()
 	}
+	stop := time.AfterFunc(warm+measureFor, func() { _ = c.Close() })
+	defer stop.Stop()
 	var frames, copies, raw int
 	for time.Since(started) < warm+measureFor {
 		bitmaps, err := c.NextBitmaps()
+		if err != nil && time.Since(started) >= warm+measureFor {
+			break // closed by the deadline below, on a screen that is still
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,6 +214,14 @@ func TestScreenSimSlowLink(t *testing.T) {
 				t.Logf("tiles %v", at)
 				t.Logf("frame %d rects, %d bytes, echo %v, oldest key %v, rate %d told %d", len(bitmaps), len(msg), echo, oldest, rate, told)
 			}
+			var cells []int
+			for _, b := range bitmaps {
+				for y := b.Y / 64; y <= (b.Y+b.Height-1)/64; y++ {
+					for x := b.X / 64; x <= (b.X+b.Width-1)/64; x++ {
+						cells = append(cells, y*((w+63)/64)+x)
+					}
+				}
+			}
 			var keys []time.Time
 			if echo {
 				keyMu.Lock()
@@ -200,6 +234,20 @@ func TestScreenSimSlowLink(t *testing.T) {
 			}
 			on := measuring()
 			l.send(msg, func(at time.Time) {
+				paintMu.Lock()
+				if firstAny == 0 {
+					firstAny = at.Sub(opened)
+				}
+				for _, i := range cells {
+					if i < len(covered) && !covered[i] {
+						covered[i] = true
+						left--
+					}
+				}
+				if left == 0 && painted == 0 {
+					painted = at.Sub(opened)
+				}
+				paintMu.Unlock()
 				if !on {
 					return
 				}
@@ -228,6 +276,9 @@ func TestScreenSimSlowLink(t *testing.T) {
 	keyMu.Unlock()
 	r := l.report(measureFor)
 	r["framesSent"] = float64(frames)
+	paintMu.Lock()
+	r["readyMS"], r["firstMS"], r["paintMS"] = float64(ready.Milliseconds()), float64(firstAny.Milliseconds()), float64(painted.Milliseconds())
+	paintMu.Unlock()
 	r["copies"] = float64(copies)
 	r["rawKbit"] = float64(raw*8) / measureFor.Seconds() / 1000
 	if typeTop < h {
