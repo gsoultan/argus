@@ -1276,6 +1276,7 @@ func _assertGatewayPolicyShape(m m0.GatewayPolicy) {
 		m.OutageLoginsAfter,
 		m.OutageLoginsGroups,
 		m.ReleaseAutoResumedAt,
+		m.PackageTimeZone,
 	}
 }
 

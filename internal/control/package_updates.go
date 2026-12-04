@@ -815,6 +815,9 @@ type PackageRule struct {
 type PackagePolicy struct {
 	Rules []PackageRule `json:"rules"`
 	Holds []string      `json:"holds"`
+	// TimeZone is the one zone every window runs on, such as UTC or
+	// Asia/Jakarta; "" runs each window on the server's own clock.
+	TimeZone string `json:"timeZone"`
 	// ReleasePause is the automatic release upgrade that failed and stopped
 	// the rest, until an admin says to go on. Read only, and only by the
 	// Settings page: nil everywhere else.
@@ -897,7 +900,8 @@ func (p *PackagePolicy) Validate() error {
 		holds = append(holds, h)
 	}
 	p.Holds = dedupe(holds)
-	return nil
+	p.TimeZone = strings.TrimSpace(p.TimeZone)
+	return validTimeZone(p.TimeZone)
 }
 
 // PackagePolicy reads every rule and the holds.
@@ -928,7 +932,7 @@ func (s *Store) PackagePolicy(ctx context.Context) (PackagePolicy, error) {
 	if err := rows.Err(); err != nil {
 		return p, err
 	}
-	err = s.db(ctx).QueryRow(ctx, `SELECT package_holds FROM gateway_policy LIMIT 1`).Scan(&p.Holds)
+	err = s.db(ctx).QueryRow(ctx, `SELECT package_holds, package_time_zone FROM gateway_policy LIMIT 1`).Scan(&p.Holds, &p.TimeZone)
 	if errors.Is(err, caduceus.ErrNoRows) {
 		err = nil
 	}
@@ -961,7 +965,7 @@ func (s *Store) SavePackagePolicy(ctx context.Context, p PackagePolicy) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE gateway_policy SET package_holds = $1`, p.Holds); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE gateway_policy SET package_holds = $1, package_time_zone = $2`, p.Holds, p.TimeZone); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1665,6 +1669,11 @@ type PackagesView struct {
 	Report     *PackageReport `json:"report"`
 	Rule       PackageRule    `json:"rule"`
 	Holds      []string       `json:"holds"`
+	// TimeZone is the organization's zone windows run on, "" for the
+	// server's own clock; ClockOffsetMinutes is that clock's UTC offset
+	// now, which the console shows window times in.
+	TimeZone           string `json:"timeZone,omitempty"`
+	ClockOffsetMinutes int    `json:"clockOffsetMinutes"`
 	// NextWindow is when the next automatic run may start, nil when the
 	// rule starts none.
 	NextWindow *time.Time `json:"nextWindow"`

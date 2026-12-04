@@ -473,6 +473,17 @@ describe('Release upgrade', () => {
     expect(note.textContent).toMatch(/give it a tag whose rule upgrades by hand/)
   })
 
+  it("shows window times on the organization's zone when it has one", async () => {
+    live.assetPackages.mockResolvedValue(ready({}, { timeZone: 'Asia/Jakarta', clockOffsetMinutes: 420, autoRelease: {
+      release: 'Ubuntu 24.04.1 LTS', offeredAt: null, from: null,
+      nextWindow: '2026-12-19T18:00:00Z', delayDays: 0,
+    } }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    const note = await screen.findByTestId('auto-release')
+    // 18:00 UTC is 01:00 the next day in Jakarta, whatever the server's own clock says.
+    expect(note.textContent).toMatch(/Upgrades automatically: Sun 20 Dec 01:00, Asia\/Jakarta time/)
+  })
+
   it('says automatic upgrades are paused, and why', async () => {
     live.assetPackages.mockResolvedValue(ready({}, { autoRelease: {
       release: 'Ubuntu 24.04.1 LTS', offeredAt: null, from: null, nextWindow: null, delayDays: 30,
@@ -833,6 +844,23 @@ describe('PackageUpdateSettings', () => {
     const majors = (await screen.findAllByLabelText('Major upgrades')).filter((el) => el.tagName === 'INPUT')
     expect((majors[0] as HTMLInputElement).disabled).toBe(true)
     expect(screen.getByText(/Argus has to look for updates to see a new release/)).toBeTruthy()
+  })
+
+  it('runs every window on one time zone picked for the organization', async () => {
+    live.packagePolicy.mockResolvedValue(policy())
+    live.savePackagePolicy.mockImplementation(async (p: PackagePolicy) => p)
+    renderWith(<PackageUpdateSettings canEdit />)
+    const clock = (await screen.findAllByLabelText('Windows run on')).find((el) => el.tagName === 'INPUT') as HTMLInputElement
+    // Each server's own clock until one is picked, and every Starts says so.
+    expect(clock.value).toBe("Each server's own clock")
+    expect(screen.getAllByText('Starts (server time)').length).toBeGreaterThan(0)
+    fireEvent.click(clock)
+    fireEvent.click((await screen.findAllByRole('option', { name: 'UTC', hidden: true }))[0]!)
+    expect(await screen.findAllByText('Starts (UTC)')).not.toHaveLength(0)
+    expect(screen.queryByText('Starts (server time)')).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(live.savePackagePolicy).toHaveBeenCalled())
+    expect((live.savePackagePolicy.mock.calls[0]![0] as PackagePolicy).timeZone).toBe('UTC')
   })
 
   it('says which upgrade paused the others, and resumes them', async () => {

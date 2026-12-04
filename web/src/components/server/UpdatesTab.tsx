@@ -177,8 +177,8 @@ function Summary({ view: v }: { view: PackagesView }) {
       <Stat label="Security" value={r ? security : '—'} tone={security > 0 ? 'warn' : 'ok'}
         sub={security > 0 ? 'fix a known issue' : 'none waiting'} />
       <Stat label={auto ? 'Next automatic run' : 'Automatic updates'}
-        value={auto ? (v.nextWindow ? serverClock(v.nextWindow, r?.utc_offset_minutes ?? 0) : '—') : MODE_LABEL[v.rule.mode]}
-        sub={auto ? `${MODE_LABEL[v.rule.mode].toLowerCase()} · ${windowText(v.rule)}, server time` : 'Settings, Updates turns them on'} />
+        value={auto ? (v.nextWindow ? serverClock(v.nextWindow, windowOffset(v)) : '—') : MODE_LABEL[v.rule.mode]}
+        sub={auto ? `${MODE_LABEL[v.rule.mode].toLowerCase()} · ${windowText(v.rule)}, ${clockLabel(v)}` : 'Settings, Updates turns them on'} />
       {r?.unfinished?.length ? (
         <Stat label="Reboot" tone="warn" value="Not yet" sub="packages are half configured" />
       ) : (
@@ -456,7 +456,7 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
             release, and Argus calls it done only once the server says it is on {rel.next_name}.
           </Text>
         )}
-        {v.autoRelease && <AutoReleaseNote auto={v.autoRelease} offset={v.report?.utc_offset_minutes ?? 0} />}
+        {v.autoRelease && <AutoReleaseNote auto={v.autoRelease} offset={windowOffset(v)} clock={clockLabel(v)} />}
         {rel.stranded && rel.stranded.count > 0 && (
           <Stranded stranded={rel.stranded} release={rel} asset={asset} canEdit={canEdit} busy={busy} />
         )}
@@ -476,7 +476,7 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
  * What the server's rule will do about this release on its own: when, what
  * still stands in the way, or that automatic major upgrades are paused.
  */
-function AutoReleaseNote({ auto: a, offset }: { auto: AutoRelease; offset: number }) {
+function AutoReleaseNote({ auto: a, offset, clock }: { auto: AutoRelease; offset: number; clock: string }) {
   if (a.paused) {
     return (
       <Alert color="rose" p="xs" data-testid="auto-release">
@@ -488,7 +488,7 @@ function AutoReleaseNote({ auto: a, offset }: { auto: AutoRelease; offset: numbe
       </Alert>
     )
   }
-  const when = a.nextWindow ? `${serverDate(a.nextWindow, offset)}, server time` : 'its next release window'
+  const when = a.nextWindow ? `${serverDate(a.nextWindow, offset)}, ${clock}` : 'its next release window'
   const offered = a.offeredAt
     ? <>Offered {relTime(a.offeredAt)}; its rule waits {a.delayDays === 1 ? 'a day' : `${a.delayDays} days`}. </>
     : null
@@ -506,7 +506,20 @@ function AutoReleaseNote({ auto: a, offset }: { auto: AutoRelease; offset: numbe
   )
 }
 
-/** A moment by the server's own clock, with its date: "Sun 20 Dec 01:00". */
+/**
+ * The UTC offset this server's windows run on: the organization's time zone
+ * when it set one, else the server's own clock.
+ */
+function windowOffset(v: PackagesView): number {
+  return v.clockOffsetMinutes ?? v.report?.utc_offset_minutes ?? 0
+}
+
+/** Which clock window times are shown on: "server time", "Asia/Jakarta time". */
+function clockLabel(v: PackagesView): string {
+  return v.timeZone ? `${v.timeZone} time` : 'server time'
+}
+
+/** A moment by the clock windows run on, with its date: "Sun 20 Dec 01:00". */
 function serverDate(iso: string, offsetMinutes: number): string {
   const d = new Date(new Date(iso).getTime() + offsetMinutes * 60_000)
   const month = d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })

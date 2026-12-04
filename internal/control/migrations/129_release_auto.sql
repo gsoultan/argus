@@ -44,3 +44,8 @@ ALTER TABLE gateway_policy ADD COLUMN IF NOT EXISTS release_auto_resumed_at TIME
 CREATE UNIQUE INDEX IF NOT EXISTS package_runs_one_per_window_kind
     ON package_runs (lower(hostname), window_start, (mode = 'release_upgrade')) WHERE trigger = 'automatic';
 DROP INDEX IF EXISTS package_runs_one_per_window;
+
+-- package_time_zone is the one time zone every update and release window of
+-- the organization runs on, such as UTC or Asia/Jakarta. Empty, the default,
+-- keeps each server's own clock.
+ALTER TABLE gateway_policy ADD COLUMN IF NOT EXISTS package_time_zone TEXT NOT NULL DEFAULT '';

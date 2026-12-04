@@ -327,7 +327,8 @@ func (s *Store) startAutoRelease(ctx context.Context, n newRun) (PackageRun, err
 
 // startAutomaticRelease starts the release upgrade rule calls for on host,
 // once per release window, when everything releaseDue asks is so.
-func (a *API) startAutomaticRelease(ctx context.Context, host, assetHost string, rule PackageRule, now time.Time) {
+func (a *API) startAutomaticRelease(ctx context.Context, host, assetHost string, rule PackageRule,
+	policy PackagePolicy, now time.Time) {
 	if rule.Release != ReleaseAuto || rule.Mode == PackagesOff {
 		return
 	}
@@ -340,7 +341,7 @@ func (a *API) startAutomaticRelease(ctx context.Context, host, assetHost string,
 		a.log.Error("cannot read since when a release is offered", "hostname", host, "error", err)
 		return
 	}
-	start, why := releaseDue(rule, report, st != nil && st.Release, offered, offeredAt, now)
+	start, why := releaseDue(rule, policy.onClock(report, now), st != nil && st.Release, offered, offeredAt, now)
 	if why != "" {
 		return
 	}
@@ -408,7 +409,7 @@ func (a *API) autoReleaseFor(ctx context.Context, agent string, v PackagesView, 
 	}
 	// A window already open at from may start it at from, not when the
 	// window opened.
-	if w := v.Rule.releaseWindow().nextWindow(from, v.Report.UTCOffsetMinutes); w != nil && w.Before(from) {
+	if w := v.Rule.releaseWindow().nextWindow(from, v.ClockOffsetMinutes); w != nil && w.Before(from) {
 		out.NextWindow = &from
 	} else {
 		out.NextWindow = w

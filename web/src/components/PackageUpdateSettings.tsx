@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ActionIcon, Alert, Button, Group, Input, NumberInput, Select, Skeleton, Stack, Switch, TagsInput, Text, TextInput,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconArrowBigUpLines, IconArrowDown, IconArrowUp, IconPackage, IconPlus, IconTrash } from '@tabler/icons-react'
+import { IconArrowBigUpLines, IconArrowDown, IconArrowUp, IconClock, IconPackage, IconPlus, IconTrash } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { relTime } from '~/components/primitives'
 import { hhmm, MODE_LABEL } from '~/components/server/UpdatesTab'
@@ -13,6 +13,7 @@ import {
 } from '~/lib/live'
 import { run } from '~/lib/notify'
 import { packagePolicyQuery, useResumeReleaseUpgrades, useSavePackagePolicy } from '~/lib/packageQueries'
+import { allZones } from '~/lib/timeZones'
 import { FS, SP } from '~/theme'
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -40,17 +41,31 @@ export function releaseOf(r: PackageRule) {
   }
 }
 
-const START_TIMES =Array.from({ length: 48 }, (_, i) => ({ value: String(i * 30), label: hhmm(i * 30) }))
+/** The Select value for "each server's own clock", which saves as ''. */
+const SERVER_CLOCK = 'server'
+
+/** Which clock window times are on, as a phrase: "each server's own clock", "Asia/Jakarta time". */
+export function clockName(tz: string | undefined) {
+  return tz ? `${tz} time` : "each server's own clock"
+}
+
+const startsLabel = (tz: string) => `Starts (${tz || 'server time'})`
+// Wide enough for the zone in its label, so the label never wraps and the row stays level.
+const startsWidth = (tz: string) => (tz ? Math.max(170, 80 + tz.length * 8) : 170)
+
+const START_TIMES = Array.from({ length: 48 }, (_, i) => ({ value: String(i * 30), label: hhmm(i * 30) }))
 
 /**
  * Settings › Updates: what Argus does about operating system updates, per
  * server tag. A server takes the first rule naming one of its tags, else
- * the one for every other server. Times are each server's own clock.
+ * the one for every other server. Times are each server's own clock, or
+ * the one time zone the organization picked.
  */
 export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
   const { data: saved, isLoading } = useQuery(packagePolicyQuery())
   const [draft, setDraft] = useState<PackagePolicy | null>(null)
   const save = useSavePackagePolicy()
+  const zones = useMemo(() => [{ value: SERVER_CLOCK, label: "Each server's own clock" }, ...allZones()], [])
 
   if (!isConfigured()) {
     return (
@@ -62,6 +77,7 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
   if (isLoading || !saved) return <Skeleton h={320} />
 
   const p = draft ?? saved
+  const tz = p.timeZone ?? ''
   const changed = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved)
   // The rule for every other server is the one saved with no tag; known by
   // its id, so a tag rule cleared while editing is not taken for it.
@@ -94,6 +110,7 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
       // named; the server says what is missing.
       const body: PackagePolicy = {
         holds: p.holds,
+        timeZone: tz,
         rules: [...tagged, ...(def ? [def] : [])].map((r, i) => ({ ...r, id: undefined, position: i })),
       }
       await save.mutateAsync(body)
@@ -117,14 +134,21 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
         </Alert>
       )}
 
+      <SectionCard title="Clock" icon={IconClock}
+        description="What the window times below are read on. One time zone runs every window at the same moment on every server; each server's own clock follows wherever it runs.">
+        <Select label="Windows run on" w={280} searchable allowDeselect={false} disabled={!canEdit} data={zones}
+          value={tz || SERVER_CLOCK} nothingFoundMessage="No such time zone"
+          onChange={(z) => z && set({ ...p, timeZone: z === SERVER_CLOCK ? '' : z })} />
+      </SectionCard>
+
       {def && (
         <SectionCard title="Every other server" icon={IconPackage}
           description="Every Linux server no tag rule below names. New servers get this.">
-          <RuleEditor rule={def} canEdit={canEdit} onChange={(patch) => setRule(def, patch)} />
+          <RuleEditor rule={def} tz={tz} canEdit={canEdit} onChange={(patch) => setRule(def, patch)} />
         </SectionCard>
       )}
 
-      <SectionCard title="By tag" description="The first rule naming one of a server's tags wins. Times are each server's own clock."
+      <SectionCard title="By tag" description={`The first rule naming one of a server's tags wins. Times are ${clockName(tz)}.`}
         action={canEdit ? <Button size="compact-sm" variant="default" leftSection={<IconPlus size={14} />} onClick={add}>Add rule</Button> : undefined}>
         {tagged.length === 0 ? (
           <Text size={FS.body} c="dimmed">No tag rules. Every server follows the rule above.</Text>
@@ -150,7 +174,7 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
                     </Group>
                   )}
                 </Group>
-                <RuleEditor rule={r} canEdit={canEdit} onChange={(patch) => setRule(r, patch)} />
+                <RuleEditor rule={r} tz={tz} canEdit={canEdit} onChange={(patch) => setRule(r, patch)} />
               </Stack>
             ))}
           </Stack>
@@ -176,8 +200,9 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
   )
 }
 
-function RuleEditor({ rule: r, canEdit, onChange }: {
+function RuleEditor({ rule: r, tz, canEdit, onChange }: {
   rule: PackageRule
+  tz: string
   canEdit: boolean
   onChange: (patch: Partial<PackageRule>) => void
 }) {
@@ -193,7 +218,7 @@ function RuleEditor({ rule: r, canEdit, onChange }: {
       {auto && (
         <Group gap="sm" align="flex-end" wrap="wrap">
           <DayPicker label="Window days" days={r.windowDays} canEdit={canEdit} onChange={(windowDays) => onChange({ windowDays })} />
-          <Select label="Starts (server time)" w={170} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
+          <Select label={startsLabel(tz)} w={startsWidth(tz)} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
             value={String(r.windowStartMinute - (r.windowStartMinute % 30))}
             onChange={(v) => v && onChange({ windowStartMinute: Number(v) })} />
           <NumberInput label="Lasts (hours)" w={130} min={0.5} max={24} step={0.5} disabled={!canEdit}
@@ -209,7 +234,7 @@ function RuleEditor({ rule: r, canEdit, onChange }: {
           label="Runs asked for by hand need a second admin"
           description="Automatic runs in the window do not: the rule is their approval." />
       )}
-      <ReleaseEditor rule={r} canEdit={canEdit} onChange={onChange} />
+      <ReleaseEditor rule={r} tz={tz} canEdit={canEdit} onChange={onChange} />
     </Stack>
   )
 }
@@ -249,8 +274,9 @@ function DayPicker({ days, label, canEdit, onChange }: {
  * takes hours and reboots, and only after the release has been offered for a
  * while.
  */
-function ReleaseEditor({ rule, canEdit, onChange }: {
+function ReleaseEditor({ rule, tz, canEdit, onChange }: {
   rule: PackageRule
+  tz: string
   canEdit: boolean
   onChange: (patch: Partial<PackageRule>) => void
 }) {
@@ -272,7 +298,7 @@ function ReleaseEditor({ rule, canEdit, onChange }: {
           <Group gap="sm" align="flex-end" wrap="wrap">
             <DayPicker label="Release window days" days={r.releaseWindowDays} canEdit={canEdit}
               onChange={(releaseWindowDays) => set({ releaseWindowDays })} />
-            <Select label="Starts (server time)" w={170} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
+            <Select label={startsLabel(tz)} w={startsWidth(tz)} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
               aria-label="Release window starts"
               value={String(r.releaseWindowStartMinute - (r.releaseWindowStartMinute % 30))}
               onChange={(v) => v && set({ releaseWindowStartMinute: Number(v) })} />

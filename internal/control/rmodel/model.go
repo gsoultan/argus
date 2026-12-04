@@ -600,6 +600,9 @@ type GatewayPolicy struct {
 	// ReleaseAutoResumedAt is when an admin last resumed automatic release
 	// upgrades after one failed (migration 129).
 	ReleaseAutoResumedAt *time.Time
+	// PackageTimeZone is the zone every update window runs on, "" for each
+	// server's own clock (migration 129).
+	PackageTimeZone string
 }
 
 func (m *GatewayPolicy) Schema(t *storm.Table) {
@@ -628,6 +631,7 @@ func (m *GatewayPolicy) Schema(t *storm.Table) {
 	t.CheckNamed("gateway_policy_outage_logins_after_check",
 		"outage_logins_after = ANY (ARRAY[0, 5, 15, 60])")
 	t.Col(&m.OutageLoginsGroups).Default("ARRAY['sudo'::text, 'wheel'::text, 'admin'::text]")
+	t.Col(&m.PackageTimeZone).Default("''::text")
 }
 
 // HostKeyPin is table host_key_pins.

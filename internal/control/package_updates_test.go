@@ -1365,3 +1365,59 @@ func TestUnfinishedRefusal(t *testing.T) {
 		t.Error("reboot refused with nothing unfinished")
 	}
 }
+
+// With a time zone set for the organization, a window opens by that zone,
+// not by the server's clock: a server seven hours ahead of UTC starts its run
+// in a window that is open now in UTC and long shut on its own clock.
+func TestPackageAutomaticRunOnTheOrganizationsZone(t *testing.T) {
+	e := packagesAPI(t)
+	tag := unique("auto")
+	asset, cred := e.server(t, tag)
+	now := time.Now().UTC()
+	startMin := now.Hour()*60 + now.Minute() - 10
+	day := int(now.Weekday())
+	if startMin < 0 {
+		startMin += 1440
+		day = (day + 6) % 7
+	}
+	e.setRule(t, PackageRule{Tag: tag, Mode: PackagesSecurity, WindowDays: []int{day},
+		WindowStartMinute: startMin, WindowMinutes: 60, Reboot: "if_needed"})
+	rep := pkgReport(now, openssl)
+	rep.UTCOffsetMinutes = 7 * 60
+	if _, o := e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Report: rep}); o.Run != nil {
+		t.Fatalf("a run started in a window shut on the server's own clock: %+v", o.Run)
+	}
+
+	e.setTimeZone(t, "UTC")
+	rep = pkgReport(now.Add(time.Second), openssl)
+	rep.UTCOffsetMinutes = 7 * 60
+	if _, o := e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Report: rep}); o.Run == nil {
+		t.Fatal("no run started in the window open by the organization's zone")
+	}
+	if v := e.view(t, asset); v.TimeZone != "UTC" || v.ClockOffsetMinutes != 0 {
+		t.Errorf("view clock = %q %d", v.TimeZone, v.ClockOffsetMinutes)
+	}
+}
+
+// setTimeZone sets the organization's zone, and puts it back after the test.
+func (e pkgEnv) setTimeZone(t *testing.T, tz string) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := e.s.PackagePolicy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := p.TimeZone
+	p.TimeZone = tz
+	if err := p.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if err := e.s.SavePackagePolicy(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		p, _ := e.s.PackagePolicy(ctx)
+		p.TimeZone = was
+		_ = e.s.SavePackagePolicy(ctx, p)
+	})
+}

@@ -2745,6 +2745,8 @@ export interface ReleasePause {
 export interface PackagePolicy {
   rules: PackageRule[]
   holds: string[]
+  /** The one IANA zone every window runs on, such as UTC; '' or absent for each server's own clock. */
+  timeZone?: string
   /** Read only; absent when automatic release upgrades are not paused. */
   releasePause?: ReleasePause | null
 }
@@ -2876,6 +2878,10 @@ export interface PackagesView {
   report: PackageReport | null
   rule: PackageRule
   holds: string[]
+  /** The organization's zone windows run on; absent for the server's own clock. */
+  timeZone?: string
+  /** The UTC offset windows run on now, in minutes; absent from an older control plane. */
+  clockOffsetMinutes?: number
   nextWindow: string | null
   /** When the rule upgrades the release this server offers on its own; absent when it does not. */
   autoRelease?: AutoRelease | null

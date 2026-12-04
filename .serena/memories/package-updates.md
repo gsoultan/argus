@@ -148,3 +148,9 @@ zypper only through unit tests.
 - Control's `PgUpgrade` must carry every field the card reads: it re-marshals
   the report, and `notes` was silently dropped until it was added there.
 - Console: `components/server/PostgresCard.tsx` on the Updates tab.
+- Window clock: `gateway_policy.package_time_zone` ('' = each server's own
+  clock from the agent's `utc_offset_minutes`). Every window decision goes
+  through `PackagePolicy.clockOffset`/`onClock` (`package_clock.go`), never
+  `report.UTCOffsetMinutes` directly; the view sends `timeZone` and
+  `clockOffsetMinutes` so the console shows times on the same clock.
+  `time/tzdata` is embedded so zones resolve on hosts without zoneinfo.

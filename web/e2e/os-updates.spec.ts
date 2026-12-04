@@ -29,7 +29,7 @@ const rules = () => [
 ]
 
 async function stubPolicy(page: Page, paused: boolean) {
-  let policy: Record<string, unknown> = { rules: rules(), holds: ['postgresql*'] }
+  let policy: Record<string, unknown> = { rules: rules(), holds: ['postgresql*'], timeZone: 'Asia/Jakarta' }
   if (paused) {
     policy.releasePause = { runId: 'r9', hostname: 'db-02', release: '26.04', state: 'failed',
       at: new Date(Date.now() - 3 * 3600_000).toISOString() }
@@ -49,6 +49,9 @@ test('a rule upgrades major releases on its own, in a window and after a wait of
   await signIn(page)
   await page.goto('/settings?section=updates')
   await expect(page.getByText('Wait after it is offered (days)')).toBeVisible()
+  // Every window runs on the organization's one zone, and each Starts says which.
+  await expect(page.locator('input').and(page.getByLabel('Windows run on'))).toHaveValue('Asia/Jakarta')
+  await expect(page.getByText('Starts (Asia/Jakarta)').first()).toBeVisible()
   if (SHOTS) {
     await page.screenshot({ path: `${SHOTS}/settings-updates.png`, fullPage: true })
   }
@@ -77,7 +80,7 @@ test('one failed automatic major upgrade pauses the rest until resumed', async (
 test("a server's Updates tab says when its rule upgrades it", async ({ page }) => {
   const now = Date.now()
   const window = new Date(now + 12 * DAY)
-  window.setUTCHours(18, 0, 0, 0) // 01:00 the next day at +07:00
+  window.setUTCHours(18, 0, 0, 0) // 01:00 the next day in Jakarta
   while (window.getUTCDay() !== 6) window.setUTCDate(window.getUTCDate() + 1)
   await page.route('**/api/v1/assets/a-closed-healthy/packages', (r) => r.fulfill({ json: {
     hostname: 'closed-healthy', enrolled: true, reported: true, supported: true, canReboot: true, canUpgradeRelease: true,
@@ -88,7 +91,7 @@ test("a server's Updates tab says when its rule upgrades it", async ({ page }) =
       release: { distro: 'ubuntu', current: 'Ubuntu 24.04.3 LTS', version: '24.04', next: '26.04',
         next_name: 'Ubuntu 26.04.1 LTS', tool: 'do-release-upgrade' },
     },
-    rule: rules()[1], holds: ['postgresql*'], nextWindow: new Date(now + 2 * DAY).toISOString(), runs: [],
+    rule: rules()[1], holds: ['postgresql*'], timeZone: 'Asia/Jakarta', clockOffsetMinutes: 420, nextWindow: new Date(now + 2 * DAY).toISOString(), runs: [],
     autoRelease: {
       release: 'Ubuntu 26.04.1 LTS', offeredAt: new Date(now - 18 * DAY).toISOString(),
       from: new Date(now + 12 * DAY).toISOString(), nextWindow: window.toISOString(), delayDays: 30,
@@ -97,5 +100,6 @@ test("a server's Updates tab says when its rule upgrades it", async ({ page }) =
   await signIn(page)
   await page.goto('/assets/a-closed-healthy?tab=updates')
   await expect(page.getByTestId('auto-release')).toContainText('Then its rule upgrades it to Ubuntu 26.04.1 LTS')
+  await expect(page.getByTestId('auto-release')).toContainText('01:00, Asia/Jakarta time')
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/server-updates.png`, fullPage: true })
 })

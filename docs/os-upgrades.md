@@ -74,6 +74,14 @@ An automatic major upgrade is held back more than an ordinary update:
   presses **Resume automatic major upgrades** in Settings › Updates. The
   server's Updates tab says what went wrong. Upgrading by hand is not paused.
 
+**Which clock.** Window times run on each server's own clock by default, so a
+window at 02:00 is 02:00 wherever that server is. **Windows run on** at the
+top of Settings › Updates picks one time zone for the whole organization
+instead (UTC, Asia/Jakarta, any IANA zone), and then every minor and major
+window, on every server, opens at that zone's time, daylight saving
+included. Every window time on the page, and on each server's Updates tab,
+names the clock it is on.
+
 The rule is the approval, as it is for automatic update runs: an admin chose
 it, and the change is in the audit log. So is each automatic start (with how
 long the release had been offered), each end, the pause and the resume. The

@@ -60,10 +60,10 @@ func (a *API) heartbeatPackages(ctx context.Context, host string, b *PackageBeat
 	rule := policy.ruleFor(tags)
 	if b.Supported {
 		now := time.Now()
-		a.startAutomaticRun(ctx, host, assetHost, rule, policy.Holds, now)
+		a.startAutomaticRun(ctx, host, assetHost, rule, policy, now)
 		// After the ordinary run: when both are due, the updates go first,
 		// and the release upgrade starts at a check-in once they are done.
-		a.startAutomaticRelease(ctx, host, assetHost, rule, now)
+		a.startAutomaticRelease(ctx, host, assetHost, rule, policy, now)
 	}
 	o := &PackageOrders{Check: rule.Mode != PackagesOff}
 	if id, err := a.store.packageCheckAsked(ctx, host); err == nil {
@@ -87,7 +87,8 @@ func (a *API) heartbeatPackages(ctx context.Context, host string, b *PackageBeat
 // per window: inside the window, with something the rule installs waiting,
 // and nothing else going or waiting there.
 func (a *API) startAutomaticRun(ctx context.Context, host, assetHost string, rule PackageRule,
-	holds []string, now time.Time) {
+	policy PackagePolicy, now time.Time) {
+	holds := policy.Holds
 	if rule.Mode != PackagesSecurity && rule.Mode != PackagesAll {
 		return
 	}
@@ -95,7 +96,7 @@ func (a *API) startAutomaticRun(ctx context.Context, host, assetHost string, rul
 	if err != nil || report == nil || !report.Supported {
 		return
 	}
-	start, ok := rule.windowStart(now, report.UTCOffsetMinutes)
+	start, ok := rule.windowStart(now, policy.clockOffset(report, now))
 	if !ok || wanted(*report, rule.Mode, holds) == 0 {
 		return
 	}
@@ -469,12 +470,10 @@ func (a *API) packagesFor(ctx context.Context, asset Asset) (packageTarget, erro
 		return t, err
 	}
 	v.Rule, v.Holds = policy.ruleFor(asset.Tags), policy.Holds
-	offset := 0
-	if report != nil {
-		offset = report.UTCOffsetMinutes
-	}
-	v.NextWindow = v.Rule.nextWindow(time.Now(), offset)
-	if v.AutoRelease, err = a.autoReleaseFor(ctx, agent, v, time.Now()); err != nil {
+	now := time.Now()
+	v.TimeZone, v.ClockOffsetMinutes = policy.TimeZone, policy.clockOffset(report, now)
+	v.NextWindow = v.Rule.nextWindow(now, v.ClockOffsetMinutes)
+	if v.AutoRelease, err = a.autoReleaseFor(ctx, agent, v, now); err != nil {
 		return t, err
 	}
 	if v.Runs, err = a.store.PackageRunsFor(ctx, agent, 20); err != nil {
@@ -1259,5 +1258,9 @@ func describePolicy(p PackagePolicy) string {
 	if len(p.Holds) > 0 {
 		holds = "holding " + strings.Join(p.Holds, ", ")
 	}
-	return "[" + strings.Join(parts, "; ") + "; " + holds + "]"
+	clock := "each server's clock"
+	if p.TimeZone != "" {
+		clock = p.TimeZone + " time"
+	}
+	return "[" + strings.Join(parts, "; ") + "; " + holds + "; windows on " + clock + "]"
 }
