@@ -150,9 +150,15 @@ func TestMSSQLRestoreToAMoment(t *testing.T) {
 		`{"mode":"new","newName":"Sales_at","stopAt":"`+at(t0.Add(30*time.Minute))+`"}`); !strings.Contains(w.Body.String(), "not connected") {
 		t.Fatalf("a moment inside the log: %d %s", w.Code, w.Body)
 	}
-	// Not on another engine.
-	if why := (&API{store: s}).stopAtRule(ctx, Database{Engine: tunnel.EngineMySQL}, log, t0.Add(30*time.Minute)); !strings.Contains(why, "only SQL Server") {
+	// MySQL's binary log stops at a moment too; Postgres's chain does not.
+	if log, err = s.Backup(ctx, log.ID); err != nil {
+		t.Fatal(err)
+	}
+	if why := (&API{store: s}).stopAtRule(ctx, Database{Engine: tunnel.EngineMySQL}, log, t0.Add(30*time.Minute)); why != "" {
 		t.Fatalf("a moment on MySQL: %q", why)
+	}
+	if why := (&API{store: s}).stopAtRule(ctx, Database{Engine: tunnel.EnginePostgres}, log, t0.Add(30*time.Minute)); !strings.Contains(why, "only SQL Server, MySQL and MariaDB") {
+		t.Fatalf("a moment on Postgres: %q", why)
 	}
 	// The moment is kept with the restore, and said in its description.
 	moment := t0.Add(30 * time.Minute)

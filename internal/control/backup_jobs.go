@@ -182,10 +182,10 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 
 // planBackup settles what a backup will be before it starts: what an
 // incremental or differential builds on, or a full when there is nothing
-// to build on yet. Postgres and SQL Server have chains; anything else
-// takes full backups only.
+// to build on yet. Postgres, SQL Server, MySQL and MariaDB have chains;
+// anything else takes full backups only.
 func (a *API) planBackup(ctx context.Context, db Database, plan BackupPlan) BackupPlan {
-	if db.Engine != tunnel.EnginePostgres && db.Engine != tunnel.EngineMSSQL {
+	if !engineChains(db.Engine) {
 		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
 	}
 	plan = plan.normalFor(db.Engine)
@@ -199,6 +199,9 @@ func (a *API) planBackup(ctx context.Context, db Database, plan BackupPlan) Back
 		note := "There was no whole-server full backup to build on yet, so this is a full backup"
 		if db.Engine == tunnel.EngineMSSQL {
 			note = "There was no full backup in SQL Server's backup chain to build on yet, so this is a full backup"
+		}
+		if db.Engine == tunnel.EngineMySQL {
+			note = "There was no full backup with a binary log position to build on yet, so this is a full backup"
 		}
 		return BackupPlan{Kind: tunnel.BackupKindFull, Format: chain, Note: note}
 	}

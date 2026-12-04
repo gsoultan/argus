@@ -248,9 +248,15 @@ Postgres's own local socket.
   copy holds the same tables, views, routines, triggers and events, and
   only then empties it; the copy needs as much room again on the server.
   The agent passes the password in a 0600 option file, never on the
-  command line. Differentials
-  and incrementals of MySQL are not in Argus yet. MongoDB takes no backups
-  in Argus yet.
+  command line. Where the server keeps a binary log in ROW format,
+  differentials and incrementals copy it: a full records the binary log
+  position it was taken at, and each later backup flushes the log and
+  copies the closed files with `mysqlbinlog --read-from-remote-server`. A
+  restore loads the full and replays only that database's changes from
+  each part, renamed if it goes into a new database, and can stop at any
+  second inside the last one (`--stop-datetime`). A purged log file or a
+  different server makes the next run a full, which says why. MongoDB
+  takes no backups in Argus yet.
 - **Change capture** (Postgres, SQL Server, MySQL / MariaDB and MongoDB) lists every replication slot on the
   server, who reads it now or last read it (application, address, the Argus
   server there), the WAL each keeps and how fast it grows, and when the disk

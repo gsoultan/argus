@@ -304,10 +304,10 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		return
 	}
 	plan := BackupPlan{Kind: in.Kind, Format: in.Format}.normalFor(db.Engine)
-	chains := db.Engine == tunnel.EnginePostgres || db.Engine == tunnel.EngineMSSQL
+	chains := engineChains(db.Engine)
 	if (!chains && (plan.Kind != tunnel.BackupKindFull || plan.Format != tunnel.BackupFormatLogical)) ||
 		(chains && plan.Format != tunnel.BackupFormatLogical && plan.Format != tunnel.ChainFormat(db.Engine)) {
-		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later and SQL Server, for now; this database takes full backups")
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, SQL Server, MySQL and MariaDB, for now; this database takes full backups")
 		return
 	}
 	if in.Destination == "" {
@@ -534,8 +534,8 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	if in.IncrEvery != nil {
 		next.IncrEvery = *in.IncrEvery
 	}
-	if next.Chains() && db.Engine != tunnel.EnginePostgres && db.Engine != tunnel.EngineMSSQL {
-		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later and SQL Server, for now; "+db.Name+" is "+engineName(db.Engine))
+	if next.Chains() && !engineChains(db.Engine) {
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, SQL Server, MySQL and MariaDB, for now; "+db.Name+" is "+engineName(db.Engine))
 		return
 	}
 	if !before.Exists && in.TestEvery == nil {
@@ -622,8 +622,8 @@ func describeChecks(c []tunnel.TestCheck) string {
 // must be inside this log backup, after the backup it builds on. The agent
 // checks again against the log itself.
 func (a *API) stopAtRule(ctx context.Context, db Database, b DatabaseBackup, t time.Time) string {
-	if db.Engine != tunnel.EngineMSSQL {
-		return "only SQL Server restores to a moment between backups"
+	if db.Engine != tunnel.EngineMSSQL && db.Engine != tunnel.EngineMySQL {
+		return "only SQL Server, MySQL and MariaDB restore to a moment between backups"
 	}
 	if b.Kind != tunnel.BackupKindIncremental || b.BaseID == "" {
 		return "a restore to a moment starts from the log backup taken after it"
@@ -845,4 +845,14 @@ func (a *API) restoreDenied(ctx context.Context, requestID, decidedBy, note stri
 	_ = a.store.SetRestoreState(ctx, rs.ID, "denied", "approval", "")
 	a.auditDB(ctx, "db.restore_denied", "notice", decidedBy, rs.Hostname,
 		fmt.Sprintf("Denied replacing %s from backup %s, asked by %s: %s", rs.DBName, rs.BackupID, rs.RequestedBy, note))
+}
+
+// engineChains says whether an engine takes differential and incremental
+// backups that build on a full.
+func engineChains(engine string) bool {
+	switch engine {
+	case tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL:
+		return true
+	}
+	return false
 }

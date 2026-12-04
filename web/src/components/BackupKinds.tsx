@@ -39,7 +39,8 @@ export function KindBadge({ kind, size = 'xs' }: { kind: BackupKind; size?: 'xs'
   )
 }
 
-/** The span a SQL Server log backup can be stopped inside (STOPAT): after
+/** The span a SQL Server log backup (STOPAT) or a MySQL binary log backup
+ *  (--stop-datetime) can be stopped inside: after
  *  the backup it builds on started, up to when it finished. Null for any
  *  other backup. */
 export function stopWindow(backups: DatabaseBackup[], b: DatabaseBackup): { from: string; to: string } | null {

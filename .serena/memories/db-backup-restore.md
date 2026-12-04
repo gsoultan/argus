@@ -190,9 +190,9 @@ a cluster member. Starting one needs org admin/owner plus DBA.
 
 ## Backup types and chains (2026-12)
 
-Full, differential, incremental. Design: `plans/backup-types`. Postgres
-first; SQL Server, MySQL and MongoDB stay logical full only (the routes
-refuse anything else).
+Full, differential, incremental. Design: `plans/backup-types`. Postgres,
+SQL Server and MySQL/MariaDB have chains (`engineChains` in
+`control/backup_routes.go`); MongoDB stays logical full only.
 
 - Formats: `logical` (pg_dump of one database, any version) and `physical`
   (whole server, `pg_basebackup -F tar -X fetch`, PG >= `tunnel.PhysicalMinMajor`
@@ -266,8 +266,9 @@ backup is restored from parts.
 
 ## MySQL fulls (2026-12)
 
-`agent/backup_mysql.go`, format `mysql-sql` in the archive header, kind full,
-format logical only (tunnel `Validate` refuses anything else for MySQL).
+`agent/backup_mysql.go`, format `mysql-sql` in the archive header. Backup
+format logical, or native for a full that keeps its binlog position and
+for binlog differentials/incrementals; tunnel `Validate` refuses physical.
 
 - Dump: `mysqldump --defaults-file=<0600 file in a 0700 temp dir>
   --single-transaction --quick --routines --triggers --events --hex-blob
@@ -292,9 +293,41 @@ format logical only (tunnel `Validate` refuses anything else for MySQL).
   (ERROR 1359). MySQL 8 writes the names bare.
 - Credentials: the grant's ConfigPath option file, else root over the
   socket (`adminConn`). Never on argv.
-- No test restores, presets, or diff/incr rows in the console (`isPG`,
-  `isMy` in DatabaseBackups.tsx); `restoreNameOk(name, engine)` mirrors
-  `tunnel.ValidMySQLDB`.
+- No test restores in the console (`isPG` in DatabaseBackups.tsx);
+  `restoreNameOk(name, engine)` mirrors `tunnel.ValidMySQLDB`.
 - Tests: agent `TestMySQLBackupAndRestore` (needs
   `ARGUS_TEST_MYSQL_SOCKET`), control `mysql_backup_test.go`, vitest
   "MySQL backups" in backupTests.test.tsx.
+
+## MySQL binlog chains (2026-12)
+
+`agent/backup_mysql_chain.go`. A native full runs mysqldump with
+`--source-data=2` (`--master-data=2` on MariaDB and MySQL < 8.0.26), reads
+the position from the dump head (`myHead`; 8.0.46 still writes CHANGE
+MASTER) and keeps `myChainInfo{End}` in the `<id>.manifest`. A
+differential/incremental (`myBinlogDump`) does FLUSH BINARY LOGS, fetches
+the closed files from base.End.File on with `mysqlbinlog
+--read-from-remote-server --raw`, and tars them (metadata
+`argus-binlog.json` first, magic `\xfebin`), format `mysql-binlog`.
+`myPlan` falls back to a full with a note when there is no base, the
+server (`@@server_uuid`, or `server_id@hostname` on MariaDB) differs, or a
+file was purged.
+
+- Needs log_bin on and binlog_format ROW (`myBinlogWhy` -> catalog
+  Physical/PhysicalWhy): statement or MIXED events cannot be filtered to one
+  database or moved to another name. mysqlbinlog must match the server's
+  flavour (`myToolIsMariaDB` resolves the symlink; MariaDB's prints no
+  "MariaDB" in --version).
+- Restore (`myLoadChain`): load the full, then per part `mysqlbinlog
+  --start-position --rewrite-db=src->target --database=X [--skip-gtids on
+  MySQL] [--stop-datetime on the last part]` | `mysql --binary-mode`.
+  `--database` is applied after the rewrite on MySQL (target name) and
+  before it on MariaDB (source name). `--stop-datetime` is read in the
+  local zone. `myGuardLog` refuses a log with a statement naming src from
+  another default database.
+- `myDefaults` puts `default-character-set` under [mysql]/[mysqldump], not
+  [client]: mysqlbinlog rejects it.
+- Stop at a moment: `GrantRestore.StopAt`, control `stopAtRule` (MSSQL or
+  MySQL, an incremental with a base, time in (base.StartedAt, FinishedAt]).
+- Tests: agent `TestMySQLChainBacksUpAndRestoresEachMoment` (both servers),
+  `TestMySQLDumpPosition`, `TestMySQLGuardScan`.
