@@ -183,8 +183,11 @@ const BUDGET_KB = {
    * has, read once, hiding the sidebar entries and routes of the rest.
    * 331.53 kB (331.45 before) with the SectionCard levelling rule, which
    * replaced cards' fixed height 100% so they stop clipping their content.
+   * 331.7 kB with the Database proxy tab (331.53 before): its name in the
+   * server tab list and its label, which the shell's search rule reads. The
+   * tab itself is in the asset route's chunk.
    */
-  overview: 331.7,
+  overview: 331.8,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
