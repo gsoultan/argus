@@ -3,12 +3,16 @@ import {
   ActionIcon, Alert, Button, Group, NumberInput, Select, Skeleton, Stack, Switch, TagsInput, Text, TextInput,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconArrowDown, IconArrowUp, IconPackage, IconPlus, IconTrash } from '@tabler/icons-react'
+import { IconArrowBigUpLines, IconArrowDown, IconArrowUp, IconPackage, IconPlus, IconTrash } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
+import { relTime } from '~/components/primitives'
 import { hhmm, MODE_LABEL } from '~/components/server/UpdatesTab'
-import { isConfigured, type PackageMode, type PackagePolicy, type PackageReboot, type PackageRule } from '~/lib/live'
+import {
+  isConfigured, type PackageMode, type PackagePolicy, type PackageReboot, type PackageReleaseMode, type PackageRule,
+  type ReleasePause,
+} from '~/lib/live'
 import { run } from '~/lib/notify'
-import { packagePolicyQuery, useSavePackagePolicy } from '~/lib/packageQueries'
+import { packagePolicyQuery, useResumeReleaseUpgrades, useSavePackagePolicy } from '~/lib/packageQueries'
 import { FS, SP } from '~/theme'
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -20,7 +24,23 @@ const MODE_HELP: Record<PackageMode, string> = {
   all: 'Install every update in the window.',
 }
 
-const START_TIMES = Array.from({ length: 48 }, (_, i) => ({ value: String(i * 30), label: hhmm(i * 30) }))
+const RELEASE_HELP: Record<PackageReleaseMode, string> = {
+  manual: "When a server offers a new release, its Updates tab says so and an admin upgrades it from there.",
+  auto: 'Argus upgrades each server to its next release in the release window, once the release has been offered for the days below. Every package moves to the new release and the server reboots into it.',
+}
+
+/** A rule's release part, filled as the control plane fills it for a rule that has none. */
+export function releaseOf(r: PackageRule) {
+  return {
+    release: r.release ?? 'manual',
+    releaseWindowDays: r.releaseWindowDays ?? [0],
+    releaseWindowStartMinute: r.releaseWindowStartMinute ?? 120,
+    releaseWindowMinutes: r.releaseWindowMinutes ?? 240,
+    releaseDelayDays: r.releaseDelayDays ?? 30,
+  }
+}
+
+const START_TIMES =Array.from({ length: 48 }, (_, i) => ({ value: String(i * 30), label: hhmm(i * 30) }))
 
 /**
  * Settings › Updates: what Argus does about operating system updates, per
@@ -63,7 +83,8 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
     ...p,
     rules: [...tagged, {
       position: tagged.length, tag: '', mode: 'security', windowDays: [0], windowStartMinute: 120, windowMinutes: 120,
-      reboot: 'never', needsApproval: false, id: `new-${Date.now()}`,
+      reboot: 'never', needsApproval: false, id: `new-${Date.now()}`, release: 'manual', releaseWindowDays: [0],
+      releaseWindowStartMinute: 120, releaseWindowMinutes: 240, releaseDelayDays: 30,
     } as PackageRule, ...(def ? [def] : [])],
   })
 
@@ -83,6 +104,7 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
 
   return (
     <Stack gap="sm">
+      {saved.releasePause && <PausedReleases pause={saved.releasePause} canEdit={canEdit} />}
       {canEdit && changed && (
         <Alert color="amber" p="xs">
           <Group justify="space-between" gap="sm">
@@ -145,7 +167,9 @@ export function PackageUpdateSettings({ canEdit }: { canEdit: boolean }) {
       <SectionCard title="Tell me">
         <Text size={FS.body} c="dimmed" lh={1.5}>
           New security updates, a run that failed or was interrupted, a server waiting for a reboot, and a run waiting
-          for approval: in the bell under Servers and Approvals, like other server alerts. Every run is in Activity.
+          for approval: in the bell under Servers and Approvals, like other server alerts. An automatic major upgrade
+          that fails is one of those, and it also pauses the others until someone resumes them here. Every run, and
+          every automatic start, is in Activity.
         </Text>
       </SectionCard>
     </Stack>
@@ -161,29 +185,14 @@ function RuleEditor({ rule: r, canEdit, onChange }: {
   return (
     <Stack gap="xs">
       <Group gap="sm" align="flex-end" wrap="wrap">
-        <Select label="Automatic updates" allowDeselect={false} disabled={!canEdit} value={r.mode} w={220}
+        <Select label="Minor updates" allowDeselect={false} disabled={!canEdit} value={r.mode} w={220}
           data={(Object.keys(MODE_LABEL) as PackageMode[]).map((m) => ({ value: m, label: MODE_LABEL[m] }))}
           onChange={(m) => m && onChange({ mode: m as PackageMode, ...(m !== 'off' && m !== 'notify' && r.windowDays.length === 0 ? { windowDays: [0] } : {}) })} />
         <Text size={FS.meta} c="dimmed" pb={8} style={{ flex: '1 1 260px' }}>{MODE_HELP[r.mode]}</Text>
       </Group>
       {auto && (
         <Group gap="sm" align="flex-end" wrap="wrap">
-          <Stack gap={SP.hair}>
-            <Text size={FS.meta} fw={500}>Window days</Text>
-            <Group gap={SP.tight} role="group" aria-label="Window days">
-              {DAYS.map((d, i) => {
-                const on = r.windowDays.includes(i)
-                return (
-                  <Button key={d} size="compact-xs" variant={on ? 'filled' : 'default'} disabled={!canEdit} aria-pressed={on}
-                    onClick={() => onChange({
-                      windowDays: on ? r.windowDays.filter((x) => x !== i) : [...r.windowDays, i].sort((a, b) => a - b),
-                    })}>
-                    {d}
-                  </Button>
-                )
-              })}
-            </Group>
-          </Stack>
+          <DayPicker label="Window days" days={r.windowDays} canEdit={canEdit} onChange={(windowDays) => onChange({ windowDays })} />
           <Select label="Starts" w={100} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
             value={String(r.windowStartMinute - (r.windowStartMinute % 30))}
             onChange={(v) => v && onChange({ windowStartMinute: Number(v) })} />
@@ -200,6 +209,107 @@ function RuleEditor({ rule: r, canEdit, onChange }: {
           label="Runs asked for by hand need a second admin"
           description="Automatic runs in the window do not: the rule is their approval." />
       )}
+      <ReleaseEditor rule={r} canEdit={canEdit} onChange={onChange} />
     </Stack>
+  )
+}
+
+function DayPicker({ days, label, canEdit, onChange }: {
+  days: number[]
+  label: string
+  canEdit: boolean
+  onChange: (days: number[]) => void
+}) {
+  return (
+    <Stack gap={SP.hair}>
+      <Text size={FS.meta} fw={500}>{label}</Text>
+      <Group gap={SP.tight} role="group" aria-label={label}>
+        {DAYS.map((d, i) => {
+          const on = days.includes(i)
+          return (
+            <Button key={d} size="compact-xs" variant={on ? 'filled' : 'default'} disabled={!canEdit} aria-pressed={on}
+              onClick={() => onChange(on ? days.filter((x) => x !== i) : [...days, i].sort((a, b) => a - b))}>
+              {d}
+            </Button>
+          )
+        })}
+      </Group>
+    </Stack>
+  )
+}
+
+/**
+ * Major upgrades: what a rule does when its servers offer the next release of
+ * their operating system. In a window of its own, since a release upgrade
+ * takes hours and reboots, and only after the release has been offered for a
+ * while.
+ */
+function ReleaseEditor({ rule, canEdit, onChange }: {
+  rule: PackageRule
+  canEdit: boolean
+  onChange: (patch: Partial<PackageRule>) => void
+}) {
+  const r = releaseOf(rule)
+  const off = rule.mode === 'off'
+  const set = (patch: Partial<PackageRule>) => onChange({ ...r, ...patch })
+  return (
+    <Stack gap="xs" pt="xs" style={{ borderTop: '1px solid var(--mantine-color-default-border)' }}>
+      <Group gap="sm" align="flex-end" wrap="wrap">
+        <Select label="Major upgrades" allowDeselect={false} disabled={!canEdit || off} value={off ? 'manual' : r.release} w={220}
+          data={[{ value: 'manual', label: 'By hand' }, { value: 'auto', label: 'Automatically' }]}
+          onChange={(m) => m && set({ release: m as PackageReleaseMode, ...(m === 'auto' && r.releaseWindowDays.length === 0 ? { releaseWindowDays: [0] } : {}) })} />
+        <Text size={FS.meta} c="dimmed" pb={8} style={{ flex: '1 1 260px' }}>
+          {off ? 'Set minor updates to notify or more first: Argus has to look for updates to see a new release.' : RELEASE_HELP[r.release]}
+        </Text>
+      </Group>
+      {r.release === 'auto' && !off && (
+        <>
+          <Group gap="sm" align="flex-end" wrap="wrap">
+            <DayPicker label="Release window days" days={r.releaseWindowDays} canEdit={canEdit}
+              onChange={(releaseWindowDays) => set({ releaseWindowDays })} />
+            <Select label="Starts" w={100} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
+              aria-label="Release window starts"
+              value={String(r.releaseWindowStartMinute - (r.releaseWindowStartMinute % 30))}
+              onChange={(v) => v && set({ releaseWindowStartMinute: Number(v) })} />
+            <NumberInput label="Lasts (hours)" w={120} min={2} max={24} step={1} disabled={!canEdit}
+              aria-label="Release window lasts (hours)" value={r.releaseWindowMinutes / 60}
+              onChange={(v) => set({ releaseWindowMinutes: Math.round(Number(v || 2) * 60) })} />
+            <NumberInput label="Wait after it is offered (days)" w={220} min={0} max={365} step={1} disabled={!canEdit}
+              value={r.releaseDelayDays} onChange={(v) => set({ releaseDelayDays: Math.max(0, Math.round(Number(v || 0))) })} />
+          </Group>
+          <Text size={FS.meta} c="dimmed" lh={1.5}>
+            Only a server that is ready is upgraded, by the same checks as its Upgrade button: nothing waiting for a
+            reboot, enough disk, an agent new enough. Its minor updates go first when both are due. One server at a
+            time across the organization, and one that fails pauses the rest until an admin resumes them here. To keep
+            a server out, give it a tag whose rule upgrades by hand.
+          </Text>
+        </>
+      )}
+    </Stack>
+  )
+}
+
+/** Automatic major upgrades stopped by one that failed, and the way to go on. */
+function PausedReleases({ pause: p, canEdit }: { pause: ReleasePause; canEdit: boolean }) {
+  const resume = useResumeReleaseUpgrades()
+  return (
+    <Alert color="rose" icon={<IconArrowBigUpLines size={16} />} title="Automatic major upgrades are paused" data-testid="release-paused">
+      <Stack gap={SP.cozy}>
+        <Text size={FS.body} lh={1.5}>
+          The automatic upgrade of {p.hostname} to {p.release} {p.state === 'failed' ? 'failed' : 'was interrupted'} {relTime(p.at)}.
+          No other server starts one until this is resumed, so look at what went wrong on its Updates tab first.
+          Upgrading by hand is not paused.
+        </Text>
+        {canEdit && (
+          <Group>
+            <Button size="xs" color="rose" variant="white" loading={resume.isPending}
+              onClick={() => void run(() => resume.mutateAsync(),
+                { failure: 'Not resumed', success: ['Major upgrades resumed', 'The next server that is ready goes in its release window.'] })}>
+              Resume automatic major upgrades
+            </Button>
+          </Group>
+        )}
+      </Stack>
+    </Alert>
   )
 }

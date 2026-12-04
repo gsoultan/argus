@@ -6,13 +6,14 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endedIds, refreshAfterChange, useOnRunsEnded } from '~/lib/afterChange'
 import {
-  IconAlertTriangle, IconArrowBigUpLines, IconCheck, IconCircleDashed, IconFolderOff, IconPackage, IconPower, IconRefresh, IconX,
+  IconAlertTriangle, IconArrowBigUpLines, IconCalendarClock, IconCheck, IconCircleDashed, IconFolderOff, IconPackage, IconPower, IconRefresh,
+  IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { absTime, AssetDialogTitle, relTime, Stat, inSentence } from '~/components/primitives'
 import {
   isConfigured,
-  type AptRefused, type AptUnreachable, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
+  type AptRefused, type AptUnreachable, type AutoRelease, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
   type StrandedPackages,
 } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
@@ -455,6 +456,7 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
             release, and Argus calls it done only once the server says it is on {rel.next_name}.
           </Text>
         )}
+        {v.autoRelease && <AutoReleaseNote auto={v.autoRelease} offset={v.report?.utc_offset_minutes ?? 0} />}
         {rel.stranded && rel.stranded.count > 0 && (
           <Stranded stranded={rel.stranded} release={rel} asset={asset} canEdit={canEdit} busy={busy} />
         )}
@@ -468,6 +470,47 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
       )}
     </SectionCard>
   )
+}
+
+/**
+ * What the server's rule will do about this release on its own: when, what
+ * still stands in the way, or that automatic major upgrades are paused.
+ */
+function AutoReleaseNote({ auto: a, offset }: { auto: AutoRelease; offset: number }) {
+  if (a.paused) {
+    return (
+      <Alert color="rose" p="xs" data-testid="auto-release">
+        <Text size={FS.body} lh={1.5}>
+          Its rule upgrades it automatically, but automatic major upgrades are paused: the one on {a.paused.hostname}
+          {' '}{a.paused.state === 'failed' ? 'failed' : 'was interrupted'} {relTime(a.paused.at)}. An admin resumes them in
+          Settings, Updates.
+        </Text>
+      </Alert>
+    )
+  }
+  const when = a.nextWindow ? `${serverDate(a.nextWindow, offset)}, server time` : 'its next release window'
+  const offered = a.offeredAt
+    ? <>Offered {relTime(a.offeredAt)}; its rule waits {a.delayDays === 1 ? 'a day' : `${a.delayDays} days`}. </>
+    : null
+  return (
+    <Alert color={a.waiting ? 'amber' : 'azure'} p="xs" data-testid="auto-release" icon={<IconCalendarClock size={16} />}
+      title={a.waiting ? 'Upgrades automatically once ready' : `Upgrades automatically: ${when}`}>
+      <Text size={FS.body} lh={1.5}>
+        {offered}
+        {a.waiting
+          ? <>Its rule upgrades it to {a.release} on its own, but not yet: {a.waiting}.</>
+          : <>Then its rule upgrades it to {a.release} in its release window, if it is still ready.</>}
+        {' '}One server at a time in your organization. To keep this one out, give it a tag whose rule upgrades by hand.
+      </Text>
+    </Alert>
+  )
+}
+
+/** A moment by the server's own clock, with its date: "Sun 20 Dec 01:00". */
+function serverDate(iso: string, offsetMinutes: number): string {
+  const d = new Date(new Date(iso).getTime() + offsetMinutes * 60_000)
+  const month = d.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })
+  return `${DAY[d.getUTCDay()]} ${d.getUTCDate()} ${month} ${hhmm(d.getUTCHours() * 60 + d.getUTCMinutes())}`
 }
 
 /**
@@ -1113,7 +1156,7 @@ function ActiveRun({ run: r, canEdit, heardAt, expectedMs }: { run: PackageRun; 
         {started && <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs} prefix="· " size={FS.meta}
           unknown="No run like this has finished in your organization yet, so there is nothing to go by. The next one will have an estimate." />}</Group>}
       description={reboot || release || own
-        ? `${release ? `To ${r.release ?? 'the next release'} · ` : ''}Asked by ${r.requestedBy} ${relTime(r.requestedAt)}`
+        ? `${release ? `To ${r.release ?? 'the next release'} · ` : ''}${r.trigger === 'automatic' ? 'Started by its rule' : `Asked by ${r.requestedBy}`} ${relTime(r.requestedAt)}`
         : `${runTitle(r)} · ${r.trigger === 'automatic' ? 'started by its rule' : `asked by ${r.requestedBy}`} ${relTime(r.requestedAt)}${r.reboot === 'if_needed' ? ' · reboot if needed' : ''}`}
       action={<RunActions run={r} canEdit={canEdit} />}>
       {!started ? (

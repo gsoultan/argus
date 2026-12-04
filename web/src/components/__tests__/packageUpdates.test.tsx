@@ -25,6 +25,7 @@ const live = vi.hoisted(() => ({
   savePackagePolicy: vi.fn(),
   packageFleet: vi.fn(),
   startPackageRuns: vi.fn(),
+  resumeReleaseUpgrades: vi.fn(),
 }))
 
 const dbs = vi.hoisted(() => ({ databasesOnAsset: vi.fn() }))
@@ -459,6 +460,28 @@ describe('Release upgrade', () => {
       { mode: 'release_upgrade', release: '24.04', reboot: 'if_needed' }))
   })
 
+  it('says when its rule upgrades it on its own', async () => {
+    const day = 24 * 3600_000
+    live.assetPackages.mockResolvedValue(ready({}, { autoRelease: {
+      release: 'Ubuntu 24.04.1 LTS', offeredAt: new Date(Date.now() - 2 * day).toISOString(),
+      from: new Date(Date.now() + 12 * day).toISOString(), nextWindow: new Date(Date.now() + 13 * day).toISOString(), delayDays: 14,
+    } }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    const note = await screen.findByTestId('auto-release')
+    expect(note.textContent).toMatch(/Upgrades automatically: \w{3} \d+ \w{3} \d\d:\d\d, server time/)
+    expect(note.textContent).toMatch(/Offered 2d ago; its rule waits 14 days\. Then its rule upgrades it to Ubuntu 24\.04\.1 LTS/)
+    expect(note.textContent).toMatch(/give it a tag whose rule upgrades by hand/)
+  })
+
+  it('says automatic upgrades are paused, and why', async () => {
+    live.assetPackages.mockResolvedValue(ready({}, { autoRelease: {
+      release: 'Ubuntu 24.04.1 LTS', offeredAt: null, from: null, nextWindow: null, delayDays: 30,
+      paused: { runId: 'r9', hostname: 'db-02', release: '24.04', state: 'interrupted', at: new Date().toISOString() },
+    } }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect((await screen.findByTestId('auto-release')).textContent).toMatch(/paused: the one on db-02 was interrupted/)
+  })
+
   it('says what stands in the way, with no way to start', async () => {
     live.assetPackages.mockResolvedValue(ready({
       blockers: ['reboot it first: an update already installed waits for a reboot',
@@ -778,6 +801,49 @@ describe('PackageUpdateSettings', () => {
     renderWith(<PackageUpdateSettings canEdit={false} />)
     expect(((await screen.findByLabelText('Servers tagged')) as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByRole('button', { name: 'Add rule' })).toBeNull()
+  })
+  it('turns on automatic major upgrades with a release window and a wait of its own', async () => {
+    live.packagePolicy.mockResolvedValue(policy())
+    live.savePackagePolicy.mockImplementation(async (p: PackagePolicy) => p)
+    renderWith(<PackageUpdateSettings canEdit />)
+    // The rule for every other server is drawn first.
+    const majors = (await screen.findAllByLabelText('Major upgrades')).filter((el) => el.tagName === 'INPUT')
+    // Rules from before major upgrades read as by hand, with nothing more to set.
+    expect((majors[0] as HTMLInputElement).value).toBe('By hand')
+    expect(screen.queryByLabelText('Wait after it is offered (days)')).toBeNull()
+    fireEvent.click(majors[0]!)
+    fireEvent.click((await screen.findAllByRole('option', { name: 'Automatically', hidden: true }))[0]!)
+    const wait = await screen.findByLabelText('Wait after it is offered (days)')
+    expect((wait as HTMLInputElement).value).toBe('30')
+    fireEvent.change(wait, { target: { value: '14' } })
+    expect(screen.getByText(/one that fails pauses the rest/)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(live.savePackagePolicy).toHaveBeenCalled())
+    const sent = live.savePackagePolicy.mock.calls[0]![0] as PackagePolicy
+    expect(sent.rules[1]).toMatchObject({ tag: '', release: 'auto', releaseDelayDays: 14, releaseWindowDays: [0],
+      releaseWindowStartMinute: 120, releaseWindowMinutes: 240 })
+    expect(sent.rules[0]!.release ?? 'manual').toBe('manual')
+  })
+
+  it('keeps major upgrades by hand on a rule that does not look for updates', async () => {
+    const p = policy()
+    p.rules[1]!.mode = 'off'
+    live.packagePolicy.mockResolvedValue(p)
+    renderWith(<PackageUpdateSettings canEdit />)
+    const majors = (await screen.findAllByLabelText('Major upgrades')).filter((el) => el.tagName === 'INPUT')
+    expect((majors[0] as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByText(/Argus has to look for updates to see a new release/)).toBeTruthy()
+  })
+
+  it('says which upgrade paused the others, and resumes them', async () => {
+    live.packagePolicy.mockResolvedValue({ ...policy(), releasePause: {
+      runId: 'r9', hostname: 'db-02', release: '26.04', state: 'failed', at: new Date().toISOString() } })
+    live.resumeReleaseUpgrades.mockResolvedValue({ resumed: true })
+    renderWith(<PackageUpdateSettings canEdit />)
+    expect(await screen.findByText('Automatic major upgrades are paused')).toBeTruthy()
+    expect(screen.getByText(/upgrade of db-02 to 26.04 failed/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Resume automatic major upgrades' }))
+    await waitFor(() => expect(live.resumeReleaseUpgrades).toHaveBeenCalled())
   })
 })
 

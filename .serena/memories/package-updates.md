@@ -70,6 +70,19 @@ fixture.
 - Several servers: one batch, one at a time in the order picked; a failed or
   interrupted run cancels the ones after it (`advanceBatch`).
 
+- Automatic release upgrades (migration 129, `package_release_auto.go`): a
+  rule's `release` is manual or auto, with its own window (>= 2 h) and
+  `release_delay_days` counted from `agents.release_offered_at`, which
+  `noteReleaseOffered` sets when a report first offers that Next (a failed
+  check changes nothing). `releaseDue` is the whole decision and is shared
+  with the Updates tab's `autoRelease`. Started after the ordinary run on the
+  same heartbeat, so updates go first; the one-per-window index now includes
+  `mode = 'release_upgrade'` so the two do not take each other's turn.
+  `startAutoRelease` takes a per-schema advisory lock and refuses while any
+  release_upgrade is pending in the organization or a failed/interrupted
+  automatic one is newer than `gateway_policy.release_auto_resumed_at`
+  (POST settings/package-updates/release-resume). No snapshot is taken.
+
 ## Things that bit
 
 - `apt-get update` exits 0 when every mirror fails; `aptFetchFailed` reads the

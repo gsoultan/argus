@@ -59,7 +59,11 @@ func (a *API) heartbeatPackages(ctx context.Context, host string, b *PackageBeat
 	}
 	rule := policy.ruleFor(tags)
 	if b.Supported {
-		a.startAutomaticRun(ctx, host, assetHost, rule, policy.Holds, time.Now())
+		now := time.Now()
+		a.startAutomaticRun(ctx, host, assetHost, rule, policy.Holds, now)
+		// After the ordinary run: when both are due, the updates go first,
+		// and the release upgrade starts at a check-in once they are done.
+		a.startAutomaticRelease(ctx, host, assetHost, rule, now)
 	}
 	o := &PackageOrders{Check: rule.Mode != PackagesOff}
 	if id, err := a.store.packageCheckAsked(ctx, host); err == nil {
@@ -195,6 +199,12 @@ func (a *API) packageRunEnded(ctx context.Context, r PackageRun) {
 	if r.Mode == PackagesRelease {
 		detail = fmt.Sprintf("The release upgrade of %s to %s (%s) %s", r.AssetHostname, r.Release, who,
 			strings.ReplaceAll(r.State, "_", " "))
+	}
+	if pausesReleases(r) {
+		defer a.auditPackages(ctx, AuditEvent{Action: "packages.release_paused", Severity: "warn", Target: r.AssetHostname,
+			Detail: "Paused automatic release upgrades for every server until an admin resumes them in Settings, Updates: " +
+				"the automatic upgrade of " + r.AssetHostname + " to " + r.Release + " " +
+				strings.ReplaceAll(r.State, "_", " ") + ". Upgrading a release by hand is not paused."})
 	}
 	if r.Mode == PackagesPrepareRabbitMQ {
 		detail = fmt.Sprintf("Preparing RabbitMQ on %s (%s) %s", r.AssetHostname, who,
@@ -407,6 +417,7 @@ func (a *API) registerPackageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/package-runs/{id}/cancel", a.postPackageRunCancel)
 	mux.HandleFunc("GET /api/v1/settings/package-updates", a.getPackagePolicy)
 	mux.HandleFunc("PUT /api/v1/settings/package-updates", a.putPackagePolicy)
+	mux.HandleFunc("POST /api/v1/settings/package-updates/release-resume", a.postResumeReleaseUpgrades)
 }
 
 // packageTarget is a server as runs see it.
@@ -463,6 +474,9 @@ func (a *API) packagesFor(ctx context.Context, asset Asset) (packageTarget, erro
 		offset = report.UTCOffsetMinutes
 	}
 	v.NextWindow = v.Rule.nextWindow(time.Now(), offset)
+	if v.AutoRelease, err = a.autoReleaseFor(ctx, agent, v, time.Now()); err != nil {
+		return t, err
+	}
 	if v.Runs, err = a.store.PackageRunsFor(ctx, agent, 20); err != nil {
 		return t, err
 	}
@@ -1161,6 +1175,10 @@ func (a *API) getPackagePolicy(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "package update rules", err)
 		return
 	}
+	if p.ReleasePause, err = a.store.ReleasePause(r.Context()); err != nil {
+		a.fail(w, "package update rules", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -1200,6 +1218,10 @@ func (a *API) putPackagePolicy(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "package update rules", err)
 		return
 	}
+	if out.ReleasePause, err = a.store.ReleasePause(r.Context()); err != nil {
+		a.fail(w, "package update rules", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -1216,6 +1238,17 @@ func describePolicy(p PackagePolicy) string {
 			}
 			s += fmt.Sprintf(" %s %02d:%02d for %d min, reboot %s", strings.Join(days, "/"),
 				r.WindowStartMinute/60, r.WindowStartMinute%60, r.WindowMinutes, r.Reboot)
+		}
+		if r.Release == ReleaseAuto {
+			days := make([]string, 0, len(r.ReleaseWindowDays))
+			for _, d := range r.ReleaseWindowDays {
+				days = append(days, weekdays[d])
+			}
+			s += fmt.Sprintf(", release upgrades on their own %s %02d:%02d for %d min after %s", strings.Join(days, "/"),
+				r.ReleaseWindowStartMinute/60, r.ReleaseWindowStartMinute%60, r.ReleaseWindowMinutes,
+				plural0(r.ReleaseDelayDays, "day"))
+		} else {
+			s += ", release upgrades by hand"
 		}
 		if r.NeedsApproval {
 			s += ", runs by hand need approval"

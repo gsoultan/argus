@@ -2718,11 +2718,49 @@ export interface PackageRule {
   windowMinutes: number
   reboot: PackageReboot
   needsApproval: boolean
+  /**
+   * What happens when a server offers its next operating system release:
+   * 'manual' (an admin upgrades it from the Updates tab) or 'auto' (Argus
+   * upgrades it in the release window, once the release has been offered
+   * for releaseDelayDays). Absent from an older control plane: manual.
+   */
+  release?: PackageReleaseMode
+  releaseWindowDays?: number[]
+  releaseWindowStartMinute?: number
+  releaseWindowMinutes?: number
+  releaseDelayDays?: number
+}
+
+export type PackageReleaseMode = 'manual' | 'auto'
+
+/** The automatic release upgrade that failed and stopped the rest until an admin resumes them. */
+export interface ReleasePause {
+  runId: string
+  hostname: string
+  release: string
+  state: 'failed' | 'interrupted'
+  at: string
 }
 
 export interface PackagePolicy {
   rules: PackageRule[]
   holds: string[]
+  /** Read only; absent when automatic release upgrades are not paused. */
+  releasePause?: ReleasePause | null
+}
+
+/** When a server's rule upgrades the release it offers on its own (control: AutoRelease). */
+export interface AutoRelease {
+  release: string
+  offeredAt: string | null
+  /** When the rule's wait after the release was offered is over. */
+  from: string | null
+  /** The first moment at or after `from` that a release window is open. */
+  nextWindow: string | null
+  delayDays: number
+  /** What stands in the way other than time; empty when only the clock does. */
+  waiting?: string
+  paused?: ReleasePause | null
 }
 
 export type PackageRunState =
@@ -2839,6 +2877,8 @@ export interface PackagesView {
   rule: PackageRule
   holds: string[]
   nextWindow: string | null
+  /** When the rule upgrades the release this server offers on its own; absent when it does not. */
+  autoRelease?: AutoRelease | null
   /** When the server's agent last reported; absent from an older control plane. */
   heardAt?: string | null
   runs: PackageRun[]
