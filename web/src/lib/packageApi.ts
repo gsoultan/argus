@@ -68,6 +68,11 @@ export async function savePackagePolicy(p: PackagePolicy): Promise<PackagePolicy
   return send('PUT', '/api/v1/settings/package-updates', p)
 }
 
+/** Lets automatic release upgrades start again after one failed. */
+export async function resumeReleaseUpgrades(): Promise<{ resumed: boolean }> {
+  return send('POST', '/api/v1/settings/package-updates/release-resume')
+}
+
 /*
  * Operating system updates. Live only: there is no sample of a server's
  * package list worth showing as if it were real, so against no control plane

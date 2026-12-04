@@ -13,6 +13,7 @@ import {
   windowWords, type CloudSchedulePreview, type CloudScheduleVersion, type CloudWindow,
 } from '~/lib/cloud'
 import { guard } from '~/lib/guard'
+import { allZones, browserZone } from '~/lib/timeZones'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { FS, INK, SP } from '~/theme'
 
@@ -29,22 +30,6 @@ export const Route = createFileRoute('/cloud/schedule')({
 })
 
 const NAME = /^[A-Za-z0-9-]{1,63}$/
-
-function browserZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    return 'UTC'
-  }
-}
-
-function allZones(): string[] {
-  try {
-    const z = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone')
-    if (z?.length) return z.includes('UTC') ? z : ['UTC', ...z]
-  } catch { /* older browsers */ }
-  return ['UTC', 'Asia/Jakarta', 'Asia/Singapore', 'Asia/Tokyo', 'Australia/Sydney', 'Europe/Berlin', 'Europe/London', 'America/New_York', 'America/Los_Angeles']
-}
 
 const EMPTY: CloudScheduleVersion = {
   name: '', timezone: browserZone(), windows: SCHEDULE_PRESETS[0]!.windows, skipDates: [], accountIds: [], regions: [], mode: 'transitions',

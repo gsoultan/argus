@@ -40,9 +40,11 @@ type Row struct {
 	ConnectRules              runtime.JSON
 	OutageLoginsAfter         int32
 	OutageLoginsGroups        []string
+	ReleaseAutoResumedAt      runtime.Null[time.Time]
+	PackageTimeZone           string
 }
 
-const nCols = 18
+const nCols = 20
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -136,6 +138,10 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.AgentAutoUpdate)
 	case 16:
 		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.OutageLoginsAfter))
+	case 18:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.ReleaseAutoResumedAt.V)
+	case 19:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.PackageTimeZone)
 	}
 	q.over = q.over || !ok
 }
@@ -309,6 +315,8 @@ var (
 	ConnectRules              = JSONCol{15}
 	OutageLoginsAfter         = Int32Col{16}
 	OutageLoginsGroups        = TextArrayCol{17}
+	ReleaseAutoResumedAt      = NullTimeCol{18}
+	PackageTimeZone           = TextCol{19}
 )
 
 // BoolCol addresses a bool column.
@@ -447,6 +455,23 @@ func (h Int32Col) NotIn(v ...int32) Pred {
 	return Pred{col: h.c, op: runtime.OpNotIn, anyI32: runtime.List(v)}
 }
 
+// NullTimeCol addresses a timestamptz column.
+type NullTimeCol struct{ c uint8 }
+
+func (h NullTimeCol) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h NullTimeCol) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h NullTimeCol) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h NullTimeCol) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h NullTimeCol) Eq(v time.Time) Pred    { return Pred{col: h.c, op: runtime.OpEq, tim: v} }
+func (h NullTimeCol) NotEq(v time.Time) Pred { return Pred{col: h.c, op: runtime.OpNotEq, tim: v} }
+func (h NullTimeCol) Gt(v time.Time) Pred    { return Pred{col: h.c, op: runtime.OpGt, tim: v} }
+func (h NullTimeCol) Gte(v time.Time) Pred   { return Pred{col: h.c, op: runtime.OpGte, tim: v} }
+func (h NullTimeCol) Lt(v time.Time) Pred    { return Pred{col: h.c, op: runtime.OpLt, tim: v} }
+func (h NullTimeCol) Lte(v time.Time) Pred   { return Pred{col: h.c, op: runtime.OpLte, tim: v} }
+func (h NullTimeCol) IsNull() Pred           { return Pred{col: h.c, op: runtime.OpIsNull} }
+func (h NullTimeCol) IsNotNull() Pred        { return Pred{col: h.c, op: runtime.OpIsNotNull} }
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -565,7 +590,7 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 9, 10, 12, 13, 14, 15, 17:
+		case 9, 10, 12, 13, 14, 15, 17, 19:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 16:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
@@ -574,9 +599,9 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 1, 2, 3, 4, 5, 6, 7, 11:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
-		case 8:
+		case 8, 18:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
-		case 9, 10:
+		case 9, 10, 19:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 15:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
@@ -698,8 +723,38 @@ func (q Query) OutageLoginsGroupsContainedBy(v ...string) Query {
 func (q Query) OutageLoginsGroupsOverlaps(v ...string) Query {
 	return q.Where(OutageLoginsGroups.Overlaps(v...))
 }
+func (q Query) ReleaseAutoResumedAtEq(v time.Time) Query { return q.Where(ReleaseAutoResumedAt.Eq(v)) }
+func (q Query) ReleaseAutoResumedAtNotEq(v time.Time) Query {
+	return q.Where(ReleaseAutoResumedAt.NotEq(v))
+}
+func (q Query) ReleaseAutoResumedAtGt(v time.Time) Query { return q.Where(ReleaseAutoResumedAt.Gt(v)) }
+func (q Query) ReleaseAutoResumedAtGte(v time.Time) Query {
+	return q.Where(ReleaseAutoResumedAt.Gte(v))
+}
+func (q Query) ReleaseAutoResumedAtLt(v time.Time) Query { return q.Where(ReleaseAutoResumedAt.Lt(v)) }
+func (q Query) ReleaseAutoResumedAtLte(v time.Time) Query {
+	return q.Where(ReleaseAutoResumedAt.Lte(v))
+}
+func (q Query) ReleaseAutoResumedAtIsNull() Query { return q.Where(ReleaseAutoResumedAt.IsNull()) }
+func (q Query) ReleaseAutoResumedAtIsNotNull() Query {
+	return q.Where(ReleaseAutoResumedAt.IsNotNull())
+}
+func (q Query) PackageTimeZoneEq(v string) Query        { return q.Where(PackageTimeZone.Eq(v)) }
+func (q Query) PackageTimeZoneNotEq(v string) Query     { return q.Where(PackageTimeZone.NotEq(v)) }
+func (q Query) PackageTimeZoneGt(v string) Query        { return q.Where(PackageTimeZone.Gt(v)) }
+func (q Query) PackageTimeZoneGte(v string) Query       { return q.Where(PackageTimeZone.Gte(v)) }
+func (q Query) PackageTimeZoneLt(v string) Query        { return q.Where(PackageTimeZone.Lt(v)) }
+func (q Query) PackageTimeZoneLte(v string) Query       { return q.Where(PackageTimeZone.Lte(v)) }
+func (q Query) PackageTimeZoneEqLower(v string) Query   { return q.Where(PackageTimeZone.EqLower(v)) }
+func (q Query) PackageTimeZoneLike(v string) Query      { return q.Where(PackageTimeZone.Like(v)) }
+func (q Query) PackageTimeZoneILike(v string) Query     { return q.Where(PackageTimeZone.ILike(v)) }
+func (q Query) PackageTimeZoneIn(v ...string) Query     { return q.Where(PackageTimeZone.In(v...)) }
+func (q Query) PackageTimeZoneNotIn(v ...string) Query  { return q.Where(PackageTimeZone.NotIn(v...)) }
+func (q Query) PackageTimeZoneHasPrefix(v string) Query { return q.Where(PackageTimeZone.HasPrefix(v)) }
+func (q Query) PackageTimeZoneHasSuffix(v string) Query { return q.Where(PackageTimeZone.HasSuffix(v)) }
+func (q Query) PackageTimeZoneContains(v string) Query  { return q.Where(PackageTimeZone.Contains(v)) }
 
-const selectPrefix = `SELECT "id", "allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups" FROM "gateway_policy"`
+const selectPrefix = `SELECT "id", "allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups", "release_auto_resumed_at", "package_time_zone" FROM "gateway_policy"`
 const countPrefix = `SELECT count(*) FROM "gateway_policy"`
 const existsPrefix = `SELECT 1 FROM "gateway_policy"`
 const existsSuffix = ` LIMIT 1`
@@ -752,6 +807,8 @@ var orderTable = [nCols][4]string{
 	{"\"connect_rules\"", "\"connect_rules\" DESC", "\"connect_rules\" ASC NULLS FIRST", "\"connect_rules\" DESC NULLS LAST"},
 	{"\"outage_logins_after\"", "\"outage_logins_after\" DESC", "\"outage_logins_after\" ASC NULLS FIRST", "\"outage_logins_after\" DESC NULLS LAST"},
 	{"\"outage_logins_groups\"", "\"outage_logins_groups\" DESC", "\"outage_logins_groups\" ASC NULLS FIRST", "\"outage_logins_groups\" DESC NULLS LAST"},
+	{"\"release_auto_resumed_at\"", "\"release_auto_resumed_at\" DESC", "\"release_auto_resumed_at\" ASC NULLS FIRST", "\"release_auto_resumed_at\" DESC NULLS LAST"},
+	{"\"package_time_zone\"", "\"package_time_zone\" DESC", "\"package_time_zone\" ASC NULLS FIRST", "\"package_time_zone\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -775,6 +832,8 @@ var identTable = [nCols]string{
 	"\"connect_rules\"",
 	"\"outage_logins_after\"",
 	"\"outage_logins_groups\"",
+	"\"release_auto_resumed_at\"",
+	"\"package_time_zone\"",
 }
 
 var lowering = runtime.Lowering{
@@ -797,7 +856,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [18][34]runtime.Frag{
+var fragTable = [20][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -912,6 +971,32 @@ var fragTable = [18][34]runtime.Frag{
 		runtime.OpArrayContainedBy: {A: "\"outage_logins_groups\" <@ $"},
 		runtime.OpArrayOverlaps:    {A: "\"outage_logins_groups\" && $"},
 	},
+	{ // release_auto_resumed_at
+		runtime.OpEq:        {A: "\"release_auto_resumed_at\" = $"},
+		runtime.OpNotEq:     {A: "\"release_auto_resumed_at\" <> $"},
+		runtime.OpGt:        {A: "\"release_auto_resumed_at\" > $"},
+		runtime.OpGte:       {A: "\"release_auto_resumed_at\" >= $"},
+		runtime.OpLt:        {A: "\"release_auto_resumed_at\" < $"},
+		runtime.OpLte:       {A: "\"release_auto_resumed_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"release_auto_resumed_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"release_auto_resumed_at\" IS NOT NULL"},
+	},
+	{ // package_time_zone
+		runtime.OpEq:            {A: "\"package_time_zone\" = $"},
+		runtime.OpNotEq:         {A: "\"package_time_zone\" <> $"},
+		runtime.OpGt:            {A: "\"package_time_zone\" > $"},
+		runtime.OpGte:           {A: "\"package_time_zone\" >= $"},
+		runtime.OpLt:            {A: "\"package_time_zone\" < $"},
+		runtime.OpLte:           {A: "\"package_time_zone\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"package_time_zone\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"package_time_zone\" LIKE $"},
+		runtime.OpILike:         {A: "\"package_time_zone\" ILIKE $"},
+		runtime.OpIn:            {A: "\"package_time_zone\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"package_time_zone\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"package_time_zone\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"package_time_zone\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"package_time_zone\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -993,7 +1078,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"allow_local_forward\", \"allow_remote_forward\", \"allow_agent_forward\", \"allow_x11_forward\", \"proxy_sftp_subsystem\", \"fail_closed_on_recording_loss\", \"require_ebpf_for_root\", \"updated_at\", \"updated_by\", \"direct_ssh\", \"agent_auto_update\", \"package_holds\", \"log_clean_paths\", \"log_protect_paths\", \"connect_rules\", \"outage_logins_after\", \"outage_logins_groups\" FROM \"gateway_policy\""
+	distinctTail = ") \"id\", \"allow_local_forward\", \"allow_remote_forward\", \"allow_agent_forward\", \"allow_x11_forward\", \"proxy_sftp_subsystem\", \"fail_closed_on_recording_loss\", \"require_ebpf_for_root\", \"updated_at\", \"updated_by\", \"direct_ssh\", \"agent_auto_update\", \"package_holds\", \"log_clean_paths\", \"log_protect_paths\", \"connect_rules\", \"outage_logins_after\", \"outage_logins_groups\", \"release_auto_resumed_at\", \"package_time_zone\" FROM \"gateway_policy\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1214,6 +1299,11 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	if decErr != nil {
 		return decErr
 	}
+	if b := rv[18]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("release_auto_resumed_at", "timestamptz", 8, b)
+	}
+	r.ReleaseAutoResumedAt = runtime.Nullable(rv[18], runtime.Timestamptz)
+	r.PackageTimeZone = sl.Str(rv[19])
 	return decErr
 }
 
@@ -1264,7 +1354,7 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 9, 10, 12, 13, 14, 15, 17:
+			case 9, 10, 12, 13, 14, 15, 17, 19:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 16:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
@@ -1274,9 +1364,9 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0, 1, 2, 3, 4, 5, 6, 7, 11:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
-		case 8:
+		case 8, 18:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
-		case 9, 10:
+		case 9, 10, 19:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 15:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
@@ -1489,7 +1579,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "gateway_policy" ("id", "allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING "id", "allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups"`
+const insertSQL = `INSERT INTO "gateway_policy" ("id", "allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups", "release_auto_resumed_at", "package_time_zone") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING "id", "allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups", "release_auto_resumed_at", "package_time_zone"`
 
 const updatePrefix = `UPDATE "gateway_policy" SET `
 const deletePrefix = `DELETE FROM "gateway_policy"`
@@ -1514,9 +1604,11 @@ const (
 	dConnectRules              uint64 = 1 << 14
 	dOutageLoginsAfter         uint64 = 1 << 15
 	dOutageLoginsGroups        uint64 = 1 << 16
+	dReleaseAutoResumedAt      uint64 = 1 << 17
+	dPackageTimeZone           uint64 = 1 << 18
 )
 
-const nUpdatable = 17
+const nUpdatable = 19
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1537,6 +1629,8 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"connect_rules\" = $", B: ""},                 // connect_rules
 	{A: "\"outage_logins_after\" = $", B: ""},           // outage_logins_after
 	{A: "\"outage_logins_groups\" = $", B: ""},          // outage_logins_groups
+	{A: "\"release_auto_resumed_at\" = $", B: ""},       // release_auto_resumed_at
+	{A: "\"package_time_zone\" = $", B: ""},             // package_time_zone
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1560,6 +1654,8 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                   // connect_rules has no server-side form
 	{A: "\"outage_logins_after\" = \"outage_logins_after\" + 1", B: ""}, // outage_logins_after = its own value plus one
 	{}, // outage_logins_groups has no server-side form
+	{A: "\"release_auto_resumed_at\" = now()", B: ""}, // release_auto_resumed_at = the database's clock
+	{}, // package_time_zone has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1585,6 +1681,8 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // connect_rules cannot be added to
 	{A: "\"outage_logins_after\" = \"outage_logins_after\" + $", B: ""}, // outage_logins_after = its own value plus an amount
 	{}, // outage_logins_groups cannot be added to
+	{}, // release_auto_resumed_at cannot be added to
+	{}, // package_time_zone cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -1614,9 +1712,11 @@ const (
 	iConnectRules              uint64 = 1 << 15
 	iOutageLoginsAfter         uint64 = 1 << 16
 	iOutageLoginsGroups        uint64 = 1 << 17
+	iReleaseAutoResumedAt      uint64 = 1 << 18
+	iPackageTimeZone           uint64 = 1 << 19
 )
 
-const nInsertable = 18
+const nInsertable = 20
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1638,6 +1738,8 @@ var insCols = [nInsertable]string{
 	"\"connect_rules\"",
 	"\"outage_logins_after\"",
 	"\"outage_logins_groups\"",
+	"\"release_auto_resumed_at\"",
+	"\"package_time_zone\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1646,7 +1748,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"gateway_policy\""
-const insReturning = " RETURNING \"id\", \"allow_local_forward\", \"allow_remote_forward\", \"allow_agent_forward\", \"allow_x11_forward\", \"proxy_sftp_subsystem\", \"fail_closed_on_recording_loss\", \"require_ebpf_for_root\", \"updated_at\", \"updated_by\", \"direct_ssh\", \"agent_auto_update\", \"package_holds\", \"log_clean_paths\", \"log_protect_paths\", \"connect_rules\", \"outage_logins_after\", \"outage_logins_groups\""
+const insReturning = " RETURNING \"id\", \"allow_local_forward\", \"allow_remote_forward\", \"allow_agent_forward\", \"allow_x11_forward\", \"proxy_sftp_subsystem\", \"fail_closed_on_recording_loss\", \"require_ebpf_for_root\", \"updated_at\", \"updated_by\", \"direct_ssh\", \"agent_auto_update\", \"package_holds\", \"log_clean_paths\", \"log_protect_paths\", \"connect_rules\", \"outage_logins_after\", \"outage_logins_groups\", \"release_auto_resumed_at\", \"package_time_zone\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -1665,7 +1767,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"allow_local_forward\", \"allow_remote_forward\", \"allow_agent_forward\", \"allow_x11_forward\", \"proxy_sftp_subsystem\", \"fail_closed_on_recording_loss\", \"require_ebpf_for_root\", \"updated_at\", \"updated_by\", \"direct_ssh\", \"agent_auto_update\", \"package_holds\", \"log_clean_paths\", \"log_protect_paths\", \"connect_rules\", \"outage_logins_after\", \"outage_logins_groups\""
+const updReturning = " RETURNING \"id\", \"allow_local_forward\", \"allow_remote_forward\", \"allow_agent_forward\", \"allow_x11_forward\", \"proxy_sftp_subsystem\", \"fail_closed_on_recording_loss\", \"require_ebpf_for_root\", \"updated_at\", \"updated_by\", \"direct_ssh\", \"agent_auto_update\", \"package_holds\", \"log_clean_paths\", \"log_protect_paths\", \"connect_rules\", \"outage_logins_after\", \"outage_logins_groups\", \"release_auto_resumed_at\", \"package_time_zone\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -1843,6 +1945,32 @@ func (m *Mut) SetOutageLoginsGroups(v []string) {
 	m.expr &^= dOutageLoginsGroups
 }
 
+func (m *Mut) SetReleaseAutoResumedAt(v time.Time) {
+	m.row.ReleaseAutoResumedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dReleaseAutoResumedAt
+	m.expr &^= dReleaseAutoResumedAt
+}
+
+// SetReleaseAutoResumedAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetReleaseAutoResumedAtNow() {
+	m.expr |= dReleaseAutoResumedAt
+	m.dirty &^= dReleaseAutoResumedAt
+}
+
+// SetReleaseAutoResumedAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetReleaseAutoResumedAtNull() {
+	m.row.ReleaseAutoResumedAt = runtime.Null[time.Time]{}
+	m.dirty |= dReleaseAutoResumedAt
+	m.expr &^= dReleaseAutoResumedAt
+}
+
+func (m *Mut) SetPackageTimeZone(v string) {
+	m.row.PackageTimeZone = v
+	m.dirty |= dPackageTimeZone
+	m.expr &^= dPackageTimeZone
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -1910,6 +2038,10 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.OutageLoginsAfter)
 		case 17:
 			args = append(args, n.row.OutageLoginsGroups)
+		case 18:
+			args = append(args, n.row.ReleaseAutoResumedAt.Arg())
+		case 19:
+			args = append(args, n.row.PackageTimeZone)
 		}
 	}
 	return args
@@ -2015,6 +2147,23 @@ func (n *Ins) SetOutageLoginsGroups(v []string) {
 	n.set |= iOutageLoginsGroups
 }
 
+func (n *Ins) SetReleaseAutoResumedAt(v time.Time) {
+	n.row.ReleaseAutoResumedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iReleaseAutoResumedAt
+}
+
+// SetReleaseAutoResumedAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetReleaseAutoResumedAtNull() {
+	n.row.ReleaseAutoResumedAt = runtime.Null[time.Time]{}
+	n.set |= iReleaseAutoResumedAt
+}
+
+func (n *Ins) SetPackageTimeZone(v string) {
+	n.row.PackageTimeZone = v
+	n.set |= iPackageTimeZone
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2050,7 +2199,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 17)
+	set := make([]string, 0, 19)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2063,11 +2212,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19},
 }
 
 var assignNames = [1][]string{
-	{"allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups"},
+	{"allow_local_forward", "allow_remote_forward", "allow_agent_forward", "allow_x11_forward", "proxy_sftp_subsystem", "fail_closed_on_recording_loss", "require_ebpf_for_root", "updated_at", "updated_by", "direct_ssh", "agent_auto_update", "package_holds", "log_clean_paths", "log_protect_paths", "connect_rules", "outage_logins_after", "outage_logins_groups", "release_auto_resumed_at", "package_time_zone"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2136,6 +2285,8 @@ var assignFor = map[string]string{
 	"connect_rules":                 "\"connect_rules\" = EXCLUDED.\"connect_rules\"",
 	"outage_logins_after":           "\"outage_logins_after\" = EXCLUDED.\"outage_logins_after\"",
 	"outage_logins_groups":          "\"outage_logins_groups\" = EXCLUDED.\"outage_logins_groups\"",
+	"release_auto_resumed_at":       "\"release_auto_resumed_at\" = EXCLUDED.\"release_auto_resumed_at\"",
+	"package_time_zone":             "\"package_time_zone\" = EXCLUDED.\"package_time_zone\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2223,7 +2374,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3ffff}
+		n := Ins{row: *r, set: 0xfffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2236,7 +2387,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 18)
+	args := make([]any, 0, 20)
 	args = append(args, r.ID)
 	args = append(args, r.AllowLocalForward)
 	args = append(args, r.AllowRemoteForward)
@@ -2255,6 +2406,8 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.ConnectRules.OrNull())
 	args = append(args, r.OutageLoginsAfter)
 	args = append(args, r.OutageLoginsGroups)
+	args = append(args, r.ReleaseAutoResumedAt.Arg())
+	args = append(args, r.PackageTimeZone)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2299,13 +2452,15 @@ var copyCols = []string{
 	"connect_rules",
 	"outage_logins_after",
 	"outage_logins_groups",
+	"release_auto_resumed_at",
+	"package_time_zone",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [18]any
+	buf  [20]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2335,6 +2490,8 @@ func (s *rowSource) Values() []any {
 	s.buf[15] = &r.ConnectRules
 	s.buf[16] = &r.OutageLoginsAfter
 	s.buf[17] = &r.OutageLoginsGroups
+	s.buf[18] = r.ReleaseAutoResumedAt.Ptr()
+	s.buf[19] = &r.PackageTimeZone
 	return s.buf[:]
 }
 
@@ -2355,7 +2512,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 18)
+	args := make([]any, 0, 20)
 	args = append(args, r.ID)
 	args = append(args, r.AllowLocalForward)
 	args = append(args, r.AllowRemoteForward)
@@ -2374,6 +2531,8 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.ConnectRules.OrNull())
 	args = append(args, r.OutageLoginsAfter)
 	args = append(args, r.OutageLoginsGroups)
+	args = append(args, r.ReleaseAutoResumedAt.Arg())
+	args = append(args, r.PackageTimeZone)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -2647,6 +2806,10 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.OutageLoginsAfter)
 		case 16:
 			args = append(args, m.row.OutageLoginsGroups)
+		case 17:
+			args = append(args, m.row.ReleaseAutoResumedAt.Arg())
+		case 18:
+			args = append(args, m.row.PackageTimeZone)
 		}
 	}
 	return args

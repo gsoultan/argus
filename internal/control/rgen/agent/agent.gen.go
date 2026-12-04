@@ -22,52 +22,54 @@ var (
 // Row is what a full read returns: the model struct with relations
 // replaced by their scalar foreign keys and *T rewritten to Null[T].
 type Row struct {
-	Hostname        string
-	Version         string
-	LastSeenAt      time.Time
-	ActiveSessions  int32
-	Posture         runtime.Null[runtime.JSON]
-	UpdatedAt       time.Time
-	MatchedAsset    bool
-	Fqdn            runtime.Null[string]
-	MachineID       runtime.Null[string]
-	Os              string
-	Addresses       []string
-	Accounts        []string
-	SshPorts        []int32
-	EnrollmentState string
-	ReviewNote      string
-	ReviewedBy      runtime.Null[string]
-	ReviewedAt      runtime.Null[time.Time]
-	FirstSeenAt     time.Time
-	ExecTracing     bool
-	ExecReason      string
-	UpdateStatus    runtime.Null[runtime.JSON]
-	Applications    runtime.Null[runtime.JSON]
-	System          runtime.Null[runtime.JSON]
-	Usage           runtime.Null[runtime.JSON]
-	Packages        runtime.Null[runtime.JSON]
-	PackagesState   runtime.Null[runtime.JSON]
-	PackagesCheckID runtime.Null[string]
-	PackagesCheckAt runtime.Null[time.Time]
-	UsageAt         runtime.Null[time.Time]
-	Logs            runtime.Null[runtime.JSON]
-	LogsState       runtime.Null[runtime.JSON]
-	LogsScanID      runtime.Null[string]
-	LogsScanAt      runtime.Null[time.Time]
-	AndroidApps     runtime.Null[runtime.JSON]
-	Disks           runtime.Null[runtime.JSON]
-	DisksState      runtime.Null[runtime.JSON]
-	DisksScanID     runtime.Null[string]
-	DisksScanAt     runtime.Null[time.Time]
-	DisksRescan     bool
-	Vpn             runtime.Null[runtime.JSON]
-	WgnetState      runtime.Null[runtime.JSON]
-	Firewall        runtime.Null[runtime.JSON]
-	FirewallBeat    runtime.Null[runtime.JSON]
+	Hostname         string
+	Version          string
+	LastSeenAt       time.Time
+	ActiveSessions   int32
+	Posture          runtime.Null[runtime.JSON]
+	UpdatedAt        time.Time
+	MatchedAsset     bool
+	Fqdn             runtime.Null[string]
+	MachineID        runtime.Null[string]
+	Os               string
+	Addresses        []string
+	Accounts         []string
+	SshPorts         []int32
+	EnrollmentState  string
+	ReviewNote       string
+	ReviewedBy       runtime.Null[string]
+	ReviewedAt       runtime.Null[time.Time]
+	FirstSeenAt      time.Time
+	ExecTracing      bool
+	ExecReason       string
+	UpdateStatus     runtime.Null[runtime.JSON]
+	Applications     runtime.Null[runtime.JSON]
+	System           runtime.Null[runtime.JSON]
+	Usage            runtime.Null[runtime.JSON]
+	Packages         runtime.Null[runtime.JSON]
+	PackagesState    runtime.Null[runtime.JSON]
+	PackagesCheckID  runtime.Null[string]
+	PackagesCheckAt  runtime.Null[time.Time]
+	UsageAt          runtime.Null[time.Time]
+	Logs             runtime.Null[runtime.JSON]
+	LogsState        runtime.Null[runtime.JSON]
+	LogsScanID       runtime.Null[string]
+	LogsScanAt       runtime.Null[time.Time]
+	AndroidApps      runtime.Null[runtime.JSON]
+	Disks            runtime.Null[runtime.JSON]
+	DisksState       runtime.Null[runtime.JSON]
+	DisksScanID      runtime.Null[string]
+	DisksScanAt      runtime.Null[time.Time]
+	DisksRescan      bool
+	Vpn              runtime.Null[runtime.JSON]
+	WgnetState       runtime.Null[runtime.JSON]
+	Firewall         runtime.Null[runtime.JSON]
+	FirewallBeat     runtime.Null[runtime.JSON]
+	ReleaseOffered   runtime.Null[string]
+	ReleaseOfferedAt runtime.Null[time.Time]
 }
 
-const nCols = 43
+const nCols = 45
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -183,6 +185,10 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.DisksScanAt.V)
 	case 38:
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.DisksRescan)
+	case 43:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.ReleaseOffered.V)
+	case 44:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.ReleaseOfferedAt.V)
 	}
 	q.over = q.over || !ok
 }
@@ -338,49 +344,51 @@ func ord(dir uint32, c uint8) Sort { return Sort(runtime.MakeOrder(dir, uint32(c
 // Typed column handles. The type of the handle is what makes
 // Age.Like(...) fail to compile.
 var (
-	Hostname        = TextCol{0}
-	Version         = TextCol{1}
-	LastSeenAt      = TimeCol{2}
-	ActiveSessions  = Int32Col{3}
-	Posture         = NullJSONCol{4}
-	UpdatedAt       = TimeCol{5}
-	MatchedAsset    = BoolCol{6}
-	Fqdn            = NullTextCol{7}
-	MachineID       = NullTextCol{8}
-	Os              = TextCol{9}
-	Addresses       = TextArrayCol{10}
-	Accounts        = TextArrayCol{11}
-	SshPorts        = Int32ArrayCol{12}
-	EnrollmentState = TextCol{13}
-	ReviewNote      = TextCol{14}
-	ReviewedBy      = NullTextCol{15}
-	ReviewedAt      = NullTimeCol{16}
-	FirstSeenAt     = TimeCol{17}
-	ExecTracing     = BoolCol{18}
-	ExecReason      = TextCol{19}
-	UpdateStatus    = NullJSONCol{20}
-	Applications    = NullJSONCol{21}
-	System          = NullJSONCol{22}
-	Usage           = NullJSONCol{23}
-	Packages        = NullJSONCol{24}
-	PackagesState   = NullJSONCol{25}
-	PackagesCheckID = NullTextCol{26}
-	PackagesCheckAt = NullTimeCol{27}
-	UsageAt         = NullTimeCol{28}
-	Logs            = NullJSONCol{29}
-	LogsState       = NullJSONCol{30}
-	LogsScanID      = NullTextCol{31}
-	LogsScanAt      = NullTimeCol{32}
-	AndroidApps     = NullJSONCol{33}
-	Disks           = NullJSONCol{34}
-	DisksState      = NullJSONCol{35}
-	DisksScanID     = NullTextCol{36}
-	DisksScanAt     = NullTimeCol{37}
-	DisksRescan     = BoolCol{38}
-	Vpn             = NullJSONCol{39}
-	WgnetState      = NullJSONCol{40}
-	Firewall        = NullJSONCol{41}
-	FirewallBeat    = NullJSONCol{42}
+	Hostname         = TextCol{0}
+	Version          = TextCol{1}
+	LastSeenAt       = TimeCol{2}
+	ActiveSessions   = Int32Col{3}
+	Posture          = NullJSONCol{4}
+	UpdatedAt        = TimeCol{5}
+	MatchedAsset     = BoolCol{6}
+	Fqdn             = NullTextCol{7}
+	MachineID        = NullTextCol{8}
+	Os               = TextCol{9}
+	Addresses        = TextArrayCol{10}
+	Accounts         = TextArrayCol{11}
+	SshPorts         = Int32ArrayCol{12}
+	EnrollmentState  = TextCol{13}
+	ReviewNote       = TextCol{14}
+	ReviewedBy       = NullTextCol{15}
+	ReviewedAt       = NullTimeCol{16}
+	FirstSeenAt      = TimeCol{17}
+	ExecTracing      = BoolCol{18}
+	ExecReason       = TextCol{19}
+	UpdateStatus     = NullJSONCol{20}
+	Applications     = NullJSONCol{21}
+	System           = NullJSONCol{22}
+	Usage            = NullJSONCol{23}
+	Packages         = NullJSONCol{24}
+	PackagesState    = NullJSONCol{25}
+	PackagesCheckID  = NullTextCol{26}
+	PackagesCheckAt  = NullTimeCol{27}
+	UsageAt          = NullTimeCol{28}
+	Logs             = NullJSONCol{29}
+	LogsState        = NullJSONCol{30}
+	LogsScanID       = NullTextCol{31}
+	LogsScanAt       = NullTimeCol{32}
+	AndroidApps      = NullJSONCol{33}
+	Disks            = NullJSONCol{34}
+	DisksState       = NullJSONCol{35}
+	DisksScanID      = NullTextCol{36}
+	DisksScanAt      = NullTimeCol{37}
+	DisksRescan      = BoolCol{38}
+	Vpn              = NullJSONCol{39}
+	WgnetState       = NullJSONCol{40}
+	Firewall         = NullJSONCol{41}
+	FirewallBeat     = NullJSONCol{42}
+	ReleaseOffered   = NullTextCol{43}
+	ReleaseOfferedAt = NullTimeCol{44}
 )
 
 // TextCol addresses a text column.
@@ -722,16 +730,16 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42:
+		case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42, 43:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 3, 12:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		}
 	default:
 		switch p.col {
-		case 0, 1, 7, 8, 9, 13, 14, 15, 19, 26, 31, 36:
+		case 0, 1, 7, 8, 9, 13, 14, 15, 19, 26, 31, 36, 43:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 2, 5, 16, 17, 27, 28, 32, 37:
+		case 2, 5, 16, 17, 27, 28, 32, 37, 44:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 3:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
@@ -1171,11 +1179,36 @@ func (q Query) FirewallBeatHasAllKeys(v ...string) Query {
 func (q Query) FirewallBeatTextLikeAny(v ...string) Query {
 	return q.Where(FirewallBeat.TextLikeAny(v...))
 }
-func (q Query) FirewallBeatIsNull() Query    { return q.Where(FirewallBeat.IsNull()) }
-func (q Query) FirewallBeatIsNotNull() Query { return q.Where(FirewallBeat.IsNotNull()) }
-func (q Query) FirewallBeatIsEmpty() Query   { return q.Where(FirewallBeat.IsEmpty()) }
+func (q Query) FirewallBeatIsNull() Query               { return q.Where(FirewallBeat.IsNull()) }
+func (q Query) FirewallBeatIsNotNull() Query            { return q.Where(FirewallBeat.IsNotNull()) }
+func (q Query) FirewallBeatIsEmpty() Query              { return q.Where(FirewallBeat.IsEmpty()) }
+func (q Query) ReleaseOfferedEq(v string) Query         { return q.Where(ReleaseOffered.Eq(v)) }
+func (q Query) ReleaseOfferedNotEq(v string) Query      { return q.Where(ReleaseOffered.NotEq(v)) }
+func (q Query) ReleaseOfferedGt(v string) Query         { return q.Where(ReleaseOffered.Gt(v)) }
+func (q Query) ReleaseOfferedGte(v string) Query        { return q.Where(ReleaseOffered.Gte(v)) }
+func (q Query) ReleaseOfferedLt(v string) Query         { return q.Where(ReleaseOffered.Lt(v)) }
+func (q Query) ReleaseOfferedLte(v string) Query        { return q.Where(ReleaseOffered.Lte(v)) }
+func (q Query) ReleaseOfferedEqLower(v string) Query    { return q.Where(ReleaseOffered.EqLower(v)) }
+func (q Query) ReleaseOfferedLike(v string) Query       { return q.Where(ReleaseOffered.Like(v)) }
+func (q Query) ReleaseOfferedILike(v string) Query      { return q.Where(ReleaseOffered.ILike(v)) }
+func (q Query) ReleaseOfferedIn(v ...string) Query      { return q.Where(ReleaseOffered.In(v...)) }
+func (q Query) ReleaseOfferedNotIn(v ...string) Query   { return q.Where(ReleaseOffered.NotIn(v...)) }
+func (q Query) ReleaseOfferedHasPrefix(v string) Query  { return q.Where(ReleaseOffered.HasPrefix(v)) }
+func (q Query) ReleaseOfferedHasSuffix(v string) Query  { return q.Where(ReleaseOffered.HasSuffix(v)) }
+func (q Query) ReleaseOfferedContains(v string) Query   { return q.Where(ReleaseOffered.Contains(v)) }
+func (q Query) ReleaseOfferedIsNull() Query             { return q.Where(ReleaseOffered.IsNull()) }
+func (q Query) ReleaseOfferedIsNotNull() Query          { return q.Where(ReleaseOffered.IsNotNull()) }
+func (q Query) ReleaseOfferedIsNullOrEmpty() Query      { return q.Where(ReleaseOffered.IsNullOrEmpty()) }
+func (q Query) ReleaseOfferedAtEq(v time.Time) Query    { return q.Where(ReleaseOfferedAt.Eq(v)) }
+func (q Query) ReleaseOfferedAtNotEq(v time.Time) Query { return q.Where(ReleaseOfferedAt.NotEq(v)) }
+func (q Query) ReleaseOfferedAtGt(v time.Time) Query    { return q.Where(ReleaseOfferedAt.Gt(v)) }
+func (q Query) ReleaseOfferedAtGte(v time.Time) Query   { return q.Where(ReleaseOfferedAt.Gte(v)) }
+func (q Query) ReleaseOfferedAtLt(v time.Time) Query    { return q.Where(ReleaseOfferedAt.Lt(v)) }
+func (q Query) ReleaseOfferedAtLte(v time.Time) Query   { return q.Where(ReleaseOfferedAt.Lte(v)) }
+func (q Query) ReleaseOfferedAtIsNull() Query           { return q.Where(ReleaseOfferedAt.IsNull()) }
+func (q Query) ReleaseOfferedAtIsNotNull() Query        { return q.Where(ReleaseOfferedAt.IsNotNull()) }
 
-const selectPrefix = `SELECT "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat" FROM "agents"`
+const selectPrefix = `SELECT "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at" FROM "agents"`
 const countPrefix = `SELECT count(*) FROM "agents"`
 const existsPrefix = `SELECT 1 FROM "agents"`
 const existsSuffix = ` LIMIT 1`
@@ -1253,6 +1286,8 @@ var orderTable = [nCols][4]string{
 	{"\"wgnet_state\"", "\"wgnet_state\" DESC", "\"wgnet_state\" ASC NULLS FIRST", "\"wgnet_state\" DESC NULLS LAST"},
 	{"\"firewall\"", "\"firewall\" DESC", "\"firewall\" ASC NULLS FIRST", "\"firewall\" DESC NULLS LAST"},
 	{"\"firewall_beat\"", "\"firewall_beat\" DESC", "\"firewall_beat\" ASC NULLS FIRST", "\"firewall_beat\" DESC NULLS LAST"},
+	{"\"release_offered\"", "\"release_offered\" DESC", "\"release_offered\" ASC NULLS FIRST", "\"release_offered\" DESC NULLS LAST"},
+	{"\"release_offered_at\"", "\"release_offered_at\" DESC", "\"release_offered_at\" ASC NULLS FIRST", "\"release_offered_at\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1301,6 +1336,8 @@ var identTable = [nCols]string{
 	"\"wgnet_state\"",
 	"\"firewall\"",
 	"\"firewall_beat\"",
+	"\"release_offered\"",
+	"\"release_offered_at\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1323,7 +1360,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [43][34]runtime.Frag{
+var fragTable = [45][34]runtime.Frag{
 	{ // hostname
 		runtime.OpEq:            {A: "\"hostname\" = $"},
 		runtime.OpNotEq:         {A: "\"hostname\" <> $"},
@@ -1805,6 +1842,35 @@ var fragTable = [43][34]runtime.Frag{
 		runtime.OpIsNotNull:       {A: "\"firewall_beat\" IS NOT NULL"},
 		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"firewall_beat\"::text, '') IN ('', 'null', '[]', '{}')"},
 	},
+	{ // release_offered
+		runtime.OpEq:            {A: "\"release_offered\" = $"},
+		runtime.OpNotEq:         {A: "\"release_offered\" <> $"},
+		runtime.OpGt:            {A: "\"release_offered\" > $"},
+		runtime.OpGte:           {A: "\"release_offered\" >= $"},
+		runtime.OpLt:            {A: "\"release_offered\" < $"},
+		runtime.OpLte:           {A: "\"release_offered\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"release_offered\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"release_offered\" LIKE $"},
+		runtime.OpILike:         {A: "\"release_offered\" ILIKE $"},
+		runtime.OpIn:            {A: "\"release_offered\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"release_offered\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"release_offered\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"release_offered\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"release_offered\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpIsNull:        {A: "\"release_offered\" IS NULL"},
+		runtime.OpIsNotNull:     {A: "\"release_offered\" IS NOT NULL"},
+		runtime.OpNullOrEmpty:   {A: "COALESCE(\"release_offered\", '') = ''"},
+	},
+	{ // release_offered_at
+		runtime.OpEq:        {A: "\"release_offered_at\" = $"},
+		runtime.OpNotEq:     {A: "\"release_offered_at\" <> $"},
+		runtime.OpGt:        {A: "\"release_offered_at\" > $"},
+		runtime.OpGte:       {A: "\"release_offered_at\" >= $"},
+		runtime.OpLt:        {A: "\"release_offered_at\" < $"},
+		runtime.OpLte:       {A: "\"release_offered_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"release_offered_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"release_offered_at\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1886,7 +1952,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\" FROM \"agents\""
+	distinctTail = ") \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\" FROM \"agents\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -2132,6 +2198,11 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	r.WgnetState = runtime.NullJSON(rv[40], sl)
 	r.Firewall = runtime.NullJSON(rv[41], sl)
 	r.FirewallBeat = runtime.NullJSON(rv[42], sl)
+	r.ReleaseOffered = runtime.NullText(rv[43], sl)
+	if b := rv[44]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("release_offered_at", "timestamptz", 8, b)
+	}
+	r.ReleaseOfferedAt = runtime.Nullable(rv[44], runtime.Timestamptz)
 	return decErr
 }
 
@@ -2182,7 +2253,7 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42:
+			case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42, 43:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 3, 12:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
@@ -2190,9 +2261,9 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		}
 		switch t.Col() {
-		case 0, 1, 7, 8, 9, 13, 14, 15, 19, 26, 31, 36:
+		case 0, 1, 7, 8, 9, 13, 14, 15, 19, 26, 31, 36, 43:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 2, 5, 16, 17, 27, 28, 32, 37:
+		case 2, 5, 16, 17, 27, 28, 32, 37, 44:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 3:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
@@ -2407,7 +2478,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "agents" ("hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43) RETURNING "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat"`
+const insertSQL = `INSERT INTO "agents" ("hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45) RETURNING "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at"`
 
 const updatePrefix = `UPDATE "agents" SET `
 const deletePrefix = `DELETE FROM "agents"`
@@ -2415,96 +2486,100 @@ const deletePrefix = `DELETE FROM "agents"`
 // Dirty bits. One per updatable column; the set of them is an UPDATE's
 // identity, exactly as a token stream is a SELECT's.
 const (
-	dVersion         uint64 = 1 << 0
-	dLastSeenAt      uint64 = 1 << 1
-	dActiveSessions  uint64 = 1 << 2
-	dPosture         uint64 = 1 << 3
-	dUpdatedAt       uint64 = 1 << 4
-	dMatchedAsset    uint64 = 1 << 5
-	dFqdn            uint64 = 1 << 6
-	dMachineID       uint64 = 1 << 7
-	dOs              uint64 = 1 << 8
-	dAddresses       uint64 = 1 << 9
-	dAccounts        uint64 = 1 << 10
-	dSshPorts        uint64 = 1 << 11
-	dEnrollmentState uint64 = 1 << 12
-	dReviewNote      uint64 = 1 << 13
-	dReviewedBy      uint64 = 1 << 14
-	dReviewedAt      uint64 = 1 << 15
-	dFirstSeenAt     uint64 = 1 << 16
-	dExecTracing     uint64 = 1 << 17
-	dExecReason      uint64 = 1 << 18
-	dUpdateStatus    uint64 = 1 << 19
-	dApplications    uint64 = 1 << 20
-	dSystem          uint64 = 1 << 21
-	dUsage           uint64 = 1 << 22
-	dPackages        uint64 = 1 << 23
-	dPackagesState   uint64 = 1 << 24
-	dPackagesCheckID uint64 = 1 << 25
-	dPackagesCheckAt uint64 = 1 << 26
-	dUsageAt         uint64 = 1 << 27
-	dLogs            uint64 = 1 << 28
-	dLogsState       uint64 = 1 << 29
-	dLogsScanID      uint64 = 1 << 30
-	dLogsScanAt      uint64 = 1 << 31
-	dAndroidApps     uint64 = 1 << 32
-	dDisks           uint64 = 1 << 33
-	dDisksState      uint64 = 1 << 34
-	dDisksScanID     uint64 = 1 << 35
-	dDisksScanAt     uint64 = 1 << 36
-	dDisksRescan     uint64 = 1 << 37
-	dVpn             uint64 = 1 << 38
-	dWgnetState      uint64 = 1 << 39
-	dFirewall        uint64 = 1 << 40
-	dFirewallBeat    uint64 = 1 << 41
+	dVersion          uint64 = 1 << 0
+	dLastSeenAt       uint64 = 1 << 1
+	dActiveSessions   uint64 = 1 << 2
+	dPosture          uint64 = 1 << 3
+	dUpdatedAt        uint64 = 1 << 4
+	dMatchedAsset     uint64 = 1 << 5
+	dFqdn             uint64 = 1 << 6
+	dMachineID        uint64 = 1 << 7
+	dOs               uint64 = 1 << 8
+	dAddresses        uint64 = 1 << 9
+	dAccounts         uint64 = 1 << 10
+	dSshPorts         uint64 = 1 << 11
+	dEnrollmentState  uint64 = 1 << 12
+	dReviewNote       uint64 = 1 << 13
+	dReviewedBy       uint64 = 1 << 14
+	dReviewedAt       uint64 = 1 << 15
+	dFirstSeenAt      uint64 = 1 << 16
+	dExecTracing      uint64 = 1 << 17
+	dExecReason       uint64 = 1 << 18
+	dUpdateStatus     uint64 = 1 << 19
+	dApplications     uint64 = 1 << 20
+	dSystem           uint64 = 1 << 21
+	dUsage            uint64 = 1 << 22
+	dPackages         uint64 = 1 << 23
+	dPackagesState    uint64 = 1 << 24
+	dPackagesCheckID  uint64 = 1 << 25
+	dPackagesCheckAt  uint64 = 1 << 26
+	dUsageAt          uint64 = 1 << 27
+	dLogs             uint64 = 1 << 28
+	dLogsState        uint64 = 1 << 29
+	dLogsScanID       uint64 = 1 << 30
+	dLogsScanAt       uint64 = 1 << 31
+	dAndroidApps      uint64 = 1 << 32
+	dDisks            uint64 = 1 << 33
+	dDisksState       uint64 = 1 << 34
+	dDisksScanID      uint64 = 1 << 35
+	dDisksScanAt      uint64 = 1 << 36
+	dDisksRescan      uint64 = 1 << 37
+	dVpn              uint64 = 1 << 38
+	dWgnetState       uint64 = 1 << 39
+	dFirewall         uint64 = 1 << 40
+	dFirewallBeat     uint64 = 1 << 41
+	dReleaseOffered   uint64 = 1 << 42
+	dReleaseOfferedAt uint64 = 1 << 43
 )
 
-const nUpdatable = 42
+const nUpdatable = 44
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
-	{A: "\"version\" = $", B: ""},           // version
-	{A: "\"last_seen_at\" = $", B: ""},      // last_seen_at
-	{A: "\"active_sessions\" = $", B: ""},   // active_sessions
-	{A: "\"posture\" = $", B: ""},           // posture
-	{A: "\"updated_at\" = $", B: ""},        // updated_at
-	{A: "\"matched_asset\" = $", B: ""},     // matched_asset
-	{A: "\"fqdn\" = $", B: ""},              // fqdn
-	{A: "\"machine_id\" = $", B: ""},        // machine_id
-	{A: "\"os\" = $", B: ""},                // os
-	{A: "\"addresses\" = $", B: ""},         // addresses
-	{A: "\"accounts\" = $", B: ""},          // accounts
-	{A: "\"ssh_ports\" = $", B: ""},         // ssh_ports
-	{A: "\"enrollment_state\" = $", B: ""},  // enrollment_state
-	{A: "\"review_note\" = $", B: ""},       // review_note
-	{A: "\"reviewed_by\" = $", B: ""},       // reviewed_by
-	{A: "\"reviewed_at\" = $", B: ""},       // reviewed_at
-	{A: "\"first_seen_at\" = $", B: ""},     // first_seen_at
-	{A: "\"exec_tracing\" = $", B: ""},      // exec_tracing
-	{A: "\"exec_reason\" = $", B: ""},       // exec_reason
-	{A: "\"update_status\" = $", B: ""},     // update_status
-	{A: "\"applications\" = $", B: ""},      // applications
-	{A: "\"system\" = $", B: ""},            // system
-	{A: "\"usage\" = $", B: ""},             // usage
-	{A: "\"packages\" = $", B: ""},          // packages
-	{A: "\"packages_state\" = $", B: ""},    // packages_state
-	{A: "\"packages_check_id\" = $", B: ""}, // packages_check_id
-	{A: "\"packages_check_at\" = $", B: ""}, // packages_check_at
-	{A: "\"usage_at\" = $", B: ""},          // usage_at
-	{A: "\"logs\" = $", B: ""},              // logs
-	{A: "\"logs_state\" = $", B: ""},        // logs_state
-	{A: "\"logs_scan_id\" = $", B: ""},      // logs_scan_id
-	{A: "\"logs_scan_at\" = $", B: ""},      // logs_scan_at
-	{A: "\"android_apps\" = $", B: ""},      // android_apps
-	{A: "\"disks\" = $", B: ""},             // disks
-	{A: "\"disks_state\" = $", B: ""},       // disks_state
-	{A: "\"disks_scan_id\" = $", B: ""},     // disks_scan_id
-	{A: "\"disks_scan_at\" = $", B: ""},     // disks_scan_at
-	{A: "\"disks_rescan\" = $", B: ""},      // disks_rescan
-	{A: "\"vpn\" = $", B: ""},               // vpn
-	{A: "\"wgnet_state\" = $", B: ""},       // wgnet_state
-	{A: "\"firewall\" = $", B: ""},          // firewall
-	{A: "\"firewall_beat\" = $", B: ""},     // firewall_beat
+	{A: "\"version\" = $", B: ""},            // version
+	{A: "\"last_seen_at\" = $", B: ""},       // last_seen_at
+	{A: "\"active_sessions\" = $", B: ""},    // active_sessions
+	{A: "\"posture\" = $", B: ""},            // posture
+	{A: "\"updated_at\" = $", B: ""},         // updated_at
+	{A: "\"matched_asset\" = $", B: ""},      // matched_asset
+	{A: "\"fqdn\" = $", B: ""},               // fqdn
+	{A: "\"machine_id\" = $", B: ""},         // machine_id
+	{A: "\"os\" = $", B: ""},                 // os
+	{A: "\"addresses\" = $", B: ""},          // addresses
+	{A: "\"accounts\" = $", B: ""},           // accounts
+	{A: "\"ssh_ports\" = $", B: ""},          // ssh_ports
+	{A: "\"enrollment_state\" = $", B: ""},   // enrollment_state
+	{A: "\"review_note\" = $", B: ""},        // review_note
+	{A: "\"reviewed_by\" = $", B: ""},        // reviewed_by
+	{A: "\"reviewed_at\" = $", B: ""},        // reviewed_at
+	{A: "\"first_seen_at\" = $", B: ""},      // first_seen_at
+	{A: "\"exec_tracing\" = $", B: ""},       // exec_tracing
+	{A: "\"exec_reason\" = $", B: ""},        // exec_reason
+	{A: "\"update_status\" = $", B: ""},      // update_status
+	{A: "\"applications\" = $", B: ""},       // applications
+	{A: "\"system\" = $", B: ""},             // system
+	{A: "\"usage\" = $", B: ""},              // usage
+	{A: "\"packages\" = $", B: ""},           // packages
+	{A: "\"packages_state\" = $", B: ""},     // packages_state
+	{A: "\"packages_check_id\" = $", B: ""},  // packages_check_id
+	{A: "\"packages_check_at\" = $", B: ""},  // packages_check_at
+	{A: "\"usage_at\" = $", B: ""},           // usage_at
+	{A: "\"logs\" = $", B: ""},               // logs
+	{A: "\"logs_state\" = $", B: ""},         // logs_state
+	{A: "\"logs_scan_id\" = $", B: ""},       // logs_scan_id
+	{A: "\"logs_scan_at\" = $", B: ""},       // logs_scan_at
+	{A: "\"android_apps\" = $", B: ""},       // android_apps
+	{A: "\"disks\" = $", B: ""},              // disks
+	{A: "\"disks_state\" = $", B: ""},        // disks_state
+	{A: "\"disks_scan_id\" = $", B: ""},      // disks_scan_id
+	{A: "\"disks_scan_at\" = $", B: ""},      // disks_scan_at
+	{A: "\"disks_rescan\" = $", B: ""},       // disks_rescan
+	{A: "\"vpn\" = $", B: ""},                // vpn
+	{A: "\"wgnet_state\" = $", B: ""},        // wgnet_state
+	{A: "\"firewall\" = $", B: ""},           // firewall
+	{A: "\"firewall_beat\" = $", B: ""},      // firewall_beat
+	{A: "\"release_offered\" = $", B: ""},    // release_offered
+	{A: "\"release_offered_at\" = $", B: ""}, // release_offered_at
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2553,6 +2628,8 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                          // wgnet_state has no server-side form
 	{},                                          // firewall has no server-side form
 	{},                                          // firewall_beat has no server-side form
+	{},                                          // release_offered has no server-side form
+	{A: "\"release_offered_at\" = now()", B: ""}, // release_offered_at = the database's clock
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2603,6 +2680,8 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // wgnet_state cannot be added to
 	{}, // firewall cannot be added to
 	{}, // firewall_beat cannot be added to
+	{}, // release_offered cannot be added to
+	{}, // release_offered_at cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2614,52 +2693,54 @@ var pkFrags = [1]runtime.Frag{
 // assigned, so every other column takes its database default — which is
 // the only way a DEFAULT gen_random_uuid() can ever fire.
 const (
-	iHostname        uint64 = 1 << 0
-	iVersion         uint64 = 1 << 1
-	iLastSeenAt      uint64 = 1 << 2
-	iActiveSessions  uint64 = 1 << 3
-	iPosture         uint64 = 1 << 4
-	iUpdatedAt       uint64 = 1 << 5
-	iMatchedAsset    uint64 = 1 << 6
-	iFqdn            uint64 = 1 << 7
-	iMachineID       uint64 = 1 << 8
-	iOs              uint64 = 1 << 9
-	iAddresses       uint64 = 1 << 10
-	iAccounts        uint64 = 1 << 11
-	iSshPorts        uint64 = 1 << 12
-	iEnrollmentState uint64 = 1 << 13
-	iReviewNote      uint64 = 1 << 14
-	iReviewedBy      uint64 = 1 << 15
-	iReviewedAt      uint64 = 1 << 16
-	iFirstSeenAt     uint64 = 1 << 17
-	iExecTracing     uint64 = 1 << 18
-	iExecReason      uint64 = 1 << 19
-	iUpdateStatus    uint64 = 1 << 20
-	iApplications    uint64 = 1 << 21
-	iSystem          uint64 = 1 << 22
-	iUsage           uint64 = 1 << 23
-	iPackages        uint64 = 1 << 24
-	iPackagesState   uint64 = 1 << 25
-	iPackagesCheckID uint64 = 1 << 26
-	iPackagesCheckAt uint64 = 1 << 27
-	iUsageAt         uint64 = 1 << 28
-	iLogs            uint64 = 1 << 29
-	iLogsState       uint64 = 1 << 30
-	iLogsScanID      uint64 = 1 << 31
-	iLogsScanAt      uint64 = 1 << 32
-	iAndroidApps     uint64 = 1 << 33
-	iDisks           uint64 = 1 << 34
-	iDisksState      uint64 = 1 << 35
-	iDisksScanID     uint64 = 1 << 36
-	iDisksScanAt     uint64 = 1 << 37
-	iDisksRescan     uint64 = 1 << 38
-	iVpn             uint64 = 1 << 39
-	iWgnetState      uint64 = 1 << 40
-	iFirewall        uint64 = 1 << 41
-	iFirewallBeat    uint64 = 1 << 42
+	iHostname         uint64 = 1 << 0
+	iVersion          uint64 = 1 << 1
+	iLastSeenAt       uint64 = 1 << 2
+	iActiveSessions   uint64 = 1 << 3
+	iPosture          uint64 = 1 << 4
+	iUpdatedAt        uint64 = 1 << 5
+	iMatchedAsset     uint64 = 1 << 6
+	iFqdn             uint64 = 1 << 7
+	iMachineID        uint64 = 1 << 8
+	iOs               uint64 = 1 << 9
+	iAddresses        uint64 = 1 << 10
+	iAccounts         uint64 = 1 << 11
+	iSshPorts         uint64 = 1 << 12
+	iEnrollmentState  uint64 = 1 << 13
+	iReviewNote       uint64 = 1 << 14
+	iReviewedBy       uint64 = 1 << 15
+	iReviewedAt       uint64 = 1 << 16
+	iFirstSeenAt      uint64 = 1 << 17
+	iExecTracing      uint64 = 1 << 18
+	iExecReason       uint64 = 1 << 19
+	iUpdateStatus     uint64 = 1 << 20
+	iApplications     uint64 = 1 << 21
+	iSystem           uint64 = 1 << 22
+	iUsage            uint64 = 1 << 23
+	iPackages         uint64 = 1 << 24
+	iPackagesState    uint64 = 1 << 25
+	iPackagesCheckID  uint64 = 1 << 26
+	iPackagesCheckAt  uint64 = 1 << 27
+	iUsageAt          uint64 = 1 << 28
+	iLogs             uint64 = 1 << 29
+	iLogsState        uint64 = 1 << 30
+	iLogsScanID       uint64 = 1 << 31
+	iLogsScanAt       uint64 = 1 << 32
+	iAndroidApps      uint64 = 1 << 33
+	iDisks            uint64 = 1 << 34
+	iDisksState       uint64 = 1 << 35
+	iDisksScanID      uint64 = 1 << 36
+	iDisksScanAt      uint64 = 1 << 37
+	iDisksRescan      uint64 = 1 << 38
+	iVpn              uint64 = 1 << 39
+	iWgnetState       uint64 = 1 << 40
+	iFirewall         uint64 = 1 << 41
+	iFirewallBeat     uint64 = 1 << 42
+	iReleaseOffered   uint64 = 1 << 43
+	iReleaseOfferedAt uint64 = 1 << 44
 )
 
-const nInsertable = 43
+const nInsertable = 45
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2706,6 +2787,8 @@ var insCols = [nInsertable]string{
 	"\"wgnet_state\"",
 	"\"firewall\"",
 	"\"firewall_beat\"",
+	"\"release_offered\"",
+	"\"release_offered_at\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2714,7 +2797,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"agents\""
-const insReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\""
+const insReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2733,7 +2816,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\""
+const updReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -3319,6 +3402,40 @@ func (m *Mut) SetFirewallBeatNull() {
 	m.expr &^= dFirewallBeat
 }
 
+func (m *Mut) SetReleaseOffered(v string) {
+	m.row.ReleaseOffered = runtime.Null[string]{V: v, Valid: true}
+	m.dirty |= dReleaseOffered
+	m.expr &^= dReleaseOffered
+}
+
+// SetReleaseOfferedNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetReleaseOfferedNull() {
+	m.row.ReleaseOffered = runtime.Null[string]{}
+	m.dirty |= dReleaseOffered
+	m.expr &^= dReleaseOffered
+}
+
+func (m *Mut) SetReleaseOfferedAt(v time.Time) {
+	m.row.ReleaseOfferedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dReleaseOfferedAt
+	m.expr &^= dReleaseOfferedAt
+}
+
+// SetReleaseOfferedAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetReleaseOfferedAtNow() {
+	m.expr |= dReleaseOfferedAt
+	m.dirty &^= dReleaseOfferedAt
+}
+
+// SetReleaseOfferedAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetReleaseOfferedAtNull() {
+	m.row.ReleaseOfferedAt = runtime.Null[time.Time]{}
+	m.dirty |= dReleaseOfferedAt
+	m.expr &^= dReleaseOfferedAt
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -3436,6 +3553,10 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.Firewall.Arg())
 		case 42:
 			args = append(args, n.row.FirewallBeat.Arg())
+		case 43:
+			args = append(args, n.row.ReleaseOffered.Arg())
+		case 44:
+			args = append(args, n.row.ReleaseOfferedAt.Arg())
 		}
 	}
 	return args
@@ -3855,6 +3976,30 @@ func (n *Ins) SetFirewallBeatNull() {
 	n.set |= iFirewallBeat
 }
 
+func (n *Ins) SetReleaseOffered(v string) {
+	n.row.ReleaseOffered = runtime.Null[string]{V: v, Valid: true}
+	n.set |= iReleaseOffered
+}
+
+// SetReleaseOfferedNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetReleaseOfferedNull() {
+	n.row.ReleaseOffered = runtime.Null[string]{}
+	n.set |= iReleaseOffered
+}
+
+func (n *Ins) SetReleaseOfferedAt(v time.Time) {
+	n.row.ReleaseOfferedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iReleaseOfferedAt
+}
+
+// SetReleaseOfferedAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetReleaseOfferedAtNull() {
+	n.row.ReleaseOfferedAt = runtime.Null[time.Time]{}
+	n.set |= iReleaseOfferedAt
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -3890,7 +4035,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 42)
+	set := make([]string, 0, 44)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -3903,11 +4048,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44},
 }
 
 var assignNames = [1][]string{
-	{"version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat"},
+	{"version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at"},
 }
 
 // OnConflictHostname upserts on the unique index over (hostname).
@@ -3959,48 +4104,50 @@ func assignAdded(c string, add uint64) (string, bool) {
 }
 
 var assignFor = map[string]string{
-	"version":           "\"version\" = EXCLUDED.\"version\"",
-	"last_seen_at":      "\"last_seen_at\" = EXCLUDED.\"last_seen_at\"",
-	"active_sessions":   "\"active_sessions\" = EXCLUDED.\"active_sessions\"",
-	"posture":           "\"posture\" = EXCLUDED.\"posture\"",
-	"updated_at":        "\"updated_at\" = EXCLUDED.\"updated_at\"",
-	"matched_asset":     "\"matched_asset\" = EXCLUDED.\"matched_asset\"",
-	"fqdn":              "\"fqdn\" = EXCLUDED.\"fqdn\"",
-	"machine_id":        "\"machine_id\" = EXCLUDED.\"machine_id\"",
-	"os":                "\"os\" = EXCLUDED.\"os\"",
-	"addresses":         "\"addresses\" = EXCLUDED.\"addresses\"",
-	"accounts":          "\"accounts\" = EXCLUDED.\"accounts\"",
-	"ssh_ports":         "\"ssh_ports\" = EXCLUDED.\"ssh_ports\"",
-	"enrollment_state":  "\"enrollment_state\" = EXCLUDED.\"enrollment_state\"",
-	"review_note":       "\"review_note\" = EXCLUDED.\"review_note\"",
-	"reviewed_by":       "\"reviewed_by\" = EXCLUDED.\"reviewed_by\"",
-	"reviewed_at":       "\"reviewed_at\" = EXCLUDED.\"reviewed_at\"",
-	"first_seen_at":     "\"first_seen_at\" = EXCLUDED.\"first_seen_at\"",
-	"exec_tracing":      "\"exec_tracing\" = EXCLUDED.\"exec_tracing\"",
-	"exec_reason":       "\"exec_reason\" = EXCLUDED.\"exec_reason\"",
-	"update_status":     "\"update_status\" = EXCLUDED.\"update_status\"",
-	"applications":      "\"applications\" = EXCLUDED.\"applications\"",
-	"system":            "\"system\" = EXCLUDED.\"system\"",
-	"usage":             "\"usage\" = EXCLUDED.\"usage\"",
-	"packages":          "\"packages\" = EXCLUDED.\"packages\"",
-	"packages_state":    "\"packages_state\" = EXCLUDED.\"packages_state\"",
-	"packages_check_id": "\"packages_check_id\" = EXCLUDED.\"packages_check_id\"",
-	"packages_check_at": "\"packages_check_at\" = EXCLUDED.\"packages_check_at\"",
-	"usage_at":          "\"usage_at\" = EXCLUDED.\"usage_at\"",
-	"logs":              "\"logs\" = EXCLUDED.\"logs\"",
-	"logs_state":        "\"logs_state\" = EXCLUDED.\"logs_state\"",
-	"logs_scan_id":      "\"logs_scan_id\" = EXCLUDED.\"logs_scan_id\"",
-	"logs_scan_at":      "\"logs_scan_at\" = EXCLUDED.\"logs_scan_at\"",
-	"android_apps":      "\"android_apps\" = EXCLUDED.\"android_apps\"",
-	"disks":             "\"disks\" = EXCLUDED.\"disks\"",
-	"disks_state":       "\"disks_state\" = EXCLUDED.\"disks_state\"",
-	"disks_scan_id":     "\"disks_scan_id\" = EXCLUDED.\"disks_scan_id\"",
-	"disks_scan_at":     "\"disks_scan_at\" = EXCLUDED.\"disks_scan_at\"",
-	"disks_rescan":      "\"disks_rescan\" = EXCLUDED.\"disks_rescan\"",
-	"vpn":               "\"vpn\" = EXCLUDED.\"vpn\"",
-	"wgnet_state":       "\"wgnet_state\" = EXCLUDED.\"wgnet_state\"",
-	"firewall":          "\"firewall\" = EXCLUDED.\"firewall\"",
-	"firewall_beat":     "\"firewall_beat\" = EXCLUDED.\"firewall_beat\"",
+	"version":            "\"version\" = EXCLUDED.\"version\"",
+	"last_seen_at":       "\"last_seen_at\" = EXCLUDED.\"last_seen_at\"",
+	"active_sessions":    "\"active_sessions\" = EXCLUDED.\"active_sessions\"",
+	"posture":            "\"posture\" = EXCLUDED.\"posture\"",
+	"updated_at":         "\"updated_at\" = EXCLUDED.\"updated_at\"",
+	"matched_asset":      "\"matched_asset\" = EXCLUDED.\"matched_asset\"",
+	"fqdn":               "\"fqdn\" = EXCLUDED.\"fqdn\"",
+	"machine_id":         "\"machine_id\" = EXCLUDED.\"machine_id\"",
+	"os":                 "\"os\" = EXCLUDED.\"os\"",
+	"addresses":          "\"addresses\" = EXCLUDED.\"addresses\"",
+	"accounts":           "\"accounts\" = EXCLUDED.\"accounts\"",
+	"ssh_ports":          "\"ssh_ports\" = EXCLUDED.\"ssh_ports\"",
+	"enrollment_state":   "\"enrollment_state\" = EXCLUDED.\"enrollment_state\"",
+	"review_note":        "\"review_note\" = EXCLUDED.\"review_note\"",
+	"reviewed_by":        "\"reviewed_by\" = EXCLUDED.\"reviewed_by\"",
+	"reviewed_at":        "\"reviewed_at\" = EXCLUDED.\"reviewed_at\"",
+	"first_seen_at":      "\"first_seen_at\" = EXCLUDED.\"first_seen_at\"",
+	"exec_tracing":       "\"exec_tracing\" = EXCLUDED.\"exec_tracing\"",
+	"exec_reason":        "\"exec_reason\" = EXCLUDED.\"exec_reason\"",
+	"update_status":      "\"update_status\" = EXCLUDED.\"update_status\"",
+	"applications":       "\"applications\" = EXCLUDED.\"applications\"",
+	"system":             "\"system\" = EXCLUDED.\"system\"",
+	"usage":              "\"usage\" = EXCLUDED.\"usage\"",
+	"packages":           "\"packages\" = EXCLUDED.\"packages\"",
+	"packages_state":     "\"packages_state\" = EXCLUDED.\"packages_state\"",
+	"packages_check_id":  "\"packages_check_id\" = EXCLUDED.\"packages_check_id\"",
+	"packages_check_at":  "\"packages_check_at\" = EXCLUDED.\"packages_check_at\"",
+	"usage_at":           "\"usage_at\" = EXCLUDED.\"usage_at\"",
+	"logs":               "\"logs\" = EXCLUDED.\"logs\"",
+	"logs_state":         "\"logs_state\" = EXCLUDED.\"logs_state\"",
+	"logs_scan_id":       "\"logs_scan_id\" = EXCLUDED.\"logs_scan_id\"",
+	"logs_scan_at":       "\"logs_scan_at\" = EXCLUDED.\"logs_scan_at\"",
+	"android_apps":       "\"android_apps\" = EXCLUDED.\"android_apps\"",
+	"disks":              "\"disks\" = EXCLUDED.\"disks\"",
+	"disks_state":        "\"disks_state\" = EXCLUDED.\"disks_state\"",
+	"disks_scan_id":      "\"disks_scan_id\" = EXCLUDED.\"disks_scan_id\"",
+	"disks_scan_at":      "\"disks_scan_at\" = EXCLUDED.\"disks_scan_at\"",
+	"disks_rescan":       "\"disks_rescan\" = EXCLUDED.\"disks_rescan\"",
+	"vpn":                "\"vpn\" = EXCLUDED.\"vpn\"",
+	"wgnet_state":        "\"wgnet_state\" = EXCLUDED.\"wgnet_state\"",
+	"firewall":           "\"firewall\" = EXCLUDED.\"firewall\"",
+	"firewall_beat":      "\"firewall_beat\" = EXCLUDED.\"firewall_beat\"",
+	"release_offered":    "\"release_offered\" = EXCLUDED.\"release_offered\"",
+	"release_offered_at": "\"release_offered_at\" = EXCLUDED.\"release_offered_at\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -4088,7 +4235,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x7ffffffffff}
+		n := Ins{row: *r, set: 0x1fffffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -4101,7 +4248,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 43)
+	args := make([]any, 0, 45)
 	args = append(args, r.Hostname)
 	args = append(args, r.Version)
 	args = append(args, r.LastSeenAt)
@@ -4145,6 +4292,8 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.WgnetState.Arg())
 	args = append(args, r.Firewall.Arg())
 	args = append(args, r.FirewallBeat.Arg())
+	args = append(args, r.ReleaseOffered.Arg())
+	args = append(args, r.ReleaseOfferedAt.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -4214,13 +4363,15 @@ var copyCols = []string{
 	"wgnet_state",
 	"firewall",
 	"firewall_beat",
+	"release_offered",
+	"release_offered_at",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [43]any
+	buf  [45]any
 }
 
 func (s *rowSource) Next() bool {
@@ -4275,6 +4426,8 @@ func (s *rowSource) Values() []any {
 	s.buf[40] = r.WgnetState.Ptr()
 	s.buf[41] = r.Firewall.Ptr()
 	s.buf[42] = r.FirewallBeat.Ptr()
+	s.buf[43] = r.ReleaseOffered.Ptr()
+	s.buf[44] = r.ReleaseOfferedAt.Ptr()
 	return s.buf[:]
 }
 
@@ -4295,7 +4448,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 43)
+	args := make([]any, 0, 45)
 	args = append(args, r.Hostname)
 	args = append(args, r.Version)
 	args = append(args, r.LastSeenAt)
@@ -4339,6 +4492,8 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.WgnetState.Arg())
 	args = append(args, r.Firewall.Arg())
 	args = append(args, r.FirewallBeat.Arg())
+	args = append(args, r.ReleaseOffered.Arg())
+	args = append(args, r.ReleaseOfferedAt.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -4662,6 +4817,10 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.Firewall.Arg())
 		case 41:
 			args = append(args, m.row.FirewallBeat.Arg())
+		case 42:
+			args = append(args, m.row.ReleaseOffered.Arg())
+		case 43:
+			args = append(args, m.row.ReleaseOfferedAt.Arg())
 		}
 	}
 	return args

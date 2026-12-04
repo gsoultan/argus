@@ -800,12 +800,28 @@ type PackageRule struct {
 	WindowMinutes     int    `json:"windowMinutes"`
 	Reboot            string `json:"reboot"`
 	NeedsApproval     bool   `json:"needsApproval"`
+	// Release is what happens when a server offers its next operating
+	// system release: "manual" (an admin upgrades it from its Updates tab)
+	// or "auto" (Argus upgrades it in the release window, once the release
+	// has been offered for ReleaseDelayDays). See package_release_auto.go.
+	Release                  string `json:"release"`
+	ReleaseWindowDays        []int  `json:"releaseWindowDays"`
+	ReleaseWindowStartMinute int    `json:"releaseWindowStartMinute"`
+	ReleaseWindowMinutes     int    `json:"releaseWindowMinutes"`
+	ReleaseDelayDays         int    `json:"releaseDelayDays"`
 }
 
 // PackagePolicy is every rule and the holds.
 type PackagePolicy struct {
 	Rules []PackageRule `json:"rules"`
 	Holds []string      `json:"holds"`
+	// TimeZone is the one zone every window runs on, such as UTC or
+	// Asia/Jakarta; "" runs each window on the server's own clock.
+	TimeZone string `json:"timeZone"`
+	// ReleasePause is the automatic release upgrade that failed and stopped
+	// the rest, until an admin says to go on. Read only, and only by the
+	// Settings page: nil everywhere else.
+	ReleasePause *ReleasePause `json:"releasePause,omitempty"`
 }
 
 var (
@@ -860,11 +876,9 @@ func (p *PackagePolicy) Validate() error {
 		if (r.Mode == PackagesSecurity || r.Mode == PackagesAll) && len(days) == 0 {
 			return errors.New("a rule that installs on its own needs at least one day for its window")
 		}
-		r.WindowDays = r.WindowDays[:0]
-		for d := 0; d < 7; d++ {
-			if days[d] {
-				r.WindowDays = append(r.WindowDays, d)
-			}
+		r.WindowDays = sortedDays(days)
+		if err := r.validateRelease(); err != nil {
+			return err
 		}
 		r.Position = i
 	}
@@ -886,7 +900,8 @@ func (p *PackagePolicy) Validate() error {
 		holds = append(holds, h)
 	}
 	p.Holds = dedupe(holds)
-	return nil
+	p.TimeZone = strings.TrimSpace(p.TimeZone)
+	return validTimeZone(p.TimeZone)
 }
 
 // PackagePolicy reads every rule and the holds.
@@ -894,7 +909,8 @@ func (s *Store) PackagePolicy(ctx context.Context) (PackagePolicy, error) {
 	p := PackagePolicy{Rules: []PackageRule{}, Holds: []string{}}
 	rows, err := s.db(ctx).Query(ctx, `
 		SELECT id::text, position, tag, mode, window_days, window_start_minute, window_minutes, reboot,
-		       needs_approval
+		       needs_approval, release_mode, release_window_days, release_window_start_minute,
+		       release_window_minutes, release_delay_days
 		  FROM package_update_rules ORDER BY (tag = '') ASC, position, tag`)
 	if err != nil {
 		return p, err
@@ -902,23 +918,21 @@ func (s *Store) PackagePolicy(ctx context.Context) (PackagePolicy, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			r    PackageRule
-			days []int32
+			r             PackageRule
+			days, relDays []int32
 		)
 		if err := rows.Scan(&r.ID, &r.Position, &r.Tag, &r.Mode, &days, &r.WindowStartMinute,
-			&r.WindowMinutes, &r.Reboot, &r.NeedsApproval); err != nil {
+			&r.WindowMinutes, &r.Reboot, &r.NeedsApproval, &r.Release, &relDays, &r.ReleaseWindowStartMinute,
+			&r.ReleaseWindowMinutes, &r.ReleaseDelayDays); err != nil {
 			return p, err
 		}
-		r.WindowDays = []int{}
-		for _, d := range days {
-			r.WindowDays = append(r.WindowDays, int(d))
-		}
+		r.WindowDays, r.ReleaseWindowDays = intDays(days), intDays(relDays)
 		p.Rules = append(p.Rules, r)
 	}
 	if err := rows.Err(); err != nil {
 		return p, err
 	}
-	err = s.db(ctx).QueryRow(ctx, `SELECT package_holds FROM gateway_policy LIMIT 1`).Scan(&p.Holds)
+	err = s.db(ctx).QueryRow(ctx, `SELECT package_holds, package_time_zone FROM gateway_policy LIMIT 1`).Scan(&p.Holds, &p.TimeZone)
 	if errors.Is(err, caduceus.ErrNoRows) {
 		err = nil
 	}
@@ -939,20 +953,19 @@ func (s *Store) SavePackagePolicy(ctx context.Context, p PackagePolicy) error {
 		return err
 	}
 	for _, r := range p.Rules {
-		days := make([]int32, len(r.WindowDays))
-		for i, d := range r.WindowDays {
-			days[i] = int32(d)
-		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO package_update_rules (position, tag, mode, window_days, window_start_minute,
-			                                  window_minutes, reboot, needs_approval)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			r.Position, r.Tag, r.Mode, days, r.WindowStartMinute, r.WindowMinutes, r.Reboot,
-			r.NeedsApproval); err != nil {
+			                                  window_minutes, reboot, needs_approval, release_mode,
+			                                  release_window_days, release_window_start_minute,
+			                                  release_window_minutes, release_delay_days)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			r.Position, r.Tag, r.Mode, int32Days(r.WindowDays), r.WindowStartMinute, r.WindowMinutes, r.Reboot,
+			r.NeedsApproval, r.Release, int32Days(r.ReleaseWindowDays), r.ReleaseWindowStartMinute,
+			r.ReleaseWindowMinutes, r.ReleaseDelayDays); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE gateway_policy SET package_holds = $1`, p.Holds); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE gateway_policy SET package_holds = $1, package_time_zone = $2`, p.Holds, p.TimeZone); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -980,7 +993,8 @@ func (p PackagePolicy) ruleFor(tags []string) PackageRule {
 		return *def
 	}
 	// No rule at all (a database edited by hand): the safe answer.
-	return PackageRule{Mode: PackagesNotify, Reboot: "never", WindowDays: []int{}}
+	return PackageRule{Mode: PackagesNotify, Reboot: "never", WindowDays: []int{}, Release: ReleaseManual,
+		ReleaseWindowDays: []int{}}
 }
 
 // windowStart is the start of the window r is in at now, by a clock
@@ -1085,6 +1099,9 @@ func (s *Store) recordPackageBeat(ctx context.Context, host string, b PackageBea
 	}
 	rb, err := json.Marshal(r)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.noteReleaseOffered(ctx, host, &r); err != nil {
 		return nil, err
 	}
 	var old []byte
@@ -1652,9 +1669,17 @@ type PackagesView struct {
 	Report     *PackageReport `json:"report"`
 	Rule       PackageRule    `json:"rule"`
 	Holds      []string       `json:"holds"`
+	// TimeZone is the organization's zone windows run on, "" for the
+	// server's own clock; ClockOffsetMinutes is that clock's UTC offset
+	// now, which the console shows window times in.
+	TimeZone           string `json:"timeZone,omitempty"`
+	ClockOffsetMinutes int    `json:"clockOffsetMinutes"`
 	// NextWindow is when the next automatic run may start, nil when the
 	// rule starts none.
 	NextWindow *time.Time `json:"nextWindow"`
+	// AutoRelease is when the rule upgrades the release the server offers
+	// on its own; nil when it does not.
+	AutoRelease *AutoRelease `json:"autoRelease,omitempty"`
 	// HeardAt is when the server's agent last reported, so the console can
 	// say how fresh a run's progress is.
 	HeardAt *time.Time   `json:"heardAt"`

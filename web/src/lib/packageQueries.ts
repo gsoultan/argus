@@ -6,6 +6,7 @@ import {
   packageFleet,
   packagePolicy,
   packageRun,
+  resumeReleaseUpgrades,
   runFinished,
   savePackagePolicy,
   startPackageRun,
@@ -101,4 +102,9 @@ export function useDecidePackageRun() {
 export function useSavePackagePolicy() {
   const done = useInvalidate()
   return useMutation({ mutationFn: (p: PackagePolicy) => savePackagePolicy(p), onSettled: done })
+}
+
+export function useResumeReleaseUpgrades() {
+  const done = useInvalidate()
+  return useMutation({ mutationFn: resumeReleaseUpgrades, onSettled: done })
 }
