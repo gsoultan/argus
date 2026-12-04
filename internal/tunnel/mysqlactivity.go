@@ -39,14 +39,14 @@ type MySQLKillSpec struct {
 // MySQLAdminKind says whether kind is one of MySQL's administrative
 // operations that change something, gated like SQL Server's.
 func MySQLAdminKind(kind string) bool {
-	return kind == AdminMySQLKill || MySQLAccessKind(kind)
+	return kind == AdminMySQLKill || MySQLAccessKind(kind) || MySQLReplKind(kind)
 }
 
 // MySQLAdminRead says whether kind is one of MySQL's read-only admin
 // operations, answered by the agent as the administrator at DBA only.
 func MySQLAdminRead(kind string) bool {
 	switch kind {
-	case AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects:
+	case AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl:
 		return true
 	}
 	return false
@@ -62,6 +62,9 @@ func MySQLAdminText(op *PGAdminOp, database string) (string, error) {
 	if MySQLAccessKind(op.Kind) {
 		_, text, err := MySQLAccessSQL(op, database)
 		return strings.Join(text, ";\n"), err
+	}
+	if MySQLReplKind(op.Kind) {
+		return MySQLReplText(op)
 	}
 	switch op.Kind {
 	case AdminMySQLKill:

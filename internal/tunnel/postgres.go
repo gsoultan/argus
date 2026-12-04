@@ -314,6 +314,8 @@ type PGAdminOp struct {
 	MyAccount *MySQLAccountSpec `json:"myAccount,omitempty"`
 	MyMember  *MySQLMemberSpec  `json:"myMember,omitempty"`
 	MyGrant   *MySQLGrantSpec   `json:"myGrant,omitempty"`
+	// MyRepl is the channel a MySQL replication start or stop acts on.
+	MyRepl *MySQLReplSpec `json:"myRepl,omitempty"`
 }
 
 // PGConnInfo is a publisher, as fields. The helper turns it into a libpq
@@ -332,7 +334,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,

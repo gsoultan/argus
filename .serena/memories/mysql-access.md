@@ -109,3 +109,17 @@ MySQL 8 `EXPLAIN FORMAT=TREE` / `EXPLAIN ANALYZE` (8.0.18+), MariaDB
 An analyze that writes runs in START TRANSACTION / BEGIN TRANSACTION and is
 rolled back. Parsers are tested on captured real output
 (`explainOther.fixture.json`).
+
+## Replication (2026-12)
+
+`mysql.replication` (read) and `mysql.repl.start|stop` (tunnel/mysqlrepl.go,
+agent/mysql_repl.go), DBA only, as the administrator. Replica side: `SHOW
+REPLICA STATUS` (MySQL 8.0.22+), `SHOW SLAVE STATUS` (older), `SHOW ALL
+SLAVES STATUS` (MariaDB, every named connection); columns read under both
+Source/Master and Replica/Slave names (`pick`). Source side: binlog dump
+threads from the processlist, `SHOW BINARY LOG STATUS` falling back to `SHOW
+MASTER STATUS`. Start/stop text depends on flavour (FOR CHANNEL vs a
+connection name) and `Legacy` (SLAVE before MySQL 8.0.22 / MariaDB 10.5.1);
+the op carries both and the agent refuses a mismatch. No skip, reset or
+CHANGE SOURCE. Test with a real replica by pointing ARGUS_TEST_MYSQL_SOCKET
+at it.

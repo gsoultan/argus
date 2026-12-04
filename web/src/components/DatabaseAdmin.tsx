@@ -119,6 +119,7 @@ export interface AdminOp {
   myAccount?: { user: string; host?: string; password?: string; locked?: boolean; roles?: MyRef[] }
   myMember?: { role: MyRef; account: MyRef; admin?: boolean; default?: boolean; flavor?: string }
   myGrant?: { grantee: MyRef; on: 'database' | 'table'; tables?: string[]; privileges: string[]; withGrant?: boolean }
+  myRepl?: { channel?: string; flavor: string; legacy?: boolean }
   /** SQL Server replication (see DatabaseMSSQLRepl and internal/tunnel/mssqlrepl.go). */
   msrepl?: {
     group?: string; force?: boolean; enabled?: boolean; publication?: string; kind?: 'transactional' | 'snapshot'
