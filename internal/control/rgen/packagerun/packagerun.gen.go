@@ -3699,7 +3699,7 @@ func upsertTail(conflict uint8, mask uint64, add uint64) string {
 var conflictSpecs = []string{
 	" ON CONFLICT (\"id\")",
 	" ON CONFLICT ((lower(hostname))) WHERE state = ANY (ARRAY['queued'::text, 'running'::text, 'rebooting'::text])",
-	" ON CONFLICT ((lower(hostname)), \"window_start\") WHERE trigger = 'automatic'::text",
+	" ON CONFLICT ((lower(hostname)), \"window_start\", (mode = 'release_upgrade'::text)) WHERE trigger = 'automatic'::text",
 }
 
 // assignable is the columns target i may overwrite, given the mask.
@@ -3742,9 +3742,9 @@ func (n *Ins) OnConflictLowerHostname() *Ins {
 	return n
 }
 
-// OnConflictLowerHostnameWindowStart upserts on the unique index over (lower(hostname), window_start, where trigger = 'automatic'::text).
+// OnConflictLowerHostnameWindowStartModeReleaseUpgradeText upserts on the unique index over (lower(hostname), window_start, mode = 'release_upgrade'::text, where trigger = 'automatic'::text).
 // Unassigned columns of the existing row are kept; DoNothing() keeps it all.
-func (n *Ins) OnConflictLowerHostnameWindowStart() *Ins {
+func (n *Ins) OnConflictLowerHostnameWindowStartModeReleaseUpgradeText() *Ins {
 	n.conflict = 6
 	return n
 }

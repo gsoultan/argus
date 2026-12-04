@@ -80,6 +80,8 @@ func _assertAgentShape(m m0.Agent) {
 		m.WgnetState,
 		m.Firewall,
 		m.FirewallBeat,
+		m.ReleaseOffered,
+		m.ReleaseOfferedAt,
 	}
 }
 
@@ -1273,6 +1275,8 @@ func _assertGatewayPolicyShape(m m0.GatewayPolicy) {
 		m.ConnectRules,
 		m.OutageLoginsAfter,
 		m.OutageLoginsGroups,
+		m.ReleaseAutoResumedAt,
+		m.PackageTimeZone,
 	}
 }
 
@@ -1431,6 +1435,11 @@ func _assertPackageUpdateRuleShape(m m0.PackageUpdateRule) {
 		m.WindowMinutes,
 		m.Reboot,
 		m.NeedsApproval,
+		m.ReleaseMode,
+		m.ReleaseWindowDays,
+		m.ReleaseWindowStartMinute,
+		m.ReleaseWindowMinutes,
+		m.ReleaseDelayDays,
 	}
 }
 

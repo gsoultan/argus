@@ -38,6 +38,60 @@ to confirm, the rule's **needs a second admin** applies, and every request and
 outcome is in the audit log. A release upgrade is asked for one server at a
 time, never for a batch.
 
+## Upgrading on their own
+
+Each update rule in **Settings › Updates** (one per server tag, plus the one
+for every other server) has two halves, and each organization has its own
+rules:
+
+- **Minor updates**: the packages of the release the server runs. Off,
+  notify only, security updates or all updates, in the rule's maintenance
+  window, rebooting if an update needs it and the rule allows it.
+- **Major upgrades**: the next release, as above. **By hand** (the default,
+  and what every rule was before) leaves it to the button on the server's
+  **Updates** tab. **Automatically** has Argus ask for the same run itself.
+
+An automatic major upgrade is held back more than an ordinary update:
+
+- It has a **release window** of its own, at least two hours long, so it can
+  go on a quieter night than the weekly security updates. A run starts inside
+  the window and goes on past its end; it is never stopped half way.
+- The release must have been **offered on that server for a number of days**
+  first (30 by default, 0 to 365). Ubuntu already offers a new LTS to LTS
+  servers only from its first point release; this is the organization's own
+  wait on top, and the time to give a server a tag whose rule upgrades by
+  hand. A server that starts offering a different release starts the wait
+  again.
+- The server must be **ready**, by every check the button makes: nothing
+  waiting for a reboot, nothing dpkg left half configured, enough disk, an
+  agent new enough, not the `argus-control` server. Updates still waiting
+  for the current release are installed by the run itself first. When the
+  rule's minor and major windows meet, the minor run goes first.
+- **One server at a time across the organization.** The next starts, in its
+  own window, only once the one before has ended.
+- **A failure pauses the rest.** An automatic major upgrade that fails or is
+  interrupted stops every other automatic one, in every rule, until an admin
+  presses **Resume automatic major upgrades** in Settings › Updates. The
+  server's Updates tab says what went wrong. Upgrading by hand is not paused.
+
+**Which clock.** Window times run on each server's own clock by default, so a
+window at 02:00 is 02:00 wherever that server is. **Windows run on** at the
+top of Settings › Updates picks one time zone for the whole organization
+instead (UTC, Asia/Jakarta, any IANA zone), and then every minor and major
+window, on every server, opens at that zone's time, daylight saving
+included. Every window time on the page, and on each server's Updates tab,
+names the clock it is on.
+
+The rule is the approval, as it is for automatic update runs: an admin chose
+it, and the change is in the audit log. So is each automatic start (with how
+long the release had been offered), each end, the pause and the resume. The
+server's **Updates** tab says when its rule will upgrade it, or what stands in
+the way.
+
+Argus does not take a snapshot of the server for you. Where that matters,
+keep those servers on a rule that upgrades by hand, or take snapshots on a
+schedule that runs before the release window.
+
 ## What a run does
 
 The run is the same helper as any update: a transient systemd unit outside

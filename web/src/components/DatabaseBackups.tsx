@@ -1071,7 +1071,7 @@ export function BackupSettings({ db }: { db: Database }) {
             </Text>
           )}
           <Text size={FS.micro} c="dimmed" mt="sm">
-            Control plane time. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}. ` : ''}
+            Times are by the Argus control plane's own clock, not your browser's. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}, in your time. ` : ''}
             {chainsOn(s) ? `When two fall at the same time the full runs. If a chain is broken (a backup was deleted, ${isMS(db) ? 'or another tool took a full or log backup' : 'or WAL summaries have a gap'}) the next run is a full and says why. ` : ''}
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
@@ -1280,7 +1280,7 @@ function TestRestoreSettings({ s, saved, dirty, db, patch }: {
           </Box>
         )}
         {(s.testEvery === 'daily' || s.testEvery === 'weekly') && (
-          <TextInput key={`${s.testEvery}-${saved.testHour}-${saved.testMinute}`} label="At" w={110} ff="monospace" defaultValue={at}
+          <TextInput key={`${s.testEvery}-${saved.testHour}-${saved.testMinute}`} label="At (control plane time)" w={190} ff="monospace" defaultValue={at}
             onChange={(e) => {
               const m = /^(\d{1,2}):(\d{2})$/.exec(e.currentTarget.value)
               if (m && Number(m[1]) < 24 && Number(m[2]) < 60) patch({ testHour: Number(m[1]), testMinute: Number(m[2]) })
@@ -1290,7 +1290,7 @@ function TestRestoreSettings({ s, saved, dirty, db, patch }: {
       <Text size={FS.micro} c="dimmed" mt="sm">
         {s.every === 'hourly' && 'After every backup is not offered with hourly backups; test daily or weekly instead. '}
         {s.testEvery === 'after' && 'The newest backup is tested a minute after each scheduled run. '}
-        {!off && !dirty && saved.testNextAt ? `Next test ${absTime(saved.testNextAt)}. ` : ''}
+        {!off && !dirty && saved.testNextAt ? `Next test ${absTime(saved.testNextAt)}, in your time. ` : ''}
         {!off && 'The newest backup not tested yet is the one tested. If none passes for twice the interval and a day more, admins are alerted.'}
         {off && 'Off: backups are only checked as readable by pg_restore, which does not prove they restore.'}
       </Text>

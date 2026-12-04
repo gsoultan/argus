@@ -198,10 +198,10 @@ function RuleEditor({ rule: r, canEdit, onChange }: {
       )}
       {r.mode === 'daily' && (
         <Group gap="sm" align="flex-end" wrap="wrap">
-          <Select label="Starts" w={100} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
+          <Select label="Starts (server time)" w={170} allowDeselect={false} disabled={!canEdit} data={START_TIMES}
             value={String(r.windowStartMinute - (r.windowStartMinute % 30))}
             onChange={(v) => v && onChange({ windowStartMinute: Number(v) })} />
-          <NumberInput label="Lasts (hours)" w={120} min={0.5} max={24} step={0.5} disabled={!canEdit}
+          <NumberInput label="Lasts (hours)" w={130} min={0.5} max={24} step={0.5} disabled={!canEdit}
             value={r.windowMinutes / 60} onChange={(v) => onChange({ windowMinutes: Math.round(Number(v || 0.5) * 60) })} />
         </Group>
       )}
