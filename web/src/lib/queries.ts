@@ -113,13 +113,24 @@ export const ASSETS_EVERY = 30_000
  * is written into the other, so every view of a server holds the newest
  * reading and they cannot disagree.
  */
-function shareAssets(client: QueryClient, fresh: Asset[]) {
+export function shareAssets(client: QueryClient, fresh: Asset[]) {
   const byId = new Map(fresh.map((a) => [a.id, a]))
-  client.setQueriesData<Asset[]>({ queryKey: ['assets'] }, (list) =>
-    list?.map((a) => byId.get(a.id) ?? a))
+  client.setQueriesData<Asset[]>({ queryKey: ['assets'], predicate: isAssetList }, (list) =>
+    Array.isArray(list) ? list.map((a) => byId.get(a.id) ?? a) : list)
   for (const a of fresh) {
     if (client.getQueryData(qk.asset(a.id)) !== undefined) client.setQueryData(qk.asset(a.id), a)
   }
+}
+
+/*
+ * Only the asset lists, ['assets', query]. Other caches also start with
+ * 'assets' (a server's sign-ins, ['assets', id, 'logons'], and its outage
+ * logins) and hold an object, not a list: rewriting those as a list threw
+ * "list.map is not a function" and took down the server's page.
+ */
+function isAssetList(q: { queryKey: readonly unknown[] }): boolean {
+  const [head, query] = q.queryKey
+  return head === 'assets' && q.queryKey.length === 2 && typeof query === 'object' && query !== null
 }
 
 export const assetsQuery = (q: AssetQuery = {}) =>
