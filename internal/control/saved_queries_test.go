@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+
+	"github.com/gsoultan/argus/internal/tunnel"
 )
 
 // A saved query is private until shared, only its author changes it, and
@@ -94,4 +96,27 @@ func auditHas(t *testing.T, s *Store, action string) bool {
 		}
 	}
 	return false
+}
+
+// Saved queries were refused on MySQL and SQL Server databases ("saved
+// queries are for PostgreSQL databases"), though the workspace offered them:
+// a saved query is only text.
+func TestSavedQueriesOnMySQLAndSQLServer(t *testing.T) {
+	_, s, h, pg, admin := dbFixture(t)
+	for _, engine := range []string{tunnel.EngineMySQL, tunnel.EngineMSSQL} {
+		db, err := s.CreateDatabase(context.Background(), Database{AssetID: pg.AssetID, Engine: engine, Name: "shop_" + engine, Port: 3306}, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := "/api/v1/databases/" + db.ID + "/saved-queries"
+		if w := do(t, h, http.MethodPost, base, "admin-token", `{"name":"top","sql":"SELECT 1"}`); w.Code >= 300 {
+			t.Fatalf("%s: save: %d %s", engine, w.Code, w.Body)
+		}
+		w := do(t, h, http.MethodGet, base, "admin-token", "")
+		var out struct{ Queries []SavedQuery }
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if w.Code != http.StatusOK || len(out.Queries) != 1 || out.Queries[0].SQL != "SELECT 1" {
+			t.Fatalf("%s: list: %d %s", engine, w.Code, w.Body)
+		}
+	}
 }

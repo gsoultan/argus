@@ -63,6 +63,7 @@ import { BulkTruncateDialog, NoRoomDialog, NO_ROOM, type BulkTruncateState, type
 import { grantedLess, noticeShort, warningsIn, type PGNotice } from '~/lib/pgNotices'
 import { SaveQueryDialog, SavedQueriesList } from '~/components/SavedQueries'
 import { explainSQL, explainable, parsePlan } from '~/lib/explainPlan'
+import { engineWord, explainDialect, explainModes, explainRun, parseExplain } from '~/lib/explainOther'
 import {
   MAX_TABS, blankTab, loadEditorHeight, loadTabs, mayWrite, nameFromSQL, newKey, saveEditorHeight, saveTabs, txAfter,
   type QueryTab,
@@ -294,10 +295,10 @@ const DEFAULT_H = { wide: 170, narrow: 110 }
 
 /*
 MySQL, MariaDB and SQL Server open this workspace too: the session speaks the
-same frames. What is Postgres's alone -- explain plans, the diagram, Manage,
-generating SQL from the tree, the query builder, dry runs -- reads Postgres's
-catalogue or writes Postgres's dialect, so it is left out for them rather
-than shown working wrongly. The tree quotes names with backticks on MySQL and
+same frames, and Explain speaks each engine's own (explainOther.ts). What
+is Postgres's alone -- the diagram, generating SQL from the tree, the query
+builder, dry runs -- reads Postgres's catalogue or writes Postgres's
+dialect, so it is left out for them rather than shown working wrongly. The tree quotes names with backticks on MySQL and
 brackets on SQL Server.
 */
 type Dialect = 'postgres' | 'mysql' | 'mssql'
@@ -896,29 +897,46 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         done({ plan: null, error: 'You are inside a transaction of your own. Finish it with COMMIT or ROLLBACK first, or use Explain, which runs nothing.' })
         return
       }
+      const xd = explainDialect(database.engine, ready?.version)
+      const how = xd === 'postgres' ? null : explainRun(xd, job.bound.sql, job.mode)
       if (wrap) {
-        const b = await collectWithId('BEGIN', 1, track)
+        const b = await collectWithId(how?.begin ?? 'BEGIN', 1, track)
         if (b.error) {
           done({ plan: null, error: b.error.error ?? 'could not start a transaction to roll back' })
           return
         }
       }
-      const stmt = explainSQL(job.bound.sql, job.mode)
+      // SQL Server's SET SHOWPLAN or STATISTICS PROFILE is a batch of its
+      // own, and is turned off again whatever the statement did.
+      if (how?.before) {
+        const b = await collectWithId(how.before, 1, track)
+        if (b.error) {
+          if (wrap) await collectWithId(how.rollback, 1, track)
+          done({ plan: null, error: `${engineWord(xd)} refused ${how.before}: ${b.error.error ?? 'unknown error'}` })
+          return
+        }
+      }
+      const stmt = how ? how.stmt : explainSQL(job.bound.sql, job.mode)
       const r = await collectWithId(stmt, 20000, track, job.bound.params)
-      if (wrap) await collectWithId('ROLLBACK', 1, track)
+      if (how?.after) await collectWithId(how.after, 1, track)
+      if (wrap) await collectWithId(how?.rollback ?? 'ROLLBACK', 1, track)
       setHistory((h) => [{ sql: stmt, at: Date.now(), ok: !r.error }, ...h].slice(0, 100))
       if (r.error) {
-        // Approval is Argus's rule, not Postgres's: ANALYZE runs a statement
-        // that changes data, so on production it waits like the statement.
+        // Approval is Argus's rule, not the server's: ANALYZE runs a
+        // statement that changes data, so on production it waits like it.
         const why = r.error.code === 'AR007'
           ? `${r.error.error ?? 'this needs approval'}. Explain with ANALYZE runs the statement; Explain alone shows the plan without running it.`
-          : `Postgres refused this: ${r.error.error ?? 'unknown error'}${r.error.code ? ` (${r.error.code})` : ''}`
+          : `${engineWord(xd)} refused this: ${r.error.error ?? 'unknown error'}${r.error.code ? ` (${r.error.code})` : ''}`
         done({ plan: null, error: why })
         return
       }
-      done({ plan: parsePlan(r.rows.map((x) => x[0] ?? '')), rolledBack: wrap })
+      try {
+        done({ plan: how ? parseExplain(xd, r.cols.map((c) => c.name), r.rows) : parsePlan(r.rows.map((x) => x[0] ?? '')), rolledBack: wrap })
+      } catch (e) {
+        done({ plan: null, error: `could not read ${engineWord(xd)}'s plan: ${e instanceof Error ? e.message : String(e)}` })
+      }
     })()
-  }, [collectWithId, finished])
+  }, [collectWithId, finished, database.engine, ready?.version])
 
   // saveEdits sends the grid's row edits as one transaction: each statement
   // must touch exactly one row (an UPDATE keyed on the primary key, which
@@ -1411,6 +1429,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       {[100, 1000, 10000, 100000].map((n) => <option key={n} value={n}>{n.toLocaleString()} rows</option>)}
     </select>
   )
+  const xDialect = explainDialect(database.engine, ready?.version)
+  const xModes = explainModes(xDialect, ready?.version)
   const explainMenu = (
     <Menu position="bottom-start" withinPortal width={280}>
       <Menu.Target>
@@ -1423,14 +1443,18 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <Text size={FS.meta} fw={600}>Explain</Text>
           <Text size={FS.micro} c="dimmed">Shows the plan. Runs nothing.</Text>
         </Menu.Item>
-        <Menu.Item onClick={() => explain('analyze')}>
-          <Text size={FS.meta} fw={600}>Explain analyze</Text>
-          <Text size={FS.micro} c="dimmed">Runs it to time each step. A statement that writes is rolled back.</Text>
-        </Menu.Item>
-        <Menu.Item onClick={() => explain('buffers')}>
-          <Text size={FS.meta} fw={600}>Explain analyze, buffers</Text>
-          <Text size={FS.micro} c="dimmed">Also shows cache hits and disk reads.</Text>
-        </Menu.Item>
+        {xModes.includes('analyze') && (
+          <Menu.Item onClick={() => explain('analyze')}>
+            <Text size={FS.meta} fw={600}>Explain analyze</Text>
+            <Text size={FS.micro} c="dimmed">{xDialect === 'mssql' ? 'Runs it to count the rows each step read. ' : 'Runs it to time each step. '}A statement that writes is rolled back.</Text>
+          </Menu.Item>
+        )}
+        {xModes.includes('buffers') && (
+          <Menu.Item onClick={() => explain('buffers')}>
+            <Text size={FS.meta} fw={600}>Explain analyze, buffers</Text>
+            <Text size={FS.micro} c="dimmed">Also shows cache hits and disk reads.</Text>
+          </Menu.Item>
+        )}
       </Menu.Dropdown>
     </Menu>
   )
@@ -1444,7 +1468,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         styles={{ label: { overflow: 'hidden', textOverflow: 'ellipsis' } }}>
         {runLabel}
       </Button>
-      {!notPg && explainMenu}
+      {explainMenu}
       {narrow ? (
         <>
           <ActionIcon size={30} variant="default" onClick={() => setSaving(true)} disabled={!sql.trim()} aria-label="Save query">
@@ -1700,7 +1724,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         <Box style={{ flex: 1, minHeight: narrow ? 320 : 0, display: 'flex', flexDirection: 'column' }}>
           {resultTabs}
           {plan && resultView !== 'results'
-            ? <ExplainView run={plan} raw={resultView === 'raw'} narrow={narrow} />
+            ? <ExplainView run={plan} raw={resultView === 'raw'} narrow={narrow} engine={engineWord(xDialect)} />
             : <>
               {script && <ScriptSteps script={script} shownId={result?.id} narrow={narrow}
                 onPick={(r) => setResults((prev) => ({ ...prev, [tab.key]: { ...r } }))} />}

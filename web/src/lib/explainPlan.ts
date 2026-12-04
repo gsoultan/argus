@@ -44,6 +44,10 @@ export interface Finding {
 }
 
 export interface Plan {
+  /** Whose plan: the name the Plan view uses. Postgres when unset. */
+  engine?: string
+  /** No costs in this plan (MariaDB's): bars show estimated rows instead. */
+  noCost?: boolean
   root: PlanNode | null
   /** Every node, depth first, as the plan lists them. */
   nodes: PlanNode[]
@@ -143,8 +147,25 @@ function n(x: number): string {
   return x.toLocaleString()
 }
 
+/**
+ * How an engine names what findingsOf looks for: a step that reads a whole
+ * table, the statement that refreshes a table's statistics, and the setting
+ * that gives a sort or hash more memory.
+ */
+export interface PlanWords {
+  engine: string
+  fullScan: (node: PlanNode) => boolean
+  statsFix: (table: string) => string
+}
+
+const PG_WORDS: PlanWords = {
+  engine: 'Postgres',
+  fullScan: (node) => /^(Parallel )?Seq Scan$/.test(node.type),
+  statsFix: (table) => `ANALYZE ${table};`,
+}
+
 /** The problems worth a line above the tree, worst first. */
-export function findingsOf(plan: Plan): Finding[] {
+export function findingsOf(plan: Plan, words: PlanWords = PG_WORDS): Finding[] {
   const out: Finding[] = []
   const total = plan.executionMs ?? plan.root?.totalMs ?? 0
   const share = (node: PlanNode) => (total > 0 && node.selfMs !== undefined ? node.selfMs / total : 0)
@@ -155,16 +176,16 @@ export function findingsOf(plan: Plan): Finding[] {
     const removed = Number(detail(node, 'Rows Removed by Filter:') ?? 0) * (node.loops || 1)
 
     // A sequential scan that reads far more than it keeps, or most of the time.
-    if (/^(Parallel )?Seq Scan$/.test(node.type) && node.relation) {
+    if (words.fullScan(node) && node.relation) {
       const read = actual !== undefined ? actual + removed : node.estRows
       const s = share(node)
       if (read >= 10000 && (s >= 0.2 || (actual !== undefined && removed > actual * 10))) {
         const filter = detail(node, 'Filter:')
         out.push({
           severity: s >= 0.5 ? 'high' : 'medium',
-          title: `Seq Scan on ${node.relation} reads ${n(read)} rows${actual !== undefined ? ` to keep ${n(actual)}` : ''}${s ? ` · ${Math.round(s * 100)}% of the time` : ''}`,
+          title: `${node.type} on ${node.relation} reads ${n(read)} rows${actual !== undefined ? ` to keep ${n(actual)}` : ''}${s ? ` · ${Math.round(s * 100)}% of the time` : ''}`,
           detail: filter
-            ? `Every row is checked against ${filter}. An index on the columns it compares would let Postgres go straight to the matches.`
+            ? `Every row is checked against ${filter}. An index on the columns it compares would let ${words.engine} go straight to the matches.`
             : 'It reads the whole table. If the query joins or filters on a column of it, an index on that column may avoid this.',
           node,
         })
@@ -178,13 +199,13 @@ export function findingsOf(plan: Plan): Finding[] {
       const ratio = big / Math.max(1, Math.min(est, actual))
       const table = node.relation ?? firstRelation(node)
       // A join over a misestimated scan inherits the error: one card, on the scan.
-      const said = out.some((f) => f.fix !== undefined && f.fix === `ANALYZE ${table};`)
+      const said = out.some((f) => f.fix !== undefined && table !== undefined && f.fix === words.statsFix(table))
       if (big >= 100 && ratio >= 10 && !said) {
         out.push({
           severity: ratio >= 100 ? 'high' : 'medium',
           title: `Row estimate ${Math.round(ratio)}× too ${actual > est ? 'low' : 'high'} on ${node.type}${node.relation ? ` on ${node.relation}` : ''}`,
-          detail: `Postgres expected ${n(est)} rows and got ${n(actual)}, so it may have picked the wrong plan. ${table ? `Its statistics on ${table} may be stale.` : 'Its statistics may be stale.'}`,
-          fix: table ? `ANALYZE ${table};` : undefined,
+          detail: `${words.engine} expected ${n(est)} rows and got ${n(actual)}, so it may have picked the wrong plan. ${table ? `Its statistics on ${table} may be stale.` : 'Its statistics may be stale.'}`,
+          fix: table ? words.statsFix(table) : undefined,
           node,
         })
       }

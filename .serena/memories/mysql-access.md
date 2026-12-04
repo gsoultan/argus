@@ -96,3 +96,16 @@ before they run. Text comes from `tunnel.MySQLAdminText(op, db)`.
 - **MySQL 8 bug 110582**: a role's grant on an escaped db name (`a\_b`.*)
   does not let the holder USE it (tables still work). Reported as
   `roleUseBug`; never widened to the unescaped pattern.
+
+## Explain and saved queries (2026-12)
+
+Saved queries are engine-agnostic text: the routes take `savedEngines`
+(Postgres, MySQL, SQL Server). Explain for MySQL/MariaDB/SQL Server is in
+`web/src/lib/explainOther.ts`, chosen from the session's `ready.version`:
+MySQL 8 `EXPLAIN FORMAT=TREE` / `EXPLAIN ANALYZE` (8.0.18+), MariaDB
+`EXPLAIN|ANALYZE FORMAT=JSON` (no costs in 10.x: bars show rows), MySQL 5.7
+`EXPLAIN FORMAT=JSON` only, SQL Server `SET SHOWPLAN_ALL ON` (runs nothing) or
+`SET STATISTICS PROFILE ON` as separate batches, always turned off after.
+An analyze that writes runs in START TRANSACTION / BEGIN TRANSACTION and is
+rolled back. Parsers are tested on captured real output
+(`explainOther.fixture.json`).
