@@ -1032,6 +1032,7 @@ func _assertDatabaseRestoreShape(m m0.DatabaseRestore) {
 		m.StartedAt,
 		m.FinishedAt,
 		m.ReportedAt,
+		m.StopAt,
 	}
 }
 
