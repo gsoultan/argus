@@ -645,6 +645,35 @@ describe('PostgreSQL', () => {
     expect((screen.getByRole('button', { name: 'Upgrade to PostgreSQL 19…' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  // The panel of 2026-12-04 listed twelve postgresql-18-* packages with no
+  // 19 build, a near-identical sentence each, every one telling a person to
+  // run apt remove by hand. Unused ones are now one line and one button,
+  // and the one that installs a program is the only thing in the way.
+  it('puts unused extension packages on one line, with one removal through a preview', async () => {
+    const v = pgView()
+    const unused = ['postgresql-18-age', 'postgresql-18-auto-failover', 'postgresql-18-rum']
+    Object.assign(v.report!.postgres!.upgrade!, { from: '18', unused,
+      blockers: ['postgresql-18-auto-failover installs /usr/lib/postgresql/18/bin/pg_autoctl, which Argus cannot tell is unused, ' +
+        'and apt has no postgresql-19-auto-failover for PostgreSQL 19. If nothing needs it, remove it'] })
+    live.assetPackages.mockResolvedValue(v)
+    soft.previewSoftware.mockResolvedValue({
+      id: 'pv2', assetId: 'a1', action: 'remove', items: unused.map((name) => ({ name })),
+      purge: false, startServices: false, needsApproval: false, createdBy: 'grace@example.com',
+      createdAt: new Date().toISOString(), expiresAt: new Date().toISOString(),
+      result: { action: 'remove', purge_allowed: false, hash: 'h', changes: unused.map((name) => ({ kind: 'remove', name, from: '1' })) },
+    })
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    const line = await screen.findByTestId('pg-unused-packages')
+    expect(within(line).getByText(/3 extension packages have no PostgreSQL 19 build/)).toBeTruthy()
+    expect(within(line).getByText('auto-failover')).toBeTruthy()
+    expect(within(line).getByText(/also clears what is in the way below/)).toBeTruthy()
+    expect(screen.queryByText(/sudo apt remove/)).toBeNull()
+    expect((screen.getByRole('button', { name: 'Upgrade to PostgreSQL 19…' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(line).getByRole('button', { name: /Remove these 3/ }))
+    await waitFor(() => expect(soft.previewSoftware).toHaveBeenCalledWith('a1', { action: 'remove', items: unused.map((name) => ({ name })) }))
+    expect(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove' })).toBeTruthy()
+  })
+
   it('names logical subscribers as such, without turning the button off', async () => {
     const v = pgView()
     Object.assign(v.report!.postgres!.upgrade!, { method: 'upgrade', logical_slots: ['athena_sub', 'autocount_sub'] })

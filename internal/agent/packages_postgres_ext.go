@@ -140,6 +140,8 @@ func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, insta
 			"longer needed, drop it from there first; otherwise wait until its maker ships it for %s", why, want, to, to))
 	}
 
+	// The installed postgresql-<from>-* packages apt has no <to> build of.
+	var noBuild []string
 	for _, p := range pgVersionPackages(installed, from) {
 		if p == "postgresql-"+from {
 			continue
@@ -151,9 +153,7 @@ func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, insta
 		}
 		if !known {
 			u.missingFor = append(u.missingFor, want)
-			u.Blockers = append(u.Blockers, fmt.Sprintf("%s is installed, and apt has no %s for PostgreSQL %s: "+
-				"if no database uses it, remove it (`sudo apt remove %s`); otherwise wait until its maker ships it for %s",
-				p, want, to, p, to))
+			noBuild = append(noBuild, p)
 			continue
 		}
 		why, program := pgPackageUse(p, from, exts, libs)
@@ -161,13 +161,25 @@ func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, insta
 		case why != "":
 			missing(why+" (from "+p+")", want)
 		case program != "":
+			u.Unused = append(u.Unused, p)
 			u.Blockers = append(u.Blockers, fmt.Sprintf("%s installs %s, which Argus cannot tell is unused, and apt "+
-				"has no %s for PostgreSQL %s. If nothing needs it, remove it (`sudo apt remove %s`)", p, program, want,
-				to, p))
+				"has no %s for PostgreSQL %s. If nothing needs it, remove it", p, program, want, to))
 		default:
-			u.Notes = append(u.Notes, fmt.Sprintf("%s stays with PostgreSQL %s: no database uses it, and apt has no "+
-				"%s. It goes when %s is removed", p, from, want, from))
+			u.Unused = append(u.Unused, p)
 		}
+	}
+	if !known && len(noBuild) > 0 {
+		// One reason, one list: the same sentence a dozen times over hid
+		// that the cause was Argus not hearing from the cluster.
+		why := use.unasked[from]
+		if why == "" {
+			why = fmt.Sprintf("Argus found no %s/%s/*/postgresql.conf, so it could not ask PostgreSQL %s what its "+
+				"databases use", pgClusterDir, from, from)
+		}
+		u.Blockers = append(u.Blockers, fmt.Sprintf("%s; it cannot tell whether anything needs %s, which apt has "+
+			"no PostgreSQL %s build of: %s. Check again once Argus can reach the cluster; packages no database uses "+
+			"then stop being in the way", why, pluralThese(len(noBuild), "this package", "these packages"), to,
+			strings.Join(noBuild, ", ")))
 	}
 	if !known {
 		return
@@ -229,6 +241,13 @@ func (u PgUpgrade) pgNotThere() []string {
 		}
 	}
 	return out
+}
+
+func pluralThese(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 func sortedKeys[V any](m map[string]V) []string {

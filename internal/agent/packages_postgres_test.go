@@ -105,7 +105,7 @@ func pgHost(t *testing.T, size string, extra map[string]func(io.Writer, []string
 			return 0
 		},
 		"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
-			fmt.Fprint(w, size+"|f|0||\n")
+			fmt.Fprint(w, "@|"+size+"|f|0||\n")
 			return 0
 		},
 	}
@@ -136,7 +136,7 @@ func TestPostgresUpgradeOffered(t *testing.T) {
 func TestPostgresUpgradeBlockers(t *testing.T) {
 	sr := pgHost(t, fmt.Sprint(int64(30)<<30), map[string]func(io.Writer, []string) int{
 		"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
-			fmt.Fprint(w, fmt.Sprint(int64(30)<<30)+"|f|2|stale:i:lost,idle:i:reserved|\n")
+			fmt.Fprint(w, "@|"+fmt.Sprint(int64(30)<<30)+"|f|2|stale:i:lost,idle:i:reserved|\n")
 			return 0
 		},
 	})
@@ -148,7 +148,7 @@ func TestPostgresUpgradeBlockers(t *testing.T) {
 		t.Fatalf("upgrade = %+v", u)
 	}
 	all := strings.Join(u.Blocked(), "\n")
-	for _, want := range []string{"apt has no postgresql-19-mystery", "2 physical standby server(s)", "needs about 61.00 GB free",
+	for _, want := range []string{"apt has no PostgreSQL 19 build of: postgresql-17-mystery", "2 physical standby server(s)", "needs about 61.00 GB free",
 		"slot stale has lost the WAL", "slot idle has no subscriber connected",
 		"argus-control runs on this server"} {
 		if !strings.Contains(all, want) {
@@ -163,7 +163,7 @@ func TestPostgresUpgradeBlockers(t *testing.T) {
 func TestPostgresUpgradeLogicalSubscribers(t *testing.T) {
 	sr := pgHost(t, "1048576", map[string]func(io.Writer, []string) int{
 		"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
-			fmt.Fprint(w, "1048576|f|0|athena_sub:a:reserved,autocount_sub:a:extended|\n")
+			fmt.Fprint(w, "@|1048576|f|0|athena_sub:a:reserved,autocount_sub:a:extended|\n")
 			return 0
 		},
 	})
@@ -308,7 +308,7 @@ func TestApplyPostgresUpgradeKeepsLogicalSlots(t *testing.T) {
 				return 0
 			},
 			"runuser -u postgres -- psql -X -A -t -q -p 5432": func(w io.Writer, _ []string) int {
-				fmt.Fprint(w, "1024|f|0|athena_sub:a:reserved,autocount_sub:a:reserved|\n")
+				fmt.Fprint(w, "@|1024|f|0|athena_sub:a:reserved,autocount_sub:a:reserved|\n")
 				return 0
 			},
 			"dpkg-query -W -f ${Package}\t${db:Status-Abbrev}\t${Version}\n postgresql*": func(w io.Writer, _ []string) int {

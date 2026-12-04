@@ -2599,7 +2599,9 @@ export interface PostgresUpkeep {
     /** Logical slots pg_upgrade would refuse: no reader, or lost. They stop the run; absent from an older agent, which words them as blockers. */
     waiting_slots?: { name: string; lost?: boolean }[]
     blockers?: string[]
-    /** What to know that does not stop the run: a newer version passed over, an unused extension package left behind. */
+    /** The old version's extension packages with no build for the new one that no database uses; absent from an older agent. */
+    unused?: string[]
+    /** What to know that does not stop the run: a newer version passed over. */
     notes?: string[]
   }
   /** The stopped cluster an upgrade left, which a postgres_drop_old run removes. */
