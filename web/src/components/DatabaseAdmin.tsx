@@ -45,6 +45,9 @@ export interface ConnInfo {
   password?: string
   sslmode?: string
 }
+/** A MySQL account or role: user@host, or a MariaDB role without a host. */
+export interface MyRef { user: string; host?: string }
+
 export interface AdminOp {
   kind: string
   /** pooling.setup, pooling.edit and pooling.remove (DatabasePooling). The password is redacted from every record. */
@@ -112,6 +115,10 @@ export interface AdminOp {
   }
   /** MySQL and MariaDB: the thread mysql.kill stops (see DatabaseMySQLActivity). */
   myKill?: { thread: number; query?: boolean }
+  /** A MySQL access change (internal/tunnel/mysqlaccess.go). */
+  myAccount?: { user: string; host?: string; password?: string; locked?: boolean; roles?: MyRef[] }
+  myMember?: { role: MyRef; account: MyRef; admin?: boolean; default?: boolean; flavor?: string }
+  myGrant?: { grantee: MyRef; on: 'database' | 'table'; tables?: string[]; privileges: string[]; withGrant?: boolean }
   /** SQL Server replication (see DatabaseMSSQLRepl and internal/tunnel/mssqlrepl.go). */
   msrepl?: {
     group?: string; force?: boolean; enabled?: boolean; publication?: string; kind?: 'transactional' | 'snapshot'

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 /*
@@ -38,24 +39,29 @@ type MySQLKillSpec struct {
 // MySQLAdminKind says whether kind is one of MySQL's administrative
 // operations that change something, gated like SQL Server's.
 func MySQLAdminKind(kind string) bool {
-	return kind == AdminMySQLKill
+	return kind == AdminMySQLKill || MySQLAccessKind(kind)
 }
 
 // MySQLAdminRead says whether kind is one of MySQL's read-only admin
 // operations, answered by the agent as the administrator at DBA only.
 func MySQLAdminRead(kind string) bool {
 	switch kind {
-	case AdminMySQLPerf, AdminMySQLActivity:
+	case AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects:
 		return true
 	}
 	return false
 }
 
-// MySQLAdminText is the statement an operation runs, as it is recorded and
-// as an approval names it.
-func MySQLAdminText(op *PGAdminOp) (string, error) {
+// MySQLAdminText is what an operation runs, as it is recorded and as an
+// approval names it: its statements joined by ";\n", with any password
+// redacted. database is the session's.
+func MySQLAdminText(op *PGAdminOp, database string) (string, error) {
 	if op == nil {
 		return "", errors.New("no operation")
+	}
+	if MySQLAccessKind(op.Kind) {
+		_, text, err := MySQLAccessSQL(op, database)
+		return strings.Join(text, ";\n"), err
 	}
 	switch op.Kind {
 	case AdminMySQLKill:

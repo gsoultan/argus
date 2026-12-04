@@ -187,7 +187,7 @@ func (s *mysqlSession) activity(ctx context.Context, req tunnel.PGRequest) error
 	var text string
 	if op.Kind == tunnel.AdminMySQLKill {
 		var err error
-		if text, err = tunnel.MySQLAdminText(op); err != nil {
+		if text, err = tunnel.MySQLAdminText(op, s.db.Name); err != nil {
 			return fail(err.Error())
 		}
 		if op.Preview {

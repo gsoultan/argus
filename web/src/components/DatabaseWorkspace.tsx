@@ -48,6 +48,7 @@ import { PITRPanel } from '~/components/DatabasePITR'
 import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
 import { MySQLActivityPanel } from '~/components/DatabaseMySQLActivity'
+import { MySQLAccess } from '~/components/DatabaseMySQLAccess'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { SqlIndexes } from '~/components/indexes/SqlIndexes'
@@ -1660,7 +1661,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'roles' && dialect === 'mssql' && (level === 'dba'
           ? <Suspense fallback={<Loader size={16} m="md" />}><MSSQLAccess {...adminProps} /></Suspense>
           : <NeedsDBA what="Logins & access" onAskForAccess={onAskForAccess} />)}
-        {view === 'query' && panel === 'roles' && dialect !== 'mssql' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
+        {view === 'query' && panel === 'roles' && dialect === 'mysql' && <MySQLAccess {...adminProps} />}
+        {view === 'query' && panel === 'roles' && dialect === 'postgres' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
         {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} initialSlot={cdcSlot} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
@@ -2124,7 +2126,8 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What memory, write-ahead log, planner and parallel settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'postgres' },
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What InnoDB buffer pool, redo log, I/O and temporary table settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'mysql' },
   { key: 'pooling', label: 'Pooling', icon: IconStack2, hint: 'Connection pools in front of this database, run by the agent on its server: set one up, watch it, remove it', dba: true, group: 'dba', only: 'postgres' },
-  { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba' },
+  { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba', only: 'postgres' },
+  { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Who holds this database’s privileges: accounts, roles, grant and revoke', dba: true, group: 'dba', only: 'mysql' },
   { key: 'extensions', label: 'Extensions', icon: IconPuzzle, hint: 'Installed and available extensions; install, update, remove', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba' },
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },

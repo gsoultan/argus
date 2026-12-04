@@ -146,6 +146,16 @@ describe('Workspace layout', () => {
     expect(railFor('postgres').find((i) => i.key === 'activity')!.dba).toBeFalsy()
   })
 
+  it('gives MySQL and MariaDB their own Roles & access, once, at DBA', () => {
+    // Postgres's Roles & access reads pg_roles; MySQL's accounts and grants
+    // are its own, read by the agent as the administrator.
+    const my = railFor('mysql').filter((i) => i.key === 'roles')
+    expect(my).toHaveLength(1)
+    expect(my[0]!.dba).toBe(true)
+    expect(my[0]!.hint).toMatch(/accounts/)
+    expect(railFor('postgres').filter((i) => i.key === 'roles')).toHaveLength(1)
+  })
+
   it('opens on the panel a link names', async () => {
     await open('owner', db, 'backups')
     expect(within(rail()).getByRole('button', { name: /Backups/ })).toHaveAttribute('aria-current', 'page')
@@ -182,7 +192,7 @@ describe('MySQL workspace', () => {
   it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Activity & locks', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Tuning', 'Network'])
+    expect(names).toEqual(['Query', 'Activity & locks', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Network'])
   })
 })
 

@@ -71,3 +71,28 @@ or `SET PERSIST old` when it was persisted before. MariaDB / 5.7: `SET GLOBAL`
 and config-file comments. `innodb_io_capacity_max` is ordered before
 `innodb_io_capacity` when rising, so neither statement is refused. Rail entry
 is a second `tuning` in MANAGE with `only: 'mysql'`.
+
+## Activity & locks, Roles & access (2026-12)
+
+Both run as the administrator the agent signs in as (`adminConn`), DBA only,
+gated in control by `mysqlAdminGate` (approval where writes wait), recorded
+before they run. Text comes from `tunnel.MySQLAdminText(op, db)`.
+
+- **Activity** (`mysql.activity` / `mysql.kill`, tunnel/mysqlactivity.go):
+  processlist + INNODB_TRX + lock waits (`INNODB_LOCK_WAITS` on MariaDB/5.7,
+  `performance_schema.data_lock_waits` on MySQL 8). Only threads in this
+  schema, or blocking one there, are listed or killable.
+- **Access** (`mysql.accounts`, `mysql.objects`, `mysql.user.*`,
+  `mysql.role.*`, `mysql.member`/`unmember`, `mysql.grant`/`revoke`,
+  tunnel/mysqlaccess.go). Accounts are server-wide, so the agent refuses to
+  change, lock or drop an account or role that holds any privilege on another
+  database or ON *.*, and to give a role that does. Never grants ON *.*.
+  information_schema GRANTEE for a MariaDB role is `'r'@''`. Roles: MariaDB
+  `roles_mapping` + `user.default_role` (one default; `SET DEFAULT ROLE r FOR
+  u`), MySQL 8 `role_edges` + `default_roles` (`SET DEFAULT ROLE ALL TO u`);
+  the member op carries the flavour and the agent checks it. ALL PRIVILEGES on
+  the database, WITH GRANT OPTION and WITH ADMIN OPTION always need approval
+  (`MySQLAlwaysApproval`, `makesDBOwner`).
+- **MySQL 8 bug 110582**: a role's grant on an escaped db name (`a\_b`.*)
+  does not let the holder USE it (tables still work). Reported as
+  `roleUseBug`; never widened to the unescaped pattern.

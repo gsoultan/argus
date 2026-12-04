@@ -729,6 +729,10 @@ func (s *mysqlSession) serve(ctx context.Context, st tunnel.Stream) {
 					err = s.activity(ctx, req)
 					break
 				}
+				if req.Admin != nil && (tunnel.MySQLAccessKind(req.Admin.Kind) || req.Admin.Kind == tunnel.AdminMyAccounts || req.Admin.Kind == tunnel.AdminMyObjects) {
+					err = s.access(ctx, req)
+					break
+				}
 				err = s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "extensions and replication are Postgres's"})
 			default:
 				// check and admin are Postgres's: the console treats this

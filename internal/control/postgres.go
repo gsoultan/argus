@@ -453,6 +453,9 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 					}
 					if mysqlAdmin && !mysqlPerf {
 						what = "other people's threads are"
+						if k := req.Admin.Kind; tunnel.MySQLAccessKind(k) || k == tunnel.AdminMyAccounts || k == tunnel.AdminMyObjects {
+							what = "accounts, roles and privileges are"
+						}
 					}
 					ans, _ := json.Marshal(tunnel.PGAnswer{ID: req.ID, Type: "error", Code: "42501",
 						Error: what + " DBA work; this session is at " + level})
