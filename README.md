@@ -117,6 +117,15 @@ Postgres's own local socket.
   it back, or end its connections. Both panels are ordinary statements run as
   the person's role, so they are in the session recording like anything else,
   and Postgres, not the console, decides what each level may see and do.
+  MySQL and MariaDB have both panels at DBA, run by the agent as the server's
+  administrator, because the person's account sees only its own threads and
+  grants: *Activity & locks* lists the threads here and whoever blocks one,
+  with *Stop* (`KILL QUERY`) and *End* (`KILL CONNECTION`); *Roles & access*
+  makes accounts and roles, gives roles and grants and revokes on the
+  database or its tables, but never changes, locks or drops an account that
+  holds another database, and never grants `ON *.*`. Granting the whole
+  database, or the right to pass privileges or a role on, waits for approval
+  on every database.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
