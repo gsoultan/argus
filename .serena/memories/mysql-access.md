@@ -21,7 +21,9 @@ Code: `internal/tunnel/mysql.go` (names, quoting, grants),
   entry's option file (`[client]`, mode 0600, absolute `.cnf`), or
   `/etc/mysql/debian.cnf`. Every socket is checked against the entry's port via
   `@@port`. MySQL 5.7+ / MariaDB 10.4+.
-- **Statements.** `$N` → `?` with InterpolateParams. Cancel and timeout = KILL
+- **Driver.** caduceus/mysql through its database/sql driver (`mysqlWay.open`),
+  TLS off (socket/loopback only); go-sql-driver is gone (2026-12).
+- **Statements.** `$N` → `?`, bound by the server. Cancel and timeout = KILL
   QUERY from a second connection (transaction survives). ROW_COUNT() for
   affected rows. Approved writes are held to their approved row count: own
   transaction, or SAVEPOINT argus_cap inside the person's; "in a transaction?"

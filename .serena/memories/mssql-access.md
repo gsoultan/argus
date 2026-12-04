@@ -2,7 +2,7 @@
 
 Engine `mssql`. Entry = one database on one SQL Server instance (2016 / 13.x+),
 Linux hosts only for now. Code: `internal/tunnel/mssql.go` (names, quoting,
-roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, go-mssqldb),
+roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, caduceus/mssql),
 `internal/control/databases.go` (`validateMSSQL`), migration 098.
 
 - **Same frames as Postgres**, like MySQL: PGRequest/PGAnswer, FramePGRows,
@@ -22,9 +22,14 @@ roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, go-mssqldb),
 - **Admin sign-in.** `user =` / `password =` in a file on the server,
   `/etc/argus/mssql.conf` by default (absolute, `.conf`, mode 0600). Needs
   ALTER ANY LOGIN and ALTER ANY CONNECTION. Loopback only, encrypt=false.
-- **Statements.** `$N` → `@pN`. Cancel/timeout = per-statement context (driver
-  sends attention; transaction survives). Messages via sqlexp ReturnMessage:
-  rows affected summed, PRINT sent as notices, first result set shown. Row cap:
+- **Driver.** caduceus/mssql only (go-mssqldb is gone, 2026-12): the session
+  holds a native `*mssql.Conn`; admin, backup, CDC and DBA code use its
+  database/sql driver (`mssqlOpen`). A protocol gap is fixed in caduceus first.
+- **Statements.** `$N` → `@pN`, bound by the server. Cancel/timeout =
+  `Conn.Cancel` (an attention; connection and transaction survive); ending
+  the context instead closes the connection, so it is only the fallback.
+  PRINT via `Config.OnNotice` into the running batch's notices, rows affected
+  from `Rows.RowsAffected`, first result set shown. Row cap:
   `@@TRANCOUNT`, own BEGIN/COMMIT or `SAVE TRANSACTION argus_cap`.
 - **Approvals.** A batch needs no semicolons ("SELECT 1 DELETE FROM t"), so
   `statementGate` uses `tunnel.MSSQLWrites`: any reserved write word anywhere,

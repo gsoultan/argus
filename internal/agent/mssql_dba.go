@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	mssql "github.com/microsoft/go-mssqldb"
-
 	"github.com/gsoultan/argus/internal/tunnel"
 )
 
@@ -362,13 +360,13 @@ func (s *mssqlSession) dbaOp(ctx context.Context, req tunnel.PGRequest) error {
 // msAllMessages is every error SQL Server sent: CHECKDB reports each
 // problem as one.
 func msAllMessages(err error) string {
-	var me mssql.Error
-	if !errors.As(err, &me) || len(me.All) < 2 {
+	all := msErrors(err)
+	if len(all) < 2 {
 		return mssqlMessage(err)
 	}
 	seen := map[string]bool{}
 	var out []string
-	for _, e := range me.All {
+	for _, e := range all {
 		if e.Message != "" && !seen[e.Message] {
 			seen[e.Message] = true
 			out = append(out, e.Message)

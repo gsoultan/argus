@@ -66,7 +66,7 @@ func TestMSSQLDBA(t *testing.T) {
 
 	// A blocker in this database, and a session it blocks.
 	open := func(db string) *sql.DB {
-		c, err := sql.Open("sqlserver", mssqlDSN("127.0.0.1", port, "sa", pw, db))
+		c, err := mssqlOpen("127.0.0.1", port, "sa", pw, db)
 		if err != nil {
 			t.Fatal(err)
 		}

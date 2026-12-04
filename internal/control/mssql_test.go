@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	_ "github.com/microsoft/go-mssqldb"
+	_ "github.com/gsoultan/caduceus/mssql/stdlib"
 
 	"github.com/gsoultan/argus/internal/agent"
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -76,7 +76,7 @@ func TestMSSQLSessionThroughTheTunnel(t *testing.T) {
 	}
 	u0 := url.URL{Scheme: "sqlserver", User: url.UserPassword("sa", pw), Host: "127.0.0.1:" + strconv.Itoa(port),
 		RawQuery: "database=master&encrypt=false&TrustServerCertificate=true"}
-	root, err := sql.Open("sqlserver", u0.String())
+	root, err := sql.Open("caduceus-sqlserver", u0.String())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,6 @@
 package agent
 
 import (
-	"database/sql"
 	"encoding/json"
 	"os"
 	"slices"
@@ -95,7 +94,7 @@ func TestMSSQLAccess(t *testing.T) {
 	ok(3, tunnel.PGAdminOp{Kind: tunnel.AdminMSUserCreate,
 		Principal: &tunnel.MSSQLPrincipalSpec{Name: "app_reader", Auth: tunnel.MSAuthSQL, Password: secret,
 			DefaultSchema: str("sales"), MemberOf: []string{"db_datareader"}}})
-	app, err := sql.Open("sqlserver", mssqlDSN("127.0.0.1", port, "app_reader", secret, "argus_t_access"))
+	app, err := mssqlOpen("127.0.0.1", port, "app_reader", secret, "argus_t_access")
 	if err != nil {
 		t.Fatal(err)
 	}

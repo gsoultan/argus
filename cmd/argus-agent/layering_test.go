@@ -68,10 +68,10 @@ var controlOnlyModules = []string{
 	"github.com/gsoultan/storm/v2",
 	"github.com/minio/minio-go",
 	"gopkg.in/yaml.v3",
-	// github.com/google/uuid used to be here. The SQL Server driver the
-	// agent signs in with (github.com/microsoft/go-mssqldb) links it for its
-	// uniqueidentifier type; it is a small standard-library-only package and
-	// carries nothing of the control plane's.
+	// github.com/google/uuid used to be here, while the agent signed in to
+	// SQL Server with go-mssqldb, which links it. The agent now uses
+	// caduceus's driver; uuid is a small standard-library-only package and
+	// carries nothing of the control plane's either way.
 }
 
 func isAgent(pkg string) bool {

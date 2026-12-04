@@ -112,7 +112,7 @@ func mssqlSignInStep(ctx context.Context, c tunnel.GrantCreate, pw string, res *
 	if pw == "" {
 		return
 	}
-	db, err := sql.Open("sqlserver", mssqlDSN(c.Host, c.Port, c.Owner.Name, pw, c.Name))
+	db, err := mssqlOpen(c.Host, c.Port, c.Owner.Name, pw, c.Name)
 	if err == nil {
 		err = db.PingContext(ctx)
 		_ = db.Close()

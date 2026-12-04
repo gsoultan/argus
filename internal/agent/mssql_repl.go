@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	mssql "github.com/microsoft/go-mssqldb"
-
 	"github.com/gsoultan/argus/internal/tunnel"
 )
 
@@ -673,8 +671,12 @@ func msLogShippingOf(ctx context.Context, c *sql.Conn, out *MSReplication) error
 // msLogReaderHeld says SQL Server refused because a Log Reader Agent is
 // connected to the database's log (error 18752).
 func msLogReaderHeld(err error) bool {
-	var me mssql.Error
-	return errors.As(err, &me) && me.Number == 18752
+	for _, e := range msErrors(err) {
+		if e.Number == 18752 {
+			return true
+		}
+	}
+	return false
 }
 
 // msEndsLogReading says op ends the database's log reading: it drops the
