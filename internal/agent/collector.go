@@ -616,6 +616,10 @@ func (c *Collector) handle(conn net.Conn) {
 			// the socket is open to every local user, and a claim of having
 			// come through Argus is not something to take from one of them.
 			m.Origin = Direct
+			// The host is named by this daemon, not by the shim: the shim
+			// reads the machine's hostname, which is not the name the agent
+			// reports under once the server has been renamed (identity.go).
+			m.Hostname = Hostname()
 			// And the account and process it names are the ones the kernel
 			// says connected: the message is written by the account being
 			// recorded, which could otherwise claim to be anyone.

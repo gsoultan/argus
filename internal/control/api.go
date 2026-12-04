@@ -545,6 +545,7 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	a.registerPackageRoutes(mux)
 	a.registerSoftwareRoutes(mux)
 	a.registerLogonsRoutes(mux)
+	a.registerHostnameRoutes(mux)
 	a.registerConnectRuleRoutes(mux)
 	a.registerUpdatesWaitingRoutes(mux)
 	a.registerResourcesRoutes(mux)

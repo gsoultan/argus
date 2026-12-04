@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
@@ -66,7 +65,7 @@ func SiteCheck(cfg SiteCheckConfig) TunnelService {
 			return
 		}
 		res := probe.Probe(ctx, q)
-		if h, err := os.Hostname(); err == nil {
+		if h := Hostname(); h != "" {
 			res.From = h
 		}
 		log.Info("tunnel: checked a website", "ok", res.OK, "status", res.Status, "fail", res.Fail, "for", g.Email)

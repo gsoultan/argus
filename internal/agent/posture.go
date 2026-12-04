@@ -98,7 +98,7 @@ func DefaultScanConfig(shimPath string) ScanConfig {
 
 // Scan inspects the host and reports how it can be reached.
 func Scan(cfg ScanConfig) (Posture, error) {
-	hostname, _ := os.Hostname()
+	hostname := Hostname()
 	p := Posture{Hostname: hostname, CheckedAt: time.Now().UTC()}
 
 	if err := scanSSHDConfig(&p, cfg); err != nil {
