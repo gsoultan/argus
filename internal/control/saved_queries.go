@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gsoultan/argus/internal/tunnel"
 	"github.com/gsoultan/caduceus"
 )
 
@@ -24,6 +25,10 @@ text, so it grants nothing. Reading a shared query needs the same access to
 the same database, so a shared query never reaches someone who could not
 have typed it there.
 */
+
+// savedEngines are those whose workspace has an editor to keep queries
+// for. A saved query is only text, so nothing in it is Postgres's.
+var savedEngines = []string{tunnel.EnginePostgres, tunnel.EngineMySQL, tunnel.EngineMSSQL}
 
 // SavedQuery is one kept query.
 type SavedQuery struct {

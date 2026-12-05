@@ -433,8 +433,12 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 				}
 				network := req.Admin != nil && (req.Admin.Kind == tunnel.AdminNetwork || req.Admin.Kind == tunnel.AdminNetworkSet)
 				mysqlPerf := req.Admin != nil && req.Admin.Kind == tunnel.AdminMySQLPerf
+				mysqlAdmin := req.Admin != nil && (tunnel.MySQLAdminRead(req.Admin.Kind) || tunnel.MySQLAdminKind(req.Admin.Kind))
+				mssqlAdmin := req.Admin != nil && tunnel.MSSQLAdminKind(req.Admin.Kind)
+				own := (network || mysqlAdmin) && db.Engine == tunnel.EngineMySQL ||
+					(network || mssqlAdmin) && db.Engine == tunnel.EngineMSSQL
 				chPerf := req.Admin != nil && req.Admin.Kind == tunnel.AdminClickHousePerf && db.Engine == tunnel.EngineClickHouse
-				if req.Op == "admin" && !pg && !((network || mysqlPerf) && db.Engine == tunnel.EngineMySQL) && !chPerf {
+				if req.Op == "admin" && !pg && !own && !chPerf {
 					ans, _ := json.Marshal(tunnel.PGAnswer{ID: req.ID, Type: "error",
 						Error: "extensions and replication are Postgres's"})
 					_ = sendJSON(pgBrowserMessage{Type: "ans", Ans: ans})
@@ -450,6 +454,21 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 					}
 					if mysqlPerf || chPerf {
 						what = "reading the server's performance statistics is"
+					}
+					if mssqlAdmin {
+						what = "this is"
+						if tunnel.MSSQLAccessKind(req.Admin.Kind) {
+							what = "logins, users and permissions are"
+						}
+					}
+					if mysqlAdmin && !mysqlPerf {
+						what = "other people's threads are"
+						if k := req.Admin.Kind; tunnel.MySQLAccessKind(k) || k == tunnel.AdminMyAccounts || k == tunnel.AdminMyObjects {
+							what = "accounts, roles and privileges are"
+						}
+						if k := req.Admin.Kind; tunnel.MySQLReplKind(k) || k == tunnel.AdminMySQLRepl {
+							what = "the server's replication is"
+						}
 					}
 					ans, _ := json.Marshal(tunnel.PGAnswer{ID: req.ID, Type: "error", Code: "42501",
 						Error: what + " DBA work; this session is at " + level})

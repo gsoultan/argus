@@ -112,7 +112,7 @@ func mssqlSignInStep(ctx context.Context, c tunnel.GrantCreate, pw string, res *
 	if pw == "" {
 		return
 	}
-	db, err := sql.Open("sqlserver", mssqlDSN(c.Host, c.Port, c.Owner.Name, pw, c.Name))
+	db, err := mssqlOpen(c.Host, c.Port, c.Owner.Name, pw, c.Name)
 	if err == nil {
 		err = db.PingContext(ctx)
 		_ = db.Close()
@@ -314,11 +314,9 @@ func mysqlSignInStep(ctx context.Context, admin *mysqlAdmin, c tunnel.GrantCreat
 			Text: o.Name + " signs in only from " + o.From + ", so the agent did not try it from this server"})
 		return
 	}
-	db, err := sql.Open("mysql", w.dsn(o.Name, pw, c.Name))
-	if err == nil {
-		err = db.PingContext(ctx)
-		_ = db.Close()
-	}
+	db := w.open(o.Name, pw, c.Name)
+	err := db.PingContext(ctx)
+	_ = db.Close()
 	res.Steps = append(res.Steps, step(true, o.Name+" signs in to "+c.Name, err, mysqlMessage))
 }
 

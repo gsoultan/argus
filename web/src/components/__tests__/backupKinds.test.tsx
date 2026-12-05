@@ -2,8 +2,9 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { BackupSettings, BackupsPanel, presetOf } from '~/components/DatabaseBackups'
-import { chainOf, restoreSentence } from '~/components/BackupKinds'
+import { chainOf, restoreSentence, stopAtCheck, stopWindow } from '~/components/BackupKinds'
 import { renderWithProviders } from '~/test/render'
+import { toLocalInput } from '~/components/DatabasePITR'
 import type { BackupCatalog, BackupSchedule, BackupsView, Database, DatabaseBackup } from '~/types/domain'
 
 /**
@@ -170,5 +171,33 @@ describe('SQL Server backup types', () => {
     fireEvent.click(screen.getByText('Save'))
     await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
       expect.objectContaining({ every: 'weekly', incrEvery: 'daily' })))
+  })
+
+  it('stops a log backup\'s restore at a moment inside it (STOPAT)', async () => {
+    const chain = [native(sat), native(fri), native(full)]
+    const w = stopWindow(chain, chain[0]!)
+    expect(w).toEqual({ from: fri.startedAt, to: sat.startedAt })
+    expect(stopWindow(chain, chain[2]!)).toBeNull()
+    expect(stopWindow([sat, fri, full], sat)).toBeNull()
+    expect(stopAtCheck(w!, toLocalInput('2026-11-06T14:30:05Z'))).toEqual({ ok: true, iso: '2026-11-06T14:30:05Z' })
+    expect(stopAtCheck(w!, toLocalInput('2026-11-05T14:30:00Z')).ok).toBe(false)
+
+    live.databaseBackups.mockResolvedValue(view({ backups: chain }))
+    live.backupCatalog.mockResolvedValue(msCatalog())
+    live.restoreBackup.mockResolvedValue({ state: 'running' })
+    renderWithProviders(<BackupsPanel database={ms} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click((await screen.findAllByText('Restore'))[0]!)
+    fireEvent.click(await screen.findByLabelText('Stop at an exact moment inside this log backup'))
+    const moment = screen.getByLabelText('Moment (your time)')
+    const go = () => screen.getByText('Restore into a new database').closest('button') as HTMLButtonElement
+    fireEvent.change(moment, { target: { value: toLocalInput('2026-11-01T00:00:00Z') } })
+    expect(await screen.findByText(/Pick a moment between/)).toBeTruthy()
+    expect(go().disabled).toBe(true)
+    fireEvent.change(moment, { target: { value: toLocalInput('2026-11-06T14:30:05Z') } })
+    expect(await screen.findByText(/SQL Server replays the log up to this moment/)).toBeTruthy()
+    await waitFor(() => expect(go().disabled).toBe(false))
+    fireEvent.click(go())
+    await waitFor(() => expect(live.restoreBackup).toHaveBeenCalledWith('db1', 'i2',
+      expect.objectContaining({ mode: 'new', stopAt: '2026-11-06T14:30:05Z' })))
   })
 })

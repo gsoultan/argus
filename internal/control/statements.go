@@ -360,6 +360,9 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	if req.Op == "admin" && req.Admin != nil && tunnel.MSSQLAdminKind(req.Admin.Kind) {
 		return a.mssqlAdminGate(ctx, email, db, req)
 	}
+	if req.Op == "admin" && req.Admin != nil && tunnel.MySQLAdminKind(req.Admin.Kind) {
+		return a.mysqlAdminGate(ctx, email, db, req)
+	}
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSubscriptionSkip {
 		return a.pgSkipGate(ctx, email, db, req)
 	}
@@ -688,15 +691,65 @@ func (a *API) mssqlAdminGate(ctx context.Context, email string, db Database, req
 	return nil
 }
 
-// makesDBOwner says db is SQL Server's and every item makes someone
-// db_owner or gives the whole database: the ones that wait for approval
-// whatever the database's rules.
+// mysqlAdminGate decides whether a MySQL administrative change (ending
+// another thread; an account, role or privilege) may pass: after approval
+// where this database's changes wait, and always after approval when it
+// gives all of the database's privileges or the right to give privileges or
+// a role on. The approval is for the change's own text, with any password
+// redacted, which is what the agent records.
+func (a *API) mysqlAdminGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+	op := req.Admin
+	if op.Preview || !op.Mutates() {
+		return nil
+	}
+	if db.Engine != tunnel.EngineMySQL {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "this is MySQL administration"}
+	}
+	text, err := tunnel.MySQLAdminText(op, db.Name)
+	if err != nil {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
+	}
+	always := tunnel.MySQLAlwaysApproval(op)
+	if !db.WritesNeedApproval() && !always {
+		req.Approval = ""
+		return nil
+	}
+	if req.Approval == "" {
+		why := db.Name + approvalWhy(db)
+		if always && !db.WritesNeedApproval() {
+			why = "giving the whole of " + db.Name + ", or the right to give it on,"
+		}
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
+			Error: why + ": this change runs once someone else approves it", Approve: text}
+	}
+	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
+		var why errNoApproval
+		if errors.As(err, &why) {
+			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
+		}
+		a.log.Error("checking a MySQL change approval failed", "database", db.Name, "email", email, "error", err)
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
+	}
+	return nil
+}
+
+// makesDBOwner says db is SQL Server's or MySQL's and every item makes
+// someone db_owner or gives the whole database: the ones that wait for
+// approval whatever the database's rules.
 func makesDBOwner(db Database, items []StatementItem) bool {
-	if db.Engine != tunnel.EngineMSSQL || len(items) == 0 {
+	always := tunnel.MSSQLTextAlwaysApproval
+	switch db.Engine {
+	case tunnel.EngineMSSQL:
+	case tunnel.EngineMySQL:
+		always = tunnel.MySQLTextAlwaysApproval
+	default:
+		return false
+	}
+	if len(items) == 0 {
 		return false
 	}
 	for _, it := range items {
-		if !tunnel.MSSQLTextAlwaysApproval(it.SQL) {
+		if !always(it.SQL) {
 			return false
 		}
 	}

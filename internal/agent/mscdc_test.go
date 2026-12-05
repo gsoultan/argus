@@ -26,7 +26,7 @@ func TestMSSQLCDCStatusAndStart(t *testing.T) {
 		_, _ = root.Exec(`ALTER DATABASE argus_t_cdc SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE argus_t_cdc`)
 	})
 	conn := func(t *testing.T) *sql.Conn {
-		db, err := sql.Open("sqlserver", mssqlDSN("127.0.0.1", port, "sa", pw, "argus_t_cdc"))
+		db, err := mssqlOpen("127.0.0.1", port, "sa", pw, "argus_t_cdc")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -307,10 +307,10 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		return
 	}
 	plan := BackupPlan{Kind: in.Kind, Format: in.Format}.normalFor(db.Engine)
-	chains := db.Engine == tunnel.EnginePostgres || db.Engine == tunnel.EngineMSSQL
+	chains := engineChains(db.Engine)
 	if (!chains && (plan.Kind != tunnel.BackupKindFull || plan.Format != tunnel.BackupFormatLogical)) ||
 		(chains && plan.Format != tunnel.BackupFormatLogical && plan.Format != tunnel.ChainFormat(db.Engine)) {
-		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later and SQL Server, for now; this database takes full backups")
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, SQL Server, MySQL and MariaDB, for now; this database takes full backups")
 		return
 	}
 	if in.Destination == "" {
@@ -537,8 +537,8 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	if in.IncrEvery != nil {
 		next.IncrEvery = *in.IncrEvery
 	}
-	if next.Chains() && db.Engine != tunnel.EnginePostgres && db.Engine != tunnel.EngineMSSQL {
-		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later and SQL Server, for now; "+db.Name+" is "+engineName(db.Engine))
+	if next.Chains() && !engineChains(db.Engine) {
+		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, SQL Server, MySQL and MariaDB, for now; "+db.Name+" is "+engineName(db.Engine))
 		return
 	}
 	if !before.Exists && in.TestEvery == nil {
@@ -620,6 +620,39 @@ func describeChecks(c []tunnel.TestCheck) string {
 	return "[" + strings.Join(parts, "; ") + "]"
 }
 
+// stopAtRule says why a restore cannot stop at t inside backup b, or "".
+// SQL Server stops a log backup's restore at a moment (STOPAT); the moment
+// must be inside this log backup, after the backup it builds on. The agent
+// checks again against the log itself.
+func (a *API) stopAtRule(ctx context.Context, db Database, b DatabaseBackup, t time.Time) string {
+	if db.Engine != tunnel.EngineMSSQL && db.Engine != tunnel.EngineMySQL {
+		return "only SQL Server, MySQL and MariaDB restore to a moment between backups"
+	}
+	if b.Kind != tunnel.BackupKindIncremental || b.BaseID == "" {
+		return "a restore to a moment starts from the log backup taken after it"
+	}
+	base, err := a.store.Backup(ctx, b.BaseID)
+	if err != nil {
+		return "the backup this one builds on is gone, so it cannot be restored to a moment"
+	}
+	end := b.StartedAt
+	if b.FinishedAt != nil {
+		end = *b.FinishedAt
+	}
+	if !t.After(base.StartedAt) || t.After(end) {
+		return fmt.Sprintf("this log backup covers %s to %s (UTC); pick a moment in between",
+			base.StartedAt.UTC().Format(time.DateTime), end.UTC().Format(time.DateTime))
+	}
+	return ""
+}
+
+func stopAtWords(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return ", as it was at " + t.Local().Format("Jan 2, 15:04:05")
+}
+
 // POST /api/v1/databases/{id}/backups/{backup}/restore
 func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, db Database, level string) {
 	b, err := a.store.Backup(r.Context(), r.PathValue("backup"))
@@ -633,6 +666,9 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 		Reason  string `json:"reason"`
 		// Confirm is the database's name, typed, for a replace.
 		Confirm string `json:"confirm"`
+		// StopAt stops a SQL Server restore at a moment inside this log
+		// backup.
+		StopAt *time.Time `json:"stopAt"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -642,9 +678,11 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 		writeErr(w, http.StatusConflict, "only a finished backup can be restored")
 		return
 	}
-	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineMySQL {
-		writeErr(w, http.StatusBadRequest, "MySQL cannot rename a database, so a restore goes into a new database for now; restore into a new one and point the application at it")
-		return
+	if in.StopAt != nil {
+		if why := a.stopAtRule(r.Context(), db, b, *in.StopAt); why != "" {
+			writeErr(w, http.StatusBadRequest, why)
+			return
+		}
 	}
 	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineClickHouse {
 		writeErr(w, http.StatusBadRequest, "a ClickHouse restore goes into a new database for now; restore into a new one, then EXCHANGE TABLES or point the application at it")
@@ -670,7 +708,7 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			return
 		}
 		row, err := a.store.CreateRestore(r.Context(), DatabaseRestore{BackupID: b.ID, DatabaseID: db.ID, Mode: in.Mode,
-			NewName: in.NewName, RequestedBy: email, Reason: in.Reason, State: "running"})
+			NewName: in.NewName, RequestedBy: email, Reason: in.Reason, State: "running", StopAt: in.StopAt})
 		if err != nil {
 			a.dbErr(w, "restore", err)
 			return
@@ -695,14 +733,14 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			return
 		}
 		row, err := a.store.CreateRestore(r.Context(), DatabaseRestore{BackupID: b.ID, DatabaseID: db.ID, Mode: in.Mode,
-			RequestedBy: email, Reason: in.Reason, State: "pending"})
+			RequestedBy: email, Reason: in.Reason, State: "pending", StopAt: in.StopAt})
 		if err != nil {
 			a.dbErr(w, "restore", err)
 			return
 		}
 		req, err := a.store.CreateRequest(r.Context(), AccessRequest{RequesterEmail: email, AssetHostnames: []string{db.Hostname},
 			Principal: "db:restore", Justification: "Replace " + db.Name + " from the backup of " +
-				b.StartedAt.Local().Format("Jan 2, 15:04") + ": " + in.Reason, DurationMinutes: restoreApprovalMin})
+				b.StartedAt.Local().Format("Jan 2, 15:04") + stopAtWords(in.StopAt) + ": " + in.Reason, DurationMinutes: restoreApprovalMin})
 		if err != nil {
 			a.fail(w, "restore request", err)
 			return
@@ -814,4 +852,14 @@ func (a *API) restoreDenied(ctx context.Context, requestID, decidedBy, note stri
 	_ = a.store.SetRestoreState(ctx, rs.ID, "denied", "approval", "")
 	a.auditDB(ctx, "db.restore_denied", "notice", decidedBy, rs.Hostname,
 		fmt.Sprintf("Denied replacing %s from backup %s, asked by %s: %s", rs.DBName, rs.BackupID, rs.RequestedBy, note))
+}
+
+// engineChains says whether an engine takes differential and incremental
+// backups that build on a full.
+func engineChains(engine string) bool {
+	switch engine {
+	case tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL:
+		return true
+	}
+	return false
 }

@@ -34,13 +34,13 @@ export function planSummary(run: PlanRun): string {
   if (!p) return ''
   const parts: string[] = []
   if (p.analyzed && p.executionMs !== undefined) parts.push(`Total ${ms(p.executionMs)}`)
-  else if (p.root) parts.push(`Estimated cost ${num(Math.round(p.root.cost))}`)
+  else if (p.root && !p.noCost) parts.push(`Estimated cost ${num(Math.round(p.root.cost))}`)
   if (p.planningMs !== undefined) parts.push(`planning ${ms(p.planningMs)}`)
   if (run.rolledBack) parts.push('rolled back')
   return parts.join(' · ')
 }
 
-export function ExplainView({ run, raw, narrow }: { run: PlanRun; raw: boolean; narrow: boolean }) {
+export function ExplainView({ run, raw, narrow, engine = 'Postgres' }: { run: PlanRun; raw: boolean; narrow: boolean; engine?: string }) {
   const [open, setOpen] = useState<PlanNode | null>(null)
   if (run.error) {
     return (
@@ -50,7 +50,7 @@ export function ExplainView({ run, raw, narrow }: { run: PlanRun; raw: boolean; 
     )
   }
   const p = run.plan
-  if (!p) return <Text p="md" size={FS.meta} c="dimmed">{run.running ? 'Asking Postgres for the plan…' : 'Use Explain to see how Postgres runs this statement.'}</Text>
+  if (!p) return <Text p="md" size={FS.meta} c="dimmed">{run.running ? `Asking ${engine} for the plan…` : `Use Explain to see how ${engine} runs this statement.`}</Text>
   if (raw) {
     return (
       <ScrollArea style={{ flex: 1 }} p="md">
@@ -98,7 +98,7 @@ export function ExplainView({ run, raw, narrow }: { run: PlanRun; raw: boolean; 
       {!narrow && (
         <Group gap="md" px="md" py={6} mt="xs" wrap="nowrap" style={{ background: 'var(--color-raised)', borderBottom: '1px solid var(--color-line)' }}>
           <Text size={FS.micro} c="dimmed" style={{ flex: 1 }}>Step</Text>
-          <Text size={FS.micro} c="dimmed" w={160}>{p.analyzed ? 'Share of time' : 'Share of cost'}</Text>
+          <Text size={FS.micro} c="dimmed" w={160}>{p.analyzed ? 'Share of time' : p.noCost ? 'Share of rows' : 'Share of cost'}</Text>
           <Text size={FS.micro} c="dimmed" w={150} ta="right">{p.analyzed ? 'rows actual / est.' : 'rows est.'}</Text>
           {p.analyzed && <Text size={FS.micro} c="dimmed" w={80} ta="right">time</Text>}
         </Group>
@@ -141,7 +141,7 @@ export function ExplainView({ run, raw, narrow }: { run: PlanRun; raw: boolean; 
             {open === n && (
               <Box mt={6} pl={n.depth * (narrow ? 10 : 20) + 14}>
                 {narrow && <Text size={FS.micro} c="dimmed" ff="monospace">rows {rows}</Text>}
-                <Text size={FS.micro} c="dimmed" ff="monospace">cost {n.cost.toFixed(2)}{n.loops && n.loops > 1 ? ` · ${n.loops.toLocaleString()} loops` : ''}</Text>
+                <Text size={FS.micro} c="dimmed" ff="monospace">{p.noCost ? '' : `cost ${n.cost.toFixed(2)}`}{n.loops && n.loops > 1 ? ` · ${n.loops.toLocaleString()} loops` : ''}</Text>
                 {n.details.map((d, j) => <Text key={j} size={FS.micro} ff="monospace" style={{ wordBreak: 'break-word' }}>{d}</Text>)}
               </Box>
             )}

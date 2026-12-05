@@ -64,6 +64,9 @@ export default defineConfig({
           'assets/DatabaseNetwork-*.css',
           'assets/ConnectPanel-*.css', 'assets/Workspace-*.css', 'assets/ConnectDrawer-*.css',
           'assets/DatabaseShell-*.css', 'assets/TreeRow-*.css',
+          // The same tree.css, when the bundler puts it with the database
+          // admin panels, which load with the database page too.
+          'assets/DatabaseAdmin-*.css',
         ],
         // Anything the control plane serves must reach the control plane.
         //

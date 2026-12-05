@@ -1496,6 +1496,9 @@ type DatabaseRestore struct {
 	StartedAt       *time.Time
 	FinishedAt      *time.Time
 	ReportedAt      time.Time
+	// StopAt is the moment a SQL Server restore stops at inside the log
+	// backup (migration 131).
+	StopAt *time.Time
 }
 
 func (m *DatabaseRestore) Schema(t *storm.Table) {

@@ -21,7 +21,9 @@ Code: `internal/tunnel/mysql.go` (names, quoting, grants),
   entry's option file (`[client]`, mode 0600, absolute `.cnf`), or
   `/etc/mysql/debian.cnf`. Every socket is checked against the entry's port via
   `@@port`. MySQL 5.7+ / MariaDB 10.4+.
-- **Statements.** `$N` → `?` with InterpolateParams. Cancel and timeout = KILL
+- **Driver.** caduceus/mysql through its database/sql driver (`mysqlWay.open`),
+  TLS off (socket/loopback only); go-sql-driver is gone (2026-12).
+- **Statements.** `$N` → `?`, bound by the server. Cancel and timeout = KILL
   QUERY from a second connection (transaction survives). ROW_COUNT() for
   affected rows. Approved writes are held to their approved row count: own
   transaction, or SAVEPOINT argus_cap inside the person's; "in a transaction?"
@@ -69,3 +71,69 @@ or `SET PERSIST old` when it was persisted before. MariaDB / 5.7: `SET GLOBAL`
 and config-file comments. `innodb_io_capacity_max` is ordered before
 `innodb_io_capacity` when rising, so neither statement is refused. Rail entry
 is a second `tuning` in MANAGE with `only: 'mysql'`.
+
+## Activity & locks, Roles & access (2026-12)
+
+Both run as the administrator the agent signs in as (`adminConn`), DBA only,
+gated in control by `mysqlAdminGate` (approval where writes wait), recorded
+before they run. Text comes from `tunnel.MySQLAdminText(op, db)`.
+
+- **Activity** (`mysql.activity` / `mysql.kill`, tunnel/mysqlactivity.go):
+  processlist + INNODB_TRX + lock waits (`INNODB_LOCK_WAITS` on MariaDB/5.7,
+  `performance_schema.data_lock_waits` on MySQL 8). Only threads in this
+  schema, or blocking one there, are listed or killable.
+- **Access** (`mysql.accounts`, `mysql.objects`, `mysql.user.*`,
+  `mysql.role.*`, `mysql.member`/`unmember`, `mysql.grant`/`revoke`,
+  tunnel/mysqlaccess.go). Accounts are server-wide, so the agent refuses to
+  change, lock or drop an account or role that holds any privilege on another
+  database or ON *.*, and to give a role that does. Never grants ON *.*.
+  information_schema GRANTEE for a MariaDB role is `'r'@''`. Roles: MariaDB
+  `roles_mapping` + `user.default_role` (one default; `SET DEFAULT ROLE r FOR
+  u`), MySQL 8 `role_edges` + `default_roles` (`SET DEFAULT ROLE ALL TO u`);
+  the member op carries the flavour and the agent checks it. ALL PRIVILEGES on
+  the database, WITH GRANT OPTION and WITH ADMIN OPTION always need approval
+  (`MySQLAlwaysApproval`, `makesDBOwner`).
+- **MySQL 8 bug 110582**: a role's grant on an escaped db name (`a\_b`.*)
+  does not let the holder USE it (tables still work). Reported as
+  `roleUseBug`; never widened to the unescaped pattern.
+
+## Explain and saved queries (2026-12)
+
+Saved queries are engine-agnostic text: the routes take `savedEngines`
+(Postgres, MySQL, SQL Server). Explain for MySQL/MariaDB/SQL Server is in
+`web/src/lib/explainOther.ts`, chosen from the session's `ready.version`:
+MySQL 8 `EXPLAIN FORMAT=TREE` / `EXPLAIN ANALYZE` (8.0.18+), MariaDB
+`EXPLAIN|ANALYZE FORMAT=JSON` (no costs in 10.x: bars show rows), MySQL 5.7
+`EXPLAIN FORMAT=JSON` only, SQL Server `SET SHOWPLAN_ALL ON` (runs nothing) or
+`SET STATISTICS PROFILE ON` as separate batches, always turned off after.
+An analyze that writes runs in START TRANSACTION / BEGIN TRANSACTION and is
+rolled back. Parsers are tested on captured real output
+(`explainOther.fixture.json`).
+
+## Replication (2026-12)
+
+`mysql.replication` (read) and `mysql.repl.start|stop` (tunnel/mysqlrepl.go,
+agent/mysql_repl.go), DBA only, as the administrator. Replica side: `SHOW
+REPLICA STATUS` (MySQL 8.0.22+), `SHOW SLAVE STATUS` (older), `SHOW ALL
+SLAVES STATUS` (MariaDB, every named connection); columns read under both
+Source/Master and Replica/Slave names (`pick`). Source side: binlog dump
+threads from the processlist, `SHOW BINARY LOG STATUS` falling back to `SHOW
+MASTER STATUS`. Start/stop text depends on flavour (FOR CHANNEL vs a
+connection name) and `Legacy` (SLAVE before MySQL 8.0.22 / MariaDB 10.5.1);
+the op carries both and the agent refuses a mismatch. No skip, reset or
+CHANGE SOURCE. Test with a real replica by pointing ARGUS_TEST_MYSQL_SOCKET
+at it.
+
+## Integrity and Events (2026-12)
+
+`mysql.integrity`, `mysql.events` (reads) and `mysql.check`,
+`mysql.event.enable` (changes; tunnel/mysqlintegrity.go,
+agent/mysql_integrity.go), DBA only, as the administrator. Before a change
+the agent re-reads the schema and refuses a table or event not in it
+(`myIntegrityReach`); at most `MySQLCheckMax` tables per CHECK TABLE, with a
+2 h timeout. The admin pool holds one connection, so rows must be closed
+before the next query on it. CHECK TABLE can block writers on a large InnoDB
+table and the server exits on a corrupt page; the confirmation says so.
+REPAIR is deliberately absent. The web ConfirmOp takes `onResult` so a panel
+can show the change's answer (the check rows).
+

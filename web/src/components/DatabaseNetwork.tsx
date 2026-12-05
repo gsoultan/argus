@@ -10,15 +10,16 @@ import { ClientTest, Copy, PlanSteps, ReachAction, ReachOption, SourcePicker, kn
 import { ADDRESS_STATE, REACH, listenFor, privateNetworks, type Reach } from '~/lib/redisManage'
 import { pgNowText, pgReachPlan, type PGNetworkData, type PGNetworkResult } from '~/lib/pgNetwork'
 import { mysqlNowText, mysqlReachPlan, type MySQLNetworkData } from '~/lib/mysqlNetwork'
+import { mssqlNowText, mssqlReachPlan, type MSSQLNetworkData } from '~/lib/mssqlNetwork'
 import { mongoNowText, mongoReachPlan, type MongoNetworkData } from '~/lib/mongoNetwork'
 import {
   kafkaNowText, kafkaReachPlan, natsNowText, natsReachPlan, rabbitNowText, rabbitReachPlan, type KafkaNetworkData, type NatsNetworkData, type RabbitNetworkData,
 } from '~/lib/brokerNetwork'
 
-type NetData = PGNetworkData | MySQLNetworkData | MongoNetworkData | RabbitNetworkData | KafkaNetworkData
-export type NetworkEngine = 'postgres' | 'mysql' | 'mongodb' | 'rabbitmq' | 'kafka' | 'nats'
+type NetData = PGNetworkData | MySQLNetworkData | MSSQLNetworkData | MongoNetworkData | RabbitNetworkData | KafkaNetworkData
+export type NetworkEngine = 'postgres' | 'mysql' | 'mssql' | 'mongodb' | 'rabbitmq' | 'kafka' | 'nats'
 
-const NAMES: Record<NetworkEngine, string> = { postgres: 'Postgres', mysql: 'MySQL', mongodb: 'MongoDB', rabbitmq: 'RabbitMQ', kafka: 'Kafka', nats: 'NATS' }
+const NAMES: Record<NetworkEngine, string> = { postgres: 'Postgres', mysql: 'MySQL', mssql: 'SQL Server', mongodb: 'MongoDB', rabbitmq: 'RabbitMQ', kafka: 'Kafka', nats: 'NATS' }
 import { assetsQuery } from '~/lib/queries'
 import { isConfigured } from '~/lib/live'
 
@@ -79,8 +80,8 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
   }, [admin, got])
   useEffect(() => { if (level === 'dba') void refresh() }, [refresh, level])
 
-  const blurb = engine === 'mysql'
-    ? 'Which machines can connect: the addresses MySQL listens on, and the server’s firewall.'
+  const blurb = engine === 'mysql' || engine === 'mssql'
+    ? `Which machines can connect: the addresses ${NAMES[engine]} listens on, and the server’s firewall.`
     : engine === 'mongodb' || engine === 'rabbitmq'
       ? `Which machines can connect: the addresses ${NAMES[engine]} listens on, and the server’s firewall.`
       : engine === 'kafka'
@@ -109,6 +110,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
   const sent = reach === 'network' ? nets : reach === 'selected' ? sources : []
   const listen = listenFor(n, reach, sent)
   const my = engine === 'mysql'
+  const ms = engine === 'mssql'
   const mongo = engine === 'mongodb'
   const rabbit = engine === 'rabbitmq'
   const kafka = engine === 'kafka'
@@ -116,6 +118,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
   const pg = engine === 'postgres'
   const name = my ? ((n as MySQLNetworkData).mariadb ? 'MariaDB' : 'MySQL') : NAMES[engine]
   const plan = my ? mysqlReachPlan(n as MySQLNetworkData, reach, sources, restart)
+    : ms ? mssqlReachPlan(n as MSSQLNetworkData, reach, sources, restart)
     : mongo ? mongoReachPlan(n as MongoNetworkData, reach, sources, restart)
     : rabbit ? rabbitReachPlan(n as RabbitNetworkData, reach, sources, restart)
     : kafka ? kafkaReachPlan(n as KafkaNetworkData, reach, sources)
@@ -127,9 +130,9 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
   const remote = (n as { remote?: number }).remote ?? 0
   const same = reach === n.reach && !pendingRestart &&
     (reach !== 'selected' || [...sources].sort().join() === [...(n.firewallSources ?? [])].sort().join())
-  const now = my ? mysqlNowText(n as MySQLNetworkData) : mongo ? mongoNowText(n as MongoNetworkData)
+  const now = my ? mysqlNowText(n as MySQLNetworkData) : ms ? mssqlNowText(n as MSSQLNetworkData) : mongo ? mongoNowText(n as MongoNetworkData)
     : rabbit ? rabbitNowText(n as RabbitNetworkData) : kafka ? kafkaNowText(n as KafkaNetworkData) : nats ? natsNowText(n as NatsNetworkData) : pgNowText(n as PGNetworkData)
-  const tls = mongo || rabbit || kafka || nats ? (n as MongoNetworkData).tls : (n as PGNetworkData | MySQLNetworkData).ssl
+  const tls = mongo || rabbit || kafka || nats ? (n as MongoNetworkData).tls : (n as PGNetworkData | MySQLNetworkData | MSSQLNetworkData).ssl
   const publicIPs = n.addresses.filter((a) => !a.private).map((a) => a.ip)
 
   const apply = async () => {
@@ -167,7 +170,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
         </Alert>
       )}
       <Text size={FS.micro} c="dimmed">
-        {my ? `${name} ${(n as MySQLNetworkData).version} · port ${n.port}`
+        {my || ms ? `${name} ${(n as MySQLNetworkData).version} · port ${n.port}`
           : mongo || rabbit ? `${name} ${(n as MongoNetworkData).version} · port ${n.port}${(n as MongoNetworkData).configFile ? ` · ${(n as MongoNetworkData).configFile}` : ''}`
           : nats ? `NATS · port ${n.port}${(n as NatsNetworkData).cluster ? ` · cluster ${(n as NatsNetworkData).cluster}` : ''}`
           : kafka ? `Broker ${(n as KafkaNetworkData).brokerId} of ${(n as KafkaNetworkData).brokers} · port ${n.port} · ${(n as KafkaNetworkData).protocol ?? 'listener'}`
@@ -182,7 +185,8 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
             {option('local', `Programs on ${host} only; every other machine is refused.`)}
             {option('selected', `Only the machines you list, through ${pg ? 'pg_hba.conf and ' : ''}the firewall on ${host}.`,
               <SourcePicker n={n} sources={sources} setSources={setSources} servers={servers} />)}
-            {option('network', `Any machine on the same private network. Each still needs ${my ? 'a user made for its host' : pg ? 'a role' : `a ${name} user`} and password.`)}
+            {option('network', ms ? 'Not on SQL Server, which listens on one address or on every one: choose selected machines, which the firewall decides.'
+              : `Any machine on the same private network. Each still needs ${my ? 'a user made for its host' : pg ? 'a role' : `a ${name} user`} and password.`)}
             {option('any', 'Every network this server is on, the internet included. Needs a second person’s approval.',
               (!tls || publicIPs.length > 0) ? (
                 <Stack gap={SP.tight} pt={SP.snug}>
@@ -202,7 +206,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
             waits={`${reach === 'any' ? 'Opening to anywhere always waits for someone else to approve exactly this, on every database.' : 'Where this database’s changes wait for approval, this does too.'} It is recorded with the session.`}>
             {service && (
               <Checkbox size="xs" checked={restart} onChange={(e) => setRestart(e.currentTarget.checked)}
-                label={`Restart ${name} when ${my ? 'bind_address' : mongo ? 'bindIp' : rabbit ? 'its listener' : 'listen_addresses'} changes (${clients} open ${plural(clients, 'connection', 'connections')} end)`} />
+                label={`Restart ${name} when ${my ? 'bind_address' : ms ? 'network.ipaddress' : mongo ? 'bindIp' : rabbit ? 'its listener' : 'listen_addresses'} changes (${clients} open ${plural(clients, 'connection', 'connections')} end)`} />
             )}
           </ReachAction>
         </Box>
@@ -243,6 +247,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
       {n.reach !== 'local' && (
         <ClientTest n={n} engine={engine} sources={n.reach === 'selected' ? n.firewallSources ?? [] : []} servers={servers}
           command={(ip) => my ? `mysql -h ${ip} -P ${n.port} -u <user> -p -e 'select 1'`
+            : ms ? `sqlcmd -S ${ip},${n.port} -U <login> -C -Q 'select 1'`
             : mongo ? `mongosh "mongodb://<user>@${ip}:${n.port}/admin" --eval 'db.runCommand({ ping: 1 })'`
             : rabbit || nats ? `nc -vz ${ip} ${n.port}`
             : kafka ? `kcat -b ${ip}:${n.port} -X security.protocol=${(n as KafkaNetworkData).protocol ?? 'SASL_PLAINTEXT'} -X sasl.mechanisms=SCRAM-SHA-512 -X sasl.username=<user> -X sasl.password=<password> -L`

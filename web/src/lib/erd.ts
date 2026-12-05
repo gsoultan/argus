@@ -30,7 +30,74 @@ export interface Erd { tables: ErdTable[]; links: ErdLink[]; byId: Map<string, E
 const lit = (s: string) => `'${s.replace(/'/g, "''")}'`
 const KINDS = `('r','p','v','m','f')`
 
-export function erdTablesSQL(schema: string): string {
+/*
+MySQL, MariaDB and SQL Server read the same four answers from their own
+catalogues, with the same columns in the same order, so buildErd does not
+know which engine it reads. Flags come back as 't' and 'f', as Postgres
+sends booleans. On MySQL the schema is the session's database and a table's
+id is its name; on SQL Server it is the object_id. information_schema and
+the sys views show only what the person's account may see, as Postgres's
+privilege checks do.
+*/
+export type ErdDialect = 'postgres' | 'mysql' | 'mssql'
+
+/** A string literal in the engine's syntax: N'...' on SQL Server, whose names are Unicode. */
+const lit2 = (d: ErdDialect, s: string) => (d === 'mssql' ? `N${lit(s)}` : d === 'mysql' ? `'${s.replace(/\\/g, '\\\\').replace(/'/g, "''")}'` : lit(s))
+
+const MY_TABLES = (s: string) => `SELECT TABLE_NAME, TABLE_NAME, CASE WHEN TABLE_TYPE = 'VIEW' THEN 'v' ELSE 'r' END,
+  COALESCE(TABLE_ROWS, 0), COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0)
+FROM information_schema.TABLES WHERE TABLE_SCHEMA = ${s}
+ORDER BY TABLE_NAME LIMIT 2000`
+const MY_COLUMNS = (s: string) => `SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, CASE WHEN IS_NULLABLE = 'NO' THEN 't' ELSE 'f' END,
+  CASE WHEN COLUMN_KEY = 'PRI' THEN 't' ELSE 'f' END
+FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ${s}
+ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT 60000`
+const MY_LINKS = (s: string) => `SELECT TABLE_NAME, REFERENCED_TABLE_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, CONSTRAINT_NAME,
+  GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR ','), GROUP_CONCAT(REFERENCED_COLUMN_NAME ORDER BY ORDINAL_POSITION SEPARATOR ',')
+FROM information_schema.KEY_COLUMN_USAGE
+WHERE TABLE_SCHEMA = ${s} AND REFERENCED_TABLE_NAME IS NOT NULL
+GROUP BY TABLE_NAME, CONSTRAINT_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME
+ORDER BY 1, 5 LIMIT 20000`
+const MY_INDEXES = (s: string, t: string) => `SELECT INDEX_NAME, CONCAT(CASE WHEN INDEX_NAME = 'PRIMARY' THEN 'primary key ' WHEN NON_UNIQUE = 0 THEN 'unique ' ELSE '' END,
+  LOWER(INDEX_TYPE), ' (', GROUP_CONCAT(COALESCE(COLUMN_NAME, '(expression)') ORDER BY SEQ_IN_INDEX SEPARATOR ', '), ')')
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ${s} AND TABLE_NAME = ${t}
+GROUP BY INDEX_NAME, NON_UNIQUE, INDEX_TYPE ORDER BY 1`
+
+const MS_OBJECTS = (s: string) => `o.schema_id = SCHEMA_ID(${s}) AND o.type IN ('U', 'V') AND o.is_ms_shipped = 0`
+const MS_TYPE = `TYPE_NAME(c.user_type_id) + CASE
+    WHEN TYPE_NAME(c.user_type_id) IN ('varchar', 'char', 'varbinary', 'binary') THEN '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS varchar(8)) END + ')'
+    WHEN TYPE_NAME(c.user_type_id) IN ('nvarchar', 'nchar') THEN '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length / 2 AS varchar(8)) END + ')'
+    WHEN TYPE_NAME(c.user_type_id) IN ('decimal', 'numeric') THEN '(' + CAST(c.precision AS varchar(4)) + ',' + CAST(c.scale AS varchar(4)) + ')'
+    ELSE '' END`
+const MS_TABLES = (s: string) => `SELECT TOP (2000) CAST(o.object_id AS bigint), o.name, CASE WHEN o.type = 'V' THEN 'v' ELSE 'r' END,
+  ISNULL((SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = o.object_id AND p.index_id IN (0, 1)), 0),
+  ISNULL((SELECT SUM(a.total_pages) FROM sys.partitions p JOIN sys.allocation_units a ON a.container_id = p.partition_id WHERE p.object_id = o.object_id), 0) * 8192
+FROM sys.objects o WHERE ${MS_OBJECTS(s)}
+ORDER BY o.name`
+const MS_COLUMNS = (s: string) => `SELECT TOP (60000) CAST(c.object_id AS bigint), c.name, ${MS_TYPE},
+  CASE WHEN c.is_nullable = 0 THEN 't' ELSE 'f' END,
+  CASE WHEN EXISTS (SELECT 1 FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+    WHERE i.object_id = c.object_id AND i.is_primary_key = 1 AND ic.column_id = c.column_id) THEN 't' ELSE 'f' END
+FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id WHERE ${MS_OBJECTS(s)}
+ORDER BY c.object_id, c.column_id`
+const msCols = (side: 'parent' | 'referenced') => `STUFF((SELECT ',' + COL_NAME(k.${side}_object_id, k.${side}_column_id)
+    FROM sys.foreign_key_columns k WHERE k.constraint_object_id = fk.object_id ORDER BY k.constraint_column_id
+    FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '')`
+const MS_LINKS = (s: string) => `SELECT TOP (20000) CAST(fk.parent_object_id AS bigint), CAST(fk.referenced_object_id AS bigint), SCHEMA_NAME(r.schema_id), r.name, fk.name,
+  ${msCols('parent')}, ${msCols('referenced')}
+FROM sys.foreign_keys fk JOIN sys.objects r ON r.object_id = fk.referenced_object_id
+WHERE fk.schema_id = SCHEMA_ID(${s})
+ORDER BY 1, fk.name`
+const MS_INDEXES = (s: string, t: string) => `SELECT i.name, CASE WHEN i.is_primary_key = 1 THEN 'primary key ' WHEN i.is_unique = 1 THEN 'unique ' ELSE '' END
+  + LOWER(i.type_desc) + ' (' + STUFF((SELECT ', ' + COL_NAME(ic.object_id, ic.column_id) FROM sys.index_columns ic
+    WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 ORDER BY ic.key_ordinal
+    FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, '') + ')'
+FROM sys.indexes i WHERE i.object_id = OBJECT_ID(QUOTENAME(${s}) + N'.' + QUOTENAME(${t})) AND i.name IS NOT NULL
+ORDER BY 1`
+
+export function erdTablesSQL(schema: string, dialect: ErdDialect = 'postgres'): string {
+  if (dialect === 'mysql') return MY_TABLES(lit2(dialect, schema))
+  if (dialect === 'mssql') return MS_TABLES(lit2(dialect, schema))
   return `SELECT c.oid::int8, c.relname, c.relkind, greatest(c.reltuples, 0)::int8, pg_total_relation_size(c.oid)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = ${lit(schema)} AND c.relkind IN ${KINDS} AND NOT c.relispartition
@@ -38,7 +105,9 @@ WHERE n.nspname = ${lit(schema)} AND c.relkind IN ${KINDS} AND NOT c.relispartit
 ORDER BY c.relname LIMIT 2000`
 }
 
-export function erdColumnsSQL(schema: string): string {
+export function erdColumnsSQL(schema: string, dialect: ErdDialect = 'postgres'): string {
+  if (dialect === 'mysql') return MY_COLUMNS(lit2(dialect, schema))
+  if (dialect === 'mssql') return MS_COLUMNS(lit2(dialect, schema))
   return `SELECT a.attrelid::int8, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
   coalesce(a.attnum = ANY (i.indkey), false)
 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -47,7 +116,9 @@ WHERE n.nspname = ${lit(schema)} AND c.relkind IN ${KINDS} AND a.attnum > 0 AND 
 ORDER BY a.attrelid, a.attnum LIMIT 60000`
 }
 
-export function erdLinksSQL(schema: string): string {
+export function erdLinksSQL(schema: string, dialect: ErdDialect = 'postgres'): string {
+  if (dialect === 'mysql') return MY_LINKS(lit2(dialect, schema))
+  if (dialect === 'mssql') return MS_LINKS(lit2(dialect, schema))
   const cols = (rel: string, keys: string) => `(SELECT string_agg(a.attname, ',' ORDER BY k.ord)
     FROM unnest(con.${keys}) WITH ORDINALITY k(attnum, ord) JOIN pg_attribute a ON a.attrelid = con.${rel} AND a.attnum = k.attnum)`
   return `SELECT con.conrelid::int8, con.confrelid::int8, fn.nspname, fc.relname, con.conname,
@@ -59,7 +130,9 @@ WHERE con.contype = 'f' AND n.nspname = ${lit(schema)}
 ORDER BY 1, con.conname LIMIT 20000`
 }
 
-export function erdIndexesSQL(schema: string, table: string): string {
+export function erdIndexesSQL(schema: string, table: string, dialect: ErdDialect = 'postgres'): string {
+  if (dialect === 'mysql') return MY_INDEXES(lit2(dialect, schema), lit2(dialect, table))
+  if (dialect === 'mssql') return MS_INDEXES(lit2(dialect, schema), lit2(dialect, table))
   return `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = ${lit(schema)} AND tablename = ${lit(table)} ORDER BY 1`
 }
 

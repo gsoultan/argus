@@ -12,8 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -21,8 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/golang-sql/sqlexp"
-	mssql "github.com/microsoft/go-mssqldb"
+	"github.com/gsoultan/caduceus/mssql"
+	mssqlstd "github.com/gsoultan/caduceus/mssql/stdlib"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
@@ -147,19 +145,19 @@ type mssqlFactory struct {
 	mu sync.Mutex
 }
 
-// mssqlDSN is a connection to SQL Server on this server. The connection is
-// to loopback only, so the server's certificate (self-signed unless someone
-// installed one) is not checked; the sign-in is still encrypted.
-func mssqlDSN(host string, port int, user, pw, db string) string {
-	q := url.Values{}
-	q.Set("database", db)
-	q.Set("encrypt", "false")
-	q.Set("TrustServerCertificate", "true")
-	q.Set("app name", "argus")
-	q.Set("dial timeout", "10")
-	u := url.URL{Scheme: "sqlserver", User: url.UserPassword(user, pw),
-		Host: net.JoinHostPort(host, strconv.Itoa(port)), RawQuery: q.Encode()}
-	return u.String()
+// mssqlConfig is a connection to SQL Server on this server, on caduceus's
+// driver. The connection is to loopback only, so the server's certificate
+// (self-signed unless someone installed one) is not checked; the sign-in is
+// still encrypted.
+func mssqlConfig(host string, port int, user, pw, db string) *mssql.Config {
+	return &mssql.Config{Host: host, Port: port, User: user, Password: pw, Database: db, AppName: "argus",
+		Encrypt: mssql.EncryptLogin, TrustServerCertificate: true, DialTimeout: 10 * time.Second}
+}
+
+// mssqlOpen is a database/sql pool of such connections. It never fails:
+// signing in waits for the first statement.
+func mssqlOpen(host string, port int, user, pw, db string) (*sql.DB, error) {
+	return sql.OpenDB(mssqlstd.NewConnector(mssqlConfig(host, port, user, pw, db))), nil
 }
 
 // mssqlAdminCreds is what the admin file holds.
@@ -254,7 +252,7 @@ func mssqlAdminConn(ctx context.Context, host string, port int, file string) (*m
 	if err != nil {
 		return nil, err
 	}
-	h, err := sql.Open("sqlserver", mssqlDSN(host, port, c.user, c.pw, "master"))
+	h, err := mssqlOpen(host, port, c.user, c.pw, "master")
 	if err != nil {
 		return nil, err
 	}
@@ -310,15 +308,17 @@ type mssqlSession struct {
 	key     string
 	version string
 
-	pool *sql.DB
-	conn *sql.Conn
+	conn *mssql.Conn
 	spid int64
+	// notices collects the running batch's informational messages; the
+	// connection's OnNotice adds to it, on the goroutine running the batch.
+	notices *mssqlNotices
 
 	timeout time.Duration
 
 	cmu    sync.Mutex
 	curID  uint32
-	stop   context.CancelFunc
+	stop   func()
 	killed string
 }
 
@@ -587,33 +587,27 @@ func (s *mssqlSession) takeLogin(ctx context.Context) {
 
 // connect signs in as the person's login in the entry's database.
 func (s *mssqlSession) connect(ctx context.Context) error {
-	pool, err := sql.Open("sqlserver", mssqlDSN(s.db.Host, s.db.Port, s.login, s.pw, s.db.Name))
-	if err != nil {
-		return err
+	cfg := mssqlConfig(s.db.Host, s.db.Port, s.login, s.pw, s.db.Name)
+	cfg.OnNotice = func(e *mssql.Error) {
+		if s.notices != nil {
+			s.notices.add(e)
+		}
 	}
-	pool.SetMaxOpenConns(1)
-	pool.SetMaxIdleConns(1)
-	pool.SetConnMaxLifetime(0)
-	conn, err := pool.Conn(ctx)
+	conn, err := mssql.ConnectConfig(ctx, cfg)
 	if err != nil {
-		_ = pool.Close()
 		return fmt.Errorf("could not sign in to SQL Server as %s: %s", s.login, mssqlMessage(err))
 	}
-	if err := conn.QueryRowContext(ctx, "SELECT @@SPID").Scan(&s.spid); err != nil {
-		_ = conn.Close()
-		_ = pool.Close()
+	if err := conn.QueryRow(ctx, "SELECT @@SPID").Scan(&s.spid); err != nil {
+		_ = conn.Close(context.WithoutCancel(ctx))
 		return fmt.Errorf("SQL Server did not answer: %s", mssqlMessage(err))
 	}
-	s.pool, s.conn = pool, conn
+	s.conn = conn
 	return nil
 }
 
 func (s *mssqlSession) close(ctx context.Context) {
 	if s.conn != nil {
-		_ = s.conn.Close()
-	}
-	if s.pool != nil {
-		_ = s.pool.Close()
+		_ = s.conn.Close(ctx)
 	}
 	s.takeLogin(ctx)
 }
@@ -817,7 +811,14 @@ func (s *mssqlSession) run(ctx context.Context, req tunnel.PGRequest) error {
 	qctx, qcancel := context.WithCancel(ctx)
 	defer qcancel()
 	s.cmu.Lock()
-	s.curID, s.killed, s.stop = req.ID, "", qcancel
+	// Cancel sends an attention, which leaves the connection and its
+	// transaction as they were. Only a request still being written cannot
+	// take one; ending its context closes the connection, and the session.
+	s.curID, s.killed, s.stop = req.ID, "", func() {
+		if !s.conn.Cancel() {
+			qcancel()
+		}
+	}
 	s.cmu.Unlock()
 	defer func() {
 		s.cmu.Lock()
@@ -910,15 +911,45 @@ type mssqlBatch struct {
 	sendErr      error
 }
 
+// mssqlNotices keeps a batch's informational messages, as many as a
+// Postgres answer keeps notices, and counts the rest.
+type mssqlNotices struct {
+	list    []tunnel.PGNotice
+	dropped int
+}
+
+func (n *mssqlNotices) add(e *mssql.Error) {
+	if len(n.list) >= tunnel.MaxPGNotices {
+		n.dropped++
+		return
+	}
+	note := tunnel.PGNotice{Severity: "INFO", Message: clipNotice(e.Message)}
+	if e.Number != 0 {
+		note.Code = strconv.Itoa(int(e.Number))
+	}
+	if e.Class > 10 {
+		note.Severity = "WARNING"
+	}
+	n.list = append(n.list, note)
+}
+
 // batch runs a batch and streams its first result set. SQL Server answers a
 // batch with a sequence of messages: result sets, row counts, PRINT and
 // informational messages, and errors, which do not always stop it. The first
 // result set is the answer, as one request is one answer; the rest are read
 // and dropped, and every message is kept beside it, as a Postgres notice is.
-func (s *mssqlSession) batch(ctx context.Context, req tunnel.PGRequest, query string, args []any, maxRows int) mssqlBatch {
-	var out mssqlBatch
-	ret := &sqlexp.ReturnMessage{}
-	rows, err := s.conn.QueryContext(ctx, query, append(args, ret)...)
+func (s *mssqlSession) batch(ctx context.Context, req tunnel.PGRequest, query string, args []any, maxRows int) (out mssqlBatch) {
+	notes := &mssqlNotices{}
+	s.notices = notes
+	defer func() {
+		s.notices = nil
+		out.notices = notes.list
+		if notes.dropped > 0 && len(out.notices) > 0 {
+			last := &out.notices[len(out.notices)-1]
+			last.Detail = clipNotice(strings.TrimSpace(last.Detail + " " + strconv.Itoa(notes.dropped) + " more messages were not kept."))
+		}
+	}()
+	rows, err := s.conn.Query(ctx, query, args...)
 	if err != nil {
 		out.err = err
 		return out
@@ -926,14 +957,6 @@ func (s *mssqlSession) batch(ctx context.Context, req tunnel.PGRequest, query st
 	defer rows.Close()
 	h := sha256.New()
 	enc := tunnel.NewRowEncoder(req.ID)
-	dropped := 0
-	note := func(n tunnel.PGNotice) {
-		if len(out.notices) >= tunnel.MaxPGNotices {
-			dropped++
-			return
-		}
-		out.notices = append(out.notices, n)
-	}
 	flush := func() {
 		if enc.Rows() == 0 || out.sendErr != nil {
 			return
@@ -943,115 +966,104 @@ func (s *mssqlSession) batch(ctx context.Context, req tunnel.PGRequest, query st
 		enc.Reset()
 	}
 	whole := 0
-	for active := true; active && out.sendErr == nil; {
-		switch m := ret.Message(ctx).(type) {
-		case sqlexp.MsgNotice:
-			n := tunnel.PGNotice{Severity: "INFO", Message: clipNotice(m.Message.String())}
-			var me mssql.Error
-			if errors.As(asError(m.Message), &me) {
-				n.Message = clipNotice(me.Message)
-				if me.Number != 0 {
-					n.Code = strconv.Itoa(int(me.Number))
-				}
-				if me.Class > 10 {
-					n.Severity = "WARNING"
-				}
+	for set := true; set && out.sendErr == nil; set = rows.NextResultSet() {
+		cols := rows.Columns()
+		if out.cols || out.truncated || len(cols) == 0 {
+			for rows.Next() {
 			}
-			note(n)
-		case sqlexp.MsgError:
-			if out.err == nil {
-				out.err = m.Error
-			}
-		case sqlexp.MsgRowsAffected:
-			out.affected += m.Count
-			out.affectedSeen = true
-		case sqlexp.MsgNextResultSet:
-			active = rows.NextResultSet()
-		case sqlexp.MsgNext:
-			cts, cerr := rows.ColumnTypes()
-			if out.cols || out.truncated || cerr != nil || len(cts) == 0 {
-				for rows.Next() {
-				}
-				continue
-			}
-			out.cols = true
-			out.sendErr = s.sendCols(req.ID, cts)
-			types := make([]string, len(cts))
-			for i, c := range cts {
-				types[i] = c.DatabaseTypeName()
-			}
-			raw := make([]any, len(cts))
-			dest := make([]any, len(cts))
-			for i := range raw {
-				dest[i] = &raw[i]
-			}
-			vals := make([][]byte, len(cts))
-			for out.sendErr == nil && rows.Next() {
-				if out.rows >= int64(maxRows) {
-					out.truncated = true
-					s.kill("the row limit")
-					break
-				}
-				if err := rows.Scan(dest...); err != nil {
-					if out.err == nil {
-						out.err = err
-					}
-					break
-				}
-				for i, v := range raw {
-					vals[i] = mssqlText(v, types[i])
-				}
-				if !enc.Fits(vals) {
-					flush()
-				}
-				kept := enc.Add(vals)
-				if req.Whole && kept != nil && out.sendErr == nil {
-					flush()
-					for col, k := range kept {
-						v := vals[col]
-						if len(v) > tunnel.MaxWholeValue || whole+len(v)-k > tunnel.MaxWholeResult {
-							continue
-						}
-						whole += len(v) - k
-						h.Write(v[k:])
-						for _, b := range tunnel.PartAnswers(req.ID, out.rows, col, v, k) {
-							if out.sendErr == nil {
-								out.sendErr = s.rec.frame(tunnel.FramePGAnswer, b)
-							}
-						}
-					}
-				}
-				out.rows++
-				if enc.Full() {
-					flush()
-				}
-			}
-			flush()
-		default:
-			// MsgLastInsertID and anything newer: nothing to show.
+			continue
 		}
+		out.cols = true
+		out.sendErr = s.sendCols(req.ID, cols)
+		types := make([]string, len(cols))
+		for i := range cols {
+			types[i] = cols[i].DatabaseTypeName()
+		}
+		raw := make([]any, len(cols))
+		dest := make([]any, len(cols))
+		for i := range raw {
+			dest[i] = &raw[i]
+		}
+		vals := make([][]byte, len(cols))
+		for out.sendErr == nil && rows.Next() {
+			if out.rows >= int64(maxRows) {
+				out.truncated = true
+				s.kill("the row limit")
+				break
+			}
+			if err := rows.Scan(dest...); err != nil {
+				if out.err == nil {
+					out.err = err
+				}
+				break
+			}
+			for i, v := range raw {
+				vals[i] = mssqlText(v, types[i])
+			}
+			if !enc.Fits(vals) {
+				flush()
+			}
+			kept := enc.Add(vals)
+			if req.Whole && kept != nil && out.sendErr == nil {
+				flush()
+				for col, k := range kept {
+					v := vals[col]
+					if len(v) > tunnel.MaxWholeValue || whole+len(v)-k > tunnel.MaxWholeResult {
+						continue
+					}
+					whole += len(v) - k
+					h.Write(v[k:])
+					for _, b := range tunnel.PartAnswers(req.ID, out.rows, col, v, k) {
+						if out.sendErr == nil {
+							out.sendErr = s.rec.frame(tunnel.FramePGAnswer, b)
+						}
+					}
+				}
+			}
+			out.rows++
+			if enc.Full() {
+				flush()
+			}
+		}
+		flush()
 	}
-	if err := rows.Err(); err != nil && out.err == nil {
+	if err := rows.Close(); err != nil && out.err == nil {
 		out.err = err
 	}
-	if dropped > 0 && len(out.notices) > 0 {
-		last := &out.notices[len(out.notices)-1]
-		last.Detail = clipNotice(strings.TrimSpace(last.Detail + " " + strconv.Itoa(dropped) + " more messages were not kept."))
-	}
+	out.affected = rows.RowsAffected()
+	out.affectedSeen = out.affected > 0 || tunnel.MSSQLWrites(query)
 	out.sum = hex.EncodeToString(h.Sum(nil))
 	return out
 }
 
-func asError(v fmt.Stringer) error {
-	if e, ok := v.(error); ok {
-		return e
+// msErrors is every error of SQL Server's that err carries, first to last:
+// a batch's errors come together.
+func msErrors(err error) []*mssql.Error {
+	var out []*mssql.Error
+	var walk func(error)
+	walk = func(e error) {
+		if me, ok := e.(*mssql.Error); ok {
+			out = append(out, me)
+			return
+		}
+		if u, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, x := range u.Unwrap() {
+				walk(x)
+			}
+			return
+		}
+		if x := errors.Unwrap(e); x != nil {
+			walk(x)
+		}
 	}
-	return nil
+	if err != nil {
+		walk(err)
+	}
+	return out
 }
 
 func isMSSQLError(err error) bool {
-	var me mssql.Error
-	return errors.As(err, &me)
+	return len(msErrors(err)) > 0
 }
 
 // capOpen starts what holds an approved change to its cap, and returns
@@ -1060,12 +1072,12 @@ func isMSSQLError(err error) bool {
 // releases.
 func (s *mssqlSession) capOpen(ctx context.Context) (func(ok bool), error) {
 	var n int
-	if err := s.conn.QueryRowContext(ctx, "SELECT @@TRANCOUNT").Scan(&n); err != nil {
+	if err := s.conn.QueryRow(ctx, "SELECT @@TRANCOUNT").Scan(&n); err != nil {
 		return nil, err
 	}
 	bg := context.WithoutCancel(ctx)
 	if n == 0 {
-		if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
+		if _, err := s.conn.Exec(ctx, "BEGIN TRANSACTION"); err != nil {
 			return nil, err
 		}
 		return func(ok bool) {
@@ -1073,15 +1085,15 @@ func (s *mssqlSession) capOpen(ctx context.Context) (func(ok bool), error) {
 			if ok {
 				q = "IF @@TRANCOUNT > 0 COMMIT TRANSACTION"
 			}
-			_, _ = s.conn.ExecContext(bg, q)
+			_, _ = s.conn.Exec(bg, q)
 		}, nil
 	}
-	if _, err := s.conn.ExecContext(ctx, "SAVE TRANSACTION argus_cap"); err != nil {
+	if _, err := s.conn.Exec(ctx, "SAVE TRANSACTION argus_cap"); err != nil {
 		return nil, err
 	}
 	return func(ok bool) {
 		if !ok {
-			_, _ = s.conn.ExecContext(bg, "IF XACT_STATE() = 1 ROLLBACK TRANSACTION argus_cap")
+			_, _ = s.conn.Exec(bg, "IF XACT_STATE() = 1 ROLLBACK TRANSACTION argus_cap")
 		}
 	}, nil
 }
@@ -1089,9 +1101,8 @@ func (s *mssqlSession) capOpen(ctx context.Context) (func(ok bool), error) {
 // mssqlMessage is SQL Server's own message for an error, without the
 // driver's "mssql: " in front.
 func mssqlMessage(err error) string {
-	var me mssql.Error
-	if errors.As(err, &me) {
-		return me.Message
+	if all := msErrors(err); len(all) > 0 {
+		return all[0].Message
 	}
 	return err.Error()
 }
@@ -1103,9 +1114,12 @@ func (s *mssqlSession) failed(ctx context.Context, id uint32, err error, rows, e
 	s.cmu.Lock()
 	killed := s.killed
 	s.cmu.Unlock()
-	var me mssql.Error
+	all := msErrors(err)
 	switch {
-	case errors.As(err, &me):
+	case killed != "" && killed != "the row limit" && errors.Is(err, mssql.ErrCanceled):
+		a.Error, a.Code = "stopped: "+killed, "57014"
+	case len(all) > 0:
+		me := all[0]
 		a.Error = me.Message
 		a.Detail = "SQL Server error " + strconv.Itoa(int(me.Number)) + ", severity " + strconv.Itoa(int(me.Class))
 		if me.LineNo > 0 {
@@ -1114,18 +1128,18 @@ func (s *mssqlSession) failed(ctx context.Context, id uint32, err error, rows, e
 		if me.ProcName != "" {
 			a.Detail += ", in " + me.ProcName
 		}
-		if len(me.All) > 1 {
+		if len(all) > 1 {
 			// Every error the batch raised, first to last: the last one is
 			// often only "the statement has been terminated".
 			var msgs []string
-			for _, e := range me.All {
+			for _, e := range all {
 				msgs = append(msgs, e.Message)
 			}
 			a.Error = strings.Join(msgs, " ")
 		}
 	case killed != "" && ctx.Err() == nil:
 		a.Error, a.Code = "stopped: "+killed, "57014"
-	case ctx.Err() == nil && s.conn.PingContext(context.WithoutCancel(ctx)) != nil:
+	case ctx.Err() == nil && s.conn.Ping(context.WithoutCancel(ctx)) != nil:
 		_ = s.rec.write(tunnel.PGRecord{Kind: "error", Request: id, Error: err.Error(), MS: elapsed})
 		_ = s.send(a)
 		return errors.New("the connection to SQL Server ended")
@@ -1137,10 +1151,10 @@ func (s *mssqlSession) failed(ctx context.Context, id uint32, err error, rows, e
 	return s.send(a)
 }
 
-func (s *mssqlSession) sendCols(id uint32, cts []*sql.ColumnType) error {
+func (s *mssqlSession) sendCols(id uint32, cts []mssql.Column) error {
 	cols := make([]tunnel.PGColumn, len(cts))
-	for i, c := range cts {
-		cols[i] = tunnel.PGColumn{Name: c.Name(), Type: strings.ToLower(c.DatabaseTypeName())}
+	for i := range cts {
+		cols[i] = tunnel.PGColumn{Name: cts[i].Name, Type: strings.ToLower(cts[i].DatabaseTypeName())}
 	}
 	return s.send(tunnel.PGAnswer{ID: id, Type: "cols", Cols: cols})
 }
@@ -1155,9 +1169,8 @@ func mssqlText(v any, typ string) []byte {
 	case []byte:
 		switch typ {
 		case "UNIQUEIDENTIFIER":
-			var u mssql.UniqueIdentifier
-			if u.Scan(x) == nil {
-				return []byte(u.String())
+			if len(x) == 16 {
+				return []byte(msGUID(x))
 			}
 		case "BINARY", "VARBINARY", "IMAGE", "TIMESTAMP", "ROWVERSION":
 			return []byte("0x" + strings.ToUpper(hex.EncodeToString(x)))
@@ -1167,6 +1180,8 @@ func mssqlText(v any, typ string) []byte {
 		return []byte(x)
 	case int64:
 		return strconv.AppendInt(nil, x, 10)
+	case float32:
+		return strconv.AppendFloat(nil, float64(x), 'g', -1, 32)
 	case float64:
 		bits := 64
 		if typ == "REAL" {
@@ -1194,6 +1209,15 @@ func mssqlText(v any, typ string) []byte {
 		return []byte(x.Format("2006-01-02 15:04:05.9999999"))
 	}
 	return []byte(fmt.Sprint(v))
+}
+
+// msGUID writes a uniqueidentifier, sent with its first three groups little
+// endian, the way SQL Server shows it.
+func msGUID(b []byte) string {
+	g := [16]byte{b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6]}
+	copy(g[8:], b[8:])
+	h := strings.ToUpper(hex.EncodeToString(g[:]))
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 // mssqlPlaceholders turns the console's $1, $2 ... into SQL Server's @p1,
@@ -1335,7 +1359,7 @@ func (s *mssqlSession) schema(ctx context.Context, req tunnel.PGRequest) error {
 	defer cancel()
 	var out []tunnel.PGObject
 	query := func(q string, args ...any) error {
-		rows, err := s.conn.QueryContext(qctx, q, args...)
+		rows, err := s.conn.Query(qctx, q, args...)
 		if err != nil {
 			return err
 		}
@@ -1380,7 +1404,7 @@ func (s *mssqlSession) schema(ctx context.Context, req tunnel.PGRequest) error {
 		err = query(msColumnsSQL, req.Schema, req.Object)
 	case "completion":
 		var def string
-		if err = s.conn.QueryRowContext(qctx, "SELECT ISNULL(SCHEMA_NAME(), 'dbo')").Scan(&def); err == nil {
+		if err = s.conn.QueryRow(qctx, "SELECT ISNULL(SCHEMA_NAME(), 'dbo')").Scan(&def); err == nil {
 			out = append(out, tunnel.PGObject{Schema: def, Name: def, Kind: "path", Detail: "1"})
 			err = query(msCompletionSQL)
 		}
@@ -1388,7 +1412,7 @@ func (s *mssqlSession) schema(ctx context.Context, req tunnel.PGRequest) error {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "unknown schema request " + req.Kind})
 	}
 	if err != nil {
-		if s.conn.PingContext(context.WithoutCancel(ctx)) != nil {
+		if s.conn.Ping(context.WithoutCancel(ctx)) != nil {
 			return errors.New("the connection to SQL Server ended")
 		}
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: mssqlMessage(err)})

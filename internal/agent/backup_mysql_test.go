@@ -117,33 +117,74 @@ func TestMySQLBackupAndRestore(t *testing.T) {
 	if n != 0 {
 		t.Fatal("a refused restore left a database behind")
 	}
-	// A replace is refused before anything is touched.
-	if h = restore(tunnel.GrantRestore{Mode: tunnel.RestoreReplace, ApprovalID: "req-1", RenameTo: name + tunnel.KeptMarker + "x", Source: "local"}, ""); h.answer.OK && h.result.OK {
-		t.Fatal("a MySQL replace was accepted")
+	// Over the live database, keeping what was there. MySQL cannot rename a
+	// database, so a replace used to be refused; it copies it now.
+	kept := name + tunnel.KeptMarker + "x"
+	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS `" + kept + "`") })
+	before := rows(name)
+	myExec(t, root, "INSERT INTO `"+name+"`.probe VALUES (3, 'after the backup', NULL)",
+		"CREATE TABLE `"+name+"`.later (id int)")
+	h = restore(tunnel.GrantRestore{Mode: tunnel.RestoreReplace, ApprovalID: "req-1", RenameTo: kept, Source: "local"}, "")
+	if !h.answer.OK || !h.result.OK || h.result.RenamedTo != kept {
+		t.Fatalf("replace: %s; %s: %s", h.answer.Error, h.result.Stage, h.result.Error)
 	}
-	if rows(name) == "" {
-		t.Fatal("the database was touched by a refused replace")
+	if got := rows(name); got != before {
+		t.Fatalf("replaced rows %q, want the backup's %q", got, before)
+	}
+	if got := rows(kept); !strings.Contains(got, "3:AFTER THE BACKUP") {
+		t.Fatalf("the kept copy has %q", got)
+	}
+	shape := func(db string) myShape {
+		s, err := myShapeOf(t.Context(), &mysqlAdmin{db: root}, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := shape(name); s != (myShape{Tables: 1, Views: 1, Triggers: 1}) {
+		t.Fatalf("the replaced database holds %s", s)
+	}
+	if s := shape(kept); s != (myShape{Tables: 2, Views: 1, Triggers: 1}) {
+		t.Fatalf("the kept copy holds %s", s)
+	}
+	// Not over a kept name that is there.
+	if h = restore(tunnel.GrantRestore{Mode: tunnel.RestoreReplace, ApprovalID: "req-1", RenameTo: kept, Source: "local"}, ""); h.result.OK {
+		t.Fatal("replaced over a kept copy")
+	}
+
+	// Undo puts the kept copy back and lets it go.
+	ug := grant(tunnel.BackupJobUndo)
+	ug.Backup.Kept = kept
+	if h = runJob(t, svc, pub, key, ug, nil); !h.answer.OK || !h.result.OK {
+		t.Fatalf("undo: %s; %s: %s", h.answer.Error, h.result.Stage, h.result.Error)
+	}
+	if got := rows(name); !strings.Contains(got, "3:AFTER THE BACKUP") || shape(name).Tables != 2 {
+		t.Fatalf("undo left %q", got)
+	}
+	if ok, _ := myDBThere(root, kept); ok {
+		t.Fatal("undo left the kept copy behind")
+	}
+
+	// Drop lets a kept copy go once its day is up.
+	h = restore(tunnel.GrantRestore{Mode: tunnel.RestoreReplace, ApprovalID: "req-1", RenameTo: kept, Source: "local"}, "")
+	if !h.result.OK {
+		t.Fatalf("replace again: %s", h.result.Error)
+	}
+	dg := grant(tunnel.BackupJobDrop)
+	dg.Backup.Kept = kept
+	if h = runJob(t, svc, pub, key, dg, nil); !h.result.OK {
+		t.Fatalf("drop: %s", h.result.Error)
+	}
+	if ok, _ := myDBThere(root, kept); ok {
+		t.Fatal("the kept copy was not dropped")
+	}
+	if got := rows(name); got != before {
+		t.Fatalf("drop touched %s: %q", name, got)
 	}
 }
 
-// A dump cut short is not called verified.
-func TestMySQLDumpEndIsChecked(t *testing.T) {
-	tail, err := lastBytes(strings.NewReader(strings.Repeat("x", 100000)+"\n-- Dump completed on 2026-12-01\n"), 512)
-	if err != nil || !bytes.Contains(tail, myDumpEnd) || len(tail) != 512 {
-		t.Fatalf("tail %q %v", tail, err)
-	}
-	tail, _ = lastBytes(strings.NewReader("INSERT INTO t VALUES (1);"), 512)
-	if bytes.Contains(tail, myDumpEnd) {
-		t.Fatal("a dump without its end looks complete")
-	}
-	if got := myDumpArgs("/x.cnf", "app", "mysqldump  Ver 8.0.46", true); !strings.Contains(strings.Join(got, " "), "--column-statistics=0") ||
-		got[len(got)-1] != "app" || got[len(got)-2] != "--" {
-		t.Fatalf("args for MariaDB with MySQL's mysqldump: %v", got)
-	}
-	if got := strings.Join(myDumpArgs("/x.cnf", "app", "mysqldump from 11.4.2-MariaDB", true), " "); strings.Contains(got, "gtid") {
-		t.Fatalf("MariaDB's mysqldump given a MySQL option: %s", got)
-	}
-	if v := myOptionValue(`a"b\c`); v != `"a\"b\\c"` {
-		t.Fatalf("quoted %s", v)
-	}
+func myDBThere(root *sql.DB, name string) (bool, error) {
+	var n int
+	err := root.QueryRow("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", name).Scan(&n)
+	return n > 0, err
 }

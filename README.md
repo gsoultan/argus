@@ -129,6 +129,21 @@ Postgres's own local socket.
   it back, or end its connections. Both panels are ordinary statements run as
   the person's role, so they are in the session recording like anything else,
   and Postgres, not the console, decides what each level may see and do.
+  MySQL and MariaDB have both panels at DBA, run by the agent as the server's
+  administrator, because the person's account sees only its own threads and
+  grants: *Activity & locks* lists the threads here and whoever blocks one,
+  with *Stop* (`KILL QUERY`) and *End* (`KILL CONNECTION`); *Roles & access*
+  makes accounts and roles, gives roles and grants and revokes on the
+  database or its tables, but never changes, locks or drops an account that
+  holds another database, and never grants `ON *.*`. Granting the whole
+  database, or the right to pass privileges or a role on, waits for approval
+  on every database.
+  They also have *Integrity*, which runs `CHECK TABLE` (optionally `QUICK`)
+  on the tables picked and shows what the server answered for each, with no
+  repair offered, and *Events*, which lists the database's scheduled events,
+  warns when `event_scheduler` is off, and turns one on or off with `ALTER
+  EVENT … ENABLE|DISABLE`. A check and a change each wait for approval where
+  changes do; a table or event not in this database is refused.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
@@ -159,6 +174,18 @@ Postgres's own local socket.
   and I/O settings and the in-memory temporary table limits. On MySQL 8 the
   statements are `SET PERSIST`; MariaDB and MySQL 5.7 have none, so they are
   `SET GLOBAL` plus the lines to put in the server's config file.
+  SQL Server's Tuning sets max server memory (leaving the system 1 GB, plus
+  1 GB per 4 GB up to 16 GB and 1 GB per 8 GB above), max degree of
+  parallelism, cost threshold for parallelism, optimize for ad hoc workloads
+  and backup compression, as `sp_configure` and `RECONFIGURE`; the
+  statements turn advanced options on only while they run.
+- **Network** (DBA) on SQL Server on Linux chooses between the loopback and
+  every address with `network.ipaddress` in `/var/opt/mssql/mssql.conf`,
+  and lets the firewall choose the machines. It never writes a list of
+  addresses: SQL Server refuses to start with one. It stops at a SQL login
+  with no password, and at the loopback while Argus reaches the server as
+  anything but `127.0.0.1`. SQL Server on Windows is read only here; its
+  addresses are set with SQL Server Configuration Manager.
 - **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
   database's server: argus-dbproxy, the pooler from
   [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd
@@ -240,18 +267,30 @@ Postgres's own local socket.
   checks that the chain is still its own: another tool's full or log backup
   makes the next run a full, and Argus leaves the log alone while another
   tool backs it up. A restore applies the full and then each backup after
-  it, in order. On MySQL, a backup is a full of one database with
+  it, in order, and from a log backup it can stop at any moment inside it
+  (`RESTORE LOG … STOPAT`), so a database goes back to the second before a
+  bad change rather than to the last backup. On MySQL, a backup is a full of one database with
   `mysqldump --single-transaction` (writes keep going), compressed with zstd
   and encrypted; it is verified by reading it back to mysqldump's closing
-  line. MySQL cannot rename a database, so a MySQL backup restores into a
-  new database only, loaded with the `mysql` client; the agent passes the
-  password in a 0600 option file, never on the command line. Differentials
-  and incrementals of MySQL are not in Argus yet. On ClickHouse, a backup is
-  a full of one database with ClickHouse's own `BACKUP DATABASE`, written
-  into its backups folder (`<data path>/backups`, which a stock install
-  allows, or `backup_dir =` / `backup_disk =` in the admin file), then
-  compressed, encrypted and deleted there; it is verified by reading it back
-  to the zip's end record. It restores into a new database only, with
+  line. A MySQL backup restores into a new database or over the existing
+  one, loaded with the `mysql` client. MySQL cannot rename a database, so a
+  replace first copies the current database to the kept name, checks the
+  copy holds the same tables, views, routines, triggers and events, and
+  only then empties it; the copy needs as much room again on the server.
+  The agent passes the password in a 0600 option file, never on the
+  command line. Where the server keeps a binary log in ROW format,
+  differentials and incrementals copy it: a full records the binary log
+  position it was taken at, and each later backup flushes the log and
+  copies the closed files with `mysqlbinlog --read-from-remote-server`. A
+  restore loads the full and replays only that database's changes from
+  each part, renamed if it goes into a new database, and can stop at any
+  second inside the last one (`--stop-datetime`). A purged log file or a
+  different server makes the next run a full, which says why. On ClickHouse,
+  a backup is a full of one database with ClickHouse's own `BACKUP DATABASE`,
+  written into its backups folder (`<data path>/backups`, which a stock
+  install allows, or `backup_dir =` / `backup_disk =` in the admin file),
+  then compressed, encrypted and deleted there; it is verified by reading it
+  back to the zip's end record. It restores into a new database only, with
   `RESTORE DATABASE … AS`. ClickHouse in a container needs `backup_dir` set to
   a folder the agent sees at the same path. MongoDB takes no backups in Argus
   yet.

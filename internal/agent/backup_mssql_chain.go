@@ -337,6 +337,9 @@ func (j *backupJob) msApply(ctx context.Context, a *mssqlAdmin, i, n int, target
 	if (i == 0) != (typ == 1) {
 		return "unpacking", fmt.Errorf("backup %d of %d is not what the chain needs there", i+1, n)
 	}
+	if i == n-1 && j.stopAt() != "" && typ != 2 {
+		return "unpacking", errors.New("a restore to a moment ends with a log backup, and this chain does not")
+	}
 	recovery := "NORECOVERY"
 	if i == n-1 {
 		recovery = "RECOVERY"
@@ -359,7 +362,15 @@ func (j *backupJob) msApply(ctx context.Context, a *mssqlAdmin, i, n int, target
 	case 5:
 		q = "RESTORE DATABASE " + tunnel.MSSQLIdent(target) + " FROM DISK = " + tunnel.MSSQLString(srvBak) + " WITH CHECKSUM, " + recovery
 	case 2:
-		q = "RESTORE LOG " + tunnel.MSSQLIdent(target) + " FROM DISK = " + tunnel.MSSQLString(srvBak) + " WITH CHECKSUM, " + recovery
+		stop := ""
+		if at := j.stopAt(); at != "" {
+			local, err := msServerTime(ctx, a, at)
+			if err != nil {
+				return "restoring", err
+			}
+			stop = ", STOPAT = " + tunnel.MSSQLString(local)
+		}
+		q = "RESTORE LOG " + tunnel.MSSQLIdent(target) + " FROM DISK = " + tunnel.MSSQLString(srvBak) + " WITH CHECKSUM, " + recovery + stop
 	default:
 		return "unpacking", fmt.Errorf("backup %d of %d is of a kind Argus does not restore (%d)", i+1, n, typ)
 	}
@@ -367,5 +378,36 @@ func (j *backupJob) msApply(ctx context.Context, a *mssqlAdmin, i, n int, target
 	if err := j.msExec(ctx, a, "restoring", q); err != nil {
 		return "restoring", fmt.Errorf("restoring backup %d of %d failed: %s", i+1, n, err)
 	}
+	if i == n-1 && j.stopAt() != "" {
+		// A moment after the log ends leaves the database restoring,
+		// waiting for more log, with only a warning.
+		var state string
+		if err := a.db.QueryRowContext(ctx, `SELECT state_desc FROM sys.databases WHERE name = @p1`, target).Scan(&state); err != nil {
+			return "restoring", err
+		}
+		if state != "ONLINE" {
+			return "restoring", fmt.Errorf("%s is after the last log backup ends, so the database stayed %s; pick an earlier moment, or the next log backup", j.stopAt(), strings.ToLower(state))
+		}
+	}
 	return "", nil
+}
+
+// stopAt is the moment a restore stops at, or "".
+func (j *backupJob) stopAt() string {
+	if j.b.Restore == nil {
+		return ""
+	}
+	return j.b.Restore.StopAt
+}
+
+// msServerTime is an RFC 3339 moment as the server's own local time, which
+// is how STOPAT reads it, at the server's offset now.
+func msServerTime(ctx context.Context, a *mssqlAdmin, rfc string) (string, error) {
+	var local string
+	err := a.db.QueryRowContext(ctx, `SELECT CONVERT(varchar(30), CAST(SWITCHOFFSET(CAST(@p1 AS datetimeoffset(3)),
+ DATENAME(TZOFFSET, SYSDATETIMEOFFSET())) AS datetime2(3)), 126)`, rfc).Scan(&local)
+	if err != nil {
+		return "", fmt.Errorf("could not read the server's time zone: %w", err)
+	}
+	return local, nil
 }
