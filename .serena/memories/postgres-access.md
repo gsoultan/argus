@@ -338,6 +338,17 @@ accidents in the agent's `run`, before Postgres sees the statement:
   `tunnel.ManyTables` (3) targets the phrase is `<db>/<n> tables`. Running
   them one by one could never work: tables that point at each other must be
   emptied by one TRUNCATE.
+  On MySQL/MariaDB and SQL Server (`TruncateSet.dialect`) a set is one
+  table per statement, no CASCADE, no Trash. `truncateFactsSQL` reads their
+  catalogues with the names as literals (direct FK edges only);
+  `truncateScript` turns the plan into statements plus an `undo` that runs
+  when the script stops part way: MySQL `SET @argus_fk_checks =
+  @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0` … restore (only when a key
+  joins two tables in the set; a key from outside blocks), SQL Server
+  `BEGIN TRANSACTION` … `COMMIT` with `IF @@TRANCOUNT > 0 ROLLBACK` as undo
+  (skipped inside the person's open transaction; any key into the set
+  blocks, error 4712). Each TRUNCATE's guard is answered with the phrase it
+  returns, since the set was confirmed.
 - **Trash for TRUNCATE (v4)**: `argus_trash_fn.empty_tables` empties the
   whole set with one TRUNCATE (no CASCADE: with CASCADE it first adds every
   table a foreign key reaches, so each is copied and anything missed is

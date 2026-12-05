@@ -5,7 +5,7 @@ import { IconAlertTriangle, IconCheck, IconTrash, IconX } from '@tabler/icons-re
 import { FS } from '~/theme'
 import { BackupFirst } from '~/components/WriteCheck'
 import {
-  NO_COPY, planTruncate, truncatePhrase, truncateSQL, type TableFact, type TruncateFacts, type TruncateSet,
+  keysInside, NO_COPY, planTruncate, truncatePhrase, truncateScript, truncateSQL, type TableFact, type TruncateFacts, type TruncateSet,
 } from '~/lib/bulkTruncate'
 
 /*
@@ -19,6 +19,10 @@ keeps a copy of every table.
 When Trash cannot keep a copy, the person chooses: go on without one (its own
 phrase, after a fresh backup) or go back. Where changes wait for approval
 there is no going on without a copy.
+
+MySQL and SQL Server have no Trash in Argus and no CASCADE: the dialog says
+nothing is kept, offers a backup first, and names the foreign keys that stop
+the set (see truncateScript for how it runs).
 */
 
 /** How recent a backup must be before tables are emptied without a copy. */
@@ -43,18 +47,25 @@ function bytes(b: number): string {
 type Filter = 'all' | 'cascade' | 'out'
 interface Row { name: string; rows?: number; bytes?: number; note?: string; tone?: 'rose' | 'amber' }
 
-export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId, canBackup, onRun, onClose }: {
+export function BulkTruncateDialog({ state, db, label, engine = 'Postgres', inTx, needsApproval, databaseId, canBackup, onRun, onClose }: {
   state: BulkTruncateState | null
   /** The database's name, which the phrase starts with. */
   db: string
   /** production, staging or development. */
   label: string
+  /** The engine's name, for what it says and refuses. */
+  engine?: string
+  /** The person has a transaction open on this session. */
+  inTx?: boolean
   /** Its changes wait for approval: Trash then always keeps a copy. */
   needsApproval?: boolean
   databaseId?: string
   canBackup?: boolean
-  /** `bytes` is what the tables hold, so the run can say how long Trash's copy takes. */
-  onRun: (sql: string, confirm: string, bytes?: number) => void
+  /**
+   * `bytes` is what the tables hold, so the run can say how long Trash's
+   * copy takes. `script` is what runs on MySQL or SQL Server instead of sql.
+   */
+  onRun: (sql: string, confirm: string, bytes?: number, script?: { stmts: string[]; undo?: string }) => void
   onClose: () => void
 }) {
   const [leaveOut, setLeaveOut] = useState(false)
@@ -88,9 +99,13 @@ export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId
     (plan.noRoom.length === 0 || withoutCopy))
   const phrase = plan ? truncatePhrase(db, plan.run) + (withoutCopy ? NO_COPY : '') : ''
   const phraseOK = ready && typed === phrase
-  const sql = plan ? truncateSQL(plan.run, state.set.cascade) : ''
+  const d = state.set.dialect ?? 'postgres'
+  const pg = d === 'postgres'
+  const fkOff = Boolean(plan && facts && d === 'mysql' && keysInside(plan, facts))
+  const script = plan && d !== 'postgres' ? truncateScript(plan.run, d, { fkOff, tx: !inTx }) : undefined
+  const sql = script ? script.stmts.join(';\n') : plan ? truncateSQL(plan.run, state.set.cascade) : ''
   const emptied = plan ? plan.run.length + plan.reached.length : state.set.names.length
-  const go = () => onRun(sql, typed, withoutCopy ? undefined : plan?.bytes)
+  const go = () => (script ? onRun(sql, typed, undefined, script) : onRun(sql, typed, withoutCopy ? undefined : plan?.bytes))
   const verb = `Empty ${n(emptied)} ${emptied === 1 ? 'table' : 'tables'}`
 
   const box = (tone: 'rose' | 'amber' | 'plain') => ({
@@ -107,13 +122,18 @@ export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId
       <Stack gap="sm">
         <Box {...box('plain')}>
           <Text size={FS.meta}>
-            Your script is {n(state.set.statements)} TRUNCATE{state.set.cascade ? ' … CASCADE' : ''} statements and nothing else.
-            Argus checks them together and runs them as <b>one TRUNCATE in one transaction</b>: every table is emptied, or none is.
+            Your script is {n(state.set.statements)} TRUNCATE{state.set.cascade ? ' … CASCADE' : ''} statements and nothing else.{' '}
+            {pg && <>Argus checks them together and runs them as <b>one TRUNCATE in one transaction</b>: every table is emptied, or none is.</>}
+            {d === 'mssql' && (inTx
+              ? <>Argus checks them together and asks once. They run inside <b>your open transaction</b>, so nothing is kept until you COMMIT.</>
+              : <>Argus checks them together, asks once and runs them in <b>one transaction</b>: every table is emptied, or none is.</>)}
+            {d === 'mysql' && <>Argus checks them together and asks once. {engine} commits each TRUNCATE as it runs, so <b>if one fails, the tables before it stay empty</b>.
+              {fkOff && <> Foreign keys join some of them, so their checks are off for this session while they run, then put back as they were.</>}</>}
           </Text>
         </Box>
         {state.facts === undefined && <Group gap="xs" py="sm"><Loader size="sm" /><Text size={FS.body}>Looking at the tables and what points at them…</Text></Group>}
         {typeof state.facts === 'string' && (
-          <Box {...box('rose')}><Text size={FS.meta} fw={600}>Postgres refused the look at these tables: {state.facts}</Text></Box>
+          <Box {...box('rose')}><Text size={FS.meta} fw={600}>{engine} refused the look at these tables: {state.facts}</Text></Box>
         )}
         {plan && (
           <>
@@ -165,7 +185,7 @@ export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId
               <Group gap="xs" mb={6} wrap="wrap">
                 <SegmentedControl size="xs" value={filter} onChange={(v) => setFilter(v as Filter)} data={[
                   { value: 'all', label: `All ${n(plan.run.length + plan.reached.length + plan.leftOut.length + plan.settle.length)}` },
-                  { value: 'cascade', label: `By CASCADE ${n(plan.reached.length)}` },
+                  ...(pg ? [{ value: 'cascade', label: `By CASCADE ${n(plan.reached.length)}` }] : []),
                   { value: 'out', label: `Left out ${n(plan.leftOut.length + plan.settle.length)}` },
                 ]} />
                 <TextInput size="xs" placeholder="Find a table" value={find} onChange={(e) => setFind(e.currentTarget.value)} style={{ flex: 1, minWidth: 140 }} aria-label="Find a table" />
@@ -187,9 +207,15 @@ export function BulkTruncateDialog({ state, db, label, needsApproval, databaseId
                   </Table.Tbody>
                 </Table>
               </Box>
-              <Text size={FS.micro} c="dimmed" mt={4}>Biggest first. Rows are Postgres's estimate.</Text>
+              <Text size={FS.micro} c="dimmed" mt={4}>Biggest first. Rows are {engine}'s estimate.</Text>
             </Box>
-            {withoutCopy ? (
+            {!pg ? (
+              <Box {...box('rose')} aria-label="Cannot be undone">
+                <Group gap={6} wrap="nowrap" align="flex-start"><IconAlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <Text size={FS.meta}><b>Nothing goes to Trash.</b> Argus keeps copies of Postgres tables only, so once these are emptied only a backup brings their rows back, and restoring it puts back the whole database as it was then.</Text>
+                </Group>
+              </Box>
+            ) : withoutCopy ? (
               <Box {...box('rose')} aria-label="Cannot be undone">
                 <Group gap={6} wrap="nowrap" align="flex-start"><IconAlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
                   <Text size={FS.meta}><b>This cannot be undone from Argus.</b> Nothing goes to Trash. To get these rows back you restore the backup, which puts back the whole database as it was then.</Text>

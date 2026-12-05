@@ -136,6 +136,13 @@ Postgres's own local socket.
   query*: the builder reads each engine's own catalogue as the person's role
   and writes its SQL (backticks and `LIMIT`, or brackets and `TOP`), with
   filter values sent as parameters. Its results are read only there.
+  A script of plain `TRUNCATE`s is looked at and confirmed once there too,
+  with one phrase. Nothing goes to Trash on those engines, so the review
+  says so and offers a backup first. MySQL runs a set that holds both ends
+  of a foreign key with its key checks off for the session, then puts them
+  back, and refuses a set that would leave rows pointing at an emptied
+  table; SQL Server refuses a table any key points at, and runs the rest in
+  one transaction, rolled back if one fails.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges

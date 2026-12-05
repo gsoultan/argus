@@ -59,7 +59,7 @@ import type { IxFocus } from '~/lib/indexes/model'
 import { WriteCheckDialog, dropFactsSQL, type PGCheck, type WriteCheckState } from '~/components/WriteCheck'
 import { GUARD_DROP_DB, needsCheck, type PGGuard } from '~/lib/sqlClass'
 import { splitSQL } from '~/lib/sqlSplit'
-import { NO_COPY, readFacts, textArray, truncateSet, TRUNCATE_FACTS_SQL, type TruncateSet } from '~/lib/bulkTruncate'
+import { NO_COPY, readFacts, truncateFactsSQL, truncateSet, type TruncateSet } from '~/lib/bulkTruncate'
 import { keyOf, recall, remember, typical } from '~/lib/eta'
 import { TimeLeft } from '~/components/TimeLeft'
 import { BulkTruncateDialog, NoRoomDialog, NO_ROOM, type BulkTruncateState, type NoRoomState } from '~/components/BulkTruncate'
@@ -207,7 +207,7 @@ interface Script {
 }
 
 /** What the person decided in a dialog that paused a script. */
-type Gate = { go: boolean; confirm?: string; sql?: string; bytes?: number }
+type Gate = { go: boolean; confirm?: string; sql?: string; bytes?: number; stmts?: string[]; undo?: string }
 
 /**
  * What a statement is expected to take, for its time left: what the same
@@ -733,7 +733,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const askBulk = useCallback((tab: string, set: TruncateSet) => new Promise<Gate>((resolve) => {
     gate.current = resolve
     setBulk({ tab, set })
-    void collect(TRUNCATE_FACTS_SQL, 20000, [textArray(set.names)]).then((r) => {
+    const q = truncateFactsSQL(set)
+    void collect(q.sql, 20000, q.params).then((r) => {
       setBulk((b) => (b?.set === set ? { ...b, facts: r.error ? (r.error.error ?? 'the look failed') : readFacts(r.rows) } : b))
     })
   }), [collect])
@@ -767,11 +768,26 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       let preConfirm: string | undefined
       // What the tables to empty hold, so Trash's copy can be timed.
       let preBytes: number | undefined
+      // MySQL's and SQL Server's sets run as a short script the person
+      // confirmed as a whole: each TRUNCATE's own guard is answered with the
+      // phrase it asks for, and undo runs if the script stops part way.
+      let confirmed = false
+      let undo: string | undefined
       if (job.bulk) {
         const g = await askBulk(key, job.bulk)
         if (!g.go || !g.sql) {
           sc.note = `Stopped before it ran, as you chose; none of the ${total} statements ran.${open()}`
           total = 0
+        } else if (g.stmts) {
+          const from = job.stmts[0]?.at ?? 0
+          job = { ...job, stmts: g.stmts.map((sql) => ({ sql, at: from })) }
+          total = g.stmts.length
+          sc.stmts = g.stmts
+          sc.expects = g.stmts.map((x) => expectFor(database.id, x))
+          sc.startedAt = Date.now()
+          confirmed = true
+          undo = g.undo
+          publish()
         } else {
           job = { ...job, stmts: [{ sql: g.sql, at: job.stmts[0]?.at ?? 0 }] }
           total = 1
@@ -823,6 +839,10 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         }
         const onStart = (r: Result) => { sc.parts[i] = r; publish() }
         let res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval, bytes)
+        if (res.a.type === 'error' && res.a.guard && confirmed && res.a.guard.verb === 'truncate' && res.a.guard.confirm && !confirm) {
+          confirm = res.a.guard.confirm
+          res = await runPart(key, stmt, job.maxRows, at, confirm, onStart, approval, bytes)
+        }
         if (res.a.type === 'error' && res.a.guard) {
           const guard = res.a.guard
           const g = await ask(n, total, () => openGuard(stmt, key, guard))
@@ -861,6 +881,15 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           break
         }
         ran++
+      }
+      if (undo && ran > 0 && ran < total) {
+        // Put back what the set changed for the session: MySQL's key checks,
+        // or SQL Server's transaction, which takes the emptied tables back.
+        const u = await runPart(key, undo, job.maxRows, 0)
+        if (/rollback/i.test(undo) && u.a.type === 'done') {
+          txOpen.current = false
+          sc.note = `${sc.note ?? ''} The transaction was rolled back, so no table was emptied.`
+        } else if (u.a.type === 'done') sc.note = `${sc.note ?? ''} Foreign key checks are back as they were.`
       }
       sc.state = ran === total && total > 0 ? 'done' : 'stopped'
       if (ran === total && total > 0) sc.note = `All ${total} statements ran.${warnedNote(sc.parts)}${open()}`
@@ -1077,7 +1106,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (parts.length === 0) return
     if (parts.length > 1) {
       const t = tabs.find((x) => x.key === key)
-      const bulk = notPg ? null : truncateSet(parts.map((x) => x.sql))
+      const bulk = truncateSet(parts.map((x) => x.sql), dialect)
       enqueue({ tab: key, kind: 'script', stmts: parts.map((x) => ({ sql: x.sql, at: at + x.from })), maxRows: t?.maxRows ?? 1000, bulk: bulk ?? undefined })
       return
     }
@@ -1106,7 +1135,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         setMarks((m) => ({ ...m, [key]: { from: pgErrorOffset(b.sql, a.position!, at, (o) => originalOffset(b, o)), message: a.error ?? 'Postgres refused this' } }))
       }
     })
-  }, [check, run, bindFor, enqueue, tabs, notPg])
+  }, [check, run, bindFor, enqueue, tabs, dialect])
 
   // admin sends one administrative operation to the agent's helper. The
   // agent records a mutation (redacted) before running it and refuses the
@@ -1774,9 +1803,9 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           if (s.script) answerGate({ go: true })
           else run(s.sql, s.tab, s.confirm + NO_COPY)
         }} />
-      <BulkTruncateDialog state={bulk} db={database.dbname} label={database.label} needsApproval={writesNeedApproval(database)} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
+      <BulkTruncateDialog state={bulk} db={database.dbname} label={database.label} engine={engineName} inTx={txOpen.current} needsApproval={writesNeedApproval(database)} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
         onClose={() => { setBulk(null); answerGate({ go: false }) }}
-        onRun={(text, confirm, bytes) => { setBulk(null); answerGate({ go: true, confirm, sql: text, bytes }) }} />
+        onRun={(text, confirm, bytes, script) => { setBulk(null); answerGate({ go: true, confirm, sql: text, bytes, stmts: script?.stmts, undo: script?.undo }) }} />
       <WriteCheckDialog state={writeCheck} label={database.label} step={gateStep} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
         onClose={() => { setWriteCheck(null); answerGate({ go: false }) }}
         onBackups={() => { setWriteCheck(null); answerGate({ go: false }); setView('query'); setPanel('backups') }}

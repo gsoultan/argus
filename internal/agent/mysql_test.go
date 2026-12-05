@@ -619,3 +619,44 @@ func TestMySQLRowCap(t *testing.T) {
 		t.Fatalf("the change within its cap was not kept: %d", n)
 	}
 }
+
+// The console runs a script of TRUNCATEs on MySQL as the person confirmed
+// it once (web/src/lib/bulkTruncate.ts, truncateScript): key checks off for
+// a set that holds both ends of a key, each TRUNCATE answering its own
+// guard, the checks put back. Before, MySQL refused the parent outright
+// (1701) and the set could not be emptied from a session at all.
+func TestMySQLEmptiesASetOfTablesWithKeysBetweenThem(t *testing.T) {
+	m := newMyService(t)
+	root := myRoot(t, m.sock)
+	myDB(t, root, "argus_t_trunc")
+	myExec(t, root, "CREATE TABLE argus_t_trunc.parent (id INT PRIMARY KEY)",
+		"CREATE TABLE argus_t_trunc.child (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES argus_t_trunc.parent (id))",
+		"INSERT INTO argus_t_trunc.parent VALUES (1), (2)", "INSERT INTO argus_t_trunc.child VALUES (1, 1)")
+	h := m.mustOpen(t, "argus_t_trunc", tunnel.LevelDBA)
+
+	if _, _, a := h.run(1, "TRUNCATE TABLE parent", 0); a.Guard == nil {
+		t.Fatalf("a TRUNCATE was not stopped for its phrase: %+v", a)
+	} else if _, _, a = h.do(tunnel.PGRequest{ID: 2, Op: "run", SQL: "TRUNCATE TABLE parent", Confirm: a.Guard.Confirm}); a.Type != "error" {
+		t.Fatalf("MySQL emptied a table a key points at with its checks on: %+v", a)
+	}
+	id := uint32(3)
+	for _, stmt := range []string{"SET @argus_fk_checks = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0", "TRUNCATE TABLE parent", "TRUNCATE TABLE child", "SET FOREIGN_KEY_CHECKS = @argus_fk_checks"} {
+		_, _, a := h.run(id, stmt, 0)
+		if a.Type == "error" && a.Guard != nil {
+			id++
+			_, _, a = h.do(tunnel.PGRequest{ID: id, Op: "run", SQL: stmt, Confirm: a.Guard.Confirm})
+		}
+		if a.Type != "done" {
+			t.Fatalf("%s: %+v", stmt, a)
+		}
+		id++
+	}
+	var n int
+	_ = root.QueryRow("SELECT (SELECT COUNT(*) FROM argus_t_trunc.parent) + (SELECT COUNT(*) FROM argus_t_trunc.child)").Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d rows left", n)
+	}
+	if _, rows, a := h.run(id, "SELECT @@FOREIGN_KEY_CHECKS", 0); a.Type != "done" || cell(rows, 0, 0) != "1" {
+		t.Fatalf("the key checks were not put back: %+v %v", a, rows)
+	}
+}
