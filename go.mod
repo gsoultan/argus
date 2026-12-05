@@ -30,7 +30,7 @@ require (
 	github.com/golang-sql/sqlexp v0.1.0
 	github.com/google/uuid v1.6.0
 	github.com/gosnmp/gosnmp v1.43.2
-	github.com/gsoultan/caduceus v0.2.3
+	github.com/gsoultan/caduceus v0.2.4
 	github.com/gsoultan/gsmail v0.11.0
 	github.com/gsoultan/nextar v1.2.4-0.20261204081620-bfa68296746e
 	github.com/gsoultan/panmail-sdk v0.1.1
