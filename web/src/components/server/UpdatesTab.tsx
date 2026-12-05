@@ -106,7 +106,7 @@ export function UpdatesTab({ asset, canEdit }: { asset: Asset; canEdit: boolean 
           {v.report?.release && active?.mode !== 'release_upgrade' && (
             <ReleaseUpgrade view={v} release={v.report.release} asset={asset} assetId={asset.id} name={assetName(asset)} canEdit={canEdit} busy={Boolean(active)} />
           )}
-          <PostgresCard view={v} assetId={asset.id} name={assetName(asset)} canEdit={canEdit} busy={Boolean(active)} />
+          <PostgresCard view={v} asset={asset} name={assetName(asset)} canEdit={canEdit} busy={Boolean(active)} />
           <Packages view={v} assetId={asset.id} name={assetName(asset)} canEdit={canEdit} busy={Boolean(active)} />
         </>
       )}

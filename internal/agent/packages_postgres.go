@@ -103,6 +103,11 @@ type PgUpgrade struct {
 	WaitingSlots []PgWaitingSlot `json:"waiting_slots,omitempty"`
 	// Blockers are why the run would not start now, each something to fix.
 	Blockers []string `json:"blockers,omitempty"`
+	// Unused are the installed extension packages of From that apt has no
+	// To build of and that no database uses. They stay with From and go
+	// when it is removed; the console offers to remove them now. One that
+	// installs a program Argus cannot see the use of is also a Blocker.
+	Unused []string `json:"unused,omitempty"`
 	// Notes are what a person should know that does not stop the run: a
 	// newer version passed over, an unused extension package left behind.
 	Notes []string `json:"notes,omitempty"`
@@ -410,7 +415,8 @@ func (c PackageChecker) pgUpgrade(ctx context.Context, clusters []PgCluster, ins
 		}
 		return strings.TrimSpace(string(b)), err
 	}
-	row, err := psql(src.Port, "postgres", pgReplicationQuery(src.Version))
+	out, err := psql(src.Port, "postgres", pgReplicationQuery(src.Version))
+	row := strings.Join(pgRows([]byte(out)), "\n")
 	if err != nil {
 		u.Blockers = append(u.Blockers, fmt.Sprintf("Argus could not ask PostgreSQL %s %s (port %d) how big it is: %v",
 			src.Version, src.Name, src.Port, err))
@@ -427,7 +433,7 @@ func (c PackageChecker) pgUpgrade(ctx context.Context, clusters []PgCluster, ins
 		u.Blockers = append(u.Blockers, u.logicalReplication(f[3], f[4])...)
 	} else {
 		u.Blockers = append(u.Blockers, fmt.Sprintf("Argus could not read PostgreSQL %s %s's (port %d) answer about "+
-			"its size and replication: %q", src.Version, src.Name, src.Port, tail([]byte(row), 200)))
+			"its size and replication: %q", src.Version, src.Name, src.Port, tail([]byte(out), 200)))
 	}
 	if u.SizeBytes >= pgDumpMethodBelow || len(u.LogicalSlots) > 0 || len(u.Subscriptions) > 0 {
 		u.Method = "upgrade"
@@ -491,7 +497,7 @@ func pgReplicationQuery(ver string) string {
 	if n, _ := strconv.Atoi(ver); n < 13 {
 		walStatus = "''"
 	}
-	return "select (select sum(pg_database_size(oid)) from pg_database)::bigint, pg_is_in_recovery(), " +
+	return "select '@', (select sum(pg_database_size(oid)) from pg_database)::bigint, pg_is_in_recovery(), " +
 		"(select count(*) from pg_stat_replication r where not exists (select 1 from pg_replication_slots s " +
 		"where s.slot_type = 'logical' and s.active_pid = r.pid)), " +
 		"(select coalesce(string_agg(translate(slot_name, '|,:', '___') || ':' || case when active then 'a' else 'i' end " +
