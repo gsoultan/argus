@@ -316,6 +316,10 @@ type PGAdminOp struct {
 	MyGrant   *MySQLGrantSpec   `json:"myGrant,omitempty"`
 	// MyRepl is the channel a MySQL replication start or stop acts on.
 	MyRepl *MySQLReplSpec `json:"myRepl,omitempty"`
+	// MyCheck is what a MySQL CHECK TABLE checks; MyEvent the event an
+	// enable or disable acts on (see mysqlintegrity.go).
+	MyCheck *MySQLCheckSpec `json:"myCheck,omitempty"`
+	MyEvent *MySQLEventSpec `json:"myEvent,omitempty"`
 }
 
 // PGConnInfo is a publisher, as fields. The helper turns it into a libpq
@@ -334,7 +338,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl, AdminMySQLIntegrity, AdminMySQLEvents,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,

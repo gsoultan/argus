@@ -156,6 +156,15 @@ describe('Workspace layout', () => {
     expect(railFor('postgres').filter((i) => i.key === 'roles')).toHaveLength(1)
   })
 
+  it('gives MySQL and MariaDB Integrity and Events at DBA, and Postgres neither', () => {
+    // Postgres has no Integrity panel and no events; SQL Server's Integrity is
+    // DBCC CHECKDB, in its own list.
+    const keys = railFor('mysql').filter((i) => i.key === 'integrity' || i.key === 'events')
+    expect(keys.map((i) => i.key)).toEqual(['integrity', 'events'])
+    expect(keys.every((i) => i.dba)).toBe(true)
+    expect(railFor('postgres').some((i) => i.key === 'integrity' || i.key === 'events')).toBe(false)
+  })
+
   it('opens on the panel a link names', async () => {
     await open('owner', db, 'backups')
     expect(within(rail()).getByRole('button', { name: /Backups/ })).toHaveAttribute('aria-current', 'page')
@@ -192,7 +201,7 @@ describe('MySQL workspace', () => {
   it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Activity & locks', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Network'])
+    expect(names).toEqual(['Query', 'Activity & locks', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Network'])
   })
 })
 

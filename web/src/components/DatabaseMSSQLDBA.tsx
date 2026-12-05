@@ -99,8 +99,10 @@ export function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () =>
 /** A change waiting for its Run: what it does, the agent's preview, and the result. */
 export interface Pending { op: AdminOp; title: string; words: string; verb: string; danger?: boolean; done: string }
 
-export function ConfirmOp({ admin, pending, onClose, onDone, who = 'SQL Server', account = 'SQL Server’s admin login' }: {
+export function ConfirmOp({ admin, pending, onClose, onDone, onResult, who = 'SQL Server', account = 'SQL Server’s admin login' }: {
   admin: Admin; pending: Pending | null; onClose: () => void; onDone: () => void
+  /** Gets the agent's answer to the change, for a panel that shows it. */
+  onResult?: (data: unknown) => void
   /** Who refuses, and whose sign-in runs it: SQL Server's by default. */
   who?: string; account?: string
 }) {
@@ -115,6 +117,7 @@ export function ConfirmOp({ admin, pending, onClose, onDone, who = 'SQL Server',
     setBusy(false)
     if (r.error) { setFailure(r.error); return }
     notifyOk(pending.done, r.ms ? `In ${ms(r.ms)}.` : '')
+    onResult?.(r.data)
     onDone()
   }
   return (

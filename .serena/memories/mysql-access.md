@@ -123,3 +123,17 @@ connection name) and `Legacy` (SLAVE before MySQL 8.0.22 / MariaDB 10.5.1);
 the op carries both and the agent refuses a mismatch. No skip, reset or
 CHANGE SOURCE. Test with a real replica by pointing ARGUS_TEST_MYSQL_SOCKET
 at it.
+
+## Integrity and Events (2026-12)
+
+`mysql.integrity`, `mysql.events` (reads) and `mysql.check`,
+`mysql.event.enable` (changes; tunnel/mysqlintegrity.go,
+agent/mysql_integrity.go), DBA only, as the administrator. Before a change
+the agent re-reads the schema and refuses a table or event not in it
+(`myIntegrityReach`); at most `MySQLCheckMax` tables per CHECK TABLE, with a
+2 h timeout. The admin pool holds one connection, so rows must be closed
+before the next query on it. CHECK TABLE can block writers on a large InnoDB
+table and the server exits on a corrupt page; the confirmation says so.
+REPAIR is deliberately absent. The web ConfirmOp takes `onResult` so a panel
+can show the change's answer (the check rows).
+

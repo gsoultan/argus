@@ -120,6 +120,9 @@ export interface AdminOp {
   myMember?: { role: MyRef; account: MyRef; admin?: boolean; default?: boolean; flavor?: string }
   myGrant?: { grantee: MyRef; on: 'database' | 'table'; tables?: string[]; privileges: string[]; withGrant?: boolean }
   myRepl?: { channel?: string; flavor: string; legacy?: boolean }
+  /** CHECK TABLE and ALTER EVENT (internal/tunnel/mysqlintegrity.go). */
+  myCheck?: { tables: string[]; quick?: boolean }
+  myEvent?: { event: string; enabled: boolean }
   /** SQL Server replication (see DatabaseMSSQLRepl and internal/tunnel/mssqlrepl.go). */
   msrepl?: {
     group?: string; force?: boolean; enabled?: boolean; publication?: string; kind?: 'transactional' | 'snapshot'

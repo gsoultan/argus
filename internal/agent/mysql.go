@@ -733,6 +733,10 @@ func (s *mysqlSession) serve(ctx context.Context, st tunnel.Stream) {
 					err = s.access(ctx, req)
 					break
 				}
+				if req.Admin != nil && myIntegrityKind(req.Admin.Kind) {
+					err = s.integrity(ctx, req)
+					break
+				}
 				if req.Admin != nil && (tunnel.MySQLReplKind(req.Admin.Kind) || req.Admin.Kind == tunnel.AdminMySQLRepl) {
 					err = s.replication(ctx, req)
 					break

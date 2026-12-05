@@ -51,6 +51,7 @@ import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
 import { MySQLActivityPanel } from '~/components/DatabaseMySQLActivity'
 import { MySQLAccess } from '~/components/DatabaseMySQLAccess'
 import { MySQLReplicationPanel } from '~/components/DatabaseMySQLReplication'
+import { MySQLEventsPanel, MySQLIntegrityPanel } from '~/components/DatabaseMySQLIntegrity'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { SqlIndexes } from '~/components/indexes/SqlIndexes'
@@ -171,7 +172,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings' | 'events'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -1698,6 +1699,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mysql' && <MySQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'replication' && dialect === 'mysql' && <MySQLReplicationPanel {...adminProps} />}
+        {view === 'query' && panel === 'integrity' && dialect === 'mysql' && <MySQLIntegrityPanel {...adminProps} />}
+        {view === 'query' && panel === 'events' && dialect === 'mysql' && <MySQLEventsPanel {...adminProps} />}
         {view === 'query' && panel === 'replication' && dialect === 'postgres' && <ReplicationPanel {...adminProps} database={database}
           onOpenSlot={dialect === 'postgres' ? (name) => { setCdcSlot(name); setPanel('cdc') } : undefined}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
@@ -2148,6 +2151,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
+  { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'CHECK TABLE on the tables you pick, and what the server found', dba: true, group: 'care', only: 'mysql' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads the binary log, and how long one that went away has before it loses its place', group: 'care', only: 'mysql' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
@@ -2162,6 +2166,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'extensions', label: 'Extensions', icon: IconPuzzle, hint: 'Installed and available extensions; install, update, remove', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba', only: 'postgres' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'The binary log and the replicas reading it; the sources this server replicates from, with lag and errors', dba: true, group: 'dba', only: 'mysql' },
+  { key: 'events', label: 'Events', icon: IconClock, hint: 'Scheduled events in this database: what each runs and when, and turning one on or off', dba: true, group: 'dba', only: 'mysql' },
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: where it listens, pg_hba.conf on Postgres, and the server’s firewall', dba: true, group: 'dba' },
 ]

@@ -126,6 +126,12 @@ Postgres's own local socket.
   holds another database, and never grants `ON *.*`. Granting the whole
   database, or the right to pass privileges or a role on, waits for approval
   on every database.
+  They also have *Integrity*, which runs `CHECK TABLE` (optionally `QUICK`)
+  on the tables picked and shows what the server answered for each, with no
+  repair offered, and *Events*, which lists the database's scheduled events,
+  warns when `event_scheduler` is off, and turns one on or off with `ALTER
+  EVENT … ENABLE|DISABLE`. A check and a change each wait for approval where
+  changes do; a table or event not in this database is refused.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
