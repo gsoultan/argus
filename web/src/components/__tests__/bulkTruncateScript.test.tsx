@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseWorkspace } from '~/components/DatabaseWorkspace'
-import { TRUNCATE_FACTS_SQL } from '~/lib/bulkTruncate'
+import { TRUNCATE_FACTS_SQL, truncateFactsSQL, truncateSet } from '~/lib/bulkTruncate'
 import { renderWithProviders } from '~/test/render'
 import { setEditor } from '~/test/editor'
 import type { Database } from '~/types/domain'
@@ -154,5 +154,100 @@ describe('A script that only empties tables', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
     expect(await screen.findByText(/Trash had no room for a copy, so nothing was emptied/)).toBeInTheDocument()
     expect(truncates()).toHaveLength(1)
+  })
+})
+
+/*
+On MySQL and SQL Server the same script used to stop on every TRUNCATE for
+its phrase, and MySQL refused the first table a foreign key pointed at. Now
+it is looked at and confirmed once, then runs one TRUNCATE at a time, each
+answering its own guard with the phrase the agent asks for.
+*/
+describe('A script that only empties tables, on MySQL and SQL Server', () => {
+  beforeEach(() => { localStorage.clear(); vi.stubGlobal('WebSocket', FakeSocket) })
+  afterEach(() => { vi.unstubAllGlobals(); FakeSocket.last = null })
+
+  async function open(engine: 'mysql' | 'mssql', stmts: string[], facts: (string | null)[][]) {
+    renderWithProviders(
+      <DatabaseWorkspace database={{ ...db, engine, dbname: 'shop' }} access={{ level: 'write' }} endpoint="/api/v1/postgres"
+        getTicket={async () => ({ ticket: 't', role: 'ana', level: 'write' })} />,
+    )
+    await waitFor(() => expect(FakeSocket.last).not.toBeNull())
+    const ws = FakeSocket.last!
+    ws.push({ type: 'ready' })
+    ws.answer({ id: 0, type: 'ready', level: 'write', role: 'ana@write', version: '8.0.46' })
+    setEditor(stmts.join('\n'))
+    fireEvent.keyDown(screen.getByLabelText('SQL'), { key: 'Enter', ctrlKey: true })
+    const want = truncateFactsSQL(truncateSet(stmts, engine)!).sql
+    await waitFor(() => expect(ws.sent.some((r) => r.sql === want)).toBe(true))
+    const look = ws.sent.find((r) => r.sql === want)!
+    ws.answer({ id: look.id, type: 'cols', cols: Array.from({ length: 8 }, (_, i) => ({ name: `c${i}`, type: 'text' })) })
+    ws.push(batch(look.id as number, facts))
+    ws.answer({ id: look.id, type: 'done', tag: 'SELECT' })
+    const runs = () => ws.sent.filter((r) => r.op === 'run' && r.sql !== want)
+    return { ws, runs }
+  }
+  const tableRow = (key: string) => ['table', key, null, '5', '16384', null, 'true', null]
+  const nameRow = (name: string, key: string) => ['name', key, name, null, null, null, null, null]
+
+  it('empties a MySQL parent and child with key checks off, answering each guard', async () => {
+    const { ws, runs } = await open('mysql', ['TRUNCATE parent;', 'TRUNCATE child;'], [
+      tableRow('shop.parent'), tableRow('shop.child'), ['edge', 'shop.child', null, null, null, null, null, 'shop.parent'],
+      nameRow('parent', 'shop.parent'), nameRow('child', 'shop.child'),
+    ])
+    expect(await screen.findByText(/their checks are off for this session/)).toBeInTheDocument()
+    expect(screen.getByText(/Nothing goes to Trash/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/to go ahead/), { target: { value: 'shop/parent, child' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Empty 2 tables' }))
+
+    await waitFor(() => expect(runs()).toHaveLength(1))
+    expect(runs()[0]!.sql).toBe('SET @argus_fk_checks = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0')
+    ws.answer({ id: runs()[0]!.id, type: 'done', tag: 'SET' })
+    await waitFor(() => expect(runs()).toHaveLength(2))
+    expect(runs()[1]).toMatchObject({ sql: 'TRUNCATE TABLE parent' })
+    expect(runs()[1]!.confirm).toBeUndefined()
+    ws.answer({ id: runs()[1]!.id, type: 'error', code: 'AR002', error: 'TRUNCATE empties parent',
+      guard: { code: 'AR002', verb: 'truncate', targets: ['parent'], confirm: 'shop/parent', reason: 'TRUNCATE empties parent' } })
+    // No dialog: the person confirmed the set, so the guard's phrase goes back.
+    await waitFor(() => expect(runs()).toHaveLength(3))
+    expect(runs()[2]).toMatchObject({ sql: 'TRUNCATE TABLE parent', confirm: 'shop/parent' })
+    ws.answer({ id: runs()[2]!.id, type: 'done', tag: 'TRUNCATE' })
+    await waitFor(() => expect(runs()).toHaveLength(4))
+    // The child fails: the checks are put back before the script stops.
+    ws.answer({ id: runs()[3]!.id, type: 'error', error: 'Lock wait timeout exceeded' })
+    await waitFor(() => expect(runs()).toHaveLength(5))
+    expect(runs()[4]!.sql).toBe('SET FOREIGN_KEY_CHECKS = @argus_fk_checks')
+    ws.answer({ id: runs()[4]!.id, type: 'done', tag: 'SET' })
+    expect(await screen.findByText(/Foreign key checks are back as they were/)).toBeInTheDocument()
+  })
+
+  it('refuses a SQL Server set a foreign key points into, and sends nothing', async () => {
+    const { runs } = await open('mssql', ['TRUNCATE TABLE parent;', 'TRUNCATE TABLE child;'], [
+      tableRow('dbo.parent'), tableRow('dbo.child'), ['edge', 'dbo.child', null, null, null, null, null, 'dbo.parent'],
+      nameRow('parent', 'dbo.parent'), nameRow('child', 'dbo.child'),
+    ])
+    expect(await screen.findByText(/SQL Server will not TRUNCATE a table a foreign key points at/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/to go ahead/)).toBeNull()
+    expect(runs()).toHaveLength(0)
+  })
+
+  it('runs a SQL Server set in one transaction and rolls it back when one fails', async () => {
+    const { ws, runs } = await open('mssql', ['TRUNCATE TABLE a;', 'TRUNCATE TABLE b;'], [
+      tableRow('dbo.a'), tableRow('dbo.b'), nameRow('a', 'dbo.a'), nameRow('b', 'dbo.b'),
+    ])
+    expect(await screen.findByText(/every table is emptied, or none is/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/to go ahead/), { target: { value: 'shop/a, b' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Empty 2 tables' }))
+    await waitFor(() => expect(runs()).toHaveLength(1))
+    expect(runs()[0]!.sql).toBe('BEGIN TRANSACTION')
+    ws.answer({ id: runs()[0]!.id, type: 'done', tag: '' })
+    await waitFor(() => expect(runs()).toHaveLength(2))
+    ws.answer({ id: runs()[1]!.id, type: 'done', tag: '' })
+    await waitFor(() => expect(runs()).toHaveLength(3))
+    ws.answer({ id: runs()[2]!.id, type: 'error', error: 'Cannot truncate table because it is published for replication' })
+    await waitFor(() => expect(runs()).toHaveLength(4))
+    expect(runs()[3]!.sql).toBe('IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION')
+    ws.answer({ id: runs()[3]!.id, type: 'done', tag: '' })
+    expect(await screen.findByText(/The transaction was rolled back, so no table was emptied/)).toBeInTheDocument()
   })
 })

@@ -306,6 +306,13 @@ so the relay's `pgSkipGate` asks approval for the same text where changes wait.
   the same columns in the same order, flags as 't'/'f', so `buildErd` does
   not know the engine. SQL Server's column lists use FOR XML PATH ... TYPE,
   which needs QUOTED_IDENTIFIER ON (drivers set it; plain sqlcmd needs -I).
+- **Query builder** (`web/src/lib/queryBuilder.ts`): `BQuery.dialect` picks
+  the SQL. MySQL/MariaDB: backticks, JSON_UNQUOTE(JSON_EXTRACT), LIMIT.
+  SQL Server: brackets, JSON_VALUE, TOP (n), GROUP BY expressions (it
+  refuses positions). `catalogue(dialect)` holds the reads; their $1/$2 are
+  turned into ? or @pN by the agent. Keep rows editable is Postgres only
+  (`canEdit`): the grid writes back there only. MariaDB stores JSON as
+  longtext, so its JSON columns are not offered for keys.
 
 ## Check before it runs, and the guard (2026-11)
 
@@ -331,6 +338,17 @@ accidents in the agent's `run`, before Postgres sees the statement:
   `tunnel.ManyTables` (3) targets the phrase is `<db>/<n> tables`. Running
   them one by one could never work: tables that point at each other must be
   emptied by one TRUNCATE.
+  On MySQL/MariaDB and SQL Server (`TruncateSet.dialect`) a set is one
+  table per statement, no CASCADE, no Trash. `truncateFactsSQL` reads their
+  catalogues with the names as literals (direct FK edges only);
+  `truncateScript` turns the plan into statements plus an `undo` that runs
+  when the script stops part way: MySQL `SET @argus_fk_checks =
+  @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0` … restore (only when a key
+  joins two tables in the set; a key from outside blocks), SQL Server
+  `BEGIN TRANSACTION` … `COMMIT` with `IF @@TRANCOUNT > 0 ROLLBACK` as undo
+  (skipped inside the person's open transaction; any key into the set
+  blocks, error 4712). Each TRUNCATE's guard is answered with the phrase it
+  returns, since the set was confirmed.
 - **Trash for TRUNCATE (v4)**: `argus_trash_fn.empty_tables` empties the
   whole set with one TRUNCATE (no CASCADE: with CASCADE it first adds every
   table a foreign key reaches, so each is copied and anything missed is

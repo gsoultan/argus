@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planTruncate, readFacts, textArray, truncatePhrase, truncateSet, truncateSQL } from '~/lib/bulkTruncate'
+import { keysInside, planTruncate, readFacts, splitName, textArray, truncateFactsSQL, truncatePhrase, truncateScript, truncateSet, truncateSQL } from '~/lib/bulkTruncate'
 
 /**
  * A script of plain TRUNCATEs becomes one set; anything else keeps running
@@ -86,5 +86,82 @@ describe('planTruncate', () => {
     const f = readFacts([table('a', 'a'), table('b', 'b'), table('c', null), named('a', 'a'), named('b', 'b'), edge('c', 'a')])
     const p = planTruncate(truncateSet(['TRUNCATE a', 'TRUNCATE b'])!, f, true)
     expect(p.blocked[0]).toMatch(/c points at a/)
+  })
+})
+
+/*
+MySQL, MariaDB and SQL Server take one table per TRUNCATE and have no
+CASCADE. Before, a script of them stopped on every statement for its phrase
+and failed on the first table a foreign key pointed at. The rows below are
+the shape MariaDB 10.11, MySQL 8.0.46 and SQL Server 2022 answered for a
+parent, a child pointing at it, and a table pointing at itself.
+*/
+describe('a set of TRUNCATEs on MySQL and SQL Server', () => {
+  it('reads each engine’s own quoting, one table per statement', () => {
+    expect(truncateSet(['TRUNCATE `parent`;', 'truncate table shop.child', 'TRUNCATE `parent`'], 'mysql'))
+      .toEqual({ names: ['`parent`', 'shop.child'], cascade: false, statements: 3, dialect: 'mysql' })
+    expect(truncateSet(['TRUNCATE TABLE [dbo].[Order Lines]', 'TRUNCATE TABLE dbo.orders'], 'mssql')?.names)
+      .toEqual(['[dbo].[Order Lines]', 'dbo.orders'])
+    expect(splitName('[dbo].[a]]b]', 'mssql')).toEqual({ schema: 'dbo', table: 'a]b' })
+    expect(splitName('`it``s`', 'mysql')).toEqual({ schema: '', table: 'it`s' })
+  })
+  it('leaves what the engine would refuse to run one by one', () => {
+    expect(truncateSet(['TRUNCATE a, b', 'TRUNCATE c'], 'mysql')).toBeNull()
+    expect(truncateSet(['TRUNCATE a CASCADE', 'TRUNCATE c CASCADE'], 'mysql')).toBeNull()
+    // SQL Server needs the word TABLE.
+    expect(truncateSet(['TRUNCATE a', 'TRUNCATE TABLE b'], 'mssql')).toBeNull()
+    expect(truncateSet(['TRUNCATE "a"', 'TRUNCATE b'], 'mysql')).toBeNull()
+  })
+  it('writes the names into the look as each engine reads a literal', () => {
+    const my = truncateFactsSQL(truncateSet(["TRUNCATE `it's`", 'TRUNCATE `a\\b`'], 'mysql')!)
+    expect(my.params).toBeUndefined()
+    expect(my.sql).toContain("SELECT '`it''s`', '', 'it''s'")
+    expect(my.sql).toContain("'a\\\\b'")
+    expect(my.sql).toContain('information_schema.REFERENTIAL_CONSTRAINTS')
+    const ms = truncateFactsSQL(truncateSet(['TRUNCATE TABLE [dbo].[o\'brien]', 'TRUNCATE TABLE b'], 'mssql')!)
+    expect(ms.sql).toContain("(N'[dbo].[o''brien]', N'dbo', N'o''brien')")
+    expect(ms.sql).toContain("N'ALTER'")
+    expect(truncateFactsSQL(truncateSet(['TRUNCATE a', 'TRUNCATE b'])!).params).toEqual(['{"a","b"}'])
+  })
+
+  const rows = (d: 'mysql' | 'mssql') => readFacts([
+    table('qbt.parent', null, 2), table('qbt.child', null, 1), table('qbt.lone', null, 1, 8192, null, d === 'mysql'),
+    edge('qbt.child', 'qbt.parent'),
+    named('parent', 'qbt.parent'), named('child', 'qbt.child'), named('lone', 'qbt.lone'),
+  ])
+
+  it('runs a MySQL set holding both ends of a key with the checks off, and puts them back', () => {
+    const set = truncateSet(['TRUNCATE parent', 'TRUNCATE child', 'TRUNCATE lone'], 'mysql')!
+    const p = planTruncate(set, rows('mysql'), false)
+    expect(p.blocked).toEqual([])
+    expect(p.noRoom).toEqual([])
+    expect(p.reached).toEqual([])
+    expect(keysInside(p, rows('mysql'))).toBe(true)
+    expect(truncateScript(p.run, 'mysql', { fkOff: true })).toEqual({
+      stmts: ['SET @argus_fk_checks = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0', 'TRUNCATE TABLE parent', 'TRUNCATE TABLE child', 'TRUNCATE TABLE lone', 'SET FOREIGN_KEY_CHECKS = @argus_fk_checks'],
+      undo: 'SET FOREIGN_KEY_CHECKS = @argus_fk_checks',
+    })
+    expect(truncateScript(['a', 'b'], 'mysql')).toEqual({ stmts: ['TRUNCATE TABLE a', 'TRUNCATE TABLE b'] })
+  })
+
+  it('stops a MySQL set that would leave rows pointing at an emptied table', () => {
+    const p = planTruncate(truncateSet(['TRUNCATE parent', 'TRUNCATE lone'], 'mysql')!, rows('mysql'), false)
+    expect(p.blocked).toEqual(['qbt.child points at qbt.parent, so MySQL will not empty qbt.parent while qbt.child keeps its rows. Add qbt.child to the script.'])
+  })
+
+  it('stops a SQL Server set with a key pointing at any of it, and runs the rest in one transaction', () => {
+    const p = planTruncate(truncateSet(['TRUNCATE TABLE parent', 'TRUNCATE TABLE child'], 'mssql')!, rows('mssql'), false)
+    expect(p.blocked).toEqual(['qbt.child has a foreign key to qbt.parent, and SQL Server will not TRUNCATE a table a foreign key points at, even when both are emptied. Use DELETE, or drop the key first.'])
+    const q = planTruncate(truncateSet(['TRUNCATE TABLE child', 'TRUNCATE TABLE lone'], 'mssql')!, rows('mssql'), false)
+    // lone may not be emptied at this level: it waits for the person to leave it out.
+    expect(q.settle).toEqual([{ name: 'lone', why: 'your level may not empty it' }])
+    expect(truncateScript(['child'], 'mssql', { tx: true })).toEqual({
+      stmts: ['BEGIN TRANSACTION', 'TRUNCATE TABLE child', 'COMMIT TRANSACTION'], undo: 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION',
+    })
+  })
+
+  it('never says Trash has no room, since it keeps none of theirs', () => {
+    const big = readFacts([table('db.big', null, 1e9, 9 * 1024 ** 3), named('big', 'db.big'), table('db.b', null), named('b', 'db.b')])
+    expect(planTruncate(truncateSet(['TRUNCATE big', 'TRUNCATE b'], 'mysql')!, big, false).noRoom).toEqual([])
   })
 })

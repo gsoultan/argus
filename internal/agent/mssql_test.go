@@ -598,3 +598,41 @@ func TestMSSQLVersions(t *testing.T) {
 		}
 	}
 }
+
+// The console runs a script of TRUNCATEs on SQL Server in one transaction
+// (web/src/lib/bulkTruncate.ts, truncateScript), each answering its own
+// guard, and rolls it back when one fails, so no table stays emptied.
+func TestMSSQLEmptiesASetOfTablesOrNone(t *testing.T) {
+	m := newMSService(t)
+	pw, port := msTest(t)
+	root := msRoot(t, pw, port)
+	msDB(t, root, "argus_t_trunc")
+	h := m.mustOpen(t, "argus_t_trunc", tunnel.LevelDBA)
+
+	id := uint32(1)
+	step := func(stmt string) tunnel.PGAnswer {
+		_, _, a := h.run(id, stmt, 0)
+		id++
+		if a.Type == "error" && a.Guard != nil {
+			_, _, a = h.do(tunnel.PGRequest{ID: id, Op: "run", SQL: stmt, Confirm: a.Guard.Confirm})
+			id++
+		}
+		return a
+	}
+	for _, stmt := range []string{"BEGIN TRANSACTION", "TRUNCATE TABLE [dbo].[items]"} {
+		if a := step(stmt); a.Type != "done" {
+			t.Fatalf("%s: %+v", stmt, a)
+		}
+	}
+	if a := step("TRUNCATE TABLE dbo.missing"); a.Type != "error" {
+		t.Fatalf("a missing table was emptied: %+v", a)
+	}
+	if a := step("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"); a.Type != "done" {
+		t.Fatalf("rollback: %+v", a)
+	}
+	var n int
+	_ = root.QueryRow("SELECT COUNT(*) FROM argus_t_trunc.dbo.items").Scan(&n)
+	if n != 3 {
+		t.Fatalf("the rollback left %d rows, not 3", n)
+	}
+}

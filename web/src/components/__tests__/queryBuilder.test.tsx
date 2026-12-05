@@ -31,7 +31,7 @@ describe('Build a query', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Find keys in meta' }))
     expect(await screen.findByRole('button', { name: 'meta: 1 keys' })).toBeDisabled()
-    expect(collect).toHaveBeenCalledWith(expect.stringContaining('SELECT meta::jsonb AS j FROM public.orders'), 200)
+    expect(collect).toHaveBeenCalledWith(expect.stringContaining('SELECT meta::jsonb AS j FROM public.orders'), 200, undefined)
 
     fireEvent.click(screen.getByRole('button', { name: 'Join a related table' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /public\.customers/ }))
@@ -74,5 +74,37 @@ describe('Summarize', () => {
     expect(table).toHaveTextContent('paid2')
     fireEvent.click(screen.getByRole('button', { name: 'Summarize every row in the database' }))
     expect(onRunSQL).toHaveBeenCalledWith(expect.stringContaining('SELECT q.status AS status, count(*) AS count'))
+  })
+})
+
+describe('Build a query on MySQL', () => {
+  // The rows MySQL 8.0 answered for orders (two-column key, a JSON column)
+  // and its foreign key to customers.
+  const mysql = () => vi.fn(async (sql: string, _max?: number, params?: (string | null)[]): Promise<Collected> => {
+    if (sql.includes('information_schema.TABLES')) return ok([['shop', 'customers', 'r'], ['shop', 'orders', 'r']])
+    if (sql.includes('information_schema.COLUMNS')) return ok(params?.[1] === 'orders'
+      ? [['id', 'int', 'true'], ['line', 'int', 'true'], ['cust', 'int', 'false'], ['meta', 'json', 'false']]
+      : [['id', 'int', 'true'], ['name', 'varchar(50)', 'false']])
+    if (sql.includes('KEY_COLUMN_USAGE')) return ok([['fk_c', 'shop', 'orders', '["cust"]', 'shop', 'customers', '["id"]']])
+    if (sql.includes('JSON_TABLE')) return ok([['tier', '3']])
+    return { cols: [], rows: [], error: { error: 'unexpected' } }
+  })
+
+  it('reads MySQL’s catalogue, writes MySQL, and offers no editing', async () => {
+    const collect = mysql()
+    const onOpen = vi.fn()
+    renderWithProviders(<QueryBuilder dialect="mysql" collect={collect} start={{ schema: 'shop', name: 'orders' }} narrow={false} onClose={vi.fn()} onOpen={onOpen} />)
+    expect(await screen.findByLabelText('The query')).toHaveTextContent('SELECT t0.* FROM `shop`.`orders` t0 LIMIT 100;')
+    expect(collect).toHaveBeenCalledWith(expect.stringContaining('information_schema.COLUMNS'), 2000, ['shop', 'orders'])
+    expect(screen.queryByRole('switch')).toBeNull()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Find keys in meta' }))
+    expect(await screen.findByRole('button', { name: 'meta: 1 keys' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Join a related table' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /shop\.customers/ }))
+    await waitFor(() => expect(screen.getByLabelText('The query')).toHaveTextContent('JOIN `shop`.`customers` t1 ON t1.`id` = t0.`cust`'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open in a new tab' }))
+    expect(onOpen).toHaveBeenCalledWith(expect.not.stringContaining('argus:json'), 'query orders')
   })
 })
