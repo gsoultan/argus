@@ -342,7 +342,14 @@ On Debian and Ubuntu servers with PostgreSQL's own packages
   the card names the database. If an older version than the newest has
   everything, the offer is that version, and the card says why. An extension
   package no database uses does not stop the offer: it stays with the old
-  version. One installed by hand needs building for N first. Once the new
+  version, and the card lists all of them on one line with **Remove these N…**,
+  which is the Software tab's removal (simulated first, server name typed). One
+  that installs a program Argus cannot see the use of (`pg_autoctl` from
+  `postgresql-17-auto-failover`) does stop it, until it is removed. If Argus
+  cannot ask the cluster what it uses, that is one blocker giving the reason
+  and every package without a build for N, since none can be shown unused.
+  The collation-mismatch warning a release upgrade leaves on every connection
+  is not mistaken for an answer. One installed by hand needs building for N first. Once the new
   packages are in, the run checks every extension and library is there for N
   before it touches the cluster; otherwise it stops, with the old cluster
   running as before.

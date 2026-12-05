@@ -50,10 +50,10 @@ func tdsHost(t *testing.T, extra map[string]func(io.Writer, []string) int) *scri
 		"apt-cache policy postgresql-19-unused":        aptHas("postgresql-19-unused", ""),
 		"apt-cache policy timescaledb-2-postgresql-18": aptHas("timescaledb-2-postgresql-18", "2.24.0~ubuntu26.04"),
 		"apt-cache policy timescaledb-2-postgresql-19": aptHas("timescaledb-2-postgresql-19", ""),
-		q + "postgres -c select datname":               say("postgres\nathena_db_etl\n", 0),
-		q + "postgres -c select extname":               say("plpgsql\n", 0),
-		q + "athena_db_etl -c select extname":          say("plpgsql\npg_trgm\ntds_fdw\nhandmade\n", 0),
-		q + "postgres -c select string_agg":            say("pg_stat_statements,$libdir/timescaledb\n", 0),
+		q + "postgres -c select '@', datname":          say("@|postgres\n@|athena_db_etl\n", 0),
+		q + "postgres -c select '@', extname":          say("@|plpgsql\n", 0),
+		q + "athena_db_etl -c select '@', extname":     say("@|plpgsql\n@|pg_trgm\n@|tds_fdw\n@|handmade\n", 0),
+		q + "postgres -c select '@', string_agg":       say("@|pg_stat_statements,$libdir/timescaledb\n", 0),
 		"dpkg-query -S /usr/share/postgresql/17/extension/pg_trgm.control": say(
 			"postgresql-17: /usr/share/postgresql/17/extension/pg_trgm.control\n", 0),
 		"dpkg-query -S /usr/share/postgresql/17/extension/tds_fdw.control": say(
@@ -96,12 +96,72 @@ func TestPostgresUpgradeFollowsTheExtensions(t *testing.T) {
 		t.Fatalf("upgrade = %+v", u)
 	}
 	notes := strings.Join(u.Notes, "\n")
-	for _, want := range []string{"PostgreSQL 19 is out, but it has no postgresql-19-tds-fdw, the handmade extension, " +
-		"timescaledb-2-postgresql-19 yet, so this moves to 18",
-		"postgresql-17-unused stays with PostgreSQL 17: no database uses it"} {
-		if !strings.Contains(notes, want) {
-			t.Errorf("missing %q in %s", want, notes)
+	if want := "PostgreSQL 19 is out, but it has no postgresql-19-tds-fdw, the handmade extension, " +
+		"timescaledb-2-postgresql-19 yet, so this moves to 18"; !strings.Contains(notes, want) {
+		t.Errorf("missing %q in %s", want, notes)
+	}
+	if strings.Join(u.Unused, ",") != "postgresql-17-unused" {
+		t.Errorf("unused = %q", u.Unused)
+	}
+}
+
+// After a release upgrade every connection warns that the database's
+// collation version does not match, on the same output as the rows. The
+// warning's words used to be read as database names, so the cluster could
+// not be asked what it uses, and every extension package without a build
+// for the new version blocked the upgrade, one near-identical line each,
+// over a size that read as 0 ("1 MB"). The warning is not a row.
+func TestPostgresUpgradeReadsPastConnectionWarnings(t *testing.T) {
+	const warn = "WARNING:  database \"postgres\" has a collation version mismatch\n" +
+		"DETAIL:  The database was created using collation version 2.39, but the operating system provides version 2.41.\n"
+	const q = "runuser -u postgres -- psql -X -A -t -q -p 5432 -d "
+	sr := tdsHost(t, map[string]func(io.Writer, []string) int{
+		q + "postgres -c select '@', datname":      say(warn+"@|postgres\n@|athena_db_etl\n", 0),
+		q + "postgres -c select '@', extname":      say(warn+"@|plpgsql\n", 0),
+		q + "athena_db_etl -c select '@', extname": say(warn+"@|plpgsql\n@|pg_trgm\n@|tds_fdw\n@|handmade\n", 0),
+		q + "postgres -c select '@', string_agg":   say(warn+"@|pg_stat_statements,$libdir/timescaledb\n", 0),
+		"runuser -u postgres -- psql -X -A -t -q -p 5432 -d postgres -c select '@', (select sum": say(
+			warn+"@|25165824|f|0||\n", 0),
+	})
+	u := pgChecker(sr).postgres(context.Background(), tdsInstalled).Upgrade
+	if u == nil || u.Expect() != "17/main:18" || len(u.Blockers) != 0 || u.SizeBytes != 25165824 {
+		t.Fatalf("upgrade = %+v", u)
+	}
+	if strings.Join(u.Unused, ",") != "postgresql-17-unused" {
+		t.Errorf("unused = %q", u.Unused)
+	}
+}
+
+// A cluster Argus cannot ask is one blocker that says why, with the
+// packages in one list, not a line per package each telling a person to
+// find out by hand what Argus could not.
+func TestPostgresUpgradeUnaskedIsOneBlocker(t *testing.T) {
+	const q = "runuser -u postgres -- psql -X -A -t -q -p 5432 -d "
+	sr := tdsHost(t, map[string]func(io.Writer, []string) int{
+		q + "athena_db_etl -c select '@', extname": say("psql: error: connection to server failed: FATAL:  too many "+
+			"connections\n", 2),
+		"apt-cache policy postgresql-18-tds-fdw": aptHas("postgresql-18-tds-fdw", ""),
+		"apt-cache policy postgresql-18-unused":  aptHas("postgresql-18-unused", ""),
+	})
+	u := pgChecker(sr).postgres(context.Background(), tdsInstalled).Upgrade
+	if u == nil {
+		t.Fatal("no upgrade")
+	}
+	var mine []string
+	for _, b := range u.Blockers {
+		if strings.Contains(b, "postgresql-17-") {
+			mine = append(mine, b)
 		}
+	}
+	if len(mine) != 1 || !strings.Contains(mine[0], "could not ask database athena_db_etl on PostgreSQL 17") ||
+		!strings.Contains(mine[0], "too many connections") ||
+		!strings.HasSuffix(strings.SplitN(mine[0], "build of: ", 2)[1],
+			"postgresql-17-tds-fdw, postgresql-17-unused. Check again once Argus can reach the cluster; packages no "+
+				"database uses then stop being in the way") {
+		t.Fatalf("blockers = %q", u.Blockers)
+	}
+	if len(u.Unused) != 0 {
+		t.Errorf("unused = %q, but nothing is known to be unused", u.Unused)
 	}
 }
 

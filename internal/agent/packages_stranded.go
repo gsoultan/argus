@@ -204,9 +204,9 @@ func (c PackageChecker) postgresUse(ctx context.Context) pgUse {
 			if err != nil {
 				return nil, err
 			}
-			return strings.Fields(strings.TrimSpace(string(b))), nil
+			return pgRows(b), nil
 		}
-		dbs, err := psql("postgres", "select datname from pg_database where datallowconn")
+		dbs, err := psql("postgres", "select '@', datname from pg_database where datallowconn")
 		if err != nil {
 			u.unasked[ver] = fmt.Sprintf("Argus could not ask PostgreSQL %s (port %s) what it uses: %v", ver, port, err)
 			continue
@@ -217,7 +217,7 @@ func (c PackageChecker) postgresUse(ctx context.Context) pgUse {
 			u.extensions[ver] = exts
 		}
 		for _, db := range dbs {
-			names, err := psql(db, "select extname from pg_extension")
+			names, err := psql(db, "select '@', extname from pg_extension")
 			if err != nil {
 				u.unasked[ver] = fmt.Sprintf("Argus could not ask database %s on PostgreSQL %s what it uses: %v", db, ver, err)
 				break
@@ -232,7 +232,7 @@ func (c PackageChecker) postgresUse(ctx context.Context) pgUse {
 			delete(u.extensions, ver)
 			continue
 		}
-		libs, err := psql("postgres", "select string_agg(setting, ',') from pg_settings where name in "+
+		libs, err := psql("postgres", "select '@', string_agg(setting, ',') from pg_settings where name in "+
 			"('shared_preload_libraries','session_preload_libraries','local_preload_libraries')")
 		if err != nil {
 			u.unasked[ver] = fmt.Sprintf("Argus could not ask PostgreSQL %s what it preloads: %v", ver, err)
@@ -252,6 +252,24 @@ func (c PackageChecker) postgresUse(ctx context.Context) pgUse {
 		}
 	}
 	return u
+}
+
+// pgRows reads what psql -A -t printed for a query whose first column is
+// '@': each row's other columns, and nothing else. psql's stderr arrives on
+// the same output, and after a release upgrade every connection to a
+// database warns of a collation version mismatch, three lines of it: read
+// as rows, its words became database names to ask (on 2026-12-04 a 1 MB
+// cluster could not be asked what it used, and every extension package was
+// blocked as if a database might need it), and the size query's number
+// came after the warning and read as 0.
+func pgRows(b []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if row, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "@|"); ok {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 var rePgPort = regexp.MustCompile(`(?m)^\s*port\s*=\s*'?(\d+)`)
