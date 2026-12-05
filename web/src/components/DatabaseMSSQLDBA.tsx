@@ -99,8 +99,12 @@ export function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () =>
 /** A change waiting for its Run: what it does, the agent's preview, and the result. */
 export interface Pending { op: AdminOp; title: string; words: string; verb: string; danger?: boolean; done: string }
 
-export function ConfirmOp({ admin, pending, onClose, onDone }: {
+export function ConfirmOp({ admin, pending, onClose, onDone, onResult, who = 'SQL Server', account = 'SQL Server’s admin login' }: {
   admin: Admin; pending: Pending | null; onClose: () => void; onDone: () => void
+  /** Gets the agent's answer to the change, for a panel that shows it. */
+  onResult?: (data: unknown) => void
+  /** Who refuses, and whose sign-in runs it: SQL Server's by default. */
+  who?: string; account?: string
 }) {
   const preview = usePreview(admin, pending?.op ?? null)
   const [busy, setBusy] = useState(false)
@@ -113,15 +117,16 @@ export function ConfirmOp({ admin, pending, onClose, onDone }: {
     setBusy(false)
     if (r.error) { setFailure(r.error); return }
     notifyOk(pending.done, r.ms ? `In ${ms(r.ms)}.` : '')
+    onResult?.(r.data)
     onDone()
   }
   return (
     <Modal opened={Boolean(pending)} onClose={busy ? () => {} : onClose} title={pending?.title} size="lg">
       {pending && <>
         <Text size={FS.body}>{pending.words}</Text>
-        <Text size={FS.micro} c="dimmed" mt="md">Runs as SQL Server’s admin login and is recorded in this session. On a database whose changes wait for approval, it is asked for first.</Text>
+        <Text size={FS.micro} c="dimmed" mt="md">Runs as {account} and is recorded in this session. On a database whose changes wait for approval, it is asked for first.</Text>
         <Code block mt={4} fz={12} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{preview.sql || (preview.error ? `— ${preview.error.error}` : '…')}</Code>
-        {failure && <Box mt="sm"><AdminRefused error={failure} who="SQL Server" /></Box>}
+        {failure && <Box mt="sm"><AdminRefused error={failure} who={who} /></Box>}
         <Group mt="md" gap="xs">
           <Button size="xs" color={pending.danger ? 'rose' : undefined} onClick={() => void run()} disabled={!preview.sql} loading={busy}>{pending.verb}</Button>
           <Button size="xs" variant="default" onClick={onClose} disabled={busy}>Cancel</Button>

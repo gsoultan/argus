@@ -47,10 +47,7 @@ func myTest(t *testing.T) (sock string, port int) {
 func myRoot(t *testing.T, sock string) *sql.DB {
 	t.Helper()
 	w := mysqlWay{socket: sock, user: "root"}
-	db, err := sql.Open("mysql", w.dsn("root", "", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := w.open("root", "", "")
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	return db

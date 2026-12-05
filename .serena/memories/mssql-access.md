@@ -2,7 +2,7 @@
 
 Engine `mssql`. Entry = one database on one SQL Server instance (2016 / 13.x+),
 Linux hosts only for now. Code: `internal/tunnel/mssql.go` (names, quoting,
-roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, go-mssqldb),
+roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, caduceus/mssql),
 `internal/control/databases.go` (`validateMSSQL`), migration 098.
 
 - **Same frames as Postgres**, like MySQL: PGRequest/PGAnswer, FramePGRows,
@@ -22,9 +22,14 @@ roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, go-mssqldb),
 - **Admin sign-in.** `user =` / `password =` in a file on the server,
   `/etc/argus/mssql.conf` by default (absolute, `.conf`, mode 0600). Needs
   ALTER ANY LOGIN and ALTER ANY CONNECTION. Loopback only, encrypt=false.
-- **Statements.** `$N` → `@pN`. Cancel/timeout = per-statement context (driver
-  sends attention; transaction survives). Messages via sqlexp ReturnMessage:
-  rows affected summed, PRINT sent as notices, first result set shown. Row cap:
+- **Driver.** caduceus/mssql only (go-mssqldb is gone, 2026-12): the session
+  holds a native `*mssql.Conn`; admin, backup, CDC and DBA code use its
+  database/sql driver (`mssqlOpen`). A protocol gap is fixed in caduceus first.
+- **Statements.** `$N` → `@pN`, bound by the server. Cancel/timeout =
+  `Conn.Cancel` (an attention; connection and transaction survive); ending
+  the context instead closes the connection, so it is only the fallback.
+  PRINT via `Config.OnNotice` into the running batch's notices, rows affected
+  from `Rows.RowsAffected`, first result set shown. Row cap:
   `@@TRANCOUNT`, own BEGIN/COMMIT or `SAVE TRANSACTION argus_cap`.
 - **Approvals.** A batch needs no semicolons ("SELECT 1 DELETE FROM t"), so
   `statementGate` uses `tunnel.MSSQLWrites`: any reserved write word anywhere,
@@ -89,3 +94,22 @@ roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, go-mssqldb),
   mcr.microsoft.com/mssql/server:2022-latest`; `TestMSSQLHealthOnARealServer`
   needs `ARGUS_TEST_MSSQL_SA_PASSWORD`. `TestMSSQLReplication` fails on such
   a plain container on main too ("no recording at dba").
+
+## Network, Tuning and the relay (2026-12)
+
+- The session relay (`control/postgres.go`, browser to agent) refused every
+  admin request on engines other than Postgres and MySQL, so all SQL Server
+  Manage panels failed in production. It now passes `MSSQLAdminKind` and
+  network kinds for MSSQL. Covered by `TestMSSQLSessionThroughTheTunnel`.
+- Network (`agent/mssqlnetwork.go`, `tunnel/mssqlnetwork.go`): runtime from
+  `sys.dm_tcp_listener_states` (type TSQL, the grant's port), next start from
+  `network.ipaddress` in `mssqlConfPath` (a var for tests). Tested on SQL
+  Server 2022: unset listens on `::` and `0.0.0.0`; one address listens there
+  only; a comma list makes sqlservr fail to start (TDSSNIClient 0x2af9 "No
+  such host is known"); with 127.0.0.1 alone a sign-in to "localhost" can
+  hang on ::1. So only loopback or unset are written, selected machines are
+  the firewall's, and local is refused unless the grant's host is 127.0.0.1.
+  The file is rewritten line by line, keeping mode and owner (`chownLike`).
+- Tuning is console only (`lib/mssqlTuning.ts`, `DatabaseMSSQLTuning.tsx`):
+  reads `sys.configurations` (names keep their case, "max server memory
+  (MB)") and opens `sp_configure` statements in an editor tab.

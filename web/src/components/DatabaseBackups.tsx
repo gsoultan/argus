@@ -24,8 +24,10 @@ import {
 } from '~/lib/queries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
 import {
-  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence, wholeServer,
+  BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence,
+  stopAtCheck, stopWindow, wholeServer,
 } from '~/components/BackupKinds'
+import { toLocalInput } from '~/components/DatabasePITR'
 import { FS, SP, INK } from '~/theme'
 import type {
   BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupTest, BackupsView, CheckResult, DBLevel, Database,
@@ -63,7 +65,7 @@ function whereIs(b: DatabaseBackup): string {
 /** SQL Server is backed up with BACKUP DATABASE, not pg_dump. */
 const isMS = (d: Pick<Database, 'engine'>) => d.engine === 'mssql'
 
-/** MySQL is backed up with mysqldump, full backups only for now. */
+/** MySQL is backed up with mysqldump, and between fulls its binary log is copied. */
 const isMy = (d: Pick<Database, 'engine'>) => d.engine === 'mysql'
 
 /** Only Postgres has test restores, the last-good card and whole-server backups. */
@@ -234,7 +236,7 @@ function RestoreCard({ r, view, database, dba }: { r: DatabaseRestore; view: Bac
           {r.mode === 'new' ? `Restoring into ${r.newName}` : `Replacing ${r.dbname}`}
         </Text>
         <StateBadge state={r.state} />
-        <Text size={FS.micro} c="dimmed" lineClamp={1}>from the backup of {absTime(r.backupStartedAt)} · asked by {r.requestedBy}</Text>
+        <Text size={FS.micro} c="dimmed" lineClamp={1}>from the backup of {absTime(r.backupStartedAt)}{r.stopAt ? `, stopped at ${absTime(r.stopAt)}` : ''} · asked by {r.requestedBy}</Text>
         {r.state === 'running' && dba && (
           <Button size="compact-xs" variant="subtle" color="rose" ml="auto" onClick={() => void onCancel()} loading={cancel.isPending}>Stop</Button>
         )}
@@ -735,22 +737,25 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const dflt = view?.schedule.destination ?? 'server'
   const ms = isMS(database)
   const backups = view?.backups ?? []
-  const chainFmt: BackupFormat = ms ? 'native' : 'physical'
+  const my = isMy(database)
+  const chainFmt: BackupFormat = ms || my ? 'native' : 'physical'
   const physical = Boolean(cat?.catalog.physical)
   const logWhy = ms ? cat?.catalog.logWhy : undefined
   const simple = ms && cat?.catalog.recoveryModel === 'SIMPLE'
-  const why = isMy(database) ? 'MySQL takes full backups only in Argus, for now.' : cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
+  const why = cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
   const offWhy = (k: BackupKind) => k === 'full' ? '' : !physical ? why : k === 'incremental' && logWhy ? `Not here: ${logWhy}` : ''
   const base = kind === 'full' ? undefined : baseFor(backups, kind)
   const format: BackupFormat = kind !== 'full' || server ? chainFmt : 'logical'
-  const needsFull = ms ? 'Needs a full in SQL Server’s backup chain first; without one this run is a full.' : 'Needs a whole-server full first; without one this run is a full.'
+  const needsFull = ms ? 'Needs a full in SQL Server’s backup chain first; without one this run is a full.'
+    : my ? 'Needs a full that kept its binary log position first; without one this run is a full.'
+      : 'Needs a whole-server full first; without one this run is a full.'
   const label = kind === 'full' ? 'Back up everything now'
     : base ? `Back up changes since ${absTime((kind === 'differential' ? base : base).startedAt)}` : 'Back up everything now (nothing to build on yet)'
   const submit = async () => {
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
         kind, format })
-      notifyOk('Backing up', isMy(database) ? `mysqldump is running on ${database.hostname}. The list shows its progress.`
+      notifyOk('Backing up', my ? `${kind === 'full' ? 'mysqldump' : 'mysqlbinlog'} is running on ${database.hostname}. The list shows its progress.`
         : ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
         : format === 'physical' ? `pg_basebackup is copying ${kind === 'full' ? 'the whole server' : 'what changed'} on ${database.hostname}. The list shows its progress.`
           : `pg_dump is running on ${database.hostname}. The list shows its progress.`)
@@ -814,6 +819,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
             <SegmentedControl mt={6} size="xs" value={server ? 'server' : 'db'} onChange={(v) => setServer(v === 'server')}
               data={ms
                 ? [{ label: 'Copy only', value: 'db' }, { label: 'In the backup chain (differentials and incrementals build on it)', value: 'server' }]
+                : my ? [{ label: 'On its own', value: 'db' }, { label: 'With its binary log position (incrementals build on it)', value: 'server' }]
                 : [{ label: 'This database', value: 'db' }, { label: 'Whole server (incrementals can build on it)', value: 'server' }]} />
           )}
           {format === 'physical' && cat && !cat.catalog.summarizeWal && (
@@ -837,7 +843,10 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
 
 /** What a backup of this kind and format is, in a line. */
 function details(engine: string, kind: BackupKind, format: BackupFormat, database: Database, compression?: string): React.ReactNode {
-  if (engine === 'mysql') return <>this database only (mysqldump --single-transaction, so writes keep going) · zstd · encrypted. Restores into a new database with the mysql client.</>
+  if (engine === 'mysql') {
+    if (kind !== 'full') return <>the binary log since the {kind === 'differential' ? 'last full' : 'last backup'} (FLUSH BINARY LOGS, then mysqlbinlog copies the closed files) · zstd · encrypted. A restore loads the full, then replays only {database.dbname}’s changes, and can stop at any moment in between.</>
+    return <>this database only (mysqldump --single-transaction, so writes keep going){format === 'native' ? ', with the binary log position it was taken at, for incrementals to start from' : ''} · zstd · encrypted. Restores with the mysql client, into a new database or over this one.</>
+  }
   if (engine === 'mssql') {
     if (format !== 'native') return <>a copy-only BACKUP DATABASE, so the backups you already take are not affected · checked, encrypted, SQL Server’s file deleted. Sessions keep running.</>
     if (kind === 'incremental') return <>BACKUP LOG: what happened since the last backup. It truncates the log, so Argus takes log backups only when no other tool does · encrypted.</>
@@ -892,11 +901,18 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const [confirm, setConfirm] = useState('')
   const [why, setWhy] = useState('')
   const nameOk = restoreNameOk(name, database.engine) && name !== database.dbname
-  const canSubmit = !broken && (mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10)
+  // SQL Server stops a log backup's restore at a moment inside it (STOPAT).
+  const span = stopWindow(list?.backups ?? [b], picked)
+  const [stopOn, setStopOn] = useState(false)
+  const [at, setAt] = useState('')
+  const stopping = !!span && stopOn
+  const stop = span ? stopAtCheck(span, at) : null
+  const canSubmit = !broken && (!stopping || !!stop?.ok) && (mode === 'new' ? nameOk : dba && confirm === database.dbname && why.trim().length >= 10)
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', 'T')
   const submit = async () => {
     try {
-      const r = await restore.mutateAsync({ id: database.id, backupId: picked.id, mode, newName: name, reason: why.trim(), confirm })
+      const r = await restore.mutateAsync({ id: database.id, backupId: picked.id, mode, newName: name, reason: why.trim(), confirm,
+        stopAt: stopping ? stop?.iso : undefined })
       if (mode === 'new') notifyOk('Restoring', `${name} is being created on ${database.hostname}. It is added to Argus with nobody assigned when it finishes.`)
       else notifyOk('Sent to approvers', `An approver has ${r.state === 'pending' ? '30 minutes to decide' : 'it'}. Nothing changes until they say yes.`)
       onClose()
@@ -914,6 +930,23 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
         <Text size={FS.micro} c="dimmed" mt={-6}>
           {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${ms ? 'SQL Server' : my ? 'MySQL' : 'Postgres'} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
         </Text>
+        {span && (
+          <Box>
+            <Switch size="xs" checked={stopOn} label={`Stop at an exact moment inside this ${my ? 'binary ' : ''}log backup`}
+              onChange={(e) => { const on = e.currentTarget.checked; setStopOn(on); if (on && !at) setAt(toLocalInput(span.to)) }} />
+            {stopOn && (
+              <Stack gap={4} mt="xs" pl={28}>
+                <TextInput type="datetime-local" step={1} label="Moment (your time)" size="xs" w={230} value={at} onChange={(e) => setAt(e.currentTarget.value)} />
+                <Text size={FS.micro} c="dimmed">
+                  {stop?.ok
+                    ? my ? `mysqlbinlog replays the binary log up to this moment and stops (--stop-datetime, by the server's clock to the second); anything written after it is not in the restored database.`
+                      : `SQL Server replays the log up to this moment and stops (STOPAT); anything written after it is not in the restored database.`
+                    : stop?.why}
+                </Text>
+              </Stack>
+            )}
+          </Box>
+        )}
         {(chain.parts.length > 1 || wholeServer(picked) || broken) && (
           <Box p="sm" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
             <Text size={FS.meta} fw={600} mb={6}>2 · Argus puts these together for you</Text>
@@ -928,6 +961,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 Each of the {chain.parts.length} backup{chain.parts.length === 1 ? '' : 's'} is checked against its recorded hash before anything starts.
                 {wholeServer(picked) ? ` On ${database.hostname} the server is rebuilt beside the live one (pg_combinebackup), started on a private socket, and ${database.dbname} is copied out of it; there must be room for the whole server under the postgres account's home.` : ''}
                 {ms && chain.parts.length > 1 ? ` SQL Server restores the full, then each backup after it in order, one at a time; only the last brings the database online.` : ''}
+                {my && chain.parts.length > 1 ? ` The full is loaded with the mysql client, then each binary log backup is replayed in order, ${database.dbname}’s changes only.` : ''}
               </Text>}
           </Box>
         )}
@@ -943,15 +977,11 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                   error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
               </Group>
             </Box>
-            {my ? (
-              <Text size={FS.micro} c="dimmed">
-                Replacing {database.dbname} is not offered for MySQL yet: MySQL cannot rename a database, so there is no safe way to keep the current one for putting back.
-                Restore into a new database, check it, then point the application at it.
-              </Text>
-            ) : (
             <Box p="sm" style={{ border: `1px solid ${mode === 'replace' ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8, opacity: dba ? 1 : .6 }}>
               <Radio value="replace" disabled={!dba} label={<Group gap={6}><Text fw={600} size={FS.body}>Replace {database.dbname}</Text>{!dba && <Badge size="xs" variant="light" color="slate" leftSection={<IconLock size={10} />}>DBA</Badge>}</Group>}
-                description={<>Every open session on {database.dbname} ends now. The current database is <b>renamed to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. Needs an approver.</>} />
+                description={my
+                  ? <>Every open session on {database.dbname} ends now. MySQL cannot rename a database, so the current one is <b>copied to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. The copy takes about as long as a backup and needs as much room again on {database.hostname}. Needs an approver.</>
+                  : <>Every open session on {database.dbname} ends now. The current database is <b>renamed to {database.dbname}_before_restore_{stamp} and kept for 24 hours</b>, so a bad restore can be put back. Needs an approver.</>} />
               {mode === 'replace' && (
                 <Stack gap="xs" mt="xs" pl={28}>
                   <TextInput label={<>Type <Code>{database.dbname}</Code> to confirm</>} value={confirm} onChange={(e) => setConfirm(e.currentTarget.value)} ff="monospace" w={260} />
@@ -960,13 +990,12 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 </Stack>
               )}
             </Box>
-            )}
           </Stack>
         </Radio.Group>
         {compatible && (
           <Alert color="teal" variant="light" icon={<IconCheck size={14} />} p="xs">
             {my
-              ? <>MySQL {compatible} on {database.hostname} loads it into the new database with the mysql client.</>
+              ? <>MySQL {compatible} on {database.hostname} loads it {mode === 'new' ? 'into the new database' : `into ${database.dbname}`} with the mysql client.</>
               : ms
               ? <>{compatible} on {database.hostname} restores it with RESTORE DATABASE, into new files beside the current ones.</>
               : <>pg_restore {compatible} on {database.hostname} can read this backup{picked.serverVersion ? ` (Postgres ${picked.serverVersion})` : ''}.</>}
@@ -1016,38 +1045,34 @@ export function BackupSettings({ db }: { db: Database }) {
     <Group align="flex-start" gap="md" wrap="wrap">
       <Stack gap="md" style={{ flex: 1, minWidth: 320 }}>
         <SectionCard title="Schedule" action={<Switch checked={s.enabled} onChange={(e) => patch({ enabled: e.currentTarget.checked })} aria-label="Scheduled backups" />}>
-          {!isMy(db) && <Group gap="xs" mb="sm">
-              {PRESETS.map((p) => (
-                <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
-                  variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
-                  rightSection={p.hint ? <Text size={FS.micro} c="teal">{p.hint}</Text> : undefined}>
-                  {p.label}
-                </Button>
-              ))}
-              <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
-          </Group>}
+          <Group gap="xs" mb="sm">
+            {PRESETS.map((p) => (
+              <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
+                variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
+                rightSection={p.hint ? <Text size={FS.micro} c="teal">{p.hint}</Text> : undefined}>
+                {p.label}
+              </Button>
+            ))}
+            <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
+          </Group>
           <Stack gap={0}>
             <RhythmRow kind="full" db={db} on={s.enabled} fixed
               r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
               onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
                 ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
               chains={chainsOn(s)} />
-            {isMy(db) ? (
-              <Text size={FS.micro} c="dimmed" py="xs" style={{ borderTop: '1px solid var(--color-line)' }}>
-                MySQL takes full backups only in Argus, for now. Each one is a complete copy of {db.dbname} that restores on its own.
-              </Text>
-            ) : <>
-              <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
-                r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
-                onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
-              <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
-                r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
-                onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
-            </>}
+            <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
+              r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
+              onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
+            <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
+              r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
+              onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
           </Stack>
-          {chainsOn(s) && !isMy(db) && cat && !cat.catalog.physical && (
+          {chainsOn(s) && cat && !cat.catalog.physical && (
             <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
-              Differentials and incrementals need whole-server backups, which this server cannot take: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.
+              {isMy(db)
+                ? <>Differentials and incrementals copy the binary log, which this server cannot give: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.</>
+                : <>Differentials and incrementals need whole-server backups, which this server cannot take: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.</>}
             </Alert>
           )}
           {isPG(db) && chainsOn(s) && cat?.catalog.physical && !cat.catalog.summarizeWal && (
@@ -1072,7 +1097,7 @@ export function BackupSettings({ db }: { db: Database }) {
           )}
           <Text size={FS.micro} c="dimmed" mt="sm">
             Times are by the Argus control plane's own clock, not your browser's. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}, in your time. ` : ''}
-            {chainsOn(s) ? `When two fall at the same time the full runs. If a chain is broken (a backup was deleted, ${isMS(db) ? 'or another tool took a full or log backup' : 'or WAL summaries have a gap'}) the next run is a full and says why. ` : ''}
+            {chainsOn(s) ? `When two fall at the same time the full runs. If a chain is broken (a backup was deleted, ${isMS(db) ? 'or another tool took a full or log backup' : isMy(db) ? 'or the server purged binary log files not yet copied' : 'or WAL summaries have a gap'}) the next run is a full and says why. ` : ''}
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
         </SectionCard>
@@ -1123,6 +1148,7 @@ export function BackupSettings({ db }: { db: Database }) {
                   ? <>
                     <Table.Tr><Table.Td c="dimmed">mysqldump</Table.Td><Table.Td ff="monospace">{cat.catalog.dumpVersion} · {cat.catalog.compression}</Table.Td></Table.Tr>
                     <Table.Tr><Table.Td c="dimmed">MySQL</Table.Td><Table.Td ff="monospace">{cat.catalog.serverVersion}</Table.Td></Table.Tr>
+                    <Table.Tr><Table.Td c="dimmed">Binary log</Table.Td><Table.Td>{cat.catalog.physical ? 'on, ROW: incrementals and restores to a moment work' : cat.catalog.physicalWhy}</Table.Td></Table.Tr>
                   </>
                   : isMS(db)
                   ? <Table.Tr><Table.Td c="dimmed">SQL Server</Table.Td><Table.Td ff="monospace">{cat.catalog.serverVersion} · {cat.catalog.compression === 'none' ? 'no compression' : 'compressed'}</Table.Td></Table.Tr>
@@ -1188,12 +1214,13 @@ function describeRhythm(r: Rhythm): string {
 }
 
 const ROW_WHAT: Record<BackupKind, (chains: boolean, engine: string) => string> = {
-  full: (chains, engine) => engine === 'mysql' ? 'This database (mysqldump). Writes keep going while it runs.'
+  full: (chains, engine) => engine === 'mysql' ? (chains ? 'This database (mysqldump), with its binary log position. Starts a new chain.' : 'This database (mysqldump). Writes keep going while it runs.')
     : engine === 'mssql'
     ? (chains ? 'BACKUP DATABASE. Starts a new chain.' : 'A copy-only BACKUP DATABASE. Backups you already take are not affected.')
     : (chains ? 'Whole server. Starts a new chain.' : 'This database (pg_dump). Restores into any Postgres version.'),
   differential: () => 'Changes since the last full.',
   incremental: (_, engine) => engine === 'mssql' ? 'A log backup: changes since the last backup. Skipped when a full or differential runs.'
+    : engine === 'mysql' ? 'The binary log since the last backup. Skipped when a full or differential runs.'
     : 'Changes since the last backup. Skipped when a full or differential runs.',
 }
 

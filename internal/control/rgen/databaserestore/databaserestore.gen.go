@@ -44,9 +44,10 @@ type Row struct {
 	StartedAt         runtime.Null[time.Time]
 	FinishedAt        runtime.Null[time.Time]
 	ReportedAt        time.Time
+	StopAt            runtime.Null[time.Time]
 }
 
-const nCols = 22
+const nCols = 23
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -159,6 +160,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.FinishedAt.V)
 	case 21:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.ReportedAt)
+	case 22:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.StopAt.V)
 	}
 	q.over = q.over || !ok
 }
@@ -337,6 +340,7 @@ var (
 	StartedAt         = NullTimeCol{19}
 	FinishedAt        = NullTimeCol{20}
 	ReportedAt        = TimeCol{21}
+	StopAt            = NullTimeCol{22}
 )
 
 // UUIDCol addresses a uuid column.
@@ -608,7 +612,7 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
 		case 3, 4, 5, 6, 8, 9, 10, 11, 12, 17:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 13, 18, 19, 20, 21:
+		case 13, 18, 19, 20, 21, 22:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 14:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
@@ -836,8 +840,16 @@ func (q Query) ReportedAtGt(v time.Time) Query    { return q.Where(ReportedAt.Gt
 func (q Query) ReportedAtGte(v time.Time) Query   { return q.Where(ReportedAt.Gte(v)) }
 func (q Query) ReportedAtLt(v time.Time) Query    { return q.Where(ReportedAt.Lt(v)) }
 func (q Query) ReportedAtLte(v time.Time) Query   { return q.Where(ReportedAt.Lte(v)) }
+func (q Query) StopAtEq(v time.Time) Query        { return q.Where(StopAt.Eq(v)) }
+func (q Query) StopAtNotEq(v time.Time) Query     { return q.Where(StopAt.NotEq(v)) }
+func (q Query) StopAtGt(v time.Time) Query        { return q.Where(StopAt.Gt(v)) }
+func (q Query) StopAtGte(v time.Time) Query       { return q.Where(StopAt.Gte(v)) }
+func (q Query) StopAtLt(v time.Time) Query        { return q.Where(StopAt.Lt(v)) }
+func (q Query) StopAtLte(v time.Time) Query       { return q.Where(StopAt.Lte(v)) }
+func (q Query) StopAtIsNull() Query               { return q.Where(StopAt.IsNull()) }
+func (q Query) StopAtIsNotNull() Query            { return q.Where(StopAt.IsNotNull()) }
 
-const selectPrefix = `SELECT "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at" FROM "database_restores"`
+const selectPrefix = `SELECT "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at" FROM "database_restores"`
 const countPrefix = `SELECT count(*) FROM "database_restores"`
 const existsPrefix = `SELECT 1 FROM "database_restores"`
 const existsSuffix = ` LIMIT 1`
@@ -894,6 +906,7 @@ var orderTable = [nCols][4]string{
 	{"\"started_at\"", "\"started_at\" DESC", "\"started_at\" ASC NULLS FIRST", "\"started_at\" DESC NULLS LAST"},
 	{"\"finished_at\"", "\"finished_at\" DESC", "\"finished_at\" ASC NULLS FIRST", "\"finished_at\" DESC NULLS LAST"},
 	{"\"reported_at\"", "\"reported_at\" DESC", "\"reported_at\" ASC NULLS FIRST", "\"reported_at\" DESC NULLS LAST"},
+	{"\"stop_at\"", "\"stop_at\" DESC", "\"stop_at\" ASC NULLS FIRST", "\"stop_at\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -921,6 +934,7 @@ var identTable = [nCols]string{
 	"\"started_at\"",
 	"\"finished_at\"",
 	"\"reported_at\"",
+	"\"stop_at\"",
 }
 
 var lowering = runtime.Lowering{
@@ -943,7 +957,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [22][34]runtime.Frag{
+var fragTable = [23][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1198,6 +1212,16 @@ var fragTable = [22][34]runtime.Frag{
 		runtime.OpLt:    {A: "\"reported_at\" < $"},
 		runtime.OpLte:   {A: "\"reported_at\" <= $"},
 	},
+	{ // stop_at
+		runtime.OpEq:        {A: "\"stop_at\" = $"},
+		runtime.OpNotEq:     {A: "\"stop_at\" <> $"},
+		runtime.OpGt:        {A: "\"stop_at\" > $"},
+		runtime.OpGte:       {A: "\"stop_at\" >= $"},
+		runtime.OpLt:        {A: "\"stop_at\" < $"},
+		runtime.OpLte:       {A: "\"stop_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"stop_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"stop_at\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1279,7 +1303,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\" FROM \"database_restores\""
+	distinctTail = ") \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\" FROM \"database_restores\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1494,6 +1518,10 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("reported_at", "timestamptz", 8, rv[21])
 	}
 	r.ReportedAt = runtime.Timestamptz(rv[21])
+	if b := rv[22]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("stop_at", "timestamptz", 8, b)
+	}
+	r.StopAt = runtime.Nullable(rv[22], runtime.Timestamptz)
 	return nil
 }
 
@@ -1560,7 +1588,7 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
 		case 3, 4, 5, 6, 8, 9, 10, 11, 12, 17:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 13, 18, 19, 20, 21:
+		case 13, 18, 19, 20, 21, 22:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 14:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
@@ -1773,7 +1801,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_restores" ("id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at"`
+const insertSQL = `INSERT INTO "database_restores" ("id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at"`
 
 const updatePrefix = `UPDATE "database_restores" SET `
 const deletePrefix = `DELETE FROM "database_restores"`
@@ -1802,9 +1830,10 @@ const (
 	dStartedAt         uint64 = 1 << 18
 	dFinishedAt        uint64 = 1 << 19
 	dReportedAt        uint64 = 1 << 20
+	dStopAt            uint64 = 1 << 21
 )
 
-const nUpdatable = 21
+const nUpdatable = 22
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1829,6 +1858,7 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"started_at\" = $", B: ""},          // started_at
 	{A: "\"finished_at\" = $", B: ""},         // finished_at
 	{A: "\"reported_at\" = $", B: ""},         // reported_at
+	{A: "\"stop_at\" = $", B: ""},             // stop_at
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1856,6 +1886,7 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"started_at\" = now()", B: ""},  // started_at = the database's clock
 	{A: "\"finished_at\" = now()", B: ""}, // finished_at = the database's clock
 	{A: "\"reported_at\" = now()", B: ""}, // reported_at = the database's clock
+	{A: "\"stop_at\" = now()", B: ""},     // stop_at = the database's clock
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1885,6 +1916,7 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // started_at cannot be added to
 	{}, // finished_at cannot be added to
 	{}, // reported_at cannot be added to
+	{}, // stop_at cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -1918,9 +1950,10 @@ const (
 	iStartedAt         uint64 = 1 << 19
 	iFinishedAt        uint64 = 1 << 20
 	iReportedAt        uint64 = 1 << 21
+	iStopAt            uint64 = 1 << 22
 )
 
-const nInsertable = 22
+const nInsertable = 23
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1946,6 +1979,7 @@ var insCols = [nInsertable]string{
 	"\"started_at\"",
 	"\"finished_at\"",
 	"\"reported_at\"",
+	"\"stop_at\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1954,7 +1988,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_restores\""
-const insReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\""
+const insReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -1973,7 +2007,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\""
+const updReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2239,6 +2273,26 @@ func (m *Mut) SetReportedAtNow() {
 	m.dirty &^= dReportedAt
 }
 
+func (m *Mut) SetStopAt(v time.Time) {
+	m.row.StopAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dStopAt
+	m.expr &^= dStopAt
+}
+
+// SetStopAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetStopAtNow() {
+	m.expr |= dStopAt
+	m.dirty &^= dStopAt
+}
+
+// SetStopAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetStopAtNull() {
+	m.row.StopAt = runtime.Null[time.Time]{}
+	m.dirty |= dStopAt
+	m.expr &^= dStopAt
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2314,6 +2368,8 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.FinishedAt.Arg())
 		case 21:
 			args = append(args, n.row.ReportedAt)
+		case 22:
+			args = append(args, n.row.StopAt.Arg())
 		}
 	}
 	return args
@@ -2474,6 +2530,18 @@ func (n *Ins) SetReportedAt(v time.Time) {
 	n.set |= iReportedAt
 }
 
+func (n *Ins) SetStopAt(v time.Time) {
+	n.row.StopAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iStopAt
+}
+
+// SetStopAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetStopAtNull() {
+	n.row.StopAt = runtime.Null[time.Time]{}
+	n.set |= iStopAt
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2509,7 +2577,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 21)
+	set := make([]string, 0, 22)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2522,11 +2590,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22},
 }
 
 var assignNames = [1][]string{
-	{"backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at"},
+	{"backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2599,6 +2667,7 @@ var assignFor = map[string]string{
 	"started_at":          "\"started_at\" = EXCLUDED.\"started_at\"",
 	"finished_at":         "\"finished_at\" = EXCLUDED.\"finished_at\"",
 	"reported_at":         "\"reported_at\" = EXCLUDED.\"reported_at\"",
+	"stop_at":             "\"stop_at\" = EXCLUDED.\"stop_at\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2686,7 +2755,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3fffff}
+		n := Ins{row: *r, set: 0x7fffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2699,7 +2768,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 22)
+	args := make([]any, 0, 23)
 	args = append(args, r.ID)
 	args = append(args, r.BackupID)
 	args = append(args, r.DatabaseID)
@@ -2722,6 +2791,7 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.StartedAt.Arg())
 	args = append(args, r.FinishedAt.Arg())
 	args = append(args, r.ReportedAt)
+	args = append(args, r.StopAt.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2770,13 +2840,14 @@ var copyCols = []string{
 	"started_at",
 	"finished_at",
 	"reported_at",
+	"stop_at",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [22]any
+	buf  [23]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2810,6 +2881,7 @@ func (s *rowSource) Values() []any {
 	s.buf[19] = r.StartedAt.Ptr()
 	s.buf[20] = r.FinishedAt.Ptr()
 	s.buf[21] = &r.ReportedAt
+	s.buf[22] = r.StopAt.Ptr()
 	return s.buf[:]
 }
 
@@ -2830,7 +2902,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 22)
+	args := make([]any, 0, 23)
 	args = append(args, r.ID)
 	args = append(args, r.BackupID)
 	args = append(args, r.DatabaseID)
@@ -2853,6 +2925,7 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.StartedAt.Arg())
 	args = append(args, r.FinishedAt.Arg())
 	args = append(args, r.ReportedAt)
+	args = append(args, r.StopAt.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3134,6 +3207,8 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.FinishedAt.Arg())
 		case 20:
 			args = append(args, m.row.ReportedAt)
+		case 21:
+			args = append(args, m.row.StopAt.Arg())
 		}
 	}
 	return args

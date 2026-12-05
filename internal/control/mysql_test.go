@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/gsoultan/caduceus/mysql/stdlib"
 
 	"github.com/gsoultan/argus/internal/agent"
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -73,7 +73,7 @@ func TestMySQLSessionThroughTheTunnel(t *testing.T) {
 	if p := os.Getenv("ARGUS_TEST_MYSQL_PORT"); p != "" {
 		port, _ = strconv.Atoi(p)
 	}
-	root, err := sql.Open("mysql", "root@unix("+sock+")/")
+	root, err := sql.Open("caduceus-mysql", "root@unix("+sock+")/?tls=disable")
 	if err != nil {
 		t.Fatal(err)
 	}

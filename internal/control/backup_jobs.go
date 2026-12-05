@@ -182,10 +182,10 @@ func (a *API) RunBackup(ctx context.Context, db Database, by, reason, destinatio
 
 // planBackup settles what a backup will be before it starts: what an
 // incremental or differential builds on, or a full when there is nothing
-// to build on yet. Postgres and SQL Server have chains; anything else
-// takes full backups only.
+// to build on yet. Postgres, SQL Server, MySQL and MariaDB have chains;
+// anything else takes full backups only.
 func (a *API) planBackup(ctx context.Context, db Database, plan BackupPlan) BackupPlan {
-	if db.Engine != tunnel.EnginePostgres && db.Engine != tunnel.EngineMSSQL {
+	if !engineChains(db.Engine) {
 		return BackupPlan{Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
 	}
 	plan = plan.normalFor(db.Engine)
@@ -199,6 +199,9 @@ func (a *API) planBackup(ctx context.Context, db Database, plan BackupPlan) Back
 		note := "There was no whole-server full backup to build on yet, so this is a full backup"
 		if db.Engine == tunnel.EngineMSSQL {
 			note = "There was no full backup in SQL Server's backup chain to build on yet, so this is a full backup"
+		}
+		if db.Engine == tunnel.EngineMySQL {
+			note = "There was no full backup with a binary log position to build on yet, so this is a full backup"
 		}
 		return BackupPlan{Kind: tunnel.BackupKindFull, Format: chain, Note: note}
 	}
@@ -562,6 +565,9 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 		return fail("start", err.Error())
 	}
 	gr := tunnel.GrantRestore{Mode: r.Mode, NewName: r.NewName, Source: source, ApprovalID: approvalID}
+	if r.StopAt != nil {
+		gr.StopAt = r.StopAt.UTC().Format(time.RFC3339)
+	}
 	if r.Mode == tunnel.RestoreReplace {
 		gr.RenameTo = fmt.Sprintf("%s%s%s", db.Name, tunnel.KeptMarker, time.Now().UTC().Format("20060102t1504"))
 		if len(gr.RenameTo) > 63 {
@@ -634,10 +640,14 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 }
 
 func describeRestore(r DatabaseRestore, db Database) string {
-	if r.Mode == tunnel.RestoreNew {
-		return "into a new database " + r.NewName + " on " + db.Hostname
+	at := ""
+	if r.StopAt != nil {
+		at = ", as it was at " + r.StopAt.UTC().Format(time.RFC3339)
 	}
-	return "replacing " + db.Name + " on " + db.Hostname
+	if r.Mode == tunnel.RestoreNew {
+		return "into a new database " + r.NewName + " on " + db.Hostname + at
+	}
+	return "replacing " + db.Name + " on " + db.Hostname + at
 }
 
 // streamDown sends a stored backup to the agent in chunks.

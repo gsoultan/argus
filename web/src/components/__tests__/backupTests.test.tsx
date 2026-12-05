@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { BackupSettings, BackupsPanel, describeTests, dur, restoreNameOk, suggestName } from '~/components/DatabaseBackups'
+import { KIND_PLAIN } from '~/components/BackupKinds'
 import { renderWithProviders } from '~/test/render'
 import type { BackupSchedule, BackupTest, BackupsView, Database, DatabaseBackup } from '~/types/domain'
 
@@ -178,33 +179,55 @@ describe('MySQL backups', () => {
     expect(suggestName('Shop', 'mysql')).toMatch(/^Shop_\d{4}_\d{2}_\d{2}$/)
   })
 
-  it('takes full backups only, with mysqldump, and no test restores', async () => {
+  // MySQL took full backups only; incrementals and differentials now copy
+  // the binary log, where the server keeps one Argus can use.
+  it('offers incrementals only where the binary log allows, and no test restores', async () => {
     live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
+    live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'mysqldump  Ver 8.4.13', restoreVersion: '8.4.13',
+      serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd',
+      physical: false, physicalWhy: 'binary logging is off (log_bin)' } })
     renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
     expect(await screen.findAllByText('Restore')).toBeTruthy()
     expect(screen.queryByText('never test-restored on a schedule')).toBeNull()
     fireEvent.click(screen.getByText('Back up now'))
     expect(await screen.findByText(/mysqldump --single-transaction/)).toBeTruthy()
-    expect((await screen.findAllByText('MySQL takes full backups only in Argus, for now.')).length).toBe(2)
+    expect((await screen.findAllByText('Not on this server: binary logging is off (log_bin)')).length).toBe(2)
   })
 
-  it('restores into a new database only', async () => {
+  it('backs up the binary log as an incremental', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
+    live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'mysqldump  Ver 8.4.13', restoreVersion: '8.4.13',
+      serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd', physical: true } })
+    renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    const incr = await screen.findByLabelText(KIND_PLAIN.incremental)
+    await waitFor(() => expect((incr as HTMLInputElement).disabled).toBe(false))
+    fireEvent.click(incr)
+    expect(await screen.findByText(/mysqlbinlog copies the closed files/)).toBeTruthy()
+    expect(screen.getAllByText(/Needs a full that kept its binary log position first/).length).toBeGreaterThan(0)
+  })
+
+  // Replacing used to be refused for MySQL, which cannot rename a database;
+  // the agent copies the current one to the kept name now, and says so.
+  it('replaces the database, saying the current one is copied and kept', async () => {
     live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
     renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
     fireEvent.click((await screen.findAllByText('Restore'))[0]!)
-    expect(await screen.findByText(/MySQL cannot rename a database/)).toBeTruthy()
-    expect(screen.queryByText(/Replace Shop/)).toBeNull()
+    expect(await screen.findByText(/Replace Shop/)).toBeTruthy()
+    expect(screen.getByText(/MySQL cannot rename a database, so the current one is/)).toBeTruthy()
+    expect(screen.getByText(/copied to Shop_before_restore_/)).toBeTruthy()
   })
 
-  it('saves a schedule without differentials, incrementals or test restores', async () => {
+  it('saves a schedule with differentials and incrementals but no test restores', async () => {
     live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }) }))
     live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'mysqldump  Ver 8.4.13', restoreVersion: '8.4.13',
-      serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd' } })
+      serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd', physical: true } })
     live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
     renderWithProviders(<BackupSettings db={my} />)
     expect(await screen.findByText('root · socket auth')).toBeTruthy()
-    expect(screen.getByText(/MySQL takes full backups only in Argus, for now. Each one/)).toBeTruthy()
-    expect(screen.queryByLabelText('differential backups')).toBeNull()
+    expect(screen.getByText(/on, ROW: incrementals and restores to a moment work/)).toBeTruthy()
+    expect(screen.getByLabelText('differential backups')).toBeTruthy()
+    expect(screen.getByLabelText('incremental backups')).toBeTruthy()
     expect(screen.queryByText('Test restores')).toBeNull()
     fireEvent.click(screen.getByLabelText('Scheduled backups'))
     fireEvent.click(screen.getByText('Save'))

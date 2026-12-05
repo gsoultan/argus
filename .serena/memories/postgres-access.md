@@ -301,6 +301,11 @@ so the relay's `pgSkipGate` asks approval for the same text where changes wait.
   transaction (tracked by `txAfter`) it is refused instead.
 - **Diagram** (`web/src/lib/erd.ts`, `SchemaDiagram.tsx`): three catalog
   statements run as the person's role, so it shows only what they may see.
+  MySQL/MariaDB (information_schema, the schema is the session's database,
+  ids are table names) and SQL Server (sys views, ids are object_ids) send
+  the same columns in the same order, flags as 't'/'f', so `buildErd` does
+  not know the engine. SQL Server's column lists use FOR XML PATH ... TYPE,
+  which needs QUOTED_IDENTIFIER ON (drivers set it; plain sqlcmd needs -I).
 
 ## Check before it runs, and the guard (2026-11)
 

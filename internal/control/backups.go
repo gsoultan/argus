@@ -335,19 +335,22 @@ func (b DatabaseBackup) LocalPath() string  { return b.localPath }
 
 // DatabaseRestore is one restore, asked for, running or done.
 type DatabaseRestore struct {
-	ID                string     `json:"id"`
-	BackupID          string     `json:"backupId"`
-	DatabaseID        string     `json:"databaseId"`
-	Mode              string     `json:"mode"`
-	NewName           string     `json:"newName"`
-	RequestedBy       string     `json:"requestedBy"`
-	Reason            string     `json:"reason"`
-	RequestID         *string    `json:"requestId,omitempty"`
-	State             string     `json:"state"`
-	Stage             string     `json:"stage"`
-	Detail            string     `json:"detail"`
-	Error             string     `json:"error"`
-	RenamedTo         string     `json:"renamedTo"`
+	ID          string  `json:"id"`
+	BackupID    string  `json:"backupId"`
+	DatabaseID  string  `json:"databaseId"`
+	Mode        string  `json:"mode"`
+	NewName     string  `json:"newName"`
+	RequestedBy string  `json:"requestedBy"`
+	Reason      string  `json:"reason"`
+	RequestID   *string `json:"requestId,omitempty"`
+	State       string  `json:"state"`
+	Stage       string  `json:"stage"`
+	Detail      string  `json:"detail"`
+	Error       string  `json:"error"`
+	RenamedTo   string  `json:"renamedTo"`
+	// StopAt is the moment a SQL Server restore stops at inside the
+	// backup's log; nil restores all of it.
+	StopAt            *time.Time `json:"stopAt,omitempty"`
 	KeepUntil         *time.Time `json:"keepUntil,omitempty"`
 	KeptDropped       bool       `json:"keptDropped"`
 	CreatedDatabaseID *string    `json:"createdDatabaseId,omitempty"`
@@ -816,7 +819,7 @@ func (s *Store) BackupBase(ctx context.Context, dbID, kind, format string) (stri
 const restoreCols = `r.id::text, r.backup_id::text, r.database_id::text, r.mode, r.new_name, r.requested_by, r.reason,
 	r.request_id::text, r.state, r.stage, r.detail, r.error, r.renamed_to, r.keep_until, r.kept_dropped,
 	r.created_database_id::text, r.warnings, r.created_at, r.started_at, r.finished_at, r.reported_at,
-	b.started_at, b.bytes, b.reason, b.started_by, d.dbname, a.hostname`
+	b.started_at, b.bytes, b.reason, b.started_by, d.dbname, a.hostname, r.stop_at`
 
 const restoreFrom = ` FROM database_restores r JOIN database_backups b ON b.id = r.backup_id
 	JOIN databases d ON d.id = r.database_id JOIN assets a ON a.id = d.asset_id `
@@ -826,7 +829,7 @@ func scanRestore(row rowScanner) (DatabaseRestore, error) {
 	err := row.Scan(&r.ID, &r.BackupID, &r.DatabaseID, &r.Mode, &r.NewName, &r.RequestedBy, &r.Reason,
 		&r.RequestID, &r.State, &r.Stage, &r.Detail, &r.Error, &r.RenamedTo, &r.KeepUntil, &r.KeptDropped,
 		&r.CreatedDatabaseID, &r.Warnings, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.ReportedAt,
-		&r.BackupStartedAt, &r.BackupBytes, &r.BackupReason, &r.BackupBy, &r.DBName, &r.Hostname)
+		&r.BackupStartedAt, &r.BackupBytes, &r.BackupReason, &r.BackupBy, &r.DBName, &r.Hostname, &r.StopAt)
 	return r, err
 }
 
@@ -847,8 +850,8 @@ func (s *Store) CreateRestore(ctx context.Context, r DatabaseRestore) (DatabaseR
 	}
 	var id string
 	err := s.db(ctx).QueryRow(ctx, `INSERT INTO database_restores (backup_id, database_id, mode, new_name,
-		requested_by, reason, state) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7) RETURNING id::text`,
-		r.BackupID, r.DatabaseID, r.Mode, r.NewName, r.RequestedBy, r.Reason, r.State).Scan(&id)
+		requested_by, reason, state, stop_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
+		r.BackupID, r.DatabaseID, r.Mode, r.NewName, r.RequestedBy, r.Reason, r.State, r.StopAt).Scan(&id)
 	if err != nil {
 		return r, err
 	}

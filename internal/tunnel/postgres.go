@@ -307,6 +307,19 @@ type PGAdminOp struct {
 	// SQL Server's DBA tools (see mssqldba.go).
 	MSDBA  *MSSQLDBASpec  `json:"msdba,omitempty"`
 	MSRepl *MSSQLReplSpec `json:"msrepl,omitempty"`
+	// MyKill is the thread a MySQL kill stops (see mysqlactivity.go).
+	MyKill *MySQLKillSpec `json:"myKill,omitempty"`
+	// MyAccount, MyMember and MyGrant are a MySQL access change (see
+	// mysqlaccess.go).
+	MyAccount *MySQLAccountSpec `json:"myAccount,omitempty"`
+	MyMember  *MySQLMemberSpec  `json:"myMember,omitempty"`
+	MyGrant   *MySQLGrantSpec   `json:"myGrant,omitempty"`
+	// MyRepl is the channel a MySQL replication start or stop acts on.
+	MyRepl *MySQLReplSpec `json:"myRepl,omitempty"`
+	// MyCheck is what a MySQL CHECK TABLE checks; MyEvent the event an
+	// enable or disable acts on (see mysqlintegrity.go).
+	MyCheck *MySQLCheckSpec `json:"myCheck,omitempty"`
+	MyEvent *MySQLEventSpec `json:"myEvent,omitempty"`
 }
 
 // PGConnInfo is a publisher, as fields. The helper turns it into a libpq
@@ -325,7 +338,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl, AdminMySQLIntegrity, AdminMySQLEvents,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,
@@ -359,6 +372,11 @@ func (o *PGAdminOp) Redacted() PGAdminOp {
 		p := *c.Principal
 		p.Password = PasswordRedacted
 		c.Principal = &p
+	}
+	if c.MyAccount != nil && c.MyAccount.Password != "" {
+		a := *c.MyAccount
+		a.Password = PasswordRedacted
+		c.MyAccount = &a
 	}
 	if c.MSRepl != nil && c.MSRepl.Password != "" {
 		r := *c.MSRepl

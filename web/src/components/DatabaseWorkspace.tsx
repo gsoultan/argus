@@ -43,10 +43,15 @@ import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
 import { TuningPanel } from '~/components/DatabaseTuning'
 import { MySQLTuningPanel } from '~/components/DatabaseMySQLTuning'
+import { MSSQLTuningPanel } from '~/components/DatabaseMSSQLTuning'
 import { PoolingPanel } from '~/components/DatabasePooling'
 import { PITRPanel } from '~/components/DatabasePITR'
 import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
+import { MySQLActivityPanel } from '~/components/DatabaseMySQLActivity'
+import { MySQLAccess } from '~/components/DatabaseMySQLAccess'
+import { MySQLReplicationPanel } from '~/components/DatabaseMySQLReplication'
+import { MySQLEventsPanel, MySQLIntegrityPanel } from '~/components/DatabaseMySQLIntegrity'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { SqlIndexes } from '~/components/indexes/SqlIndexes'
@@ -61,6 +66,7 @@ import { BulkTruncateDialog, NoRoomDialog, NO_ROOM, type BulkTruncateState, type
 import { grantedLess, noticeShort, warningsIn, type PGNotice } from '~/lib/pgNotices'
 import { SaveQueryDialog, SavedQueriesList } from '~/components/SavedQueries'
 import { explainSQL, explainable, parsePlan } from '~/lib/explainPlan'
+import { engineWord, explainDialect, explainModes, explainRun, parseExplain } from '~/lib/explainOther'
 import {
   MAX_TABS, blankTab, loadEditorHeight, loadTabs, mayWrite, nameFromSQL, newKey, saveEditorHeight, saveTabs, txAfter,
   type QueryTab,
@@ -166,7 +172,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings' | 'events'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -292,10 +298,10 @@ const DEFAULT_H = { wide: 170, narrow: 110 }
 
 /*
 MySQL, MariaDB and SQL Server open this workspace too: the session speaks the
-same frames. What is Postgres's alone -- explain plans, the diagram, Manage,
-generating SQL from the tree, the query builder, dry runs -- reads Postgres's
-catalogue or writes Postgres's dialect, so it is left out for them rather
-than shown working wrongly. The tree quotes names with backticks on MySQL and
+same frames, and Explain speaks each engine's own (explainOther.ts), as the
+diagram reads each one's catalogue (lib/erd.ts). What is Postgres's alone --
+generating SQL from the tree, the query builder, dry runs -- reads Postgres's catalogue or writes Postgres's
+dialect, so it is left out for them rather than shown working wrongly. The tree quotes names with backticks on MySQL and
 brackets on SQL Server.
 */
 type Dialect = 'postgres' | 'mysql' | 'mssql'
@@ -322,7 +328,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // Statements the administration panels run: collected whole, by request
   // id, without touching the editor's result.
   const collectors = useRef(new Map<number, Collected>())
-  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'mssql') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) ? initialPanel as Panel : 'query')
+  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || initialPanel === 'network' || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) ? initialPanel as Panel : 'query')
   const [view, setView] = useState<'query' | 'diagram'>('query')
   // Where the Indexes page opens when another panel sends the person there.
   const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
@@ -894,29 +900,46 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         done({ plan: null, error: 'You are inside a transaction of your own. Finish it with COMMIT or ROLLBACK first, or use Explain, which runs nothing.' })
         return
       }
+      const xd = explainDialect(database.engine, ready?.version)
+      const how = xd === 'postgres' ? null : explainRun(xd, job.bound.sql, job.mode)
       if (wrap) {
-        const b = await collectWithId('BEGIN', 1, track)
+        const b = await collectWithId(how?.begin ?? 'BEGIN', 1, track)
         if (b.error) {
           done({ plan: null, error: b.error.error ?? 'could not start a transaction to roll back' })
           return
         }
       }
-      const stmt = explainSQL(job.bound.sql, job.mode)
+      // SQL Server's SET SHOWPLAN or STATISTICS PROFILE is a batch of its
+      // own, and is turned off again whatever the statement did.
+      if (how?.before) {
+        const b = await collectWithId(how.before, 1, track)
+        if (b.error) {
+          if (wrap) await collectWithId(how.rollback, 1, track)
+          done({ plan: null, error: `${engineWord(xd)} refused ${how.before}: ${b.error.error ?? 'unknown error'}` })
+          return
+        }
+      }
+      const stmt = how ? how.stmt : explainSQL(job.bound.sql, job.mode)
       const r = await collectWithId(stmt, 20000, track, job.bound.params)
-      if (wrap) await collectWithId('ROLLBACK', 1, track)
+      if (how?.after) await collectWithId(how.after, 1, track)
+      if (wrap) await collectWithId(how?.rollback ?? 'ROLLBACK', 1, track)
       setHistory((h) => [{ sql: stmt, at: Date.now(), ok: !r.error }, ...h].slice(0, 100))
       if (r.error) {
-        // Approval is Argus's rule, not Postgres's: ANALYZE runs a statement
-        // that changes data, so on production it waits like the statement.
+        // Approval is Argus's rule, not the server's: ANALYZE runs a
+        // statement that changes data, so on production it waits like it.
         const why = r.error.code === 'AR007'
           ? `${r.error.error ?? 'this needs approval'}. Explain with ANALYZE runs the statement; Explain alone shows the plan without running it.`
-          : `Postgres refused this: ${r.error.error ?? 'unknown error'}${r.error.code ? ` (${r.error.code})` : ''}`
+          : `${engineWord(xd)} refused this: ${r.error.error ?? 'unknown error'}${r.error.code ? ` (${r.error.code})` : ''}`
         done({ plan: null, error: why })
         return
       }
-      done({ plan: parsePlan(r.rows.map((x) => x[0] ?? '')), rolledBack: wrap })
+      try {
+        done({ plan: how ? parseExplain(xd, r.cols.map((c) => c.name), r.rows) : parsePlan(r.rows.map((x) => x[0] ?? '')), rolledBack: wrap })
+      } catch (e) {
+        done({ plan: null, error: `could not read ${engineWord(xd)}'s plan: ${e instanceof Error ? e.message : String(e)}` })
+      }
     })()
-  }, [collectWithId, finished])
+  }, [collectWithId, finished, database.engine, ready?.version])
 
   // saveEdits sends the grid's row edits as one transaction: each statement
   // must touch exactly one row (an UPDATE keyed on the primary key, which
@@ -1409,6 +1432,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       {[100, 1000, 10000, 100000].map((n) => <option key={n} value={n}>{n.toLocaleString()} rows</option>)}
     </select>
   )
+  const xDialect = explainDialect(database.engine, ready?.version)
+  const xModes = explainModes(xDialect, ready?.version)
   const explainMenu = (
     <Menu position="bottom-start" withinPortal width={280}>
       <Menu.Target>
@@ -1421,14 +1446,18 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <Text size={FS.meta} fw={600}>Explain</Text>
           <Text size={FS.micro} c="dimmed">Shows the plan. Runs nothing.</Text>
         </Menu.Item>
-        <Menu.Item onClick={() => explain('analyze')}>
-          <Text size={FS.meta} fw={600}>Explain analyze</Text>
-          <Text size={FS.micro} c="dimmed">Runs it to time each step. A statement that writes is rolled back.</Text>
-        </Menu.Item>
-        <Menu.Item onClick={() => explain('buffers')}>
-          <Text size={FS.meta} fw={600}>Explain analyze, buffers</Text>
-          <Text size={FS.micro} c="dimmed">Also shows cache hits and disk reads.</Text>
-        </Menu.Item>
+        {xModes.includes('analyze') && (
+          <Menu.Item onClick={() => explain('analyze')}>
+            <Text size={FS.meta} fw={600}>Explain analyze</Text>
+            <Text size={FS.micro} c="dimmed">{xDialect === 'mssql' ? 'Runs it to count the rows each step read. ' : 'Runs it to time each step. '}A statement that writes is rolled back.</Text>
+          </Menu.Item>
+        )}
+        {xModes.includes('buffers') && (
+          <Menu.Item onClick={() => explain('buffers')}>
+            <Text size={FS.meta} fw={600}>Explain analyze, buffers</Text>
+            <Text size={FS.micro} c="dimmed">Also shows cache hits and disk reads.</Text>
+          </Menu.Item>
+        )}
       </Menu.Dropdown>
     </Menu>
   )
@@ -1442,7 +1471,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         styles={{ label: { overflow: 'hidden', textOverflow: 'ellipsis' } }}>
         {runLabel}
       </Button>
-      {!notPg && explainMenu}
+      {explainMenu}
       {narrow ? (
         <>
           <ActionIcon size={30} variant="default" onClick={() => setSaving(true)} disabled={!sql.trim()} aria-label="Save query">
@@ -1614,13 +1643,14 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'diagram' && (
           <Box style={{ flex: 1, minHeight: narrow ? 0 : 0 }}>
             {schemaNames === null ? <Loader size={14} m="md" /> : (
-              <SchemaDiagram databaseId={database.id} schemas={schemaNames} collect={collect} narrow={narrow}
+              <SchemaDiagram dialect={dialect} databaseId={database.id} schemas={schemaNames} collect={collect} narrow={narrow}
                 onQuery={(text, name) => { const k = openTab({ sql: text, name, named: true }); setView('query'); if (k) run(text, k) }}
                 onShowIndexes={showIndexes} />
             )}
           </Box>
         )}
-        {view === 'query' && panel === 'activity' && dialect !== 'mssql' && <ActivityPanel {...adminProps} />}
+        {view === 'query' && panel === 'activity' && dialect === 'postgres' && <ActivityPanel {...adminProps} />}
+        {view === 'query' && panel === 'activity' && dialect === 'mysql' && <MySQLActivityPanel {...adminProps} />}
         {view === 'query' && panel === 'performance' && dialect === 'postgres' && (
           <PerformancePanel {...adminProps} database={database.dbname} viaPooler={ready?.via === 'pgbouncer'}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
@@ -1635,6 +1665,10 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <MySQLTuningPanel {...adminProps} assetId={database.assetId}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
+        {view === 'query' && panel === 'tuning' && dialect === 'mssql' && (level === 'dba'
+          ? <MSSQLTuningPanel {...adminProps} assetId={database.assetId}
+            onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
+          : <NeedsDBA what="Tuning" onAskForAccess={onAskForAccess} />)}
         {view === 'query' && panel === 'tuning' && dialect === 'postgres' && (
           <TuningPanel {...adminProps} assetId={database.assetId} />
         )}
@@ -1658,15 +1692,19 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'roles' && dialect === 'mssql' && (level === 'dba'
           ? <Suspense fallback={<Loader size={16} m="md" />}><MSSQLAccess {...adminProps} /></Suspense>
           : <NeedsDBA what="Logins & access" onAskForAccess={onAskForAccess} />)}
-        {view === 'query' && panel === 'roles' && dialect !== 'mssql' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
+        {view === 'query' && panel === 'roles' && dialect === 'mysql' && <MySQLAccess {...adminProps} />}
+        {view === 'query' && panel === 'roles' && dialect === 'postgres' && (level === 'dba' ? <RolesManager {...adminProps} /> : <RolesPanel {...adminProps} />)}
         {view === 'query' && panel === 'extensions' && <ExtensionsPanel {...adminProps} />}
         {view === 'query' && panel === 'cdc' && dialect === 'postgres' && <CDCPanel {...adminProps} database={database} initialSlot={cdcSlot} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mssql' && <MSSQLCDCPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'cdc' && dialect === 'mysql' && <MySQLCDCPanel {...adminProps} database={database} />}
-        {view === 'query' && panel === 'replication' && dialect !== 'mssql' && <ReplicationPanel {...adminProps} database={database}
+        {view === 'query' && panel === 'replication' && dialect === 'mysql' && <MySQLReplicationPanel {...adminProps} />}
+        {view === 'query' && panel === 'integrity' && dialect === 'mysql' && <MySQLIntegrityPanel {...adminProps} />}
+        {view === 'query' && panel === 'events' && dialect === 'mysql' && <MySQLEventsPanel {...adminProps} />}
+        {view === 'query' && panel === 'replication' && dialect === 'postgres' && <ReplicationPanel {...adminProps} database={database}
           onOpenSlot={dialect === 'postgres' ? (name) => { setCdcSlot(name); setPanel('cdc') } : undefined}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
-        {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} />}
+        {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect} />}
         {view === 'query' && panel === 'trash' && <TrashPanel collect={collect} level={level} narrow={narrow} />}
         {view === 'query' && panel === 'changes' && <ChangesPanel databaseId={database.id} narrow={Boolean(narrow)} />}
         {view === 'query' && panel === 'backups' && <BackupsPanel database={database} level={level} narrow={narrow} admin={Boolean(orgAdmin)} />}
@@ -1696,7 +1734,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         <Box style={{ flex: 1, minHeight: narrow ? 320 : 0, display: 'flex', flexDirection: 'column' }}>
           {resultTabs}
           {plan && resultView !== 'results'
-            ? <ExplainView run={plan} raw={resultView === 'raw'} narrow={narrow} />
+            ? <ExplainView run={plan} raw={resultView === 'raw'} narrow={narrow} engine={engineWord(xDialect)} />
             : <>
               {script && <ScriptSteps script={script} shownId={result?.id} narrow={narrow}
                 onPick={(r) => setResults((prev) => ({ ...prev, [tab.key]: { ...r } }))} />}
@@ -2109,9 +2147,11 @@ after and DBA. Each engine lists only the panels it has.
 */
 const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: string; dba?: boolean; group: 'care' | 'dba'; only?: Dialect }[] = [
   { key: 'activity', label: 'Activity & locks', icon: IconActivity, hint: 'What is running on this database now, and what waits on what', group: 'care' },
+  { key: 'activity', label: 'Activity & locks', icon: IconActivity, hint: 'Every connection here, who waits on whose lock, and stopping a statement or a connection', dba: true, group: 'care', only: 'mysql' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
+  { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'CHECK TABLE on the tables you pick, and what the server found', dba: true, group: 'care', only: 'mysql' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads the binary log, and how long one that went away has before it loses its place', group: 'care', only: 'mysql' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
@@ -2121,9 +2161,12 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What memory, write-ahead log, planner and parallel settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'postgres' },
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What InnoDB buffer pool, redo log, I/O and temporary table settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'mysql' },
   { key: 'pooling', label: 'Pooling', icon: IconStack2, hint: 'Connection pools in front of this database, run by the agent on its server: set one up, watch it, remove it', dba: true, group: 'dba', only: 'postgres' },
-  { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba' },
+  { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba', only: 'postgres' },
+  { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Who holds this database’s privileges: accounts, roles, grant and revoke', dba: true, group: 'dba', only: 'mysql' },
   { key: 'extensions', label: 'Extensions', icon: IconPuzzle, hint: 'Installed and available extensions; install, update, remove', dba: true, group: 'dba' },
-  { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba' },
+  { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba', only: 'postgres' },
+  { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'The binary log and the replicas reading it; the sources this server replicates from, with lag and errors', dba: true, group: 'dba', only: 'mysql' },
+  { key: 'events', label: 'Events', icon: IconClock, hint: 'Scheduled events in this database: what each runs and when, and turning one on or off', dba: true, group: 'dba', only: 'mysql' },
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: where it listens, pg_hba.conf on Postgres, and the server’s firewall', dba: true, group: 'dba' },
 ]
@@ -2140,6 +2183,8 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Availability group replicas and lag, publications and subscribers, log shipping', dba: true, group: 'dba' },
   { key: 'roles', label: 'Logins & access', icon: IconUsersGroup, hint: 'Users and roles, grant, revoke and deny, and what each can do', dba: true, group: 'dba' },
   { key: 'dbsettings', label: 'Settings', icon: IconSettings, hint: 'Recovery model, compatibility and other options; files; server options', dba: true, group: 'dba' },
+  { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: the address SQL Server listens on and the server’s firewall', dba: true, group: 'dba' },
+  { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What max server memory, parallelism, the plan cache and backup compression should be on this server, with the statements to set and undo them', dba: true, group: 'dba' },
 ]
 
 /** What a Manage panel says to someone below DBA. */
@@ -2159,9 +2204,9 @@ const WORK_SQL: RailItem[] = [
 const WORK_DIAGRAM: RailItem = { key: 'diagram', label: 'Diagram', icon: IconSchema, hint: 'Tables and how they link', group: 'work' }
 
 /**
- * The rail of one SQL engine. MySQL has its Performance and Network panels
- * only: the others read Postgres's own catalogs. They used to open from a
- * link alone, as MySQL had no Manage tab.
+ * The rail of one SQL engine. MySQL and MariaDB have the panels the agent
+ * answers for them (Activity, Performance, Tuning, Change capture), and the
+ * shared Indexes, Backups and Network; the rest read Postgres's own catalogs.
  */
 export type RailCounts = Record<string, NonNullable<RailItem['count']>>
 
@@ -2239,7 +2284,7 @@ export function railFor(dialect: Dialect): RailItem[] {
       : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,
-    ...(dialect === 'postgres' ? [WORK_DIAGRAM] : []),
+    WORK_DIAGRAM,
     ...manage.map((m) => ({ key: m.key, label: m.label, icon: m.icon, hint: m.hint, dba: m.dba, group: m.group })),
   ]
 }

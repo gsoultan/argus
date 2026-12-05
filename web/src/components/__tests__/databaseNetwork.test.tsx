@@ -6,6 +6,7 @@ import type { Admin, AdminOp, Collect } from '~/components/DatabaseAdmin'
 import { pgHBALines, pgListenFor, pgReachPlan, type PGNetworkData } from '~/lib/pgNetwork'
 import { mysqlReachPlan, type MySQLNetworkData } from '~/lib/mysqlNetwork'
 import { mongoReachPlan, type MongoNetworkData } from '~/lib/mongoNetwork'
+import { mssqlReachPlan, type MSSQLNetworkData } from '~/lib/mssqlNetwork'
 import { MongoNetwork } from '~/components/mongo/MongoNetwork'
 import { StoreNetworkPanel } from '~/components/network/StoreNetwork'
 import { kafkaReachPlan, natsReachPlan, rabbitReachPlan, type KafkaNetworkData, type NatsNetworkData, type RabbitNetworkData } from '~/lib/brokerNetwork'
@@ -133,6 +134,42 @@ describe('MySQL network panel', () => {
     expect(mysqlReachPlan({ ...my, noPassRemote: ["'legacy'@'%'"] }, 'any', [], true).blocked).toMatch(/legacy/)
     expect(mysqlReachPlan({ ...my, skipNetworking: true }, 'network', [], true).blocked).toMatch(/skip-networking/)
     expect(mysqlReachPlan({ ...my, remoteUsers: [] }, 'network', [], true).steps.some((s) => s.title === 'No user may sign in from another machine yet')).toBe(true)
+  })
+})
+
+describe('SQL Server network panel', () => {
+  // What the agent read from SQL Server 2022 on Linux, listening on the
+  // loopback only (network.ipaddress = 127.0.0.1).
+  const ms: MSSQLNetworkData = {
+    bind: '127.0.0.1', next: '127.0.0.1', pendingRestart: false, port: 1433, version: '16.0.4325.4', listOK: false, ssl: true,
+    forceEncryption: false, remoteUsers: ['app'], keptIn: '/var/opt/mssql/mssql.conf', clients: 5, remote: 0, reach: 'local',
+    host: 'db-03', service: 'mssql-server.service', firewall: 'ufw', firewallActive: true,
+    addresses: [{ ip: '10.0.0.185', iface: 'eth0', prefix: '10.0.0.0/24', private: true, state: 'closed' }],
+  }
+  it('listens on every address and lets the firewall choose the machines, with a restart', async () => {
+    const ops: AdminOp[] = []
+    const admin = (async (op: AdminOp) => {
+      ops.push(op)
+      return op.kind === 'network' ? { data: ms } : { data: { network: { ...ms, reach: 'selected', bind: '*', next: '*', firewallSources: op.sources }, restarted: true } }
+    }) as Admin
+    ui(<NetworkPanel {...base} admin={admin} level="dba" engine="mssql" />)
+    await screen.findByText(/Only programs on db-03 can connect. SQL Server listens on 127.0.0.1/)
+    fireEvent.click(screen.getByRole('radio', { name: /Selected machines/ }))
+    fireEvent.change(screen.getByLabelText('Add an address or range'), { target: { value: '10.0.0.61' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.getByText(/network\.ipaddress unset/)).toBeInTheDocument()
+    expect(screen.getByText('Restart mssql-server.service')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await screen.findByText('Now: selected machines. SQL Server was restarted and listens anew.')
+    expect(ops.at(-1)).toMatchObject({ kind: 'network.set', reach: 'selected', sources: ['10.0.0.61'], restart: true })
+  })
+  it('says what stops it', () => {
+    // A list of addresses stops SQL Server starting, so there is no private-network choice.
+    expect(mssqlReachPlan(ms, 'network', [], true).blocked).toMatch(/one address or on every one/)
+    expect(mssqlReachPlan({ ...ms, noPassRemote: ['legacy'] }, 'selected', ['10.0.0.61'], true).blocked).toMatch(/legacy/)
+    expect(mssqlReachPlan({ ...ms, firewallActive: false }, 'selected', ['10.0.0.61'], true).blocked).toMatch(/no firewall is on/)
+    expect(mssqlReachPlan({ ...ms, unchangeable: 'SQL Server on Windows keeps its addresses in the registry' }, 'local', [], true).blocked).toMatch(/registry/)
+    expect(mssqlReachPlan({ ...ms, remoteUsers: ['sa'] }, 'any', [], true).steps.some((s) => s.state === 'warn' && /sa is enabled/.test(s.detail ?? ''))).toBe(true)
   })
 })
 

@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -27,7 +28,7 @@ func TestSQLServerBackupGrants(t *testing.T) {
 		{func(b *GrantBackup) { b.Job = BackupJobChecks }, "SQL Server has no checks job"},
 		{func(b *GrantBackup) { b.ConfigPath = "/etc/shadow" }, "not an admin file"},
 		{func(b *GrantBackup) { b.Name = "master" }, "not a database name"},
-		{func(b *GrantBackup) { b.Engine = EngineMySQL }, "MySQL has no drop job"},
+		{func(b *GrantBackup) { b.Engine = EngineMySQL; b.Job = BackupJobChecks }, "MySQL has no checks job"},
 		{func(b *GrantBackup) { b.Engine = EngineRedis }, "backups are not for redis"},
 		{func(b *GrantBackup) { b.Engine = ""; b.ConfigPath = "/etc/argus/mssql.conf" }, "reads no admin file"},
 	} {
@@ -40,5 +41,49 @@ func TestSQLServerBackupGrants(t *testing.T) {
 	}
 	if !ValidBackupDBName(EnginePostgres, "sales") || ValidBackupDBName(EnginePostgres, "Sales") || !ValidBackupDBName(EngineMSSQL, "Sales") {
 		t.Fatal("names")
+	}
+}
+
+// A restore to a moment (STOPAT) is SQL Server's, from a chain that ends in
+// a log backup, to a moment that has been.
+func TestRestoreStopAt(t *testing.T) {
+	part := GrantPart{BackupID: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", DataKey: "k", SHA256: strings.Repeat("a", 64), Source: "local"}
+	grant := func(engine, at string, parts int) *GrantBackup {
+		b := &GrantBackup{Job: BackupJobRestore, Engine: engine, Name: "Sales", Host: "127.0.0.1", Port: 1433, DatabaseID: "db-1",
+			BackupID: part.BackupID, DataKey: "k", SHA256: strings.Repeat("a", 64), Restore: &GrantRestore{Mode: RestoreNew, NewName: "Sales_at", Source: "local", StopAt: at}}
+		if engine == EngineMSSQL {
+			b.ConfigPath = MSSQLAdminFile
+		}
+		for i := range parts {
+			p := part
+			p.BackupID = strings.Replace(p.BackupID, "0f0f0f0f", fmt.Sprintf("0f0f0f%02d", i), 1)
+			b.Parts = append(b.Parts, p)
+			b.BackupID = p.BackupID
+		}
+		if parts > 0 {
+			b.DataKey, b.SHA256 = "", ""
+		}
+		return b
+	}
+	if err := grant(EngineMSSQL, "2026-11-06T14:30:05Z", 2).Validate(); err != nil {
+		t.Fatalf("a moment: %v", err)
+	}
+	for _, c := range []struct {
+		b    *GrantBackup
+		want string
+	}{
+		{grant(EngineMySQL, "2026-11-06T14:30:05Z", 0), "log backup after it"},
+		{func() *GrantBackup {
+			b := grant(EnginePostgres, "2026-11-06T14:30:05Z", 2)
+			b.Name, b.Restore.NewName = "sales", "sales_at"
+			return b
+		}(), "only SQL Server and MySQL"},
+		{grant(EngineMSSQL, "yesterday", 2), "not a moment"},
+		{grant(EngineMSSQL, "2999-01-01T00:00:00Z", 2), "not happened yet"},
+		{grant(EngineMSSQL, "2026-11-06T14:30:05Z", 1), "log backup after it"},
+	} {
+		if err := c.b.Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v, want %q", c.b.Restore, err, c.want)
+		}
 	}
 }

@@ -128,6 +128,16 @@ func TestMSSQLChainBacksUpAndRestoresEachMoment(t *testing.T) {
 		t.Fatalf("incremental: kind %q note %q", res.Kind, res.Note)
 	}
 	insert(3)
+	// A moment inside the next log backup: 33 is there then, and gone by
+	// the time the backup is taken.
+	insert(33)
+	var now time.Time
+	if err := root.QueryRow("SELECT SYSDATETIMEOFFSET()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	moment := now.Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(moment) + 300*time.Millisecond)
+	msExec(t, root, "DELETE FROM ["+name+"].dbo.probe WHERE id = 33")
 	i2, _ := r.dump(tunnel.BackupKindIncremental, native, i1, true)
 	insert(4)
 	diff, res := r.dump(tunnel.BackupKindDifferential, native, full, true)
@@ -163,6 +173,31 @@ func TestMSSQLChainBacksUpAndRestoresEachMoment(t *testing.T) {
 		}
 	}
 
+	// To a moment inside the last log backup (STOPAT), and not to one after
+	// it ends: SQL Server would leave the database restoring, with only a
+	// warning, so the agent checks it came online.
+	made = append(made, name+"_at", name+"_late")
+	h := r.restore(tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: name + "_at", Source: "local",
+		StopAt: moment.UTC().Format(time.RFC3339)}, "", full, i1, i2)
+	if !h.result.OK || rowsOf(name+"_at") != "1,2,3,33" {
+		t.Fatalf("restore to %s: %s at %s", moment, h.result.Error, h.result.Stage)
+	}
+	h = r.restore(tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: name + "_late", Source: "local",
+		StopAt: time.Now().UTC().Format(time.RFC3339)}, "", full, i1, i2)
+	if h.result.OK || !strings.Contains(h.result.Error, "after the last log backup ends") {
+		t.Fatalf("a moment after the log: %+v", h.result)
+	}
+	var late int
+	_ = root.QueryRow("SELECT COUNT(*) FROM sys.databases WHERE name = @p1", name+"_late").Scan(&late)
+	if late != 0 {
+		t.Fatal("a restore past the log left its database")
+	}
+	// Not from a chain that ends in a full or a differential.
+	if h = r.restore(tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: name + "_late", Source: "local",
+		StopAt: moment.UTC().Format(time.RFC3339)}, "", full, diff); h.result.OK {
+		t.Fatal("a moment after a differential restored")
+	}
+
 	// A chain out of order is refused, and leaves nothing behind.
 	made = append(made, name+"_bad")
 	if h := r.restore(tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: name + "_bad", Source: "local"}, "", i1, full); h.result.OK {
@@ -178,7 +213,7 @@ func TestMSSQLChainBacksUpAndRestoresEachMoment(t *testing.T) {
 	insert(6)
 	kept := name + tunnel.KeptMarker + "20261201t0300"
 	made = append(made, kept)
-	h := r.restore(tunnel.GrantRestore{Mode: tunnel.RestoreReplace, ApprovalID: "req-1", RenameTo: kept, Source: "local"}, "", full, diff)
+	h = r.restore(tunnel.GrantRestore{Mode: tunnel.RestoreReplace, ApprovalID: "req-1", RenameTo: kept, Source: "local"}, "", full, diff)
 	if !h.result.OK || h.result.RenamedTo != kept || rowsOf(name) != "1,2,3,4" || rowsOf(kept) != "1,2,3,4,5,6" {
 		t.Fatalf("replace: %+v", h.result)
 	}

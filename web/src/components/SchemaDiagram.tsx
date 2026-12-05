@@ -8,7 +8,7 @@ import { FS } from '~/theme'
 import type { Collect } from '~/components/DatabaseAdmin'
 import {
   BOX_W, HEAD_H, MAX_ROWS, ROW_H, boxHeight, buildErd, columnY, erdColumnsSQL, erdIndexesSQL, erdLinksSQL,
-  erdTablesSQL, layout, neighbours, shownTables, type Erd, type Positions,
+  erdTablesSQL, layout, neighbours, shownTables, type Erd, type ErdDialect, type Positions,
 } from '~/lib/erd'
 import { bytes } from '~/components/primitives'
 
@@ -21,6 +21,16 @@ saved as a picture without anything from outside the page.
 */
 
 const q = (n: string) => (/^[a-z_][a-z0-9_]*$/.test(n) ? n : `"${n.replace(/"/g, '""')}"`)
+
+/** "Query this table" in the engine's own words. */
+export function firstRowsSQL(dialect: ErdDialect, schema: string, table: string): string {
+  if (dialect === 'mysql') return `SELECT * FROM \`${table.replace(/`/g, '``')}\` LIMIT 100;`
+  if (dialect === 'mssql') return `SELECT TOP (100) * FROM [${schema.replace(/]/g, ']]')}].[${table.replace(/]/g, ']]')}];`
+  return `SELECT * FROM ${q(schema)}.${q(table)} LIMIT 100;`
+}
+
+/** The schema to open on: Postgres's public, SQL Server's dbo, else the first. */
+const firstSchema = (schemas: string[]) => (['public', 'dbo'].find((n) => schemas.includes(n)) ?? schemas[0] ?? 'public')
 const FOCUS_OVER = 14
 
 function loadPositions(key: string): Positions {
@@ -40,8 +50,10 @@ function savePositions(key: string, p: Positions): void {
   }
 }
 
-export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, onShowIndexes }: {
+export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, onShowIndexes, dialect = 'postgres' }: {
   databaseId: string
+  /** Whose catalogue to read: MySQL's schema is the session's database. */
+  dialect?: ErdDialect
   schemas: string[]
   collect: Collect
   narrow: boolean
@@ -49,7 +61,7 @@ export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, o
   /** Opens the Indexes page at a table. */
   onShowIndexes?: (target: { table: string }) => void
 }) {
-  const [schema, setSchema] = useState(() => (schemas.includes('public') ? 'public' : schemas[0] ?? 'public'))
+  const [schema, setSchema] = useState(() => firstSchema(schemas))
   const [erd, setErd] = useState<Erd | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
@@ -59,7 +71,7 @@ export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, o
   const [full, setFull] = useState(false)
 
   useEffect(() => {
-    if (!schemas.includes(schema) && schemas.length) setSchema(schemas.includes('public') ? 'public' : schemas[0]!)
+    if (!schemas.includes(schema) && schemas.length) setSchema(firstSchema(schemas))
   }, [schemas, schema])
 
   useEffect(() => {
@@ -67,9 +79,9 @@ export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, o
     setErd(null)
     setError(null)
     void (async () => {
-      const t = await collect(erdTablesSQL(schema), 2000)
-      const c = t.error ? t : await collect(erdColumnsSQL(schema), 60000)
-      const l = c.error ? c : await collect(erdLinksSQL(schema), 20000)
+      const t = await collect(erdTablesSQL(schema, dialect), 2000)
+      const c = t.error ? t : await collect(erdColumnsSQL(schema, dialect), 60000)
+      const l = c.error ? c : await collect(erdLinksSQL(schema, dialect), 20000)
       if (gone) return
       const err = t.error ?? c.error ?? l.error
       if (err) {
@@ -96,7 +108,7 @@ export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, o
       }
     })()
     return () => { gone = true }
-  }, [collect, schema])
+  }, [collect, schema, dialect])
 
   const focusOn = (id: string) => {
     setFocus(id)
@@ -152,7 +164,7 @@ export function SchemaDiagram({ databaseId, schemas, collect, narrow, onQuery, o
       storeKey={`argus.erd.${databaseId}.${schema}${shownFocus ? '' : '.all'}`} height={h} name={`${schema}-diagram`} />
   )
   const side = selected && erd.byId.get(selected) ? (
-    <TableDetail erd={erd} id={selected} schema={schema} collect={collect} narrow={narrow}
+    <TableDetail dialect={dialect} erd={erd} id={selected} schema={schema} collect={collect} narrow={narrow}
       onFocus={() => focusOn(selected)} onQuery={onQuery} onPick={(id) => setSelected(id)} onShowIndexes={onShowIndexes} />
   ) : null
 
@@ -216,8 +228,8 @@ function rowsText(n: number): string {
   return `${n} rows`
 }
 
-function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPick, onShowIndexes }: {
-  erd: Erd; id: string; schema: string; collect: Collect; narrow: boolean
+function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPick, onShowIndexes, dialect }: {
+  erd: Erd; id: string; schema: string; collect: Collect; narrow: boolean; dialect: ErdDialect
   onFocus: () => void; onQuery: (sql: string, name: string) => void; onPick: (id: string) => void
   onShowIndexes?: (target: { table: string }) => void
 }) {
@@ -226,11 +238,11 @@ function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPic
   useEffect(() => {
     let gone = false
     setIndexes(null)
-    void collect(erdIndexesSQL(schema, t.name), 200).then((r) => {
+    void collect(erdIndexesSQL(schema, t.name, dialect), 200).then((r) => {
       if (!gone) setIndexes(r.error ? [] : r.rows.map((x) => ({ name: x[0] ?? '', def: (x[1] ?? '').replace(/^.*? USING /, '') })))
     })
     return () => { gone = true }
-  }, [collect, schema, t.name])
+  }, [collect, schema, t.name, dialect])
   const outgoing = erd.links.filter((l) => l.from === id)
   const incoming = erd.links.filter((l) => l.to === id)
   const head = (s: string) => <Text size={FS.micro} c="dimmed" tt="uppercase" fw={600} mt="sm" mb={4} style={{ letterSpacing: '.06em' }}>{s}</Text>
@@ -278,7 +290,7 @@ function TableDetail({ erd, id, schema, collect, narrow, onFocus, onQuery, onPic
         </>
       )}
       <Stack gap="xs" mt="md">
-        <Button size="xs" onClick={() => onQuery(`SELECT * FROM ${q(schema)}.${q(t.name)} LIMIT 100;`, t.name)}>
+        <Button size="xs" onClick={() => onQuery(firstRowsSQL(dialect, schema, t.name), t.name)}>
           Query {t.name} in a new tab
         </Button>
         <Button size="xs" variant="default" leftSection={<IconFocus2 size={14} />} onClick={onFocus}

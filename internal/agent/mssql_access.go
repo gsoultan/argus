@@ -128,6 +128,9 @@ func (s *mssqlSession) adminOp(ctx context.Context, req tunnel.PGRequest) error 
 	if op == nil || op.Kind == "" {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "there is no operation to run"})
 	}
+	if op.Kind == tunnel.AdminNetwork || op.Kind == tunnel.AdminNetworkSet {
+		return s.network(ctx, req)
+	}
 	if !tunnel.MSSQLAdminKind(op.Kind) {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "extensions and replication are Postgres's"})
 	}

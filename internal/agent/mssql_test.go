@@ -48,7 +48,7 @@ func msTest(t *testing.T) (pw string, port int) {
 // msRoot is the test's own administrator connection.
 func msRoot(t *testing.T, pw string, port int) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlserver", mssqlDSN("127.0.0.1", port, "sa", pw, "master"))
+	db, err := mssqlOpen("127.0.0.1", port, "sa", pw, "master")
 	if err != nil {
 		t.Fatal(err)
 	}

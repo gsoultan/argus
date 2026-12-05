@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	_ "github.com/microsoft/go-mssqldb"
+	_ "github.com/gsoultan/caduceus/mssql/stdlib"
 
 	"github.com/gsoultan/argus/internal/agent"
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -76,7 +76,7 @@ func TestMSSQLSessionThroughTheTunnel(t *testing.T) {
 	}
 	u0 := url.URL{Scheme: "sqlserver", User: url.UserPassword("sa", pw), Host: "127.0.0.1:" + strconv.Itoa(port),
 		RawQuery: "database=master&encrypt=false&TrustServerCertificate=true"}
-	root, err := sql.Open("sqlserver", u0.String())
+	root, err := sql.Open("caduceus-sqlserver", u0.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +189,15 @@ func TestMSSQLSessionThroughTheTunnel(t *testing.T) {
 	}
 	if a := ask(tunnel.PGRequest{ID: 3, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminExtensionList}}); a.Type != "error" {
 		t.Fatalf("admin on sql server: %+v", a)
+	}
+	// The relay used to refuse every admin request that was not Postgres's
+	// or MySQL's, so each SQL Server Manage panel answered "extensions and
+	// replication are Postgres's" before the agent saw it.
+	if a := ask(tunnel.PGRequest{ID: 6, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminMSActivity}}); a.Type != "admin" {
+		t.Fatalf("SQL Server's own admin read was refused in the relay: %+v", a)
+	}
+	if a := ask(tunnel.PGRequest{ID: 7, Op: "admin", Admin: &tunnel.PGAdminOp{Kind: tunnel.AdminNetwork}}); a.Type != "admin" {
+		t.Fatalf("which machines can connect, through the relay: %+v", a)
 	}
 	var n int
 	_ = root.QueryRow("SELECT COUNT(*) FROM argus_t_ctl.dbo.items").Scan(&n)
