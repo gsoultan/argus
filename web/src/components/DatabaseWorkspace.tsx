@@ -298,9 +298,9 @@ const DEFAULT_H = { wide: 170, narrow: 110 }
 
 /*
 MySQL, MariaDB and SQL Server open this workspace too: the session speaks the
-same frames, and Explain speaks each engine's own (explainOther.ts). What
-is Postgres's alone -- the diagram, generating SQL from the tree, the query
-builder, dry runs -- reads Postgres's catalogue or writes Postgres's
+same frames, and Explain speaks each engine's own (explainOther.ts), as the
+diagram reads each one's catalogue (lib/erd.ts). What is Postgres's alone --
+generating SQL from the tree, the query builder, dry runs -- reads Postgres's catalogue or writes Postgres's
 dialect, so it is left out for them rather than shown working wrongly. The tree quotes names with backticks on MySQL and
 brackets on SQL Server.
 */
@@ -1643,7 +1643,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'diagram' && (
           <Box style={{ flex: 1, minHeight: narrow ? 0 : 0 }}>
             {schemaNames === null ? <Loader size={14} m="md" /> : (
-              <SchemaDiagram databaseId={database.id} schemas={schemaNames} collect={collect} narrow={narrow}
+              <SchemaDiagram dialect={dialect} databaseId={database.id} schemas={schemaNames} collect={collect} narrow={narrow}
                 onQuery={(text, name) => { const k = openTab({ sql: text, name, named: true }); setView('query'); if (k) run(text, k) }}
                 onShowIndexes={showIndexes} />
             )}
@@ -2284,7 +2284,7 @@ export function railFor(dialect: Dialect): RailItem[] {
       : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,
-    ...(dialect === 'postgres' ? [WORK_DIAGRAM] : []),
+    WORK_DIAGRAM,
     ...manage.map((m) => ({ key: m.key, label: m.label, icon: m.icon, hint: m.hint, dba: m.dba, group: m.group })),
   ]
 }

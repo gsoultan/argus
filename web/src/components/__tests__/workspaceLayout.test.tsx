@@ -201,7 +201,19 @@ describe('MySQL workspace', () => {
   it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Activity & locks', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Network'])
+    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Network'])
+  })
+
+  it('draws the Diagram from MySQL’s own catalogue, on the session’s database', async () => {
+    // The Diagram was Postgres's alone: its statements read pg_class.
+    const ws = await open('read', { ...db, engine: 'mysql', port: 3306, dbname: 'shop' }, undefined, [{ name: 'shop', kind: 'schema' }])
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Database' })).getByRole('button', { name: 'Diagram' }))
+    await waitFor(() => expect(ws.sent.filter((r) => r.op === 'schema' && r.kind === 'schemas').length).toBeGreaterThan(1))
+    for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'schemas')) ws.answer({ id: r.id, type: 'schema', objects: [{ name: 'shop', kind: 'schema' }] })
+    await waitFor(() => expect(ws.sent.some((r) => r.op === 'run' && String(r.sql).includes('information_schema.TABLES'))).toBe(true))
+    const sql = String(ws.sent.find((r) => r.op === 'run' && String(r.sql).includes('information_schema.TABLES'))!.sql)
+    expect(sql).toContain("TABLE_SCHEMA = 'shop'")
+    expect(ws.sent.some((r) => r.op === 'run' && String(r.sql).includes('pg_class'))).toBe(false)
   })
 })
 
@@ -226,11 +238,12 @@ describe('SQL Server workspace', () => {
     await waitFor(() => expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'objects' && r.schema === 'dbo')).toBe(true))
     expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'objects' && r.schema === 'sales')).toBe(false)
 
-    // SQL Server's own panels, no Diagram; each but Change capture and Backups at DBA only.
+    // SQL Server's own panels, and the Diagram from its catalogue; each but
+    // Change capture and Backups at DBA only.
     const rail = () => screen.getByRole('navigation', { name: 'Database' })
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
-      'Query', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups',
+      'Query', 'Diagram', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups',
       'Agent jobs', 'Replication', 'Logins & access', 'Settings', 'Network', 'Tuning',
     ])
     expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(10)
