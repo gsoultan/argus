@@ -6,8 +6,8 @@ import { IconKey, IconPlus, IconX } from '@tabler/icons-react'
 import { FS } from '~/theme'
 import type { Collect } from '~/components/DatabaseAdmin'
 import {
-  COLUMNS_SQL, FKS_SQL, TABLES_SQL, addedKeys, buildSQL, isJSON, jsonKeysSQL, nextAlias, paramFor, parseFks, refLabel, tableName,
-  type Aggregate, type BColumn, type BQuery, type BRef, type BTable, type FilterOp, type ForeignKeyRef,
+  addedKeys, buildSQL, catalogue, isJSON, nextAlias, paramFor, parseFks, refLabel,
+  type Aggregate, type BColumn, type BQuery, type BRef, type BTable, type BuilderDialect, type FilterOp, type ForeignKeyRef,
 } from '~/lib/queryBuilder'
 
 /*
@@ -15,6 +15,8 @@ The visual query builder. Pick a table, join others along their foreign
 keys, tick the columns (or keys inside a JSON column) to show, add filters,
 summarize, sort; the SELECT it writes opens in a new tab with a field for
 each filter's value. It only reads the catalogue to offer the choices.
+On MySQL, MariaDB and SQL Server it writes their SQL; the results are read
+only there, so Keep rows editable is not offered.
 */
 
 interface TableInfo { columns: BColumn[]; fks: ForeignKeyRef[]; keys: Record<string, string[]> }
@@ -33,8 +35,11 @@ const tkey = (t: BTable) => `${t.schema}.${t.name}`
 const enc = (r: BRef) => `${r.alias}|${r.column}|${r.key ?? ''}`
 const dec = (s: string): BRef => { const [alias, column, key] = s.split('|'); return { alias: alias!, column: column!, key: key || undefined } }
 
-export function QueryBuilder({ collect, start, narrow, onClose, onOpen }: {
+const ENGINE: Record<BuilderDialect, string> = { postgres: 'Postgres', mysql: 'MySQL', mssql: 'SQL Server' }
+
+export function QueryBuilder({ collect, start, narrow, onClose, onOpen, dialect = 'postgres' }: {
   collect: Collect
+  dialect?: BuilderDialect
   start?: BTable
   narrow: boolean
   onClose: () => void
@@ -44,23 +49,32 @@ export function QueryBuilder({ collect, start, narrow, onClose, onOpen }: {
   const [info, setInfo] = useState<Record<string, TableInfo>>({})
   const [error, setError] = useState<string | null>(null)
   const [q, setQ] = useState<BQuery | null>(null)
+  const cat = useMemo(() => catalogue(dialect), [dialect])
+  const refused = `${ENGINE[dialect]} refused it`
+  const pgOnly = dialect === 'postgres'
 
   useEffect(() => {
-    void collect(TABLES_SQL, 2000).then((r) => {
-      if (r.error) setError(r.error.error ?? 'Postgres refused it')
+    void collect(cat.tables.sql, 2000, cat.tables.params).then((r) => {
+      if (r.error) setError(r.error.error ?? refused)
       else setTables(r.rows.map((x) => ({ schema: x[0] ?? '', name: x[1] ?? '' })))
     })
-  }, [collect])
+  }, [collect, cat]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Postgres reads both at once; the other engines' sessions answer one
+  // statement at a time, so there they go one after the other.
   const load = useCallback(async (t: BTable) => {
     if (info[tkey(t)]) return
-    const [c, f] = await Promise.all([collect(COLUMNS_SQL, 2000, [tableName(t)]), collect(FKS_SQL, 500, [tableName(t)])])
-    if (c.error) { setError(c.error.error ?? 'Postgres refused it'); return }
+    const cr = cat.columns(t)
+    const fr = cat.fks(t)
+    const [c, f] = pgOnly
+      ? await Promise.all([collect(cr.sql, 2000, cr.params), collect(fr.sql, 500, fr.params)])
+      : [await collect(cr.sql, 2000, cr.params), await collect(fr.sql, 500, fr.params)]
+    if (c.error) { setError(c.error.error ?? refused); return }
     setInfo((m) => ({ ...m, [tkey(t)]: { columns: c.rows.map((x) => ({ name: x[0] ?? '', type: x[1] ?? '', pk: x[2] === 'true' })), fks: f.error ? [] : parseFks(f.rows), keys: {} } }))
-  }, [collect, info])
+  }, [collect, info, cat, refused, pgOnly])
 
   const pickBase = useCallback((t: BTable) => {
-    setQ({ base: t, joins: [], columns: [], measures: [], filters: [], sort: [], limit: 100, editable: true })
+    setQ({ base: t, joins: [], columns: [], measures: [], filters: [], sort: [], limit: 100, editable: pgOnly, dialect })
     void load(t)
   }, [load])
   useEffect(() => { if (start) pickBase(start) }, [start]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -69,8 +83,9 @@ export function QueryBuilder({ collect, start, narrow, onClose, onOpen }: {
   const aliases = useMemo(() => (q ? [{ alias: 't0', table: q.base }, ...q.joins.map((j) => ({ alias: j.alias, table: j.forward ? j.fk.to : j.fk.from }))] : []), [q])
 
   const loadKeys = async (t: BTable, column: string) => {
-    const r = await collect(jsonKeysSQL(t, column), 200)
-    if (r.error) { setError(r.error.error ?? 'Postgres refused it'); return }
+    const kr = cat.jsonKeys(t, column)
+    const r = await collect(kr.sql, 200, kr.params)
+    if (r.error) { setError(r.error.error ?? refused); return }
     setInfo((m) => ({ ...m, [tkey(t)]: { ...m[tkey(t)]!, keys: { ...m[tkey(t)]!.keys, [column]: r.rows.map((x) => x[0] ?? '').filter(Boolean) } } }))
   }
 
@@ -141,7 +156,7 @@ export function QueryBuilder({ collect, start, narrow, onClose, onOpen }: {
             {aliases.map(({ alias, table }) => {
               const ti = info[tkey(table)]
               if (!ti) return <Text key={alias} size={FS.micro} c="dimmed">Reading {tkey(table)}…</Text>
-              const jsonCols = ti.columns.filter((c) => isJSON(c.type))
+              const jsonCols = ti.columns.filter((c) => isJSON(c.type, dialect))
               return (
                 <Box key={alias}>
                   <MultiSelect size="xs" label={aliases.length > 1 ? `${tkey(table)} (${alias})` : 'Columns'} placeholder="Every column" searchable clearable
@@ -163,7 +178,7 @@ export function QueryBuilder({ collect, start, narrow, onClose, onOpen }: {
               )
             })}
 
-            <Box>
+            {pgOnly && <Box>
               <Switch size="xs" label="Keep rows editable" checked={Boolean(q.editable) && !summarized} disabled={summarized}
                 onChange={(e) => { const editable = e.currentTarget.checked; set((x) => ({ ...x, editable })) }}
                 description={summarized
@@ -177,7 +192,7 @@ export function QueryBuilder({ collect, start, narrow, onClose, onOpen }: {
                   <Text size={FS.micro} c="dimmed">Adds {keys.map((k) => (aliases.length > 1 ? `${k.alias}.${k.column}` : k.column)).join(', ')} to name each row.</Text>
                 </Group>
               )}
-            </Box>
+            </Box>}
 
             <Divider label="Only rows where" labelPosition="left" />
             {q.filters.map((f, i) => (

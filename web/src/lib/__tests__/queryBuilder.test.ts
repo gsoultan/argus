@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addedKeys, buildSQL, jsonKeySources, paramFor, parseFks, refSQL, type BQuery, type ForeignKeyRef } from '~/lib/queryBuilder'
+import { addedKeys, buildSQL, catalogue, isJSON, jsonKeySources, paramFor, parseFks, quoteName, refSQL, type BQuery, type ForeignKeyRef } from '~/lib/queryBuilder'
 
 const orders = { schema: 'public', name: 'orders' }
 const customers = { schema: 'public', name: 'customers' }
@@ -89,5 +89,82 @@ describe('query builder SQL', () => {
   it('reads foreign keys from the catalogue rows', () => {
     expect(parseFks([['k', 'public', 'orders', '["a","b"]', 'public', 'c', '["x","y"]']])[0])
       .toEqual({ name: 'k', from: orders, fromCols: ['a', 'b'], to: { schema: 'public', name: 'c' }, toCols: ['x', 'y'] })
+  })
+})
+
+/*
+MySQL, MariaDB and SQL Server. The statements below were run on MariaDB
+10.11, MySQL 8.0.46 and SQL Server 2022 against an orders table with a
+two-column key, a foreign key to customers and a JSON column, and the
+catalogue rows in the component test are what they answered.
+*/
+describe('query builder SQL on MySQL and SQL Server', () => {
+  const my = { schema: 'shop', name: 'orders' }
+  const myCustomers = { schema: 'shop', name: 'customers' }
+  const myFk: ForeignKeyRef = { name: 'fk_c', from: my, fromCols: ['cust'], to: myCustomers, toCols: ['id'] }
+  const summary = (dialect: 'mysql' | 'mssql'): BQuery => ({
+    dialect, base: my, joins: [{ on: 't0', fk: myFk, forward: true, kind: 'left', alias: 't1' }],
+    columns: [{ alias: 't1', column: 'name' }],
+    measures: [{ fn: 'count' }, { fn: 'sum', ref: { alias: 't0', column: 'meta', key: 'total' } }],
+    filters: [{ ref: { alias: 't1', column: 'name' }, op: 'contains', param: 'name' }, { ref: { alias: 't0', column: 'meta', key: 'a.b' }, op: 'is null', param: 'x' }],
+    sort: [{ by: 1, desc: true }], limit: 10, editable: true,
+  })
+
+  it('writes MySQL: backticks, JSON_EXTRACT, CONCAT for a match, LIMIT', () => {
+    expect(buildSQL(summary('mysql'), { 'shop.orders': ['id'] })).toBe([
+      'SELECT t1.`name` AS `name`,',
+      '       count(*) AS `count`,',
+      `       sum(JSON_UNQUOTE(JSON_EXTRACT(t0.\`meta\`, '$."total"'))) AS \`sum_meta_total\``,
+      'FROM `shop`.`orders` t0',
+      'LEFT JOIN `shop`.`customers` t1 ON t1.`id` = t0.`cust`',
+      `WHERE CAST(t1.\`name\` AS CHAR) LIKE CONCAT('%', :name, '%')`,
+      `  AND JSON_UNQUOTE(JSON_EXTRACT(t0.\`meta\`, '$."a"."b"')) IS NULL`,
+      'GROUP BY 1',
+      'ORDER BY 2 DESC',
+      'LIMIT 10;',
+    ].join('\n'))
+  })
+
+  it('writes SQL Server: brackets, JSON_VALUE, TOP, and groups by expression', () => {
+    expect(buildSQL(summary('mssql'))).toBe([
+      'SELECT TOP (10) t1.[name] AS [name],',
+      '       count(*) AS [count],',
+      `       sum(TRY_CAST(JSON_VALUE(t0.[meta], N'$."total"') AS decimal(38, 10))) AS [sum_meta_total]`,
+      'FROM [shop].[orders] t0',
+      'LEFT JOIN [shop].[customers] t1 ON t1.[id] = t0.[cust]',
+      `WHERE CAST(t1.[name] AS nvarchar(max)) LIKE N'%' + :name + N'%'`,
+      `  AND JSON_VALUE(t0.[meta], N'$."a"."b"') IS NULL`,
+      'GROUP BY t1.[name]',
+      'ORDER BY 2 DESC;',
+    ].join('\n'))
+  })
+
+  it('keeps no rows editable: the grid writes back on Postgres only', () => {
+    const q: BQuery = { ...summary('mysql'), measures: [], columns: [{ alias: 't0', column: 'meta', key: 'tier' }] }
+    expect(addedKeys(q, { 'shop.orders': ['id'] })).toEqual([])
+    expect(jsonKeySources(q)).toEqual({})
+    expect(buildSQL(q)).not.toContain('argus:json')
+  })
+
+  it('quotes names and JSON keys so neither can end the quoting', () => {
+    expect(quoteName('a`b', 'mysql')).toBe('`a``b`')
+    expect(quoteName('a]b', 'mssql')).toBe('[a]]b]')
+    expect(refSQL({ alias: 't0', column: 'm', key: `it's"\\` }, 'mysql')).toBe(`JSON_UNQUOTE(JSON_EXTRACT(t0.\`m\`, '$."it''s\\\\"\\\\\\\\"'))`)
+    expect(refSQL({ alias: 't0', column: 'm', key: `it's` }, 'mssql')).toBe(`JSON_VALUE(t0.[m], N'$."it''s"')`)
+  })
+
+  it('reads the catalogue with the schema and table as parameters', () => {
+    expect(catalogue('mysql').columns(my)).toMatchObject({ params: ['shop', 'orders'] })
+    expect(catalogue('mysql').fks(my).sql).toContain('information_schema.KEY_COLUMN_USAGE')
+    expect(catalogue('mssql').columns(my).sql).toContain('OBJECT_ID(QUOTENAME($1) + N\'.\' + QUOTENAME($2))')
+    expect(catalogue().columns(orders)).toEqual({ sql: expect.stringContaining('$1::regclass'), params: ['public.orders'] })
+    expect(catalogue('mysql').jsonKeys(my, 'meta').sql).toContain('JSON_TABLE(JSON_KEYS(s.j)')
+  })
+
+  it('offers JSON keys for json columns, and jsonb on Postgres only', () => {
+    expect(isJSON('jsonb')).toBe(true)
+    expect(isJSON('json', 'mysql')).toBe(true)
+    expect(isJSON('jsonb', 'mysql')).toBe(false)
+    expect(isJSON('longtext', 'mysql')).toBe(false)
   })
 })

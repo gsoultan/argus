@@ -306,6 +306,13 @@ so the relay's `pgSkipGate` asks approval for the same text where changes wait.
   the same columns in the same order, flags as 't'/'f', so `buildErd` does
   not know the engine. SQL Server's column lists use FOR XML PATH ... TYPE,
   which needs QUOTED_IDENTIFIER ON (drivers set it; plain sqlcmd needs -I).
+- **Query builder** (`web/src/lib/queryBuilder.ts`): `BQuery.dialect` picks
+  the SQL. MySQL/MariaDB: backticks, JSON_UNQUOTE(JSON_EXTRACT), LIMIT.
+  SQL Server: brackets, JSON_VALUE, TOP (n), GROUP BY expressions (it
+  refuses positions). `catalogue(dialect)` holds the reads; their $1/$2 are
+  turned into ? or @pN by the agent. Keep rows editable is Postgres only
+  (`canEdit`): the grid writes back there only. MariaDB stores JSON as
+  longtext, so its JSON columns are not offered for keys.
 
 ## Check before it runs, and the guard (2026-11)
 

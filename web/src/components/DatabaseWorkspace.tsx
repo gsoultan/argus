@@ -1484,7 +1484,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             <Menu.Dropdown>
               <Menu.Item leftSection={<IconPlayerStop size={14} />} onClick={cancel} disabled={!runningHere && !waitingHere}>Cancel</Menu.Item>
               <Menu.Item leftSection={<IconIndentIncrease size={14} />} onClick={format} disabled={!sql.trim()}>Format</Menu.Item>
-              {!notPg && <Menu.Item leftSection={<IconAdjustmentsHorizontal size={14} />} onClick={() => setBuilding({})}>Build a query</Menu.Item>}
+              <Menu.Item leftSection={<IconAdjustmentsHorizontal size={14} />} onClick={() => setBuilding({})}>Build a query</Menu.Item>
               <Menu.Item leftSection={<IconDownload size={14} />} onClick={exportCsv} disabled={!result || result.rows.length === 0}>Export CSV</Menu.Item>
               <Menu.Divider />
               <Box px="sm" py={6}><Group gap={6}><Text size={FS.micro} c="dimmed">Show up to</Text>{rowLimit}</Group></Box>
@@ -1505,13 +1505,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
               <IconIndentIncrease size={15} />
             </ActionIcon>
           </Tooltip>
-          {!notPg && (
-            <Tooltip label="Build a query by picking tables and columns" withinPortal>
-              <ActionIcon size={30} variant="subtle" color="slate" onClick={() => setBuilding({})} aria-label="Build">
-                <IconAdjustmentsHorizontal size={15} />
-              </ActionIcon>
-            </Tooltip>
-          )}
+          <Tooltip label="Build a query by picking tables and columns" withinPortal>
+            <ActionIcon size={30} variant="subtle" color="slate" onClick={() => setBuilding({})} aria-label="Build">
+              <IconAdjustmentsHorizontal size={15} />
+            </ActionIcon>
+          </Tooltip>
           <Tooltip label="Cancel the running statement" withinPortal>
             <ActionIcon size={30} variant="subtle" color="slate" onClick={cancel} disabled={!runningHere && !waitingHere} aria-label="Cancel">
               <IconPlayerStop size={15} />
@@ -1759,7 +1757,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       {importing && <ImportData target={importing} narrow={Boolean(narrow)} onClose={() => setImporting(null)} run={runImport} />}
       {building && (
         <Suspense fallback={null}>
-          <QueryBuilder collect={collect} start={building.start} narrow={Boolean(narrow)} onClose={() => setBuilding(null)}
+          <QueryBuilder collect={collect} dialect={dialect} start={building.start} narrow={Boolean(narrow)} onClose={() => setBuilding(null)}
             onOpen={(text, name) => { setBuilding(null); if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         </Suspense>
       )}

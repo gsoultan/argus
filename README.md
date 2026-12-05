@@ -132,6 +132,10 @@ Postgres's own local socket.
   warns when `event_scheduler` is off, and turns one on or off with `ALTER
   EVENT … ENABLE|DISABLE`. A check and a change each wait for approval where
   changes do; a table or event not in this database is refused.
+  MySQL, MariaDB and SQL Server also have the *Diagram* and *Build a
+  query*: the builder reads each engine's own catalogue as the person's role
+  and writes its SQL (backticks and `LIMIT`, or brackets and `TOP`), with
+  filter values sent as parameters. Its results are read only there.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
