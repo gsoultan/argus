@@ -272,6 +272,8 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
       && !['mysql', 'sys', 'information_schema', 'performance_schema'].includes(n.toLowerCase())
     : engine === 'mssql' ? n.length > 0 && n.length <= 63 && n.trim() === n && !/[\x00-\x1f\x7f]/.test(n)
       && !['master', 'model', 'msdb', 'tempdb', 'distribution'].includes(n.toLowerCase())
+    : engine === 'clickhouse' ? n.length > 0 && n.length <= 63 && n.trim() === n && !/[/\\.`\x00-\x1f\x7f]/.test(n)
+      && !['system', 'information_schema'].includes(n.toLowerCase())
     : engine === 'redis' ? /^\d{1,4}$/.test(n)
     : engine === 'mongodb' ? n.length > 0 && new TextEncoder().encode(n).length < 64 && !/[/\\. "$*<>:|?\x00]/.test(n) && !['admin', 'local', 'config'].includes(n)
     : engine === 'kafka' ? /^(\*|[A-Za-z0-9._-]{1,63})$/.test(n) && n !== '.' && n !== '..'
@@ -303,7 +305,7 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
             : viaPooler?.host ? { host: viaPooler.host } : {}),
           ...(engine === 'postgres' ? { poolerPort: Number(poolerPort) || 0 } : {}),
           ...(engine === 'redis' ? { configPath: configPath.trim() || info.defaults.configPath } : {}),
-          ...((engine === 'mysql' || engine === 'mssql' || engine === 'mongodb' || engine === 'kafka' || engine === 'nats') && configPath.trim() ? { configPath: configPath.trim() } : {}),
+          ...((engine === 'mysql' || engine === 'mssql' || engine === 'clickhouse' || engine === 'mongodb' || engine === 'kafka' || engine === 'nats') && configPath.trim() ? { configPath: configPath.trim() } : {}),
         })
         added.push(n)
       }
@@ -441,7 +443,7 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
                     const off = Boolean(d.added) || redisAdded
                     const meta = d.added ? null
                       : engine === 'postgres' ? [d.owner && `owner ${d.owner}`, d.bytes ? bytes(d.bytes) : ''].filter(Boolean).join(' · ')
-                      : engine === 'mysql' || engine === 'mssql' ? (d.bytes ? bytes(d.bytes) : '')
+                      : engine === 'mysql' || engine === 'mssql' || engine === 'clickhouse' ? (d.bytes ? bytes(d.bytes) : '')
                       : engine === 'redis' ? `${(d.keys ?? 0).toLocaleString()} keys`
                       : engine === 'mongodb' && d.bytes ? bytes(d.bytes)
                       : ''
@@ -472,6 +474,7 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
                 {engine === 'postgres' && 'Template databases and the postgres maintenance database are left out. '}
                 {engine === 'mysql' && 'MySQL’s own schemas (mysql, sys, information_schema, performance_schema) are left out. '}
                 {engine === 'mssql' && 'SQL Server’s own databases (master, model, msdb, tempdb, distribution) are left out. '}
+                {engine === 'clickhouse' && 'ClickHouse’s own databases (system, information_schema) are left out. '}
                 {engine === 'nats' && 'Each account comes from a line in the signing key file on the server. '}
                 {engine === 'redis' && (redisAdded ? 'This Redis is already in Argus; one entry covers every db. ' : 'Pick the db sessions open in; SELECT moves between them. ')}
                 {ans?.truncated && 'Only the first 500 are listed. '}
@@ -514,7 +517,7 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
               value={host} onChange={(e) => setHost(e.currentTarget.value)}
               description={engine === 'kafka' ? 'On this server: a SASL listener with SCRAM, and an authorizer on the cluster.'
                 : engine === 'nats' ? 'On this server, on loopback: nats-server in operator mode (accounts and users made with nsc).'
-                : engine === 'mssql' ? 'On this server, on loopback: 127.0.0.1, ::1 or localhost.'
+                : engine === 'mssql' || engine === 'clickhouse' ? 'On this server, on loopback: 127.0.0.1, ::1 or localhost.'
                 : engine !== 'rabbitmq' ? 'On this server: 127.0.0.1, or the path of its unix socket.'
                 : 'On this server, with the management plugin on (rabbitmq-plugins enable rabbitmq_management).'} />
           )}
@@ -535,6 +538,11 @@ export function AddDatabase({ asset, opened, onClose, initialEngine, initialPort
             <TextInput label="Admin file" placeholder={info.defaults.configPath} value={configPath}
               onChange={(e) => setConfigPath(e.currentTarget.value)}
               description="A file on the server, readable by root only, with user = and password = for a sysadmin login such as sa. The agent reads it there to give each person their own login for their session; the password never leaves the server and is never stored in Argus." />
+          )}
+          {engine === 'clickhouse' && (
+            <TextInput label="Admin file" placeholder={info.defaults.configPath} value={configPath}
+              onChange={(e) => setConfigPath(e.currentTarget.value)}
+              description="A file on the server, readable by root only, with user = and password = for a ClickHouse user that may create users and grant (access_management on). Without it the agent tries the default user with no password, as a fresh install comes. The password never leaves the server and is never stored in Argus." />
           )}
           {engine === 'mongodb' && (
             <TextInput label="Admin file" placeholder={info.defaults.configPath} value={configPath}

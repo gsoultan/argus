@@ -355,6 +355,13 @@ func (c *GrantCreate) Validate() error {
 		default:
 			return errors.New("the recovery model is FULL, BULK_LOGGED or SIMPLE")
 		}
+	case EngineClickHouse:
+		if !ValidClickHouseDB(c.Name) {
+			return errors.New("the database name must be 1 to 63 characters, not one of ClickHouse's own, with no / \\ . or ` and no surrounding spaces")
+		}
+		if strings.HasPrefix(c.Name, TestDBPrefix) {
+			return errors.New(TestDBPrefix + " names are kept for Argus's restore tests")
+		}
 	case EngineKafka:
 		if !ValidKafkaTopic(c.Name) {
 			return errors.New("a topic is 1 to 249 letters, digits, . _ or -")
@@ -391,6 +398,10 @@ func validOwnedName(engine, n string) error {
 	case EngineMongoDB:
 		if !ValidMongoDB(n) {
 			return errors.New("that is not a MongoDB database Argus can change")
+		}
+	case EngineClickHouse:
+		if !ValidClickHouseDB(n) {
+			return errors.New("that is not a ClickHouse database Argus can change")
 		}
 	}
 	return nil
@@ -590,6 +601,8 @@ func CreateDBPlan(c GrantCreate) []string {
 			return out
 		}
 		return []string{s}
+	case EngineClickHouse:
+		return []string{"CREATE DATABASE " + ClickHouseIdent(c.Name)}
 	case EngineMongoDB:
 		m := c.Mongo
 		if m == nil {

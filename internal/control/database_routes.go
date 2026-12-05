@@ -370,6 +370,8 @@ func engineName(engine string) string {
 		return "NATS account"
 	case tunnel.EngineMSSQL:
 		return "SQL Server database"
+	case tunnel.EngineClickHouse:
+		return "ClickHouse database"
 	}
 	return "database"
 }

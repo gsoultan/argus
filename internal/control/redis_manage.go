@@ -92,6 +92,7 @@ func oneLine(s string) string { return strings.ReplaceAll(s, "\n", "; ") }
 // approvalEngines are the engines whose changes can wait for approval:
 // Postgres's statements, a Redis's bulk, configuration and user changes, and
 // a MySQL's, MongoDB's, RabbitMQ's, Kafka's or NATS's change of which machines can
-// connect, and SQL Server's batches.
+// connect, SQL Server's batches and ClickHouse's statements.
 var approvalEngines = []string{tunnel.EnginePostgres, tunnel.EngineRedis, tunnel.EngineMySQL,
-	tunnel.EngineMongoDB, tunnel.EngineRabbitMQ, tunnel.EngineKafka, tunnel.EngineMSSQL, tunnel.EngineNATS}
+	tunnel.EngineMongoDB, tunnel.EngineRabbitMQ, tunnel.EngineKafka, tunnel.EngineMSSQL, tunnel.EngineNATS,
+	tunnel.EngineClickHouse}

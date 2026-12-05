@@ -77,6 +77,18 @@ tree folds into a drawer), and every statement is recorded on the server
 before it runs. Nothing extra is installed: the server's agent connects over
 Postgres's own local socket.
 
+- **ClickHouse 22 or later** opens in the same workspace, over its native
+  protocol on loopback (port 9000). Each person gets a user
+  `argus-<login>-<level>` with grants on that one database only (never on
+  `*.*`, so `url`, `file`, `s3` and `remote` are refused at every level),
+  shut between sessions and opened with a one-time password. The agent signs
+  in as the user in `/etc/argus/clickhouse.conf` (`user =`, `password =`,
+  mode 0600), or as `default` with no password on a fresh install. Read runs
+  with `readonly = 2`. Writes with a row limit are refused rather than
+  approved, since ClickHouse cannot roll them back. Its *Performance* panel
+  (DBA) reads the query log, parts, merges, mutations, replicas, memory and
+  disks as the admin and says what to change: too many parts, tiny inserts,
+  failing mutations, full scans the sorting key does not help.
 - **Postgres 13 or later**, any way it is installed: the agent speaks only
   catalogue SQL and `GRANT`s that have been in Postgres for years, and the
   test suite runs each release against a real server and a real PgBouncer.
@@ -273,8 +285,15 @@ Postgres's own local socket.
   restore loads the full and replays only that database's changes from
   each part, renamed if it goes into a new database, and can stop at any
   second inside the last one (`--stop-datetime`). A purged log file or a
-  different server makes the next run a full, which says why. MongoDB
-  takes no backups in Argus yet.
+  different server makes the next run a full, which says why. On ClickHouse,
+  a backup is a full of one database with ClickHouse's own `BACKUP DATABASE`,
+  written into its backups folder (`<data path>/backups`, which a stock
+  install allows, or `backup_dir =` / `backup_disk =` in the admin file),
+  then compressed, encrypted and deleted there; it is verified by reading it
+  back to the zip's end record. It restores into a new database only, with
+  `RESTORE DATABASE … AS`. ClickHouse in a container needs `backup_dir` set to
+  a folder the agent sees at the same path. MongoDB takes no backups in Argus
+  yet.
 - **Change capture** (Postgres, SQL Server, MySQL / MariaDB and MongoDB) lists every replication slot on the
   server, who reads it now or last read it (application, address, the Argus
   server there), the WAL each keeps and how fast it grows, and when the disk

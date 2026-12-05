@@ -288,6 +288,7 @@ export function CreateOnServer({ asset, engine, onClose, onBack, onAddExisting }
           postgres: 'Up to 63 characters. Lowercase letters, digits and _ need no quoting in SQL.',
           mysql: 'Up to 63 characters, no / \\ or . (MySQL makes a folder of it).',
           mssql: 'Up to 63 characters.',
+          clickhouse: 'Up to 63 characters, no / \\ . or ` (ClickHouse makes a folder of it).',
           mongodb: 'Up to 63 bytes, none of / \\ . " $ * < > : | ? or spaces; not admin, local or config.',
           rabbitmq: 'Up to 63 characters, no quotes.',
           kafka: 'Up to 249 letters, digits, . _ or -.',
@@ -441,7 +442,7 @@ export function CreateOnServer({ asset, engine, onClose, onBack, onAddExisting }
             {engine === 'postgres' && (
               <NumberInput label="PgBouncer port" placeholder="none" value={poolerPort} onChange={setPoolerPort} min={1} max={65535} />
             )}
-            {(engine === 'mysql' || engine === 'mssql' || engine === 'mongodb' || engine === 'kafka') && (
+            {(engine === 'mysql' || engine === 'mssql' || engine === 'clickhouse' || engine === 'mongodb' || engine === 'kafka') && (
               <TextInput label={engine === 'mysql' ? 'Option file' : 'Admin file'} placeholder={info.defaults.configPath ?? 'none'}
                 value={configPath} onChange={(e) => setConfigPath(e.currentTarget.value)} />
             )}

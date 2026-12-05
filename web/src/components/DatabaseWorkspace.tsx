@@ -52,6 +52,7 @@ import { MySQLActivityPanel } from '~/components/DatabaseMySQLActivity'
 import { MySQLAccess } from '~/components/DatabaseMySQLAccess'
 import { MySQLReplicationPanel } from '~/components/DatabaseMySQLReplication'
 import { MySQLEventsPanel, MySQLIntegrityPanel } from '~/components/DatabaseMySQLIntegrity'
+import { ClickHousePerformancePanel } from '~/components/DatabaseClickHousePerformance'
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { SqlIndexes } from '~/components/indexes/SqlIndexes'
@@ -302,16 +303,18 @@ same frames, and Explain speaks each engine's own (explainOther.ts), as the
 diagram reads each one's catalogue (lib/erd.ts). What is Postgres's alone --
 generating SQL from the tree, the query builder, dry runs -- reads Postgres's catalogue or writes Postgres's
 dialect, so it is left out for them rather than shown working wrongly. The tree quotes names with backticks on MySQL and
-brackets on SQL Server.
+brackets on SQL Server. ClickHouse opens it as well, with backticks, its
+Performance panel and Backups; its one schema is the entry's database, and it
+has no diagram.
 */
-type Dialect = 'postgres' | 'mysql' | 'mssql'
+type Dialect = 'postgres' | 'mysql' | 'mssql' | 'clickhouse'
 const SQLDialect = createContext<Dialect>('postgres')
 
 export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAskForAccess, orgAdmin, initialPanel, initialSlot }: WorkspaceProps) {
-  const dialect: Dialect = database.engine === 'mysql' ? 'mysql' : database.engine === 'mssql' ? 'mssql' : 'postgres'
+  const dialect: Dialect = database.engine === 'mysql' ? 'mysql' : database.engine === 'mssql' ? 'mssql' : database.engine === 'clickhouse' ? 'clickhouse' : 'postgres'
   // notPg: an engine without Postgres's own parts of the workspace.
   const notPg = dialect !== 'postgres'
-  const engineName = dialect === 'mysql' ? 'MySQL' : dialect === 'mssql' ? 'SQL Server' : 'Postgres'
+  const engineName = dialect === 'mysql' ? 'MySQL' : dialect === 'mssql' ? 'SQL Server' : dialect === 'clickhouse' ? 'ClickHouse' : 'Postgres'
   const narrow = useMediaQuery('(max-width: 48em)')
   const [treeOpen, tree] = useDisclosure(false)
   const wsRef = useRef<WebSocket | null>(null)
@@ -328,7 +331,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // Statements the administration panels run: collected whole, by request
   // id, without touching the editor's result.
   const collectors = useRef(new Map<number, Collected>())
-  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || initialPanel === 'network' || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) ? initialPanel as Panel : 'query')
+  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'clickhouse') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) || (dialect === 'clickhouse' && railFor('clickhouse').some((m) => m.key === initialPanel)) ? initialPanel as Panel : 'query')
   const [view, setView] = useState<'query' | 'diagram'>('query')
   // Where the Indexes page opens when another panel sends the person there.
   const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
@@ -1199,7 +1202,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (!s.text.trim()) return
     void import('sql-formatter').then(({ format: fmt }) => {
       try {
-        editorRef.current?.replaceSelectionOrAll(fmt(s.text, { language: dialect === 'mysql' ? 'mysql' : dialect === 'mssql' ? 'transactsql' : 'postgresql', keywordCase: 'preserve', paramTypes: { named: [':'], positional: true, numbered: ['$'] } }))
+        editorRef.current?.replaceSelectionOrAll(fmt(s.text, { language: dialect === 'mysql' ? 'mysql' : dialect === 'mssql' ? 'transactsql' : dialect === 'clickhouse' ? 'clickhouse' : 'postgresql', keywordCase: 'preserve', paramTypes: { named: [':'], positional: true, numbered: ['$'] } }))
       } catch (e) {
         notifyWarn('Format could not read this statement', e instanceof Error ? (e.message.split('\n')[0] ?? '') : String(e))
       }
@@ -1640,7 +1643,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           </Box>
         )}
 
-        {view === 'diagram' && (
+        {view === 'diagram' && dialect !== 'clickhouse' && (
           <Box style={{ flex: 1, minHeight: narrow ? 0 : 0 }}>
             {schemaNames === null ? <Loader size={14} m="md" /> : (
               <SchemaDiagram dialect={dialect} databaseId={database.id} schemas={schemaNames} collect={collect} narrow={narrow}
@@ -1676,7 +1679,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           <MySQLPerformancePanel {...adminProps} database={database.dbname}
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
-        {view === 'query' && panel === 'indexes' && dialect !== 'mssql' && (
+        {view === 'query' && panel === 'performance' && dialect === 'clickhouse' && (
+          <ClickHousePerformancePanel {...adminProps} database={database.dbname}
+            onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
+        )}
+        {view === 'query' && panel === 'indexes' && (dialect === 'postgres' || dialect === 'mysql') && (
           <SqlIndexes {...adminProps} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} focus={ixFocus} />
         )}
         {view === 'query' && dialect === 'mssql' && panel in MSSQL_PANELS && (() => {
@@ -1704,7 +1711,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'replication' && dialect === 'postgres' && <ReplicationPanel {...adminProps} database={database}
           onOpenSlot={dialect === 'postgres' ? (name) => { setCdcSlot(name); setPanel('cdc') } : undefined}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
-        {view === 'query' && panel === 'network' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect} />}
+        {view === 'query' && panel === 'network' && dialect !== 'clickhouse' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect} />}
         {view === 'query' && panel === 'trash' && <TrashPanel collect={collect} level={level} narrow={narrow} />}
         {view === 'query' && panel === 'changes' && <ChangesPanel databaseId={database.id} narrow={Boolean(narrow)} />}
         {view === 'query' && panel === 'backups' && <BackupsPanel database={database} level={level} narrow={narrow} admin={Boolean(orgAdmin)} />}
@@ -1974,7 +1981,7 @@ function SchemaNode({ s, usualOwner, schema, onPick, onRun }: {
   onRun: (q: string) => void
 }) {
   const dialect = useContext(SQLDialect)
-  const [open, setOpen] = useState(s.name === 'public' || s.name === 'dbo' || dialect === 'mysql')
+  const [open, setOpen] = useState(s.name === 'public' || s.name === 'dbo' || dialect === 'mysql' || dialect === 'clickhouse')
   const [objs, setObjs] = useState<Obj[] | null>(null)
   useEffect(() => {
     if (open && objs === null) void schema('objects', s.name).then(setObjs)
@@ -2085,10 +2092,11 @@ function ObjectNode({ o, schemaName, schemaOwner, schema, onPick, onRun }: {
   const dialect = useContext(SQLDialect)
   const q = (n: string) => (/^[a-z_][a-z0-9_]*$/.test(n) ? n
     : dialect === 'mysql' ? `\`${n.replace(/`/g, '``')}\``
+      : dialect === 'clickhouse' ? `\`${n.replace(/[\\`]/g, '\\$&')}\``
       : dialect === 'mssql' ? `[${n.replace(/]/g, ']]')}]`
         : `"${n.replace(/"/g, '""')}"`)
-  // A MySQL session is in its database already; the name alone is enough.
-  const qualified = dialect === 'mysql' ? q(o.name) : `${q(schemaName)}.${q(o.name)}`
+  // A MySQL or ClickHouse session is in its database already; the name alone is enough.
+  const qualified = dialect === 'mysql' || dialect === 'clickhouse' ? q(o.name) : `${q(schemaName)}.${q(o.name)}`
   const expandable = o.kind === 'table' || o.kind === 'view' || o.kind === 'matview'
   const routine = o.kind === 'function' || o.kind === 'procedure'
   const apart = ownerApart(o, schemaOwner)
@@ -2151,6 +2159,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
+  { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, parts and merges, mutations, replicas, memory and disks', dba: true, group: 'care', only: 'clickhouse' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'CHECK TABLE on the tables you pick, and what the server found', dba: true, group: 'care', only: 'mysql' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads the binary log, and how long one that went away has before it loses its place', group: 'care', only: 'mysql' },
@@ -2281,10 +2290,12 @@ export function railFor(dialect: Dialect): RailItem[] {
     ? MSSQL_MANAGE
     : dialect === 'mysql'
       ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network' || m.key === 'indexes' || m.key === 'backups')
-      : MANAGE.filter((m) => !m.only || m.only === 'postgres')
+      : dialect === 'clickhouse'
+        ? MANAGE.filter((m) => m.only === 'clickhouse' || m.key === 'backups')
+        : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,
-    WORK_DIAGRAM,
+    ...(dialect === 'clickhouse' ? [] : [WORK_DIAGRAM]),
     ...manage.map((m) => ({ key: m.key, label: m.label, icon: m.icon, hint: m.hint, dba: m.dba, group: m.group })),
   ]
 }

@@ -54,6 +54,8 @@ func ServiceForEngine(engine string) string {
 		return NATSService
 	case EngineMSSQL:
 		return MSSQLService
+	case EngineClickHouse:
+		return ClickHouseService
 	}
 	return PostgresService
 }

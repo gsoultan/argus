@@ -68,16 +68,30 @@ const isMS = (d: Pick<Database, 'engine'>) => d.engine === 'mssql'
 /** MySQL is backed up with mysqldump, and between fulls its binary log is copied. */
 const isMy = (d: Pick<Database, 'engine'>) => d.engine === 'mysql'
 
+/** ClickHouse is backed up with its own BACKUP DATABASE, full backups only for now. */
+const isCH = (d: Pick<Database, 'engine'>) => d.engine === 'clickhouse'
+
+/** Engines that take full backups only and restore into a new database only. */
+const fullOnly = (d: Pick<Database, 'engine'>) => isCH(d)
+
+/** The engine's name, as backups say it. */
+const productOf = (d: Pick<Database, 'engine'>) => isMS(d) ? 'SQL Server' : isMy(d) ? 'MySQL' : isCH(d) ? 'ClickHouse' : 'Postgres'
+
 /** Only Postgres has test restores, the last-good card and whole-server backups. */
 const isPG = (d: Pick<Database, 'engine'>) => d.engine === 'postgres'
 
 /** The tool a logical backup of this engine runs. */
-const dumpTool = (d: Pick<Database, 'engine'>) => isMS(d) ? 'BACKUP DATABASE' : isMy(d) ? 'mysqldump' : 'pg_dump'
+const dumpTool = (d: Pick<Database, 'engine'>) => isMS(d) || isCH(d) ? 'BACKUP DATABASE' : isMy(d) ? 'mysqldump' : 'pg_dump'
 
 /** The words SQL Server's stages use where Postgres's name its tools. */
 const MS_STAGES: Record<string, string> = {
   starting: 'starting', data: 'backing up', verifying: 'reading it back', encrypting: 'encrypting',
   unpacking: 'unpacking the backup',
+}
+
+/** The words ClickHouse's stages use. */
+const CH_STAGES: Record<string, string> = {
+  starting: 'starting', data: 'backing up', verifying: 'reading it back', restoring: 'restoring into',
 }
 
 /** The words MySQL's stages use. */
@@ -92,7 +106,7 @@ function stageWords(stage: string, detail: string, engine = 'postgres'): string 
     creating: 'creating the database', renaming: 'renaming the current database', downloading: 'fetching the backup',
     room: 'checking free space', fetching: 'fetching the backup', checking: 'checking the copy', counting: 'counting rows',
     dropping: 'dropping the copy', queued: 'waiting for the server', encrypting: 'encrypting', unpacking: 'unpacking the backup',
-    ...(engine === 'mssql' ? MS_STAGES : engine === 'mysql' ? MY_STAGES : {}),
+    ...(engine === 'mssql' ? MS_STAGES : engine === 'mysql' ? MY_STAGES : engine === 'clickhouse' ? CH_STAGES : {}),
   }
   const w = s[stage] ?? stage
   return detail ? `${w} ${detail}` : w
@@ -742,7 +756,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const physical = Boolean(cat?.catalog.physical)
   const logWhy = ms ? cat?.catalog.logWhy : undefined
   const simple = ms && cat?.catalog.recoveryModel === 'SIMPLE'
-  const why = cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
+  const why = isCH(database) ? 'ClickHouse takes full backups only in Argus, for now.' : cat ? (cat.catalog.physicalWhy ? `Not on this server: ${cat.catalog.physicalWhy}` : '') : 'Asking the server…'
   const offWhy = (k: BackupKind) => k === 'full' ? '' : !physical ? why : k === 'incremental' && logWhy ? `Not here: ${logWhy}` : ''
   const base = kind === 'full' ? undefined : baseFor(backups, kind)
   const format: BackupFormat = kind !== 'full' || server ? chainFmt : 'logical'
@@ -755,7 +769,8 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
         kind, format })
-      notifyOk('Backing up', my ? `${kind === 'full' ? 'mysqldump' : 'mysqlbinlog'} is running on ${database.hostname}. The list shows its progress.`
+      notifyOk('Backing up', isCH(database) ? `BACKUP DATABASE is running on ${database.hostname}. The list shows its progress.`
+        : my ? `${kind === 'full' ? 'mysqldump' : 'mysqlbinlog'} is running on ${database.hostname}. The list shows its progress.`
         : ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
         : format === 'physical' ? `pg_basebackup is copying ${kind === 'full' ? 'the whole server' : 'what changed'} on ${database.hostname}. The list shows its progress.`
           : `pg_dump is running on ${database.hostname}. The list shows its progress.`)
@@ -843,6 +858,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
 
 /** What a backup of this kind and format is, in a line. */
 function details(engine: string, kind: BackupKind, format: BackupFormat, database: Database, compression?: string): React.ReactNode {
+  if (engine === 'clickhouse') return <>this database only (ClickHouse’s own BACKUP DATABASE, so inserts keep going) · zstd · encrypted, ClickHouse’s zip deleted. Restores into a new database with RESTORE DATABASE.</>
   if (engine === 'mysql') {
     if (kind !== 'full') return <>the binary log since the {kind === 'differential' ? 'last full' : 'last backup'} (FLUSH BINARY LOGS, then mysqlbinlog copies the closed files) · zstd · encrypted. A restore loads the full, then replays only {database.dbname}’s changes, and can stop at any moment in between.</>
     return <>this database only (mysqldump --single-transaction, so writes keep going){format === 'native' ? ', with the binary log position it was taken at, for incrementals to start from' : ''} · zstd · encrypted. Restores with the mysql client, into a new database or over this one.</>
@@ -864,6 +880,7 @@ export function suggestName(dbname: string, engine = 'postgres'): string {
   const d = new Date()
   const base = `${dbname}_${d.getFullYear()}_${String(d.getMonth() + 1).padStart(2, '0')}_${String(d.getDate()).padStart(2, '0')}`
   if (engine === 'mysql') return [...base.replace(/[./\\]/g, '_')].slice(0, 64).join('')
+  if (engine === 'clickhouse') return [...base.replace(/[./\\`]/g, '_')].slice(0, 63).join('')
   return engine === 'mssql' ? [...base].slice(0, 63).join('') : base.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 63)
 }
 
@@ -872,8 +889,13 @@ const MS_SYSTEM = new Set(['master', 'model', 'msdb', 'tempdb'])
 
 const MY_SYSTEM = new Set(['mysql', 'sys', 'information_schema', 'performance_schema'])
 
-/** Whether name is one a restore may create: Postgres's plain names, SQL Server's up to 63 characters, MySQL's up to 64. */
+const CH_SYSTEM = new Set(['system', 'information_schema'])
+
+/** Whether name is one a restore may create: Postgres's plain names, SQL Server's and ClickHouse's up to 63 characters, MySQL's up to 64. */
 export function restoreNameOk(name: string, engine: string): boolean {
+  if (engine === 'clickhouse') {
+    return name.length > 0 && [...name].length <= 63 && name.trim() === name && !/[\u0000-\u001f\u007f./\\`]/.test(name) && !CH_SYSTEM.has(name.toLowerCase())
+  }
   if (engine === 'mysql') {
     return name.length > 0 && [...name].length <= 64 && name.trimEnd() === name && !/[\u0000./\\]/.test(name) && !MY_SYSTEM.has(name.toLowerCase())
   }
@@ -897,6 +919,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const [mode, setMode] = useState<'new' | 'replace'>('new')
   const ms = isMS(database)
   const my = isMy(database)
+  const ch = isCH(database)
   const [name, setName] = useState(() => suggestName(database.dbname, database.engine))
   const [confirm, setConfirm] = useState('')
   const [why, setWhy] = useState('')
@@ -928,7 +951,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
         <Select label="1 · Go back to" value={picked.id} onChange={(v) => v && setPicked(v)} allowDeselect={false} searchable
           data={moments.map((x) => ({ value: x.id, label: `${absTime(x.startedAt)} · ${kindOf(x)}${x.reason ? ` · ${x.reason}` : ''}` }))} />
         <Text size={FS.micro} c="dimmed" mt={-6}>
-          {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${ms ? 'SQL Server' : my ? 'MySQL' : 'Postgres'} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
+          {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${productOf(database)} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
         </Text>
         {span && (
           <Box>
@@ -973,10 +996,15 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 description="Nothing that exists is touched. The new database is added to Argus with no one assigned until an admin says who." />
               <Group gap="xs" mt="xs" pl={28}>
                 <Text size={FS.meta} c="dimmed">Name</Text>
-                <TextInput value={name} onChange={(e) => setName(ms || my ? e.currentTarget.value : e.currentTarget.value.toLowerCase())} ff="monospace" w={260} disabled={mode !== 'new'}
-                  error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
+                <TextInput value={name} onChange={(e) => setName(ms || my || ch ? e.currentTarget.value : e.currentTarget.value.toLowerCase())} ff="monospace" w={260} disabled={mode !== 'new'}
+                  error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : ch ? 'up to 63 characters, no . / \\ or `, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
               </Group>
             </Box>
+            {ch ? (
+              <Text size={FS.micro} c="dimmed">
+                Replacing {database.dbname} is not offered for ClickHouse yet. Restore into a new database, check it, then point the application at it, or move tables across with EXCHANGE TABLES.
+              </Text>
+            ) : (
             <Box p="sm" style={{ border: `1px solid ${mode === 'replace' ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8, opacity: dba ? 1 : .6 }}>
               <Radio value="replace" disabled={!dba} label={<Group gap={6}><Text fw={600} size={FS.body}>Replace {database.dbname}</Text>{!dba && <Badge size="xs" variant="light" color="slate" leftSection={<IconLock size={10} />}>DBA</Badge>}</Group>}
                 description={my
@@ -990,11 +1018,14 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                 </Stack>
               )}
             </Box>
+            )}
           </Stack>
         </Radio.Group>
         {compatible && (
           <Alert color="teal" variant="light" icon={<IconCheck size={14} />} p="xs">
-            {my
+            {ch
+              ? <>ClickHouse {compatible} on {database.hostname} restores it with RESTORE DATABASE … AS, into the new database.</>
+              : my
               ? <>MySQL {compatible} on {database.hostname} loads it {mode === 'new' ? 'into the new database' : `into ${database.dbname}`} with the mysql client.</>
               : ms
               ? <>{compatible} on {database.hostname} restores it with RESTORE DATABASE, into new files beside the current ones.</>
@@ -1045,30 +1076,36 @@ export function BackupSettings({ db }: { db: Database }) {
     <Group align="flex-start" gap="md" wrap="wrap">
       <Stack gap="md" style={{ flex: 1, minWidth: 320 }}>
         <SectionCard title="Schedule" action={<Switch checked={s.enabled} onChange={(e) => patch({ enabled: e.currentTarget.checked })} aria-label="Scheduled backups" />}>
-          <Group gap="xs" mb="sm">
-            {PRESETS.map((p) => (
-              <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
-                variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
-                rightSection={p.hint ? <Text size={FS.micro} c="teal">{p.hint}</Text> : undefined}>
-                {p.label}
-              </Button>
-            ))}
-            <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
-          </Group>
+          {!fullOnly(db) && <Group gap="xs" mb="sm">
+              {PRESETS.map((p) => (
+                <Button key={p.id} size="compact-sm" radius="xl" disabled={!s.enabled}
+                  variant={presetOf(s) === p.id ? 'light' : 'default'} onClick={() => patch(p.apply(s))}
+                  rightSection={p.hint ? <Text size={FS.micro} c="teal">{p.hint}</Text> : undefined}>
+                  {p.label}
+                </Button>
+              ))}
+              <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
+          </Group>}
           <Stack gap={0}>
             <RhythmRow kind="full" db={db} on={s.enabled} fixed
               r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
               onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
                 ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
               chains={chainsOn(s)} />
-            <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
-              r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
-              onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
-            <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
-              r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
-              onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
+            {fullOnly(db) ? (
+              <Text size={FS.micro} c="dimmed" py="xs" style={{ borderTop: '1px solid var(--color-line)' }}>
+                ClickHouse takes full backups only in Argus, for now. Each one is a complete copy of {db.dbname} that restores on its own.
+              </Text>
+            ) : <>
+              <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
+                r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
+                onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
+              <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
+                r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
+                onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
+            </>}
           </Stack>
-          {chainsOn(s) && cat && !cat.catalog.physical && (
+          {chainsOn(s) && !fullOnly(db) && cat && !cat.catalog.physical && (
             <Alert color="amber" variant="light" p="xs" mt="sm" icon={<IconAlertTriangle size={14} />}>
               {isMy(db)
                 ? <>Differentials and incrementals copy the binary log, which this server cannot give: {cat.catalog.physicalWhy}. Until it can, every run is a full backup of {db.dbname}, and says why.</>
@@ -1144,7 +1181,12 @@ export function BackupSettings({ db }: { db: Database }) {
           {cat && (
             <Table verticalSpacing={2} fz={FS.meta}>
               <Table.Tbody>
-                {isMy(db)
+                {isCH(db)
+                  ? <>
+                    <Table.Tr><Table.Td c="dimmed">Backup</Table.Td><Table.Td ff="monospace">{cat.catalog.dumpVersion} · {cat.catalog.compression}</Table.Td></Table.Tr>
+                    <Table.Tr><Table.Td c="dimmed">ClickHouse</Table.Td><Table.Td ff="monospace">{cat.catalog.serverVersion}</Table.Td></Table.Tr>
+                  </>
+                  : isMy(db)
                   ? <>
                     <Table.Tr><Table.Td c="dimmed">mysqldump</Table.Td><Table.Td ff="monospace">{cat.catalog.dumpVersion} · {cat.catalog.compression}</Table.Td></Table.Tr>
                     <Table.Tr><Table.Td c="dimmed">MySQL</Table.Td><Table.Td ff="monospace">{cat.catalog.serverVersion}</Table.Td></Table.Tr>
@@ -1158,7 +1200,7 @@ export function BackupSettings({ db }: { db: Database }) {
                   </>}
                 <Table.Tr><Table.Td c="dimmed">Free space</Table.Td><Table.Td ff="monospace">{bytes(cat.catalog.freeBytes)} under {cat.catalog.dir}</Table.Td></Table.Tr>
                 {last && <Table.Tr><Table.Td c="dimmed">Last backup</Table.Td><Table.Td ff="monospace">{bytes(last.bytes)}{last.finishedAt ? ` · ${Math.round((Date.parse(last.finishedAt) - Date.parse(last.startedAt)) / 1000)} s` : ''}</Table.Td></Table.Tr>}
-                <Table.Tr><Table.Td c="dimmed">Runs as</Table.Td><Table.Td ff="monospace">{isMS(db) ? `the login in ${db.configPath || '/etc/argus/mssql.conf'}` : isMy(db) ? (db.configPath ? `the account in ${db.configPath}` : 'root · socket auth') : `${db.adminUser} · peer auth`}</Table.Td></Table.Tr>
+                <Table.Tr><Table.Td c="dimmed">Runs as</Table.Td><Table.Td ff="monospace">{isMS(db) ? `the login in ${db.configPath || '/etc/argus/mssql.conf'}` : isCH(db) ? `the user in ${db.configPath || '/etc/argus/clickhouse.conf'}, or default` : isMy(db) ? (db.configPath ? `the account in ${db.configPath}` : 'root · socket auth') : `${db.adminUser} · peer auth`}</Table.Td></Table.Tr>
               </Table.Tbody>
             </Table>
           )}
@@ -1215,6 +1257,7 @@ function describeRhythm(r: Rhythm): string {
 
 const ROW_WHAT: Record<BackupKind, (chains: boolean, engine: string) => string> = {
   full: (chains, engine) => engine === 'mysql' ? (chains ? 'This database (mysqldump), with its binary log position. Starts a new chain.' : 'This database (mysqldump). Writes keep going while it runs.')
+    : engine === 'clickhouse' ? 'This database (BACKUP DATABASE). Inserts keep going while it runs.'
     : engine === 'mssql'
     ? (chains ? 'BACKUP DATABASE. Starts a new chain.' : 'A copy-only BACKUP DATABASE. Backups you already take are not affected.')
     : (chains ? 'Whole server. Starts a new chain.' : 'This database (pg_dump). Restores into any Postgres version.'),

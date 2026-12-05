@@ -53,7 +53,7 @@ describe('Add database and Add broker', () => {
     expect(await screen.findByText(/Running · 7\.2\.4 · port 6379/)).toBeTruthy()
     const offered = radios('Engine')
     expect(offered.map((t) => t.replace(/●.*|Not found.*|Asking.*/, '').trim())).toEqual(
-      ['RdRedis / Valkey', 'PgPostgres', 'MyMySQL / MariaDB', 'MsSQL Server', 'MgMongoDB'])
+      ['RdRedis / Valkey', 'PgPostgres', 'MyMySQL / MariaDB', 'MsSQL Server', 'ChClickHouse', 'MgMongoDB'])
     expect(offered.join(' ')).not.toMatch(/RabbitMQ|Kafka/)
   })
 

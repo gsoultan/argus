@@ -164,9 +164,11 @@ func (d *Database) validate() error {
 		return d.validateMSSQL()
 	case tunnel.EngineNATS:
 		return d.validateNATS()
+	case tunnel.EngineClickHouse:
+		return d.validateClickHouse()
 	case tunnel.EnginePostgres:
 	default:
-		return ErrInvalidDatabase{"the engine must be postgres, mysql, mssql, mongodb, redis, rabbitmq, kafka or nats"}
+		return ErrInvalidDatabase{"the engine must be postgres, mysql, mssql, clickhouse, mongodb, redis, rabbitmq, kafka or nats"}
 	}
 	if d.ConfigPath != "" {
 		return ErrInvalidDatabase{"a config file is only for Redis, MySQL and MongoDB"}
@@ -322,7 +324,38 @@ func (d Database) Noun() string {
 
 func (d Database) SQL() bool {
 	return d.Engine == "" || d.Engine == tunnel.EnginePostgres || d.Engine == tunnel.EngineMySQL ||
-		d.Engine == tunnel.EngineMSSQL
+		d.Engine == tunnel.EngineMSSQL || d.Engine == tunnel.EngineClickHouse
+}
+
+// validateClickHouse: one database of a ClickHouse on this asset, reached on
+// loopback over its native protocol; dbname is the database. ConfigPath is
+// the file on the server with the admin credentials the agent signs in with;
+// empty means tunnel.ClickHouseAdminFile, or ClickHouse's default user when
+// that file is not there.
+func (d *Database) validateClickHouse() error {
+	switch {
+	case !tunnel.ValidClickHouseDB(d.Name):
+		return ErrInvalidDatabase{"the database name must be 1 to 63 characters with no / \\ . or ` and no " +
+			"surrounding spaces, and not one of ClickHouse's own (system, information_schema)"}
+	case strings.HasPrefix(d.Name, tunnel.TestDBPrefix):
+		return ErrInvalidDatabase{tunnel.TestDBPrefix + " databases are the throwaway copies test restores make; Argus does not add them"}
+	}
+	if d.Host == "" {
+		d.Host = "127.0.0.1"
+	}
+	if !tunnel.LocalLoopback(d.Host) {
+		return ErrInvalidDatabase{"ClickHouse must be on the server itself, on loopback (127.0.0.1, ::1 or localhost), not " + d.Host}
+	}
+	if d.Port == 0 {
+		d.Port = 9000
+	}
+	if d.Port < 1 || d.Port > 65535 {
+		return ErrInvalidDatabase{"the port must be between 1 and 65535"}
+	}
+	if d.ConfigPath != "" && !tunnel.ValidClickHouseAdminFile(d.ConfigPath) {
+		return ErrInvalidDatabase{"the admin file must be an absolute path to a .conf file on the server"}
+	}
+	return d.validateCommon()
 }
 
 // validateMSSQL: one database of a SQL Server on this asset, reached on

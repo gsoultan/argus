@@ -389,6 +389,11 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 		if !tunnel.MSSQLWrites(req.SQL) {
 			return nil
 		}
+	} else if db.Engine == tunnel.EngineClickHouse {
+		// DESCRIBE, EXISTS and CHECK TABLE read.
+		if !tunnel.ClickHouseWrites(req.SQL) {
+			return nil
+		}
 	} else if !tunnel.NeedsApproval(c, req.SQL) {
 		return nil
 	}

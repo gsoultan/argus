@@ -437,7 +437,8 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 				mssqlAdmin := req.Admin != nil && tunnel.MSSQLAdminKind(req.Admin.Kind)
 				own := (network || mysqlAdmin) && db.Engine == tunnel.EngineMySQL ||
 					(network || mssqlAdmin) && db.Engine == tunnel.EngineMSSQL
-				if req.Op == "admin" && !pg && !own {
+				chPerf := req.Admin != nil && req.Admin.Kind == tunnel.AdminClickHousePerf && db.Engine == tunnel.EngineClickHouse
+				if req.Op == "admin" && !pg && !own && !chPerf {
 					ans, _ := json.Marshal(tunnel.PGAnswer{ID: req.ID, Type: "error",
 						Error: "extensions and replication are Postgres's"})
 					_ = sendJSON(pgBrowserMessage{Type: "ans", Ans: ans})
@@ -451,7 +452,7 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 					if network {
 						what = "changing which machines can connect is"
 					}
-					if mysqlPerf {
+					if mysqlPerf || chPerf {
 						what = "reading the server's performance statistics is"
 					}
 					if mssqlAdmin {

@@ -19,7 +19,7 @@ the whole row (the layout rule asked for on 2026-11-23).
 */
 
 /** The engines a database owner, or a vhost's or topic's app user, means something on. */
-export const OWNER_ENGINES: DBEngine[] = ['postgres', 'mysql', 'mssql', 'mongodb', 'rabbitmq', 'kafka']
+export const OWNER_ENGINES: DBEngine[] = ['postgres', 'mysql', 'mssql', 'clickhouse', 'mongodb', 'rabbitmq', 'kafka']
 export const hasOwner = (e: DBEngine) => OWNER_ENGINES.includes(e)
 /** RabbitMQ and Kafka: the user is the app's, given the new vhost or topic (plans/broker-users/design.md, picture 08). */
 export const isBrokerOwner = (e: DBEngine) => e === 'rabbitmq' || e === 'kafka'
@@ -35,6 +35,9 @@ export function ownerWords(engine: DBEngine, host: string) {
     case 'mssql':
       return { argus: 'Argus admin login', existing: `A login on ${host}`, made: 'A new login', noun: 'login',
         note: 'The owner becomes the database’s dbo: full control inside it, nothing outside.' }
+    case 'clickhouse':
+      return { argus: 'No app user', existing: `A user on ${host}`, made: 'A new user', noun: 'user',
+        note: 'ClickHouse has no owner: the user gets every grant on this database only. A new one signs in with a SHA-256 password.' }
     case 'mongodb':
       return { argus: 'No app user', existing: `A user on ${host}`, made: 'A new user', noun: 'user',
         note: 'MongoDB has no owner: the user gets dbOwner on this database only.' }
@@ -267,6 +270,7 @@ export function connectionString(engine: DBEngine, c: OwnerConnection, password:
     case 'postgres': return `postgresql://${auth}/${encodeURIComponent(c.database)}`
     case 'mysql': return `mysql://${auth}/${encodeURIComponent(c.database)}`
     case 'mssql': return `sqlserver://${auth}?database=${encodeURIComponent(c.database)}`
+    case 'clickhouse': return `clickhouse://${auth}/${encodeURIComponent(c.database)}`
     case 'mongodb': return `mongodb://${auth}/${encodeURIComponent(c.database)}?authSource=${encodeURIComponent(c.authSource || c.database)}`
     case 'rabbitmq': return `amqp://${auth}/${encodeURIComponent(c.database)}`
     case 'kafka': return `${c.host}:${c.port}`

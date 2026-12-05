@@ -41,14 +41,17 @@ func engineProduct(engine string) string {
 		return "SQL Server"
 	case tunnel.EngineMySQL:
 		return "MySQL"
+	case tunnel.EngineClickHouse:
+		return "ClickHouse"
 	}
 	return strings.TrimSuffix(engineName(engine), " database")
 }
 
 // backupEngines are the engines Argus backs up: Postgres with pg_dump, SQL
-// Server with BACKUP DATABASE, MySQL and MariaDB with mysqldump. Test
-// restores are Postgres's only; MySQL restores into a new database only.
-var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL}
+// Server with BACKUP DATABASE, MySQL and MariaDB with mysqldump, ClickHouse
+// with its own BACKUP DATABASE. Test restores are Postgres's only; MySQL and
+// ClickHouse restore into a new database only.
+var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineClickHouse}
 
 // withPostgres is withDatabase for a feature named what, which only a
 // Postgres database has.
@@ -680,6 +683,10 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			writeErr(w, http.StatusBadRequest, why)
 			return
 		}
+	}
+	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineClickHouse {
+		writeErr(w, http.StatusBadRequest, "a ClickHouse restore goes into a new database for now; restore into a new one, then EXCHANGE TABLES or point the application at it")
+		return
 	}
 	if !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")

@@ -19,3 +19,14 @@ func chownLike(path string, info os.FileInfo) error {
 	}
 	return nil
 }
+
+// fchownLike is chownLike on an open file: by its descriptor, so a path
+// swapped for a symlink in a folder another account can write to cannot
+// redirect the chown.
+func fchownLike(f *os.File, info os.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	return f.Chown(int(st.Uid), int(st.Gid))
+}

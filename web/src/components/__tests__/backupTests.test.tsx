@@ -179,6 +179,15 @@ describe('MySQL backups', () => {
     expect(suggestName('Shop', 'mysql')).toMatch(/^Shop_\d{4}_\d{2}_\d{2}$/)
   })
 
+  it('names a restored database as ClickHouse allows', () => {
+    expect(restoreNameOk('Events copy', 'clickhouse')).toBe(true)
+    expect(restoreNameOk('system', 'clickhouse')).toBe(false)
+    expect(restoreNameOk('events.copy', 'clickhouse')).toBe(false)
+    expect(restoreNameOk('a`b', 'clickhouse')).toBe(false)
+    expect(restoreNameOk('x'.repeat(64), 'clickhouse')).toBe(false)
+    expect(suggestName('ev.log', 'clickhouse')).toMatch(/^ev_log_\d{4}_\d{2}_\d{2}$/)
+  })
+
   // MySQL took full backups only; incrementals and differentials now copy
   // the binary log, where the server keeps one Argus can use.
   it('offers incrementals only where the binary log allows, and no test restores', async () => {
