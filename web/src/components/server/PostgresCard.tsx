@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Alert, Badge, Box, Button, Code, CopyButton, Group, List, Modal, Paper, Stack, Text, TextInput } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconArrowBigUpLines, IconDatabase, IconDatabaseShare, IconFolderOff, IconTrash } from '@tabler/icons-react'
+import { IconArrowBigUpLines, IconDatabase, IconDatabaseShare, IconFolderOff, IconPackage, IconTrash } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { AssetDialogTitle } from '~/components/primitives'
 import { AloneOr } from '~/components/ApproveOwn'
@@ -13,6 +13,10 @@ import { isLogCDC, isMSCDC, type CDCServer, type Database } from '~/types/domain
 import type { AptSourcesFix, PackagesView, PostgresUpkeep } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
 import { useStartPackageRun } from '~/lib/packageQueries'
+import { ConfirmPreview } from '~/components/server/InstalledSoftware'
+import type { SoftwarePreview } from '~/lib/softwareApi'
+import { usePreviewSoftware } from '~/lib/softwareQueries'
+import type { Asset } from '~/types/domain'
 import { FS, SP } from '~/theme'
 
 /**
@@ -25,13 +29,14 @@ import { FS, SP } from '~/theme'
  * once the applications look fine), and apt sources a release upgrade left
  * behind. Nothing runs without a confirmation that says what it does.
  */
-export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
+export function PostgresCard({ view: v, asset, name, canEdit, busy }: {
   view: PackagesView
-  assetId: string
+  asset: Asset
   name: string
   canEdit: boolean
   busy: boolean
 }) {
+  const assetId = asset.id
   const [asking, setAsking] = useState<null | 'upgrade' | 'drop' | 'sources' | 'reindex'>(null)
   const [reindexing, setReindexing] = useState<NonNullable<PostgresUpkeep['collation']>[number] | null>(null)
   const pg = v.report?.postgres
@@ -55,7 +60,7 @@ export function PostgresCard({ view: v, assetId, name, canEdit, busy }: {
         )}
         {pg?.newer_client && <NewerClient c={pg.newer_client} />}
         {pg?.upgrade && (
-          <Upgrade u={pg.upgrade} assetId={assetId} canEdit={canEdit} busy={busy} onUpgrade={() => setAsking('upgrade')} />
+          <Upgrade u={pg.upgrade} asset={asset} canEdit={canEdit} busy={busy} onUpgrade={() => setAsking('upgrade')} />
         )}
         {src && <Sources src={src} canEdit={canEdit} busy={busy} onFix={() => setAsking('sources')} />}
         {why && <Text size={FS.meta} c="dimmed">{why}</Text>}
@@ -102,13 +107,14 @@ function NewerClient({ c }: { c: NonNullable<PostgresUpkeep['newer_client']> }) 
   )
 }
 
-function Upgrade({ u, assetId, canEdit, busy, onUpgrade }: {
+function Upgrade({ u, asset, canEdit, busy, onUpgrade }: {
   u: NonNullable<PostgresUpkeep['upgrade']>
-  assetId: string
+  asset: Asset
   canEdit: boolean
   busy: boolean
   onUpgrade: () => void
 }) {
+  const assetId = asset.id
   const blockers = u.blockers ?? []
   const waiting = u.waiting_slots ?? []
   const stopped = blockers.length + waiting.length > 0
@@ -123,6 +129,7 @@ function Upgrade({ u, assetId, canEdit, busy, onUpgrade }: {
         <LogicalReplication u={u} />
         {waiting.length > 0 && <WaitingSlots u={u} assetId={assetId} />}
         {(u.notes ?? []).map((n) => <Text key={n} size={FS.meta} c="dimmed" lh={1.5}>{cap(n)}.</Text>)}
+        {(u.unused ?? []).length > 0 && <UnusedPackages u={u} asset={asset} canEdit={canEdit} busy={busy} />}
         {blockers.length > 0 && (
           <List size="sm" spacing={4}>
             {blockers.map((b) => <List.Item key={b}>{cap(b)}.</List.Item>)}
@@ -141,6 +148,51 @@ function Upgrade({ u, assetId, canEdit, busy, onUpgrade }: {
         )}
       </Stack>
     </Alert>
+  )
+}
+
+/**
+ * The old version's extension packages with no build for the new one that
+ * no database uses. They do not move and go when the old version is
+ * removed, so most are only worth a line; one that installs a program Argus
+ * cannot see the use of is also in the blockers, and removing it is how it
+ * stops being in the way. The removal is the Software tab's own: simulated on
+ * the server, every package shown, the server name typed.
+ */
+function UnusedPackages({ u, asset, canEdit, busy }: {
+  u: NonNullable<PostgresUpkeep['upgrade']>
+  asset: Asset
+  canEdit: boolean
+  busy: boolean
+}) {
+  const [preview, setPreview] = useState<SoftwarePreview | null>(null)
+  const ask = usePreviewSoftware(asset.id)
+  const unused = u.unused ?? []
+  const one = unused.length === 1
+  const blocking = unused.filter((p) => (u.blockers ?? []).some((b) => b.startsWith(`${p} `)))
+  const remove = () => void notifyRun(async () => {
+    setPreview(await ask.mutateAsync({ action: 'remove', items: unused.map((name) => ({ name })) }))
+  }, { failure: 'Could not simulate removing them' })
+  return (
+    <Stack gap={4} data-testid="pg-unused-packages">
+      <Text size={FS.meta} c="dimmed" lh={1.5}>
+        {one ? 'One extension package has' : `${unused.length} extension packages have`} no PostgreSQL {u.to} build, and no
+        database uses {one ? 'it' : 'them'}: {unused.map((p, i) => (
+          <span key={p}>{i > 0 ? ', ' : ''}<Text span inherit ff="monospace">{p.replace(`postgresql-${u.from}-`, '')}</Text></span>
+        ))}. {one ? 'It stays' : 'They stay'} with {u.from} and {one ? 'goes' : 'go'} when {u.from} is removed
+        {blocking.length > 0 ? `; removing ${blocking.length === 1 ? 'it' : 'them'} now also clears what ${blocking.length === 1 ? 'is' : 'are'} in the way below` : ''}.
+      </Text>
+      {canEdit && (
+        <Group gap={SP.cozy} wrap="wrap">
+          <Button size="compact-sm" variant="white" color="rose" leftSection={<IconPackage size={14} />}
+            disabled={busy} loading={ask.isPending} onClick={remove}>
+            Remove {one ? 'it' : `these ${unused.length}`}…
+          </Button>
+          <Text size={FS.meta} c="dimmed">The server simulates it first, and you see every package before anything changes.</Text>
+        </Group>
+      )}
+      {preview && <ConfirmPreview asset={asset} preview={preview} apps={[]} onClose={() => setPreview(null)} />}
+    </Stack>
   )
 }
 
