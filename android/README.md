@@ -25,3 +25,10 @@ CI does this on every change (`Agent on Android` in `.github/workflows/ci.yml`)
 and keeps the APK as an artifact. A release signs it with the deployment's
 own key and serves it from the control plane (`android_apk` in
 `control.yaml`), or from the project's release.
+
+The release build runs R8 (`isMinifyEnabled`): it renames classes and drops
+debug metadata, so the shipped APK is obfuscated the way the Go binaries are
+stripped. `app/proguard-rules.pro` keeps the gomobile bridge (`go.**`,
+`mobile.**`, native methods, the `mobile.Device`/`Installer`/`Logger`
+proxies), which the agent reaches by name through JNI. Debug builds are not
+obfuscated.
