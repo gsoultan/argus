@@ -11,14 +11,17 @@ import { PanelFrame, type AdminPanelProps } from '~/components/DatabaseAdmin'
 import { ButtonLink } from '~/components/links'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  CLUSTER_STATE, canStart, clusterQuery, memberHealth, primaryDown, switchRefusal, upgradeQuery, upgradeStepWords, useClusterAction,
+  CLUSTER_STATE, canStart, clusterQuery, lagWords, memberHealth, primaryDown, switchRefusal, upgradeQuery, upgradeStepWords, useClusterAction,
   validWindow, type ClusterMember, type ClusterSettings, type DatabaseCluster, type UpgradeStep,
 } from '~/lib/clusterApi'
 import type { Database } from '~/types/domain'
 
 /*
-A Postgres cluster: this database's server and the streaming replicas Argus
-made of it, failing over to one another (db_cluster*.go). Argus and every
+A cluster: this database's server and its replicas, failing over to one
+another (db_cluster*.go). On Postgres the replicas are ones Argus made; on
+MySQL and MariaDB, servers Argus knows that replicate from it by GTID; on
+SQL Server, the other replicas of its availability group (CLUSTER_TYPE =
+NONE). Argus and every
 member's agent vote; when a majority lose the primary for long enough, and
 automatic failover is on, the most advanced replica is promoted, the old
 primary is stopped first, and the other replicas follow the new one. A
@@ -30,8 +33,32 @@ export interface ClusterPanelProps extends AdminPanelProps {
   database: Database
 }
 
+/** The words a cluster of engine's servers is described in. */
+function clusterWords(engine: string) {
+  switch (engine) {
+    case 'mysql':
+      return {
+        server: 'MySQL', fence: 'makes it read only and stops it',
+        blurb: 'A primary and the servers replicating from it by GTID, failing over to one another: Argus and each server’s agent vote, and the primary stops taking writes before a replica takes over.',
+        what: 'A cluster is this server and the servers Argus knows that replicate from it by GTID. Each gets a replication account of its own, so any can follow any other after a failover. Argus probes each every few seconds and, when it is told to, promotes the most advanced replica if the primary is lost. Each server must run MySQL 8.0 or MariaDB 10.5 or later under a systemd service, so Argus can stop it.',
+      }
+    case 'mssql':
+      return {
+        server: 'SQL Server', fence: 'takes its availability group offline there',
+        blurb: 'An availability group’s primary and its secondaries, failing over to one another: Argus and each server’s agent vote, and the primary’s group goes offline before a secondary takes over.',
+        what: 'A cluster is this database’s availability group, with CLUSTER_TYPE = NONE, and its other replicas that Argus knows. Argus probes each every few seconds and, when it is told to, fails the group over to the most advanced secondary if the primary is lost. A failover moves every database in the group. Groups run by Windows Server Failover Clustering or Pacemaker fail over by themselves, so Argus leaves them alone.',
+      }
+  }
+  return {
+    server: 'Postgres', fence: 'stops Postgres there',
+    blurb: 'A primary and its streaming replicas, failing over to one another: Argus and each server\'s agent vote, and the primary is stopped before a replica takes over.',
+    what: 'A cluster is this server and the streaming replicas Argus made of it. Argus probes each every few seconds and, when it is told to, promotes the most advanced replica if the primary is lost. Each server\'s Postgres must be version 13 or later and run by a systemd service, so Argus can stop it.',
+  }
+}
+
 export function ClusterPanel({ narrow, onBack, level, database }: ClusterPanelProps) {
-  const { data, isLoading, error, refetch } = useQuery(clusterQuery(database.id, database.engine === 'postgres'))
+  const { data, isLoading, error, refetch } = useQuery(clusterQuery(database.id, ['postgres', 'mysql', 'mssql'].includes(database.engine)))
+  const words = clusterWords(database.engine)
   const act = useClusterAction(database.id)
   const c = data?.cluster ?? null
   const run = async (what: string, a: Parameters<typeof act.mutateAsync>[0], done: string) => {
@@ -46,27 +73,27 @@ export function ClusterPanel({ narrow, onBack, level, database }: ClusterPanelPr
   const dba = level === 'dba'
   return (
     <PanelFrame title="Cluster" narrow={narrow} onBack={onBack}
-      blurb="A primary and its streaming replicas, failing over to one another: Argus and each server's agent vote, and the primary is stopped before a replica takes over.">
+      blurb={words.blurb}>
       <ScrollArea style={{ flex: 1 }} type="auto">
         <Stack gap="md" p="md" maw={1100}>
           {error && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>{String((error as Error).message ?? error)}</Text></Alert>}
           {isLoading ? <Group gap="xs"><Loader size={16} /><Text size={FS.meta} c="dimmed">Reading…</Text></Group>
             : !c ? (
-              <NoCluster database={database} dba={dba} why={data?.candidate?.eligible ? undefined : data?.candidate?.why}
+              <NoCluster database={database} what={words.what} dba={dba} why={data?.candidate?.eligible ? undefined : data?.candidate?.why}
                 replicas={data?.candidate?.replicas.map((r) => r.hostname) ?? []} busy={act.isPending}
                 onCreate={() => void run('Cluster made', { kind: 'create' }, 'Argus watches it now. Automatic failover is off until you turn it on.')} />
             ) : (
               <>
                 <Summary c={c} />
-                <Members c={c} narrow={narrow} dba={dba} busy={act.isPending}
+                <Members c={c} engine={database.engine} narrow={narrow} dba={dba} busy={act.isPending}
                   onSwitch={(m) => void run('Switching over', { kind: 'switchover', to: m.name }, `${m.hostname} becomes the primary once it has everything.`)}
                   onFailover={(m) => void run('Failed over', { kind: 'failover', to: m.name }, `${m.hostname} is the primary.`)}
                   onRejoin={(m) => void run('Rejoining', { kind: 'rejoin', member: m.name }, `${m.hostname} becomes a replica of the primary.`)}
                   onStart={() => void run('Started', { kind: 'start' }, 'The primary runs again.')} />
-                <Connect c={c} />
-                <Upgrade c={c} database={database} dba={dba} busy={act.isPending}
+                {c.connect && <Connect c={c} />}
+                <Upgrade c={c} database={database} server={words.server} dba={dba} busy={act.isPending}
                   onStart={() => void run('Upgrade started', { kind: 'upgrade' }, 'One member at a time; the steps show here as they go.')} />
-                {dba && <Settings c={c} busy={act.isPending}
+                {dba && <Settings c={c} engine={database.engine} fence={words.fence} busy={act.isPending}
                   onSave={(s) => void run('Settings saved', { kind: 'settings', settings: s }, 'The watch uses them from its next round.')} />}
                 {dba && <Remove c={c} busy={act.isPending}
                   onRemove={() => void run('No longer a cluster', { kind: 'remove' }, 'The servers go on as a primary and its replicas.')} />}
@@ -78,17 +105,13 @@ export function ClusterPanel({ narrow, onBack, level, database }: ClusterPanelPr
   )
 }
 
-function NoCluster({ database, dba, why, replicas, busy, onCreate }: {
-  database: Database; dba: boolean; why?: string; replicas: string[]; busy: boolean; onCreate: () => void
+function NoCluster({ database, what, dba, why, replicas, busy, onCreate }: {
+  database: Database; what: string; dba: boolean; why?: string; replicas: string[]; busy: boolean; onCreate: () => void
 }) {
   return (
     <Stack gap={SP.cozy}>
       <Text size={FS.body} fw={600}>{database.hostname} is not in a cluster.</Text>
-      <Text size={FS.meta} c="dimmed" maw={680}>
-        A cluster is this server and the streaming replicas Argus made of it. Argus probes each every few seconds and, when it is told to,
-        promotes the most advanced replica if the primary is lost. Each server&apos;s Postgres must be version 13 or later and run by a systemd
-        service, so Argus can stop it.
-      </Text>
+      <Text size={FS.meta} c="dimmed" maw={680}>{what}</Text>
       {why ? <Text size={FS.meta}>{why}.</Text> : (
         <Group gap="md">
           <Text size={FS.meta}>With {replicas.join(', ')}.</Text>
@@ -117,8 +140,8 @@ function Summary({ c }: { c: DatabaseCluster }) {
   )
 }
 
-function Members({ c, narrow, dba, busy, onSwitch, onFailover, onRejoin, onStart }: {
-  c: DatabaseCluster; narrow: boolean; dba: boolean; busy: boolean
+function Members({ c, engine, narrow, dba, busy, onSwitch, onFailover, onRejoin, onStart }: {
+  c: DatabaseCluster; engine: string; narrow: boolean; dba: boolean; busy: boolean
   onSwitch: (m: ClusterMember) => void; onFailover: (m: ClusterMember) => void; onRejoin: (m: ClusterMember) => void; onStart: () => void
 }) {
   const [confirm, setConfirm] = useState<string | null>(null)
@@ -132,7 +155,7 @@ function Members({ c, narrow, dba, busy, onSwitch, onFailover, onRejoin, onStart
         </Table.Thead>
         <Table.Tbody>
           {c.members.map((m) => {
-            const h = memberHealth(m, bytes)
+            const h = memberHealth(m, bytes, engine)
             const isPrimary = m.databaseId === c.primaryDatabaseId
             const refusal = switchRefusal(c, m)
             const key = `fo:${m.name}`
@@ -168,7 +191,7 @@ function Members({ c, narrow, dba, busy, onSwitch, onFailover, onRejoin, onStart
                     {dba && m.role === 'replica' && down && !c.busySince && (confirm === key ? (
                       <Button size="compact-xs" color="rose" leftSection={<IconRefreshAlert size={12} />} loading={busy}
                         onClick={() => { setConfirm(null); onFailover(m) }}>
-                        Confirm: {m.lagBytes > 0 ? `lose up to ${bytes(m.lagBytes)}` : 'fail over'}
+                        Confirm: {m.lagBytes > 0 ? `lose up to ${lagWords(engine, m.lagBytes, bytes)}` : 'fail over'}
                       </Button>
                     ) : (
                       <Button size="compact-xs" color="rose" variant="light" onClick={() => setConfirm(key)}>Fail over to it</Button>
@@ -210,10 +233,14 @@ function Connect({ c }: { c: DatabaseCluster }) {
   )
 }
 
-function Settings({ c, busy, onSave }: { c: DatabaseCluster; busy: boolean; onSave: (s: ClusterSettings) => void }) {
+function Settings({ c, engine, fence, busy, onSave }: {
+  c: DatabaseCluster; engine: string; fence: string; busy: boolean; onSave: (s: ClusterSettings) => void
+}) {
+  // MySQL and MariaDB positions are transaction counts; the rest are log bytes.
+  const unit = engine === 'mysql' ? 1 : 1 << 20
   const [auto, setAuto] = useState(c.autoFailover)
   const [after, setAfter] = useState(c.failoverAfterS)
-  const [lagMB, setLagMB] = useState(Math.round(c.maxLagBytes / (1 << 20)))
+  const [lagMB, setLagMB] = useState(Math.round(c.maxLagBytes / unit))
   const [back, setBack] = useState(c.autoFailback)
   const [win, setWin] = useState(c.failbackWindow)
   const [pref, setPref] = useState<string | null>(c.members.find((m) => m.preferred)?.name ?? null)
@@ -224,13 +251,14 @@ function Settings({ c, busy, onSave }: { c: DatabaseCluster; busy: boolean; onSa
       <Checkbox label="Fail over automatically when the primary is lost" checked={auto} onChange={(e) => setAuto(e.currentTarget.checked)} />
       <Text size={FS.micro} c="dimmed" maw={720}>
         While this is on, the primary holds a lease that Argus renews every few seconds. If it loses Argus and every replica for longer than the
-        lease ({after * 2} s), its agent stops Postgres there, so a replica can be promoted without two servers taking writes.
-        If only Argus is away and the replicas still stream, nothing stops.
+        lease ({after * 2} s), its agent {fence}, so a replica can be promoted without two servers taking writes.
+        If only Argus is away and the replicas still {engine === 'postgres' ? 'stream' : 'replicate'}, nothing stops.
       </Text>
       <Group gap="md" align="flex-end">
         <NumberInput label="After the primary is lost for (s)" size="xs" w={200} value={after} min={10} max={240} allowDecimal={false}
           onChange={(v) => setAfter(Number(v) || 30)} />
-        <NumberInput label="Promote only within (MiB behind)" size="xs" w={220} value={lagMB} min={0} allowDecimal={false}
+        <NumberInput label={engine === 'mysql' ? 'Promote only within (transactions behind)' : 'Promote only within (MiB behind)'} size="xs" w={220}
+          value={lagMB} min={0} allowDecimal={false}
           onChange={(v) => setLagMB(Number(v) || 0)} />
       </Group>
       <Checkbox label="Switch back to the preferred member once it has caught up" checked={back} onChange={(e) => setBack(e.currentTarget.checked)} />
@@ -243,7 +271,7 @@ function Settings({ c, busy, onSave }: { c: DatabaseCluster; busy: boolean; onSa
       <Group>
         <Button size="xs" loading={busy} disabled={!okWindow || (back && !pref)}
           title={back && !pref ? 'Switching back needs a preferred member' : undefined}
-          onClick={() => onSave({ autoFailover: auto, failoverAfterS: after, maxLagBytes: lagMB * (1 << 20), autoFailback: back,
+          onClick={() => onSave({ autoFailover: auto, failoverAfterS: after, maxLagBytes: lagMB * unit, autoFailback: back,
             failbackWindow: win, preferred: pref ?? '' })}>
           Save
         </Button>
@@ -292,13 +320,13 @@ function Steps({ steps }: { steps: UpgradeStep[] }) {
 }
 
 /**
- * A rolling upgrade of the members' Postgres packages: the replicas, a
+ * A rolling upgrade of the members' server packages: the replicas, a
  * switchover, the old primary as a replica, and back. Each install is a
  * package run on the server, under the same approval policy as its Updates
  * tab.
  */
-function Upgrade({ c, database, dba, busy, onStart }: {
-  c: DatabaseCluster; database: Database; dba: boolean; busy: boolean; onStart: () => void
+function Upgrade({ c, database, server, dba, busy, onStart }: {
+  c: DatabaseCluster; database: Database; server: string; dba: boolean; busy: boolean; onStart: () => void
 }) {
   const { data } = useQuery(upgradeQuery(database.id))
   const [sure, setSure] = useState(false)
@@ -309,8 +337,10 @@ function Upgrade({ c, database, dba, busy, onStart }: {
     <Stack gap={SP.cozy} data-testid="cluster-upgrade">
       <Group gap="xs"><IconPackage size={16} /><Text size={FS.body} fw={600}>Rolling upgrade</Text></Group>
       <Text size={FS.micro} c="dimmed" maw={720}>
-        Installs the Postgres updates each server has waiting, one member at a time, so the database keeps taking writes: the replicas first,
-        then a switchover, then the old primary as a replica. A new major version is not this; it is refused on a server in a cluster.
+        Installs the {server} updates each server has waiting, one member at a time, so the database keeps taking writes: the replicas first,
+        then a switchover, then the old primary as a replica. A new major version is not this: {server === 'Postgres'
+          ? 'it is refused on a server in a cluster.'
+          : 'it comes as a new package, which this never installs.'}
       </Text>
       {last && (
         <Stack gap={4}>

@@ -537,7 +537,7 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("SQL Server backups are not whole-server backups")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC, BackupJobCluster:
 		default:
 			return fmt.Errorf("SQL Server has no %s job", b.Job)
 		}
@@ -554,7 +554,7 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("MySQL backups are not whole-server backups")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC, BackupJobCluster:
 		default:
 			return fmt.Errorf("MySQL has no %s job", b.Job)
 		}
@@ -610,7 +610,7 @@ func (b *GrantBackup) Validate() error {
 			return err
 		}
 	case BackupJobCluster:
-		if err := b.Cluster.Validate(time.Now()); err != nil {
+		if err := b.Cluster.validate(b.Engine, time.Now()); err != nil {
 			return err
 		}
 	case BackupJobCDC:

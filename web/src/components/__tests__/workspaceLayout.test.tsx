@@ -201,7 +201,7 @@ describe('MySQL workspace', () => {
   it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Network'])
+    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Cluster', 'Network'])
   })
 
   it('draws the Diagram from MySQL’s own catalogue, on the session’s database', async () => {
@@ -244,9 +244,9 @@ describe('SQL Server workspace', () => {
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
       'Query', 'Diagram', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups',
-      'Agent jobs', 'Replication', 'Logins & access', 'Settings', 'Network', 'Tuning',
+      'Agent jobs', 'Replication', 'Cluster', 'Logins & access', 'Settings', 'Network', 'Tuning',
     ])
-    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(10)
+    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(11)
     expect(await screen.findByText('Activity & blocking needs DBA access')).toBeInTheDocument()
     fireEvent.click(within(rail()).getByRole('button', { name: /Logins & access/ }))
     expect(await screen.findByText('Logins & access needs DBA access')).toBeInTheDocument()

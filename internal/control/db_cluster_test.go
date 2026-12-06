@@ -23,6 +23,14 @@ type labServer struct {
 	fencedTerm, leaseTerm        uint64
 	leaseUntil                   time.Time
 	sender                       string
+	// MySQL: "mariadb", its port, its GTID position, and whether it holds
+	// transactions no other member has.
+	engine     string
+	senderPort int
+	executed   string
+	errant     bool
+	// SQL Server: the availability group and its cluster type.
+	group, clusterType string
 }
 
 // clusterAgents plays the agents of a cluster's servers.
@@ -74,6 +82,17 @@ func (f *clusterAgents) probe(s *labServer) *tunnel.PGClusterProbe {
 	p := &tunnel.PGClusterProbe{Running: s.running, InRecovery: s.recovery, VersionNum: 160004, LSN: s.lsn, ReceiveLSN: s.receive,
 		Receiving: s.running && s.receiving, SenderHost: s.sender, Unit: "postgresql@16-main.service",
 		LeaseTerm: s.leaseTerm, LeaseUntil: s.leaseUntil, Fenced: s.fenced, FencedTerm: s.fencedTerm}
+	switch s.engine {
+	case "":
+	case tunnel.EngineMSSQL:
+		p.Engine, p.VersionNum, p.Unit, p.Executed = s.engine, 150000, "mssql-server.service", s.executed
+		p.Group, p.ClusterType, p.ReadOnly = s.group, s.clusterType, s.recovery
+	default:
+		p.Engine, p.GTID, p.VersionNum, p.Unit, p.SenderPort, p.Executed = s.engine, true, 101114, "mariadb.service", s.senderPort, s.executed
+		if !s.recovery {
+			p.SenderPort = 0
+		}
+	}
 	if !s.running {
 		p.Error = "no such file or directory"
 	}
@@ -106,6 +125,10 @@ func (f *clusterAgents) serve(c net.Conn, host string, b tunnel.GrantBackup) {
 				fail = "Postgres does not answer"
 			}
 			s.recovery, s.receiving, s.sender = false, false, ""
+			if s.engine == tunnel.EngineMSSQL {
+				// Where its log went its own way.
+				s.executed = "40000000100000001"
+			}
 		case tunnel.ClusterStart:
 			if g.Term != s.fencedTerm {
 				fail = "a replica was promoted since"
@@ -114,10 +137,25 @@ func (f *clusterAgents) serve(c net.Conn, host string, b tunnel.GrantBackup) {
 			}
 		case tunnel.ClusterFollow:
 			s.sender, s.receiving = g.PrimaryHost, true
+			if s.engine != "" {
+				s.recovery, s.senderPort = true, g.PrimaryPort
+			}
+		case tunnel.ClusterRejoin:
+			if s.errant && s.engine == tunnel.EngineMSSQL {
+				fail = "this server holds transactions committed up to 40000000100800004, beyond " + g.PrimaryExecuted
+			} else if s.errant {
+				fail = "this server holds domain 0: 7001 (the other has 7000) that the new primary never got"
+			} else {
+				s.running, s.recovery, s.receiving, s.fenced, s.sender, s.senderPort = true, true, true, false, g.PrimaryHost, g.PrimaryPort
+				s.receive = s.lsn
+			}
 		case tunnel.ClusterRelease:
 			s.leaseTerm = 0
 		}
 		p := f.probe(s)
+		if g.Op == tunnel.ClusterAccount {
+			p.Verifier = tunnel.MyNativeVerifier(g.Account + "-password")
+		}
 		f.mu.Unlock()
 		if fail != "" {
 			result(tunnel.BackupResult{Error: fail})

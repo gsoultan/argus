@@ -15,7 +15,7 @@ import (
 )
 
 /*
-A rolling upgrade installs the Postgres package updates a cluster's servers
+A rolling upgrade installs the server package updates a cluster's members
 have waiting, one member at a time, so the database keeps taking writes
 throughout:
 
@@ -25,7 +25,7 @@ throughout:
  4. a switchover back, when the old primary is the preferred member.
 
 Each install is an ordinary package run ("selected", the member's own
-Postgres packages and nothing else), so the approval policy, the run's log
+server packages and nothing else, clusterPackages), so the approval policy, the run's log
 and its audit are the ones a person gets on the server's Updates tab. A
 member must stream again before the next one starts, and the primary is
 never upgraded while it is the primary. Anything unexpected stops the
@@ -34,7 +34,8 @@ as its members are.
 
 A major version is not this. pg_upgradecluster rewrites the data directory
 and every replica would have to be copied again, so a postgres_upgrade run
-is refused on a server in a cluster.
+is refused on a server in a cluster. On MySQL, MariaDB and SQL Server a new
+major version is a new package, which the upgrade never installs.
 */
 
 // ClusterUpgrade is a rolling upgrade and how far it got.
@@ -75,20 +76,34 @@ var (
 	upgradeSettle = 5 * time.Minute
 )
 
-// rePostgresPackage is a package of the Postgres server or its client
-// library, on Debian and Ubuntu (postgresql-16, postgresql-client-16,
-// postgresql-common, libpq5) and on RPM systems (postgresql16-server).
-var rePostgresPackage = regexp.MustCompile(`^(postgresql[0-9]*(-[a-z0-9.+-]+)?|libpq[0-9]*(-dev)?)$`)
+// clusterPackages is, by engine, the packages of a member's server
+// software and its client libraries that a rolling upgrade installs:
+//
+//	Postgres    postgresql-16, postgresql-client-16, postgresql-common,
+//	            libpq5; postgresql16-server on RPM systems
+//	MySQL       mysql-server-8.0, mysql-community-server, mysql-common,
+//	            libmysqlclient21; MariaDB's mariadb-server-10.11,
+//	            mariadb-plugin-*, MariaDB-server (its own repository),
+//	            libmariadb3 and galera-4
+//	SQL Server  mssql-server and its mssql-server-* add-ons
+var clusterPackages = map[string]*regexp.Regexp{
+	tunnel.EnginePostgres: regexp.MustCompile(`^(postgresql[0-9]*(-[a-z0-9.+-]+)?|libpq[0-9]*(-dev)?)$`),
+	tunnel.EngineMySQL: regexp.MustCompile(`^(mysql-(server|client|common|community|router|libs)[a-z0-9.+-]*|libmysqlclient[0-9]+|` +
+		`(mariadb|MariaDB)-[A-Za-z0-9.+-]+|libmariadb[0-9]*|galera(-[0-9]+)?)$`),
+	tunnel.EngineMSSQL: regexp.MustCompile(`^mssql-server(-[a-z0-9.+-]+)?$`),
+}
 
-// postgresUpdates is the Postgres packages r has an update waiting for.
-// A package the update would newly install is left to apt to pull in.
-func postgresUpdates(r *PackageReport) []string {
-	if r == nil {
+// clusterPackageUpdates is the packages of engine's server that r has an
+// update waiting for. A package the update would newly install, such as a
+// new major version, is left to the package manager to pull in.
+func clusterPackageUpdates(engine string, r *PackageReport) []string {
+	re, ok := clusterPackages[engine]
+	if r == nil || !ok {
 		return nil
 	}
 	var out []string
 	for _, u := range r.Updates {
-		if !u.New && rePostgresPackage.MatchString(u.Name) {
+		if !u.New && re.MatchString(u.Name) {
 			out = append(out, u.Name)
 		}
 	}
@@ -96,8 +111,14 @@ func postgresUpdates(r *PackageReport) []string {
 	return slices.Compact(out)
 }
 
+// server is what a person calls the cluster's server software.
+func (c DatabaseCluster) server() string {
+	prim, _ := c.primary()
+	return clusterServer(prim.db)
+}
+
 // upgradePlan is the steps of a rolling upgrade of c, given each member's
-// waiting Postgres updates by member name, or why there is none to make.
+// waiting server updates by member name, or why there is none to make.
 func upgradePlan(c DatabaseCluster, updates map[string][]string) ([]UpgradeStep, error) {
 	prim, ok := c.primary()
 	if !ok {
@@ -132,7 +153,7 @@ func upgradePlan(c DatabaseCluster, updates map[string][]string) ([]UpgradeStep,
 	for _, m := range replicas {
 		s := UpgradeStep{Action: upgradeInstall, Member: m.Name, Hostname: m.Hostname, Packages: updates[m.Name], State: "waiting"}
 		if len(s.Packages) == 0 {
-			s.State, s.Detail = "skipped", "no Postgres updates waiting"
+			s.State, s.Detail = "skipped", "no "+c.server()+" updates waiting"
 		} else {
 			work = true
 		}
@@ -154,12 +175,12 @@ func upgradePlan(c DatabaseCluster, updates map[string][]string) ([]UpgradeStep,
 		}
 	}
 	if !work {
-		return nil, errors.New("every member's Postgres packages are up to date")
+		return nil, errors.New("every member's " + c.server() + " packages are up to date")
 	}
 	return steps, nil
 }
 
-// clusterUpdates is each member's waiting Postgres updates, by name, from
+// clusterUpdates is each member's waiting server updates, by name, from
 // the package reports their agents sent.
 func (a *API) clusterUpdates(ctx context.Context, c DatabaseCluster) (map[string][]string, error) {
 	out := map[string][]string{}
@@ -178,7 +199,7 @@ func (a *API) clusterUpdates(ctx context.Context, c DatabaseCluster) (map[string
 		if why := unfinishedRefusal(t.view.Report); why != "" {
 			return nil, fmt.Errorf("%s: %s", m.Hostname, why)
 		}
-		out[m.Name] = postgresUpdates(t.view.Report)
+		out[m.Name] = clusterPackageUpdates(m.db.Engine, t.view.Report)
 	}
 	return out, nil
 }
@@ -251,7 +272,7 @@ func (a *API) beginUpgrade(ctx context.Context, c DatabaseCluster, by string) (C
 	}
 	prim, _ := c.primary()
 	a.auditDB(ctx, "db.cluster_upgrade_started", "notice", by, prim.Hostname,
-		fmt.Sprintf("Started a rolling upgrade of %s's Postgres packages: %s.", prim.DBName, upgradeText(steps)))
+		fmt.Sprintf("Started a rolling upgrade of %s's %s packages: %s.", prim.DBName, c.server(), upgradeText(steps)))
 	return u, nil
 }
 
@@ -289,7 +310,7 @@ func (a *API) runUpgrade(ctx context.Context, id, by string) {
 			return
 		}
 		a.auditDB(ctx, "db.cluster_upgrade_done", "notice", by, prim.Hostname,
-			fmt.Sprintf("Finished the rolling upgrade of %s's Postgres packages; %s is the primary.", prim.DBName, prim.Hostname))
+			fmt.Sprintf("Finished the rolling upgrade of %s's %s packages; %s is the primary.", prim.DBName, c.server(), prim.Hostname))
 	}
 	for i := range u.Steps {
 		s := &u.Steps[i]
@@ -463,7 +484,7 @@ func (a *API) abandonedUpgrade(ctx context.Context, c DatabaseCluster) {
 func (s *Store) clusterMemberAsset(ctx context.Context, assetID string) (bool, error) {
 	var in bool
 	err := s.db(ctx).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM database_cluster_members m
-		JOIN databases d ON d.id = m.database_id WHERE d.asset_id = $1::uuid)`, assetID).Scan(&in)
+		JOIN databases d ON d.id = m.database_id WHERE d.asset_id = $1::uuid AND d.engine = $2)`, assetID, tunnel.EnginePostgres).Scan(&in)
 	return in, err
 }
 

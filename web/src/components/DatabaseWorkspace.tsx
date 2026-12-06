@@ -1109,7 +1109,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (parts.length === 0) return
     if (parts.length > 1) {
       const t = tabs.find((x) => x.key === key)
-      const bulk = truncateSet(parts.map((x) => x.sql), dialect)
+      // ClickHouse has no foreign keys, so a set of TRUNCATEs needs no order.
+      const bulk = dialect === 'clickhouse' ? null : truncateSet(parts.map((x) => x.sql), dialect)
       enqueue({ tab: key, kind: 'script', stmts: parts.map((x) => ({ sql: x.sql, at: at + x.from })), maxRows: t?.maxRows ?? 1000, bulk: bulk ?? undefined })
       return
     }
@@ -1686,7 +1687,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
-        {view === 'query' && panel === 'cluster' && dialect === 'postgres' && <ClusterPanel {...adminProps} database={database} />}
+        {view === 'query' && panel === 'cluster' && (dialect === 'postgres' || dialect === 'mysql' || dialect === 'mssql') && <ClusterPanel {...adminProps} database={database} />}
         {view === 'query' && panel === 'pooling' && dialect === 'postgres' && (
           <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port}
             poolerPort={database.poolerPort} assetId={database.assetId} />
@@ -1793,7 +1794,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       {importing && <ImportData target={importing} narrow={Boolean(narrow)} onClose={() => setImporting(null)} run={runImport} />}
       {building && (
         <Suspense fallback={null}>
-          <QueryBuilder collect={collect} dialect={dialect} start={building.start} narrow={Boolean(narrow)} onClose={() => setBuilding(null)}
+          {/* ClickHouse quotes and escapes as MySQL does: backticks, and a backslash in a string. */}
+          <QueryBuilder collect={collect} dialect={dialect === 'clickhouse' ? 'mysql' : dialect} start={building.start} narrow={Boolean(narrow)} onClose={() => setBuilding(null)}
             onOpen={(text, name) => { setBuilding(null); if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         </Suspense>
       )}
@@ -2204,6 +2206,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'The binary log and the replicas reading it; the sources this server replicates from, with lag and errors', dba: true, group: 'dba', only: 'mysql' },
   { key: 'events', label: 'Events', icon: IconClock, hint: 'Scheduled events in this database: what each runs and when, and turning one on or off', dba: true, group: 'dba', only: 'mysql' },
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },
+  { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and the servers replicating from it by GTID, failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'mysql' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: where it listens, pg_hba.conf on Postgres, and the server’s firewall', dba: true, group: 'dba' },
 ]
 
@@ -2217,6 +2220,7 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
   { key: 'jobs', label: 'Agent jobs', icon: IconClock, hint: 'SQL Server Agent jobs that work on this database', dba: true, group: 'dba' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Availability group replicas and lag, publications and subscribers, log shipping', dba: true, group: 'dba' },
+  { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This database’s availability group failing over between its replicas: who is primary, failover, switchover, rejoin', dba: true, group: 'dba' },
   { key: 'roles', label: 'Logins & access', icon: IconUsersGroup, hint: 'Users and roles, grant, revoke and deny, and what each can do', dba: true, group: 'dba' },
   { key: 'dbsettings', label: 'Settings', icon: IconSettings, hint: 'Recovery model, compatibility and other options; files; server options', dba: true, group: 'dba' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: the address SQL Server listens on and the server’s firewall', dba: true, group: 'dba' },

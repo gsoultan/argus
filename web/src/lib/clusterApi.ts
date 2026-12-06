@@ -27,6 +27,33 @@ export interface ClusterProbe {
   fencedTerm?: number
   fencedAt?: string
   fenceReason?: string
+  /** mysql, mariadb or mssql; absent on Postgres. */
+  engine?: string
+  /** The SQL Server availability group. */
+  group?: string
+}
+
+/** What a person calls the server software a probe read. */
+export function probeServer(p?: ClusterProbe): string {
+  switch (p?.engine) {
+    case 'mysql': return 'MySQL'
+    case 'mariadb': return 'MariaDB'
+    case 'mssql': return 'SQL Server'
+  }
+  return 'Postgres'
+}
+
+/** What a replica does with the primary's changes: Postgres streams its WAL; the others replicate. */
+export function replicaVerb(p?: ClusterProbe): string {
+  return p?.engine ? 'replicating' : 'streaming'
+}
+
+/**
+ * How far behind a replica is, in the unit its engine counts: MySQL and
+ * MariaDB count transactions, Postgres and SQL Server their log.
+ */
+export function lagWords(engine: string, n: number, size: (n: number) => string): string {
+  return engine === 'mysql' ? `${n} transaction${n === 1 ? '' : 's'}` : size(n)
 }
 
 export interface ClusterMember {
@@ -178,7 +205,7 @@ export const CLUSTER_STATE: Record<ClusterState, { color: string; words: string 
 }
 
 /** What a member is doing, in words, and how worrying it is. */
-export function memberHealth(m: ClusterMember, size: (n: number) => string = (n) => `${n} bytes`): { color: string; words: string } {
+export function memberHealth(m: ClusterMember, size: (n: number) => string = (n) => `${n} bytes`, engine = 'postgres'): { color: string; words: string } {
   const p = m.probe
   if (!m.connected) return { color: 'rose', words: `the agent on ${m.hostname} is not connected` }
   if (m.role === 'fenced') return { color: 'rose', words: 'stopped by Argus; rejoin it as a replica' }
@@ -186,21 +213,22 @@ export function memberHealth(m: ClusterMember, size: (n: number) => string = (n)
   if (m.probeError && !p) return { color: 'rose', words: m.probeError }
   if (!p) return { color: 'dimmed', words: 'not looked at yet' }
   if (p.fenced) return { color: 'rose', words: `fenced itself: ${p.fenceReason ?? 'its lease ran out'}` }
-  if (!p.running) return { color: 'rose', words: `Postgres does not answer${p.error ? `: ${p.error}` : ''}` }
+  if (!p.running) return { color: 'rose', words: `${probeServer(p)} does not answer${p.error ? `: ${p.error}` : ''}` }
+  const flow = replicaVerb(p)
   if (m.role === 'primary') {
     return p.inRecovery
       ? { color: 'rose', words: 'is in recovery, not taking writes' }
-      : { color: 'teal', words: `taking writes · ${p.streaming} streaming from it` }
+      : { color: 'teal', words: `taking writes · ${p.streaming} ${flow} from it` }
   }
-  if (!p.receiving) return { color: 'amber', words: 'not streaming' }
-  return { color: 'teal', words: m.lagBytes > 0 ? `streaming · ${size(m.lagBytes)} behind` : 'streaming · caught up' }
+  if (!p.receiving) return { color: 'amber', words: `not ${flow}` }
+  return { color: 'teal', words: m.lagBytes > 0 ? `${flow} · ${lagWords(engine, m.lagBytes, size)} behind` : `${flow} · caught up` }
 }
 
 /** Why a member cannot be switched over to now, or undefined. */
 export function switchRefusal(c: DatabaseCluster, m: ClusterMember): string | undefined {
   if (c.busySince) return 'Another change is running'
   if (m.role !== 'replica') return 'Only a replica can become the primary'
-  if (!m.probe?.receiving) return `${m.hostname} is not streaming`
+  if (!m.probe?.receiving) return `${m.hostname} is not ${replicaVerb(m.probe)}`
   const prim = c.members.find((x) => x.databaseId === c.primaryDatabaseId)
   if (!prim?.probe?.running || prim.probe.inRecovery) return 'The primary is down: fail over instead'
   return undefined

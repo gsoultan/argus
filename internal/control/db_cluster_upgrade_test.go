@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gsoultan/argus/internal/tunnel"
 )
 
 func TestUpgradePlan(t *testing.T) {
@@ -58,8 +60,30 @@ func TestUpgradePlan(t *testing.T) {
 	r := pkgReport(time.Now(), PackageUpdate{Name: "postgresql-16"}, PackageUpdate{Name: "postgresql-client-16"},
 		PackageUpdate{Name: "libpq5"}, PackageUpdate{Name: "postgresql16-server"}, PackageUpdate{Name: "vim"},
 		PackageUpdate{Name: "postgresql-17", New: true}, PackageUpdate{Name: "pgbouncer"})
-	if got := postgresUpdates(r); !slices.Equal(got, []string{"libpq5", "postgresql-16", "postgresql-client-16", "postgresql16-server"}) {
+	if got := clusterPackageUpdates(tunnel.EnginePostgres, r); !slices.Equal(got, []string{"libpq5", "postgresql-16", "postgresql-client-16", "postgresql16-server"}) {
 		t.Fatalf("postgres updates: %v", got)
+	}
+
+	// Each engine installs its own server's packages and nothing else's:
+	// MySQL's and MariaDB's, from the distribution or their own
+	// repositories, and SQL Server's. A new major version (a package the
+	// update would newly install) is never one of them.
+	all := pkgReport(time.Now(), PackageUpdate{Name: "postgresql-16"}, PackageUpdate{Name: "mysql-server-8.0"},
+		PackageUpdate{Name: "mysql-community-server-core"}, PackageUpdate{Name: "mysql-common"}, PackageUpdate{Name: "libmysqlclient21"},
+		PackageUpdate{Name: "mariadb-server-10.11"}, PackageUpdate{Name: "mariadb-plugin-provider-lz4"}, PackageUpdate{Name: "MariaDB-server"},
+		PackageUpdate{Name: "libmariadb3"}, PackageUpdate{Name: "galera-4"}, PackageUpdate{Name: "mariadb-server-11.4", New: true},
+		PackageUpdate{Name: "mysql-workbench"}, PackageUpdate{Name: "mssql-server"}, PackageUpdate{Name: "mssql-server-fts"},
+		PackageUpdate{Name: "mssql-tools18"}, PackageUpdate{Name: "vim"})
+	want := map[string][]string{
+		tunnel.EngineMySQL: {"MariaDB-server", "galera-4", "libmariadb3", "libmysqlclient21", "mariadb-plugin-provider-lz4",
+			"mariadb-server-10.11", "mysql-common", "mysql-community-server-core", "mysql-server-8.0"},
+		tunnel.EngineMSSQL:      {"mssql-server", "mssql-server-fts"},
+		tunnel.EngineClickHouse: nil,
+	}
+	for engine, w := range want {
+		if got := clusterPackageUpdates(engine, all); !slices.Equal(got, w) {
+			t.Fatalf("%s updates: %v", engine, got)
+		}
 	}
 }
 

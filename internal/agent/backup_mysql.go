@@ -62,6 +62,8 @@ func (j *backupJob) myRun(ctx context.Context, data <-chan []byte) tunnel.Backup
 		return j.myKept(ctx)
 	case tunnel.BackupJobCDC:
 		return j.myCDC(ctx)
+	case tunnel.BackupJobCluster:
+		return j.cluster(ctx)
 	}
 	return j.fail("start", fmt.Errorf("MySQL has no %s job", j.b.Job))
 }
