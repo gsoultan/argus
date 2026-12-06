@@ -7,22 +7,6 @@ import { VitePWA } from 'vite-plugin-pwa'
 // `process` is declared once for the whole project in e2e/node-globals.d.ts.
 
 export default defineConfig({
-  // Minify the production build with terser instead of the default oxc, for one
-  // reason: terser's `pure_funcs` can drop console.log/debug/info/trace while
-  // keeping console.warn and console.error, which oxc's minifier cannot express
-  // (its console switch is all-or-nothing). That keeps internal log strings and
-  // call structure out of the shipped console anyone can open in the browser,
-  // while leaving the genuine operator diagnostics e2e/helpers.ts asserts on.
-  // Minify only runs on build, so dev and its console are untouched.
-  build: {
-    minify: 'terser',
-    terserOptions: {
-      compress: {
-        drop_debugger: true,
-        pure_funcs: ['console.log', 'console.debug', 'console.info', 'console.trace'],
-      },
-    },
-  },
   plugins: [
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
     react(),
