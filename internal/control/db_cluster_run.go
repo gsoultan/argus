@@ -60,7 +60,7 @@ func (a *API) failover(ctx context.Context, c DatabaseCluster, to, by, why strin
 	_, fenceErr := a.clusterStep(ctx, by, old.db, tunnel.GrantCluster{Op: tunnel.ClusterFence, Term: uint64(c.Term)})
 	if fenceErr != nil {
 		a.auditDB(ctx, "db.cluster_fence_failed", "warning", by, old.Hostname,
-			fmt.Sprintf("Could not stop %s's Postgres before the failover: %v", old.Hostname, fenceErr))
+			fmt.Sprintf("Could not stop %s's %s before the failover: %v", old.Hostname, clusterServer(old.db), fenceErr))
 		if by != "system" && !confirmed {
 			_ = a.store.releaseCluster(ctx, c.ID, "refused", "Argus could not stop "+old.Hostname+": "+fenceErr.Error())
 			return fmt.Errorf("Argus could not stop %s (%v); make sure it is down, then confirm", old.Hostname, fenceErr)
@@ -119,7 +119,7 @@ func (a *API) promote(ctx context.Context, c DatabaseCluster, old, cand ClusterM
 		followed = append(followed, m.Hostname)
 	}
 	given := a.copyAccessAs(ctx, old.DatabaseID, cand.db, by, func(l string) string { return l })
-	msg := fmt.Sprintf("%s's Postgres is the primary of %s in term %d, in place of %s.", cand.Hostname, cand.DBName, term, old.Hostname)
+	msg := fmt.Sprintf("%s's %s is the primary of %s in term %d, in place of %s.", cand.Hostname, clusterServer(cand.db), cand.DBName, term, old.Hostname)
 	if len(followed) > 0 {
 		msg += " Streaming from it now: " + strings.Join(followed, ", ") + "."
 	}
@@ -133,6 +133,12 @@ func (a *API) promote(ctx context.Context, c DatabaseCluster, old, cand ClusterM
 // follow points replica m at the new primary p: its slot and its line in
 // pg_hba.conf there, then its connection.
 func (a *API) follow(ctx context.Context, p, m ClusterMember, by string) error {
+	if m.db.Engine == tunnel.EngineMySQL || m.db.Engine == tunnel.EngineMSSQL {
+		// Their accounts are on every member already (or, on SQL Server,
+		// the availability group's endpoints): only the pointing is left.
+		_, err := a.clusterStep(ctx, by, m.db, tunnel.GrantCluster{Op: tunnel.ClusterFollow, PrimaryHost: p.Address, PrimaryPort: p.Port})
+		return err
+	}
 	slot := tunnel.PGReplica{Name: m.Name}.Slot()
 	if _, err := a.clusterStep(ctx, by, p.db, tunnel.GrantCluster{Op: tunnel.ClusterSlot, Slot: slot}); err != nil {
 		return fmt.Errorf("its slot on %s: %w", p.Hostname, err)
@@ -233,6 +239,14 @@ func (a *API) runRejoin(ctx context.Context, c DatabaseCluster, m ClusterMember,
 
 // rejoin runs a claimed rejoin to its end, through the replica machinery.
 func (a *API) rejoin(ctx context.Context, c DatabaseCluster, m ClusterMember, by string) {
+	switch m.db.Engine {
+	case tunnel.EngineMySQL:
+		a.myRejoin(ctx, c, m, by)
+		return
+	case tunnel.EngineMSSQL:
+		a.mssqlRejoin(ctx, c, m, by)
+		return
+	}
 	prim, _ := c.primary()
 	done := func(state, reason string) {
 		_ = a.store.releaseCluster(ctx, c.ID, state, reason)
@@ -282,7 +296,7 @@ func (a *API) runStart(ctx context.Context, c DatabaseCluster, by string) error 
 		return err
 	}
 	a.auditDB(ctx, "db.cluster_started", "notice", by, prim.Hostname,
-		fmt.Sprintf("Started %s's Postgres again as the primary of %s in term %d, after it fenced itself.", prim.Hostname, prim.DBName, c.Term))
+		fmt.Sprintf("Started %s's %s again as the primary of %s in term %d, after it fenced itself.", prim.Hostname, clusterServer(prim.db), prim.DBName, c.Term))
 	_ = a.store.releaseCluster(ctx, c.ID, "healthy", prim.Hostname+" was started again")
 	return nil
 }

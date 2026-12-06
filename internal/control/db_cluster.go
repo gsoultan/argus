@@ -179,7 +179,11 @@ func (s *Store) clusterMembers(ctx context.Context, c *DatabaseCluster) error {
 		c.Members = append(c.Members, m)
 		hosts = append(hosts, fmt.Sprintf("%s:%d", m.Address, db.Port))
 	}
-	if len(c.Members) > 0 {
+	// Postgres clients find the primary among every member themselves.
+	// MySQL and SQL Server clients have no such standard (SQL Server's is
+	// the availability group's listener, which Argus does not make), so
+	// nothing is offered for them.
+	if len(c.Members) > 0 && (c.Members[0].db.Engine == tunnel.EnginePostgres || c.Members[0].db.Engine == "") {
 		c.Connect = fmt.Sprintf("postgresql://%s/%s?target_session_attrs=read-write", strings.Join(hosts, ","), c.Members[0].DBName)
 	}
 	return nil

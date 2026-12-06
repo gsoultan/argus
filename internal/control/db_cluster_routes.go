@@ -46,6 +46,12 @@ func (a *API) getCluster(w http.ResponseWriter, r *http.Request, _ string, db Da
 }
 
 func (a *API) clusterCandidate(ctx context.Context, db Database) ClusterCandidate {
+	switch db.Engine {
+	case tunnel.EngineMySQL:
+		return a.myClusterCandidate(ctx, db)
+	case tunnel.EngineMSSQL:
+		return a.mssqlClusterCandidate(ctx, db)
+	}
 	out := ClusterCandidate{Replicas: []DatabaseReplica{}}
 	var isReplica bool
 	_ = a.store.db(ctx).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM database_replicas WHERE replica_database_id = $1::uuid AND state = 'done')`,
@@ -118,20 +124,23 @@ func (a *API) postCluster(w http.ResponseWriter, r *http.Request, email string, 
 		switch {
 		case err != nil:
 			problems = append(problems, m.db.Hostname+": "+err.Error())
-		case !p.Running:
-			problems = append(problems, m.db.Hostname+"'s Postgres does not answer")
-		case p.VersionNum < 130000:
-			problems = append(problems, m.db.Hostname+" runs Postgres "+fmt.Sprint(p.VersionNum/10000)+"; a cluster needs 13 or later")
-		case p.Unit == "":
-			problems = append(problems, m.db.Hostname+"'s Postgres is not run by a systemd service, so Argus could not stop it to fence it")
-		case m.Role == "primary" && p.InRecovery:
-			problems = append(problems, m.db.Hostname+" is not a primary")
-		case m.Role == "replica" && !p.InRecovery:
-			problems = append(problems, m.db.Hostname+" is not a replica any more")
+		case clusterProblem(m, p) != "":
+			problems = append(problems, clusterProblem(m, p))
 		}
 	}
 	if len(problems) > 0 {
 		writeErr(w, http.StatusConflict, "not yet: "+strings.Join(problems, "; "))
+		return
+	}
+	var setup error
+	switch db.Engine {
+	case tunnel.EngineMySQL:
+		setup = a.myClusterAccounts(ctx, email, members)
+	case tunnel.EngineMSSQL:
+		setup = a.mssqlClusterSetup(ctx, email, members)
+	}
+	if setup != nil {
+		writeErr(w, http.StatusConflict, "not yet: "+setup.Error())
 		return
 	}
 	id, err := a.store.createCluster(ctx, db.ID, email, members)
