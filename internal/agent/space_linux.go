@@ -178,7 +178,7 @@ func (w *spaceWalk) entry(parent, name string, n *spaceNode) {
 		return
 	}
 	n.items++
-	size := st.Blocks * 512
+	size := int64(st.Blocks) * 512
 	switch st.Mode & syscall.S_IFMT {
 	case syscall.S_IFDIR:
 		if uint64(st.Dev) != w.dev || w.mounts[p] {
@@ -192,7 +192,7 @@ func (w *spaceWalk) entry(parent, name string, n *spaceNode) {
 		n.files += c.files
 	default:
 		if st.Nlink > 1 && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
-			key := [2]uint64{uint64(st.Dev), st.Ino}
+			key := [2]uint64{uint64(st.Dev), uint64(st.Ino)}
 			if w.inodes[key] {
 				return
 			}
@@ -204,7 +204,7 @@ func (w *spaceWalk) entry(parent, name string, n *spaceNode) {
 		n.files++
 		if st.Mode&syscall.S_IFMT == syscall.S_IFREG && size > 0 {
 			w.largest.offer(SpaceFile{Path: p, Bytes: size,
-				Modified: time.Unix(st.Mtim.Sec, st.Mtim.Nsec).UTC(), Kind: spaceKind(p, false, w.swaps)})
+				Modified: time.Unix(int64(st.Mtim.Sec), int64(st.Mtim.Nsec)).UTC(), Kind: spaceKind(p, false, w.swaps)})
 		}
 	}
 }
@@ -243,6 +243,153 @@ func swapFiles(proc string) map[string]bool {
 			continue
 		}
 		out[unescapeMount(fields[0])] = true
+	}
+	return out
+}
+
+// remove runs `argus-agent space-delete` outside the agent's sandbox, which
+// cannot write most of the disk, and reads what it did from its output.
+func (p *linuxSpace) remove(ctx context.Context, plan SpaceDeletePlan) (SpaceRunStatus, error) {
+	dir := filepath.Join(p.stateDir, spaceDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return SpaceRunStatus{}, err
+	}
+	planPath := filepath.Join(dir, "delete-"+plan.ID+".json")
+	if err := writeFileAtomic(planPath, mustJSON(plan), 0o600); err != nil {
+		return SpaceRunStatus{}, err
+	}
+	defer os.Remove(planPath)
+	cmd := exec.CommandContext(ctx, "systemd-run", "--pipe", "--wait", "--quiet", "--collect",
+		"--service-type=exec", "--description=Argus file deletion", p.executable, "space-delete", "--plan", planPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	var st SpaceRunStatus
+	if err := json.Unmarshal(stdout.Bytes(), &st); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" && runErr != nil {
+			msg = runErr.Error()
+		}
+		return SpaceRunStatus{}, fmt.Errorf("deleting the files failed: %s", tail([]byte(msg), 400))
+	}
+	return st, nil
+}
+
+// RunSpaceDelete is `argus-agent space-delete`: check each file of the plan
+// again and delete the ones still as the walk saw them, printing what it did.
+func RunSpaceDelete(planPath string, stdout io.Writer) int {
+	var plan SpaceDeletePlan
+	if b, err := os.ReadFile(planPath); err != nil || json.Unmarshal(b, &plan) != nil {
+		fmt.Fprintln(os.Stderr, "space-delete: the plan cannot be read")
+		return 2
+	}
+	if err := validSpaceRequest(plan.SpaceDeleteRequest); err != nil {
+		fmt.Fprintln(os.Stderr, "space-delete:", err)
+		return 2
+	}
+	d := spaceDeleter{stateDir: plan.StateDir, swaps: swapFiles("/proc"), open: openFiles("/proc", plan.Files)}
+	st := d.run(plan.Files)
+	if err := json.NewEncoder(stdout).Encode(st); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// spaceDeleter deletes files after checking each again. root is "" on a
+// server and a fixture tree in tests; every path it is given is without it.
+type spaceDeleter struct {
+	root     string
+	stateDir string
+	swaps    map[string]bool
+	// open maps a path a running program holds to that program.
+	open map[string]string
+}
+
+func (d spaceDeleter) run(files []SpaceFile) SpaceRunStatus {
+	st := SpaceRunStatus{State: RunDone}
+	for _, f := range files {
+		if why := d.check(f); why != "" {
+			st.Skipped = append(st.Skipped, SpaceSkipped{Path: f.Path, Why: why})
+			continue
+		}
+		if err := os.Remove(d.root + f.Path); err != nil {
+			st.Skipped = append(st.Skipped, SpaceSkipped{Path: f.Path, Why: "could not be deleted: " + err.Error()})
+			continue
+		}
+		st.Removed = append(st.Removed, SpaceRemoved{Path: f.Path, Bytes: f.Bytes, Modified: f.Modified})
+		st.Freed += f.Bytes
+	}
+	switch {
+	case len(st.Removed) == 0:
+		st.State, st.Message = RunFailed, "nothing was deleted: every file was left alone, each with why"
+	case len(st.Skipped) > 0:
+		st.Message = fmt.Sprintf("deleted %d of %d files; the rest were left alone, each with why",
+			len(st.Removed), len(files))
+	}
+	return st
+}
+
+// check says why f must be left alone, or "" when it may go.
+func (d spaceDeleter) check(f SpaceFile) string {
+	if !path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path {
+		return "not a plain absolute path"
+	}
+	if why := spaceRefuse(f.Path, d.stateDir, d.swaps); why != "" {
+		return why
+	}
+	real := d.root + f.Path
+	dir := filepath.Dir(real)
+	if resolved, err := filepath.EvalSymlinks(dir); err != nil || resolved != dir {
+		return "its folder is reached through a symlink, or is gone"
+	}
+	var st syscall.Stat_t
+	if err := syscall.Lstat(real, &st); err != nil {
+		return "it is gone already"
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return "no longer a regular file"
+	}
+	if int64(st.Blocks)*512 != f.Bytes || !time.Unix(int64(st.Mtim.Sec), int64(st.Mtim.Nsec)).UTC().Equal(f.Modified.UTC()) {
+		return "it changed since the scan"
+	}
+	if st.Nlink > 1 {
+		return "it has other names, which keep its space"
+	}
+	if who, ok := d.open[f.Path]; ok {
+		return "open in " + who + ", which keeps its space until it lets go"
+	}
+	return ""
+}
+
+// openFiles finds which of files a running program holds open, by each
+// process's open descriptors.
+func openFiles(proc string, files []SpaceFile) map[string]string {
+	want := make(map[string]bool, len(files))
+	for _, f := range files {
+		want[f.Path] = true
+	}
+	out := map[string]string{}
+	procs, err := os.ReadDir(proc)
+	if err != nil {
+		return out
+	}
+	for _, e := range procs {
+		pid := e.Name()
+		if pid == "" || pid[0] < '0' || pid[0] > '9' {
+			continue
+		}
+		fds, err := os.ReadDir(filepath.Join(proc, pid, "fd"))
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(proc, pid, "fd", fd.Name()))
+			if err != nil || !want[target] {
+				continue
+			}
+			comm, _ := os.ReadFile(filepath.Join(proc, pid, "comm"))
+			out[target] = fmt.Sprintf("%s (pid %s)", strings.TrimSpace(string(comm)), pid)
+		}
 	}
 	return out
 }

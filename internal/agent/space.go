@@ -143,15 +143,19 @@ type SpaceOrders struct {
 	Scan bool `json:"scan"`
 	// ScanID asks for a walk now; the agent reports it back once done.
 	ScanID string `json:"scan_id,omitempty"`
+	// Run is a deletion the console asked for and the agent has not
+	// reported the end of.
+	Run *SpaceDeleteRequest `json:"run,omitempty"`
 }
 
 // SpaceBeat is what rides the heartbeat.
 type SpaceBeat struct {
-	Supported bool         `json:"supported"`
-	Reason    string       `json:"reason,omitempty"`
-	Report    *SpaceReport `json:"report,omitempty"`
-	ScanID    string       `json:"scan_id,omitempty"`
-	Scanning  bool         `json:"scanning,omitempty"`
+	Supported bool            `json:"supported"`
+	Reason    string          `json:"reason,omitempty"`
+	Report    *SpaceReport    `json:"report,omitempty"`
+	ScanID    string          `json:"scan_id,omitempty"`
+	Scanning  bool            `json:"scanning,omitempty"`
+	Run       *SpaceRunStatus `json:"run,omitempty"`
 }
 
 // SpaceScanRequest is what the helper is handed.
@@ -172,6 +176,8 @@ type spacePlatform interface {
 	// supported says why space cannot be walked here, or "" when it can.
 	supported() string
 	scan(ctx context.Context, req SpaceScanRequest) (SpaceReport, error)
+	// remove runs the deletion helper and returns what it did.
+	remove(ctx context.Context, plan SpaceDeletePlan) (SpaceRunStatus, error)
 }
 
 // Space is the daemon's half of finding what uses the disks.
@@ -180,6 +186,9 @@ type Space struct {
 	Log      *slog.Logger
 	// Changed is called when there is something new to report.
 	Changed func()
+	// RunEnded is called once a deletion finishes, so what it freed is
+	// read again elsewhere too.
+	RunEnded func()
 
 	platform spacePlatform
 	now      func() time.Time
@@ -194,6 +203,7 @@ type Space struct {
 	scanDone string
 	answered string
 	loaded   bool
+	run      SpaceRunStatus
 }
 
 // NewSpace builds the daemon's half for this host. executable is the agent
@@ -220,6 +230,10 @@ func (s *Space) Beat() SpaceBeat {
 		r := *s.report
 		b.Report = &r
 	}
+	if s.run.ID != "" {
+		r := s.run
+		b.Run = &r
+	}
 	return b
 }
 
@@ -237,7 +251,7 @@ func (s *Space) Delivered(b SpaceBeat) {
 
 // Handle acts on what the control plane said on a heartbeat reply. o is nil
 // from a control plane older than it.
-func (s *Space) Handle(o *SpaceOrders) {
+func (s *Space) Handle(ctx context.Context, o *SpaceOrders) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
@@ -248,6 +262,9 @@ func (s *Space) Handle(o *SpaceOrders) {
 	s.enabled = o.Scan
 	if o.ScanID != "" && o.ScanID != s.scanID && o.ScanID != s.scanDone && o.ScanID != s.answered {
 		s.scanID = o.ScanID
+	}
+	if o.Run != nil {
+		s.startDeleteLocked(ctx, *o.Run)
 	}
 }
 
@@ -267,6 +284,7 @@ func (s *Space) loadLocked() {
 		return
 	}
 	s.loaded = true
+	s.loadRunLocked()
 	if b, err := os.ReadFile(filepath.Join(s.StateDir, spaceReportFile)); err == nil {
 		var r SpaceReport
 		if json.Unmarshal(b, &r) == nil {
@@ -305,7 +323,8 @@ func (s *Space) maybeScan(ctx context.Context) {
 	}
 	asked := s.scanID
 	unsupported := s.platform.supported() != ""
-	if s.scanning || (!due && asked == "") || unsupported {
+	deleting := s.run.ID != "" && !s.run.Finished()
+	if s.scanning || deleting || (!due && asked == "") || unsupported {
 		if asked != "" && unsupported {
 			s.scanDone, s.scanID, s.answered = asked, "", asked
 		}

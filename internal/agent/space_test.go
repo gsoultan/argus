@@ -113,9 +113,10 @@ func TestSpaceReportBounded(t *testing.T) {
 }
 
 type fakeSpace struct {
-	reason string
-	scans  int
-	err    error
+	reason  string
+	scans   int
+	err     error
+	removed []SpaceFile
 }
 
 func (f *fakeSpace) supported() string { return f.reason }
@@ -125,6 +126,15 @@ func (f *fakeSpace) scan(context.Context, SpaceScanRequest) (SpaceReport, error)
 		return SpaceReport{}, f.err
 	}
 	return SpaceReport{ScannedAt: time.Now().UTC(), Filesystems: []SpaceFS{{Mount: "/"}}}, nil
+}
+
+func (f *fakeSpace) remove(_ context.Context, plan SpaceDeletePlan) (SpaceRunStatus, error) {
+	f.removed = append(f.removed, plan.Files...)
+	var freed int64
+	for _, x := range plan.Files {
+		freed += x.Bytes
+	}
+	return SpaceRunStatus{State: RunDone, Freed: freed}, nil
 }
 
 func newTestSpace(t *testing.T, p *fakeSpace) *Space {
@@ -137,12 +147,12 @@ func TestSpaceDoesNotWalkUntilAsked(t *testing.T) {
 	p := &fakeSpace{}
 	s := newTestSpace(t, p)
 	s.maybeScan(t.Context())
-	s.Handle(nil)
+	s.Handle(t.Context(), nil)
 	s.maybeScan(t.Context())
 	if p.scans != 0 {
 		t.Fatalf("walked %d times without being asked", p.scans)
 	}
-	s.Handle(&SpaceOrders{Scan: true})
+	s.Handle(t.Context(), &SpaceOrders{Scan: true})
 	s.maybeScan(t.Context())
 	s.maybeScan(t.Context())
 	if p.scans != 1 {
@@ -153,7 +163,7 @@ func TestSpaceDoesNotWalkUntilAsked(t *testing.T) {
 func TestSpaceAnswersAScanAskedForOnce(t *testing.T) {
 	p := &fakeSpace{}
 	s := newTestSpace(t, p)
-	s.Handle(&SpaceOrders{Scan: false, ScanID: "scan-0001"})
+	s.Handle(t.Context(), &SpaceOrders{Scan: false, ScanID: "scan-0001"})
 	s.maybeScan(t.Context())
 	b := s.Beat()
 	if p.scans != 1 || b.ScanID != "scan-0001" || b.Report == nil {
@@ -162,7 +172,7 @@ func TestSpaceAnswersAScanAskedForOnce(t *testing.T) {
 	s.Delivered(b)
 	// The control plane repeats the id until it hears the answer; one it
 	// has answered is not walked again.
-	s.Handle(&SpaceOrders{ScanID: "scan-0001"})
+	s.Handle(t.Context(), &SpaceOrders{ScanID: "scan-0001"})
 	s.maybeScan(t.Context())
 	if b := s.Beat(); p.scans != 1 || b.ScanID != "" || b.Report != nil {
 		t.Fatalf("scans %d, beat %+v", p.scans, b)
@@ -172,10 +182,10 @@ func TestSpaceAnswersAScanAskedForOnce(t *testing.T) {
 func TestSpaceKeepsTheLastReportWhenAWalkFails(t *testing.T) {
 	p := &fakeSpace{}
 	s := newTestSpace(t, p)
-	s.Handle(&SpaceOrders{ScanID: "scan-0001"})
+	s.Handle(t.Context(), &SpaceOrders{ScanID: "scan-0001"})
 	s.maybeScan(t.Context())
 	p.err = errors.New("boom")
-	s.Handle(&SpaceOrders{ScanID: "scan-0002"})
+	s.Handle(t.Context(), &SpaceOrders{ScanID: "scan-0002"})
 	s.maybeScan(t.Context())
 	b := s.Beat()
 	if b.Report == nil || b.Report.Error != "boom" || len(b.Report.Filesystems) != 1 {
@@ -186,10 +196,49 @@ func TestSpaceKeepsTheLastReportWhenAWalkFails(t *testing.T) {
 func TestSpaceSaysWhyItCannot(t *testing.T) {
 	p := &fakeSpace{reason: "not here"}
 	s := newTestSpace(t, p)
-	s.Handle(&SpaceOrders{Scan: true, ScanID: "scan-0001"})
+	s.Handle(t.Context(), &SpaceOrders{Scan: true, ScanID: "scan-0001"})
 	s.maybeScan(t.Context())
 	b := s.Beat()
 	if b.Supported || b.Reason != "not here" || p.scans != 0 || b.ScanID != "scan-0001" {
 		t.Fatalf("beat %+v, scans %d", b, p.scans)
+	}
+}
+
+func TestSpaceDeletesOnceAndReportsUntilHeard(t *testing.T) {
+	p := &fakeSpace{}
+	s := newTestSpace(t, p)
+	ended := make(chan struct{}, 1)
+	s.RunEnded = func() { ended <- struct{}{} }
+	req := &SpaceDeleteRequest{ID: "run-00000001", Files: []SpaceFile{{Path: "/home/x/a.bin", Bytes: 10}}}
+	s.Handle(t.Context(), &SpaceOrders{Run: req})
+	<-ended
+	// The control plane repeats the run until it hears how it ended.
+	s.Handle(t.Context(), &SpaceOrders{Run: req})
+	b := s.Beat()
+	if len(p.removed) != 1 || b.Run == nil || b.Run.State != RunDone || b.Run.Freed != 10 {
+		t.Fatalf("removed %d, beat %+v", len(p.removed), b.Run)
+	}
+}
+
+func TestSpaceRefusesAMalformedDeletion(t *testing.T) {
+	p := &fakeSpace{}
+	s := newTestSpace(t, p)
+	s.Handle(t.Context(), &SpaceOrders{Run: &SpaceDeleteRequest{ID: "run-00000001", Files: []SpaceFile{{Path: "/home/../etc/x"}}}})
+	if b := s.Beat(); b.Run == nil || b.Run.State != RunFailed || len(p.removed) != 0 {
+		t.Fatalf("beat %+v", b.Run)
+	}
+}
+
+// A deletion the agent restarted during is not left running for ever.
+func TestSpaceCallsADeletionCutShortInterrupted(t *testing.T) {
+	p := &fakeSpace{}
+	s := newTestSpace(t, p)
+	s.mu.Lock()
+	s.setRunLocked(SpaceRunStatus{ID: "run-00000001", State: RunRunning})
+	s.mu.Unlock()
+	again := newTestSpace(t, p)
+	again.StateDir = s.StateDir
+	if b := again.Beat(); b.Run == nil || b.Run.State != RunInterrupted {
+		t.Fatalf("beat %+v", b.Run)
 	}
 }

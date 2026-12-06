@@ -125,6 +125,13 @@ func main() {
 		req := fs.String("req", "", "the scan request the daemon wrote")
 		_ = fs.Parse(os.Args[2:])
 		os.Exit(agent.RunSpaceScan(*req, os.Stdout))
+	case "space-delete":
+		// Run by the daemon outside its sandbox: delete the files the
+		// console asked for, each checked again first.
+		fs := flag.NewFlagSet("space-delete", flag.ExitOnError)
+		plan := fs.String("plan", "", "the deletion plan the daemon wrote")
+		_ = fs.Parse(os.Args[2:])
+		os.Exit(agent.RunSpaceDelete(*plan, os.Stdout))
 	case "logs-clean":
 		// Run by the daemon in a unit of its own to clean the logs the
 		// console asked for.
@@ -1007,7 +1014,7 @@ func runDaemon(args []string) int {
 					spaceOrders = nil
 				}
 			}
-			space.Handle(spaceOrders)
+			space.Handle(ctx, spaceOrders)
 			wgnets.Delivered(wgBeat)
 			var wgOrders *agent.WGNetOrders
 			if len(reply.Wgnet) > 0 && string(reply.Wgnet) != "null" {
@@ -1192,6 +1199,10 @@ func runDaemon(args []string) int {
 		if rep.Enabled() {
 			heartbeat()
 		}
+	}
+	space.RunEnded = func() {
+		logs.ScanSoon("space")
+		disks.ScanSoon("space")
 	}
 	go agent.Supervise(ctx, log, "disk space", space.Watch)
 	wgnets.Changed = func() {
