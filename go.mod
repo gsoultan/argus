@@ -28,7 +28,7 @@ require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/google/uuid v1.6.0
 	github.com/gosnmp/gosnmp v1.43.2
-	github.com/gsoultan/caduceus v0.2.5-0.20261205050832-6ecc60dfa40f
+	github.com/gsoultan/caduceus v0.2.5
 	github.com/gsoultan/gsmail v0.11.0
 	github.com/gsoultan/nextar v1.2.4
 	github.com/gsoultan/panmail-sdk v0.1.1
