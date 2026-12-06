@@ -986,5 +986,12 @@ open an issue on this repository asking for a commercial license.
 Argus is source-available, not open source in the OSI sense, because the
 license restricts commercial use.
 
+The pre-compiled binaries (the releases and packages) and any hosted Argus
+service carry additional terms in the [EULA](EULA.md): they may not be reverse
+engineered, decompiled, or disassembled, and their technical protections may not
+be circumvented. Those terms layer over — and do not reduce — the rights the
+source license grants over source you obtain under it, which you may still read,
+build, and change for a permitted noncommercial purpose.
+
 Contributions are welcome. By sending one you agree that it can be released
 under this license and under the commercial license as well.
