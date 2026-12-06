@@ -48,6 +48,14 @@ const (
 	ClusterSlot    = "slot"
 	ClusterStart   = "start"
 	ClusterRelease = "release"
+	// MySQL and MariaDB (agent/mycluster.go). account makes a member's
+	// replication password, kept on its server, and answers its verifier;
+	// grant makes the account on the primary from that verifier; rejoin
+	// makes a fenced former primary a replica of the new one, refusing when
+	// it holds transactions the new primary never got.
+	ClusterAccount = "account"
+	ClusterGrant   = "grant"
+	ClusterRejoin  = "rejoin"
 )
 
 // ClusterLeaseMax is the furthest ahead a lease may run.
@@ -66,15 +74,29 @@ type GrantCluster struct {
 	// Slot is the follower's slot: made on a new primary by slot, and the
 	// one a follower streams from after follow.
 	Slot string `json:"slot,omitempty"`
+	// Account and Verifier are a MySQL member's replication account, for
+	// account and grant.
+	Account  string `json:"account,omitempty"`
+	Verifier string `json:"verifier,omitempty"`
+	// PrimaryExecuted is the new primary's GTID set or position, for a
+	// rejoin to find what only the former primary holds.
+	PrimaryExecuted string `json:"primaryExecuted,omitempty"`
 }
+
+var gtidText = regexp.MustCompile(`^[0-9A-Za-z:,\-_ \n]*$`)
 
 var clusterSlot = regexp.MustCompile(`^argus_replica_[a-z][a-z0-9_]{0,39}$`)
 
 // ValidClusterSlot says whether s is a replica slot Argus makes.
 func ValidClusterSlot(s string) bool { return clusterSlot.MatchString(s) }
 
-// Validate says what is wrong with g, or nil. now bounds a lease.
-func (g *GrantCluster) Validate(now time.Time) error {
+// Validate says what is wrong with g, for Postgres, or nil. now bounds a lease.
+func (g *GrantCluster) Validate(now time.Time) error { return g.validate(EnginePostgres, now) }
+
+// validate is Validate for an engine: MySQL and SQL Server keep no
+// replication slots, so a follow names none.
+func (g *GrantCluster) validate(engine string, now time.Time) error {
+	slotless := engine == EngineMySQL || engine == EngineMSSQL
 	if g == nil {
 		return errors.New("the grant does not say which cluster step")
 	}
@@ -91,6 +113,22 @@ func (g *GrantCluster) Validate(now time.Time) error {
 		if g.Term == 0 {
 			return fmt.Errorf("a %s names its term", g.Op)
 		}
+	case ClusterAccount:
+		if engine != EngineMySQL || !ValidMyClusterAccount(g.Account) {
+			return fmt.Errorf("not a replication account Argus makes: %q", g.Account)
+		}
+	case ClusterGrant:
+		if engine != EngineMySQL || !ValidMyClusterAccount(g.Account) || !ValidMyVerifier(g.Verifier) {
+			return errors.New("a grant names an account Argus makes and its verifier")
+		}
+	case ClusterRejoin:
+		if engine != EngineMySQL {
+			return fmt.Errorf("a %s server rejoins through the replica steps", engine)
+		}
+		if !ValidMyClusterAccount(g.Account) || len(g.PrimaryExecuted) > 1<<16 || !gtidText.MatchString(g.PrimaryExecuted) {
+			return errors.New("a rejoin names its account and the new primary's transactions")
+		}
+		fallthrough
 	case ClusterFollow:
 		if _, err := netip.ParseAddr(g.PrimaryHost); err != nil && !hostName.MatchString(g.PrimaryHost) {
 			return fmt.Errorf("not a host to follow: %q", g.PrimaryHost)
@@ -98,7 +136,7 @@ func (g *GrantCluster) Validate(now time.Time) error {
 		if g.PrimaryPort <= 0 || g.PrimaryPort > 65535 {
 			return errors.New("the grant does not say the new primary's port")
 		}
-		if !ValidClusterSlot(g.Slot) {
+		if !(slotless && g.Slot == "") && !ValidClusterSlot(g.Slot) {
 			return fmt.Errorf("not a replica slot Argus made: %q", g.Slot)
 		}
 	case ClusterSlot:
@@ -146,6 +184,24 @@ type PGClusterProbe struct {
 	FenceReason string    `json:"fenceReason,omitempty"`
 	// Done says what a step did, in words.
 	Done string `json:"done,omitempty"`
+
+	// MySQL, MariaDB and SQL Server (see mycluster.go and mscluster.go in
+	// the agent). Engine is "mysql", "mariadb" or "mssql"; empty is
+	// Postgres. LSN, ReplayLSN and ReceiveLSN are then how many
+	// transactions the server holds (a GTID count) or, on SQL Server, its
+	// availability group's hardened log position.
+	Engine string `json:"engine,omitempty"`
+	// GTID says the server keeps global transaction ids and, on a replica,
+	// replicates by them: what lets a replica follow a new primary.
+	GTID bool `json:"gtid,omitempty"`
+	// ReadOnly says the server refuses ordinary writes.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// Executed is the server's own GTID set or position, for a rejoin to
+	// find transactions the new primary lacks.
+	Executed string `json:"executed,omitempty"`
+	// Verifier is what account answers: the password's verifier, never the
+	// password, which stays on the member's server.
+	Verifier string `json:"verifier,omitempty"`
 }
 
 // ParseLSN reads a WAL position as Postgres prints it: 16/B374D848.

@@ -44,6 +44,11 @@ const (
 
 // clusterLease is the file.
 type clusterLease struct {
+	// Engine is tunnel.EngineMySQL for MySQL and MariaDB; empty is Postgres.
+	Engine string `json:"engine,omitempty"`
+	// Host and ConfigPath reach a MySQL server, as its database entry does.
+	Host       string    `json:"host,omitempty"`
+	ConfigPath string    `json:"configPath,omitempty"`
 	Port       int       `json:"port"`
 	Socket     string    `json:"socket"`
 	AdminUser  string    `json:"adminUser,omitempty"`
@@ -204,6 +209,9 @@ func (l *clusterLeases) stop(ctx context.Context, c clusterLease, unit string) e
 // probe reads the server, finding its service; a server that does not
 // answer is reported from the lease file.
 func (l *clusterLeases) probe(ctx context.Context, c clusterLease) tunnel.PGClusterProbe {
+	if c.Engine == tunnel.EngineMySQL {
+		return l.myProbe(ctx, c)
+	}
 	r := l.admin(ctx, PGAdminRequest{Op: "cluster-probe", Database: "postgres", Socket: c.Socket, Port: c.Port, AdminUser: c.AdminUser})
 	if !r.OK {
 		return tunnel.PGClusterProbe{Error: r.Error, DataDir: c.DataDir, Unit: c.Unit, VersionNum: c.VersionNum}
@@ -215,6 +223,25 @@ func (l *clusterLeases) probe(ctx context.Context, c clusterLease) tunnel.PGClus
 	p := row.PGClusterProbe
 	if row.Checkpointer > 0 && l.units != nil && l.units.unitOf != nil {
 		if u, err := l.units.unitOf(row.Checkpointer); err == nil {
+			p.Unit = u
+		}
+	}
+	if p.Unit == "" {
+		p.Unit = c.Unit
+	}
+	return p
+}
+
+// myProbe is probe for MySQL and MariaDB.
+func (l *clusterLeases) myProbe(ctx context.Context, c clusterLease) tunnel.PGClusterProbe {
+	a, err := myClusterAdmin(ctx, c)
+	if err != nil {
+		return tunnel.PGClusterProbe{Error: err.Error(), DataDir: c.DataDir, Unit: c.Unit, VersionNum: c.VersionNum}
+	}
+	defer a.close()
+	p, pid := myProbe(ctx, a)
+	if pid > 0 && l.units != nil && l.units.unitOf != nil {
+		if u, err := l.units.unitOf(pid); err == nil {
 			p.Unit = u
 		}
 	}
@@ -248,10 +275,19 @@ func (j *backupJob) cluster(ctx context.Context) tunnel.BackupResult {
 	g := *j.b.Cluster
 	ls := j.leases()
 	file, have := ls.read(j.b.Port)
-	base := clusterLease{Port: j.b.Port, Socket: j.socket(), AdminUser: j.b.AdminUser}
+	engine := ""
+	if j.b.Engine == tunnel.EngineMySQL {
+		engine = tunnel.EngineMySQL
+	}
+	base := clusterLease{Engine: engine, Host: j.b.Host, ConfigPath: j.b.ConfigPath, Port: j.b.Port, Socket: j.socket(), AdminUser: j.b.AdminUser}
 	if have {
 		base = file
+		base.Engine, base.Host, base.ConfigPath = engine, j.b.Host, j.b.ConfigPath
 		base.Socket, base.AdminUser = j.socket(), j.b.AdminUser
+	}
+	server := "Postgres"
+	if engine == tunnel.EngineMySQL {
+		server = "MySQL"
 	}
 	p := ls.probe(ctx, base)
 	answer := func(p tunnel.PGClusterProbe, done string) tunnel.BackupResult {
@@ -266,7 +302,7 @@ func (j *backupJob) cluster(ctx context.Context) tunnel.BackupResult {
 
 	case tunnel.ClusterLease:
 		if !p.Running {
-			return j.fail("lease", fmt.Errorf("Postgres does not answer: %s", p.Error))
+			return j.fail("lease", fmt.Errorf("%s does not answer: %s", server, p.Error))
 		}
 		if p.InRecovery {
 			return j.fail("lease", errors.New("this server is a replica, and a replica holds no lease"))
@@ -298,6 +334,13 @@ func (j *backupJob) cluster(ctx context.Context) tunnel.BackupResult {
 			if p.InRecovery && !c.Fenced {
 				return j.fail("fence", errors.New("this server is a replica; there is nothing to fence"))
 			}
+			if engine == tunnel.EngineMySQL {
+				// Writes off first, and kept off if anything starts it again.
+				if a, err := myClusterAdmin(ctx, c); err == nil {
+					_ = myReadOnly(ctx, a, a.db, true)
+					a.close()
+				}
+			}
 			if err := ls.stop(ctx, c, p.Unit); err != nil {
 				return j.fail("fence", err)
 			}
@@ -315,10 +358,29 @@ func (j *backupJob) cluster(ctx context.Context) tunnel.BackupResult {
 		ls.guard(j.b.Port)
 		after := ls.probe(ctx, c)
 		if after.Running && !after.InRecovery {
-			return j.fail("fence", errors.New("Postgres is still running as a primary after the stop"))
+			return j.fail("fence", fmt.Errorf("%s is still running as a primary after the stop", server))
 		}
 		return answer(after, "stopped")
 
+	case tunnel.ClusterPromote, tunnel.ClusterFollow, tunnel.ClusterSlot, tunnel.ClusterAccount, tunnel.ClusterGrant:
+		if engine == tunnel.EngineMySQL {
+			done, verifier, err := j.myStep(ctx, base, g)
+			if err != nil {
+				return j.fail(g.Op, err)
+			}
+			after := ls.probe(ctx, base)
+			after.Verifier = verifier
+			return answer(after, done)
+		}
+
+	case tunnel.ClusterRejoin:
+		done, err := j.myRejoin(ctx, ls, base, have, p, g)
+		if err != nil {
+			return j.fail("rejoin", err)
+		}
+		return answer(ls.probe(ctx, base), done)
+	}
+	switch g.Op {
 	case tunnel.ClusterPromote:
 		r := j.cfg.Admin(ctx, PGAdminRequest{Op: "cluster-promote", Database: "postgres", Socket: j.socket(),
 			Port: j.b.Port, AdminUser: j.b.AdminUser})
@@ -364,7 +426,7 @@ func (j *backupJob) cluster(ctx context.Context) tunnel.BackupResult {
 			return j.fail("start", err)
 		}
 		if c.Unit == "" {
-			return j.fail("start", errors.New("no systemd service to start Postgres with"))
+			return j.fail("start", fmt.Errorf("no systemd service to start %s with", server))
 		}
 		if err := j.cfg.Units.run(ctx, "start", c.Unit); err != nil {
 			c.Fenced = true
@@ -379,9 +441,114 @@ func (j *backupJob) cluster(ctx context.Context) tunnel.BackupResult {
 		}
 		done := "released"
 		if have && file.Fenced && !p.Running {
-			done = "released; Postgres stays stopped, as it was fenced"
+			done = "released; " + server + " stays stopped, as it was fenced"
 		}
 		return answer(p, done)
 	}
 	return j.fail("cluster", fmt.Errorf("unknown step %q", g.Op))
+}
+
+// myStep is promote, follow, slot, account or grant on MySQL or MariaDB;
+// account also answers the verifier.
+func (j *backupJob) myStep(ctx context.Context, c clusterLease, g tunnel.GrantCluster) (string, string, error) {
+	if g.Op == tunnel.ClusterSlot {
+		return "MySQL keeps no replication slots; nothing to make", "", nil
+	}
+	a, err := myClusterAdmin(ctx, c)
+	if err != nil {
+		return "", "", err
+	}
+	defer a.close()
+	dir := j.leases().dir
+	switch g.Op {
+	case tunnel.ClusterPromote:
+		done, err := myPromote(ctx, a)
+		return done, "", err
+	case tunnel.ClusterAccount:
+		acc, err := myAccountFor(dir, c.Port, g.Account)
+		if err != nil {
+			return "", "", err
+		}
+		v, err := myVerifier(a, acc)
+		return "replication account " + acc.Account + " is ready here", v, err
+	case tunnel.ClusterGrant:
+		done, err := myGrant(ctx, a, g.Account, g.Verifier)
+		return done, "", err
+	}
+	acc, err := myReadAccount(dir, c.Port)
+	if err != nil {
+		return "", "", err
+	}
+	done, err := myFollow(ctx, a, g.PrimaryHost, g.PrimaryPort, acc)
+	return done, "", err
+}
+
+// myRejoin makes a fenced former primary a replica of the new primary:
+// started refusing writes, checked for transactions the new primary lacks,
+// then following it. The fence ends, and the lease file with it, only once
+// it replicates.
+func (j *backupJob) myRejoin(ctx context.Context, ls *clusterLeases, c clusterLease, have bool, p tunnel.PGClusterProbe, g tunnel.GrantCluster) (string, error) {
+	if p.Running && p.InRecovery && p.Receiving && p.SenderHost == g.PrimaryHost && p.SenderPort == g.PrimaryPort {
+		_ = ls.remove(c.Port)
+		return "already a replica of the new primary", nil
+	}
+	if have && c.Fenced && c.FencedTerm >= g.Term {
+		return "", fmt.Errorf("this server was fenced in term %d; a rejoin in term %d is older", c.FencedTerm, g.Term)
+	}
+	// Writes stay off from the moment it starts: the option file is read
+	// before the first connection is taken.
+	if err := myReadOnlyFile(true, p.Engine != "mariadb"); err != nil {
+		return "", err
+	}
+	if !p.Running {
+		unit := p.Unit
+		if unit == "" {
+			unit = c.Unit
+		}
+		if unit == "" {
+			return "", errors.New("no systemd service to start MySQL with")
+		}
+		// The guard would stop it again as a fenced primary while it comes up.
+		c.Fenced, c.Until = false, time.Now().Add(2*time.Minute)
+		if err := ls.write(c); err != nil {
+			return "", err
+		}
+		if err := j.cfg.Units.run(ctx, "start", unit); err != nil {
+			c.Fenced = true
+			_ = ls.write(c)
+			return "", err
+		}
+	}
+	a, err := myClusterAdmin(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	defer a.close()
+	if err := myReadOnly(ctx, a, a.db, true); err != nil {
+		return "", err
+	}
+	now, _ := myProbe(ctx, a)
+	errant, err := myErrant(now, g.PrimaryExecuted)
+	if err != nil {
+		return "", err
+	}
+	if errant != "" {
+		c.Fenced, c.FencedTerm, c.FencedAt = true, g.Term, time.Now().UTC()
+		c.Reason = "holds transactions the new primary never got: " + errant
+		_ = ls.write(c)
+		return "", fmt.Errorf("this server holds %s that the new primary never got, so following it would keep them apart for good. "+
+			"It stays read only; copy it afresh from the new primary, or take those transactions to it by hand", errant)
+	}
+	acc, err := myReadAccount(ls.dir, c.Port)
+	if err != nil {
+		return "", err
+	}
+	done, err := myFollow(ctx, a, g.PrimaryHost, g.PrimaryPort, acc)
+	if err != nil {
+		return "", err
+	}
+	if err := ls.remove(c.Port); err != nil {
+		return "", err
+	}
+	return "rejoined: " + done, nil
 }
