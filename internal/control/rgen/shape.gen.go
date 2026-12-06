@@ -1165,6 +1165,34 @@ func _assertDiskSpaceHistoryShape(m m0.DiskSpaceHistory) {
 	}
 }
 
+// _assertDiskSpaceRunShape fails to compile if m0.DiskSpaceRun gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDiskSpaceRunShape(m m0.DiskSpaceRun) {
+	type shape m0.DiskSpaceRun
+	_ = shape{
+		m.ID,
+		m.Hostname,
+		m.AssetHostname,
+		m.State,
+		m.Mount,
+		m.Files,
+		m.PlannedBytes,
+		m.Summary,
+		m.RequestedBy,
+		m.RequestedAt,
+		m.DecidedBy,
+		m.DecidedAt,
+		m.SentAt,
+		m.StartedAt,
+		m.FinishedAt,
+		m.UpdatedAt,
+		m.Message,
+		m.Freed,
+		m.Removed,
+		m.Skipped,
+	}
+}
+
 // _assertFirewallChangeShape fails to compile if m0.FirewallChange gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertFirewallChangeShape(m m0.FirewallChange) {

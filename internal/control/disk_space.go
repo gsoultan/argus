@@ -16,9 +16,8 @@ The agent walks each filesystem once a day while the control plane asks it
 to, and at once when someone presses Scan, and sends what it found on the
 heartbeat (agent/space.go has the walk). This side keeps the last report,
 one row a day of each filesystem's folder sizes for what grew this week, and
-answers the Disks tab's "What uses space" view. Nothing here changes a
-server: deleting what the view finds is a later step, and log files have
-their own cleanup in the Logs tab.
+answers the Disks tab's "What uses space" view. Deleting what it finds is
+disk_space_run.go; log files have their own cleanup in the Logs tab.
 
 The report names files and folders, never what is in them. It is shown to
 the same people as the Disks tab: administrators, owners and auditors.
@@ -124,12 +123,16 @@ type SpaceBeat struct {
 	Report    *SpaceReport `json:"report,omitempty"`
 	ScanID    string       `json:"scan_id,omitempty"`
 	Scanning  bool         `json:"scanning,omitempty"`
+	// Run is the last deletion the agent was sent, and how it went.
+	Run *SpaceRunStatus `json:"run,omitempty"`
 }
 
 // SpaceOrders is what goes on a heartbeat reply.
 type SpaceOrders struct {
 	Scan   bool   `json:"scan"`
 	ScanID string `json:"scan_id,omitempty"`
+	// Run is a deletion to start, approved where it had to be.
+	Run *SpaceDeleteRequest `json:"run,omitempty"`
 }
 
 type spaceState struct {
@@ -160,6 +163,13 @@ type DiskSpaceView struct {
 	// before the report found it; a filesystem with no earlier walk has
 	// none.
 	Before map[string]SpaceBefore `json:"before"`
+	// Runs are the server's deletions, newest first.
+	Runs []DiskSpaceRun `json:"runs"`
+	// NeedsApproval is whether a deletion here waits for a second admin:
+	// the server's log cleanup rule says, as both remove files for good.
+	NeedsApproval bool `json:"needsApproval"`
+	// Confirm is what an admin types to delete: the server's short name.
+	Confirm string `json:"confirm"`
 }
 
 /* ── What the agent reported ─────────────────────────────────────────────── */

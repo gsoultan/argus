@@ -37,15 +37,18 @@ type spaceEnv struct{ pkgEnv }
 
 func spaceAPI(t *testing.T) spaceEnv {
 	t.Helper()
-	return spaceEnv{packagesAPI(t)}
+	// The log cleanup rules say whether a deletion waits for approval; they
+	// are put back as they were.
+	return spaceEnv{logsAPI(t).pkgEnv}
 }
 
-func (e spaceEnv) server(t *testing.T) (Asset, string) {
-	asset, cred := e.pkgEnv.server(t)
+func (e spaceEnv) server(t *testing.T, tags ...string) (Asset, string) {
+	asset, cred := e.pkgEnv.server(t, tags...)
 	t.Cleanup(func() {
 		ctx := context.Background()
 		_, _ = e.s.pool.Exec(ctx, `DELETE FROM disk_space WHERE hostname = lower($1)`, asset.Hostname)
 		_, _ = e.s.pool.Exec(ctx, `DELETE FROM disk_space_history WHERE hostname = lower($1)`, asset.Hostname)
+		_, _ = e.s.pool.Exec(ctx, `DELETE FROM disk_space_runs WHERE lower(hostname) = lower($1)`, asset.Hostname)
 	})
 	return asset, cred
 }
@@ -202,5 +205,175 @@ func TestDiskSpaceOlderAgent(t *testing.T) {
 	}
 	if v := e.view(t, asset, "admin-token", http.StatusOK); v.Reported || v.Before == nil {
 		t.Errorf("view %+v", v)
+	}
+}
+
+/* ── Deleting ────────────────────────────────────────────────────────────── */
+
+func spaceDeleteReport(at time.Time) *SpaceReport {
+	r := spaceTestReport(at, 30<<30, 20<<30)
+	r.Filesystems[0].Largest = []SpaceFile{
+		{Path: "/home/deploy/backup.sql.gz", Bytes: 2 << 30, Modified: at.Add(-48 * time.Hour), Kind: "archive"},
+		{Path: "/var/log/syslog", Bytes: 1 << 30, Modified: at, Kind: "log"},
+		{Path: "/home/deploy/core.1", Bytes: 1 << 29, Modified: at.Add(-time.Hour), Kind: "dump"},
+	}
+	return r
+}
+
+// Only what the last walk listed on that filesystem, and of a kind deleted
+// by hand, can be named: the console cannot send an arbitrary path.
+func TestPlanSpaceDelete(t *testing.T) {
+	r := *spaceDeleteReport(time.Now())
+	for _, c := range []struct {
+		mount string
+		paths []string
+		want  string
+	}{
+		{"/data", []string{"/home/deploy/backup.sql.gz"}, "no filesystem"},
+		{"/", nil, "pick the files"},
+		{"/", []string{"/etc/shadow"}, "not in the last walk"},
+		{"/", []string{"/home/deploy/../deploy/backup.sql.gz"}, "not in the last walk"},
+		{"/", []string{"/var/log/syslog"}, "Logs tab"},
+	} {
+		if _, err := planSpaceDelete(r, c.mount, c.paths); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s %v: %v, want %q", c.mount, c.paths, err, c.want)
+		}
+	}
+	many := make([]string, maxSpaceDelete+1)
+	for i := range many {
+		many[i] = "/home/deploy/backup.sql.gz"
+	}
+	if _, err := planSpaceDelete(r, "/", many); err == nil {
+		t.Error("more files than an agent takes were planned")
+	}
+	p, err := planSpaceDelete(r, "/", []string{"/home/deploy/backup.sql.gz", "/home/deploy/core.1", "/home/deploy/backup.sql.gz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same file twice is one file; it goes with the size and time the
+	// walk saw, which the agent checks again.
+	if len(p.Files) != 2 || p.Bytes != 2<<30+1<<29 || !p.Files[0].Modified.Equal(r.Filesystems[0].Largest[0].Modified) {
+		t.Fatalf("plan %+v", p)
+	}
+	if !strings.HasPrefix(p.Summary, "delete 2 files on /") {
+		t.Errorf("summary %q", p.Summary)
+	}
+}
+
+func (e spaceEnv) del(t *testing.T, asset Asset, token, body string, want int) DiskSpaceRun {
+	t.Helper()
+	w := do(t, e.h, http.MethodPost, "/api/v1/assets/"+asset.ID+"/disk-space/delete", token, body)
+	if w.Code != want {
+		t.Fatalf("delete: %d %s, want %d", w.Code, w.Body, want)
+	}
+	var r DiskSpaceRun
+	_ = json.Unmarshal(w.Body.Bytes(), &r)
+	return r
+}
+
+// From asking to the record: typed confirmation, one deletion at a time,
+// sent once, no taking back once sent, and every file removed or left
+// alone named in the audit, once.
+func TestDiskSpaceDeleteFromAskToRecord(t *testing.T) {
+	e := spaceAPI(t)
+	asset, cred := e.server(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true, Report: spaceDeleteReport(now)})
+	v := e.view(t, asset, "admin-token", http.StatusOK)
+	if v.Confirm == "" || v.NeedsApproval || len(v.Runs) != 0 {
+		t.Fatalf("view %+v", v)
+	}
+	body := func(confirm string, paths ...string) string {
+		b, _ := json.Marshal(spaceDeleteAsk{Mount: "/", Paths: paths, Confirm: confirm})
+		return string(b)
+	}
+	e.del(t, asset, "admin-token", body("", "/home/deploy/backup.sql.gz"), http.StatusBadRequest)
+	e.del(t, asset, "operator-token", body(v.Confirm, "/home/deploy/backup.sql.gz"), http.StatusForbidden)
+	e.del(t, asset, "admin-token", body(v.Confirm, "/var/log/syslog"), http.StatusBadRequest)
+	run := e.del(t, asset, "admin-token", body(v.Confirm, "/home/deploy/backup.sql.gz", "/home/deploy/core.1"), http.StatusAccepted)
+	if run.State != RunQueued || len(run.Files) != 2 {
+		t.Fatalf("run %+v", run)
+	}
+	e.del(t, asset, "admin-token", body(v.Confirm, "/home/deploy/core.1"), http.StatusConflict)
+
+	o := e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true})
+	if o.Run == nil || o.Run.ID != run.ID || len(o.Run.Files) != 2 || o.Run.Files[0].Bytes != 2<<30 {
+		t.Fatalf("orders %+v", o.Run)
+	}
+	if w := do(t, e.h, http.MethodPost, "/api/v1/disk-space-runs/"+run.ID+"/cancel", "admin-token", ""); w.Code != http.StatusConflict {
+		t.Fatalf("taken back after it was sent: %d %s", w.Code, w.Body)
+	}
+	e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true, Run: &SpaceRunStatus{ID: run.ID, State: RunRunning}})
+	done := &SpaceRunStatus{ID: run.ID, State: RunDone, Freed: 2 << 30,
+		Removed: []SpaceRemoved{{Path: "/home/deploy/backup.sql.gz", Bytes: 2 << 30}},
+		Skipped: []SpaceSkipped{{Path: "/home/deploy/core.1", Why: "it changed since the scan"}}}
+	if o := e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true, Run: done}); o.Run != nil {
+		t.Fatal("a finished deletion was sent again")
+	}
+	v = e.view(t, asset, "auditor-token", http.StatusOK)
+	if len(v.Runs) != 1 || v.Runs[0].State != RunDone || v.Runs[0].Freed != 2<<30 || len(v.Runs[0].Skipped) != 1 {
+		t.Fatalf("runs %+v", v.Runs)
+	}
+	a := lastAuditOn(t, e.s, asset.Hostname)
+	if a.Action != "disks.space_delete_finished" || !strings.Contains(a.Detail, "/home/deploy/backup.sql.gz") ||
+		!strings.Contains(a.Detail, "it changed since the scan") {
+		t.Errorf("audit = %s: %s", a.Action, a.Detail)
+	}
+	e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true, Run: done})
+	if n := auditCount(t, e.s, "disks.space_delete_finished", asset.Hostname); n != 1 {
+		t.Errorf("finished audited %d times", n)
+	}
+	if n := auditCount(t, e.s, "disks.space_delete_requested", asset.Hostname); n != 1 {
+		t.Errorf("requested audited %d times", n)
+	}
+}
+
+// Where the server's log cleanup rule asks for a second admin, so does a
+// deletion: nothing is sent until another admin approves, and one waiting
+// can be taken back.
+func TestDiskSpaceDeleteNeedsAnotherAdmin(t *testing.T) {
+	e := spaceAPI(t)
+	p, _ := e.s.LogCleanupPolicy(context.Background())
+	r := defaultLogRule()
+	r.Tag, r.NeedsApproval = "prod", true
+	p.Rules = append([]LogCleanupRule{r}, p.Rules...)
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SaveLogCleanupPolicy(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	asset, cred := e.server(t, "prod")
+	e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true, Report: spaceDeleteReport(time.Now().UTC())})
+	v := e.view(t, asset, "admin-token", http.StatusOK)
+	if !v.NeedsApproval {
+		t.Fatal("the view does not say a deletion waits")
+	}
+	ask := `{"mount":"/","paths":["/home/deploy/core.1"],"confirm":"` + v.Confirm + `"}`
+	run := e.del(t, asset, "admin-token", ask, http.StatusAccepted)
+	if run.State != RunAwaitingApproval {
+		t.Fatalf("state = %s", run.State)
+	}
+	if o := e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true}); o.Run != nil {
+		t.Fatal("a deletion waiting for approval was sent")
+	}
+	if w := do(t, e.h, http.MethodPost, "/api/v1/disk-space-runs/"+run.ID+"/cancel", "admin-token", ""); w.Code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", w.Code, w.Body)
+	}
+	run = e.del(t, asset, "admin-token", ask, http.StatusAccepted)
+	if w := do(t, e.h, http.MethodPost, "/api/v1/disk-space-runs/"+run.ID+"/approve", "admin-token", ""); w.Code != http.StatusForbidden {
+		t.Errorf("self-approval: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, e.h, http.MethodPost, "/api/v1/disk-space-runs/"+run.ID+"/approve", "second-token", ""); w.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", w.Code, w.Body)
+	}
+	if o := e.beat(t, cred, asset.Hostname, &SpaceBeat{Supported: true}); o.Run == nil || o.Run.ID != run.ID {
+		t.Fatal("an approved deletion was not sent")
+	}
+	if a := lastAuditOn(t, e.s, asset.Hostname); a.Action != "disks.space_delete_approved" {
+		t.Errorf("audit = %s", a.Action)
+	}
+	if n := auditCount(t, e.s, "disks.space_delete_cancelled", asset.Hostname); n != 1 {
+		t.Errorf("cancelled audited %d times", n)
 	}
 }

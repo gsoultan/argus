@@ -1798,6 +1798,7 @@ func All() []any {
 		&DiskGrowRule{},
 		&DiskSpace{},
 		&DiskSpaceHistory{},
+		&DiskSpaceRun{},
 		&FirewallServer{},
 		&FirewallPolicy{},
 		&FirewallPolicyVersion{},
@@ -2064,6 +2065,48 @@ type DiskSpaceHistory struct {
 func (m *DiskSpaceHistory) Schema(t *storm.Table) {
 	t.Name("disk_space_history")
 	t.PrimaryKey(&m.Hostname, &m.Mount, &m.Day)
+}
+
+// DiskSpaceRun is table disk_space_runs: files deleted from "What uses
+// space", and what each deletion removed and left (migration 133).
+type DiskSpaceRun struct {
+	ID            [16]byte
+	Hostname      string
+	AssetHostname string
+	State         string
+	Mount         string
+	Files         storm.JSON
+	PlannedBytes  int64
+	Summary       string
+	RequestedBy   string
+	RequestedAt   time.Time
+	DecidedBy     *string
+	DecidedAt     *time.Time
+	SentAt        *time.Time
+	StartedAt     *time.Time
+	FinishedAt    *time.Time
+	UpdatedAt     time.Time
+	Message       string
+	Freed         int64
+	Removed       storm.JSON
+	Skipped       storm.JSON
+}
+
+func (m *DiskSpaceRun) Schema(t *storm.Table) {
+	t.Name("disk_space_runs")
+	t.PrimaryKey(&m.ID)
+	t.Col(&m.ID).Default("gen_random_uuid()")
+	t.Col(&m.PlannedBytes).Default("0")
+	t.Col(&m.Summary).Default("''::text")
+	t.Col(&m.RequestedAt).Default("now()")
+	t.Col(&m.UpdatedAt).Default("now()")
+	t.Col(&m.Message).Default("''::text")
+	t.Col(&m.Freed).Default("0")
+	t.Col(&m.Removed).Default("'[]'::jsonb")
+	t.Col(&m.Skipped).Default("'[]'::jsonb")
+	t.CheckNamed("disk_space_runs_state_check", "state = ANY (ARRAY['awaiting_approval'::text, 'queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'interrupted'::text, 'cancelled'::text, 'denied'::text])")
+	t.Index(storm.Lower(&m.Hostname), storm.Desc(&m.RequestedAt)).Named("disk_space_runs_host")
+	t.Index(storm.Lower(&m.Hostname)).Unique().Where("state = ANY (ARRAY['queued'::text, 'running'::text])").Named("disk_space_runs_one_active")
 }
 
 // LogCleanupRun is table log_cleanup_runs: a log cleanup on one server
