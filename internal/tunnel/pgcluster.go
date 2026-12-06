@@ -122,11 +122,17 @@ func (g *GrantCluster) validate(engine string, now time.Time) error {
 			return errors.New("a grant names an account Argus makes and its verifier")
 		}
 	case ClusterRejoin:
-		if engine != EngineMySQL {
+		switch engine {
+		case EngineMySQL:
+			if !ValidMyClusterAccount(g.Account) || len(g.PrimaryExecuted) > 1<<16 || !gtidText.MatchString(g.PrimaryExecuted) {
+				return errors.New("a rejoin names its account and the new primary's transactions")
+			}
+		case EngineMSSQL:
+			if _, err := ParseMSLSN(g.PrimaryExecuted); err != nil {
+				return errors.New("a rejoin names where the new primary's log began")
+			}
+		default:
 			return fmt.Errorf("a %s server rejoins through the replica steps", engine)
-		}
-		if !ValidMyClusterAccount(g.Account) || len(g.PrimaryExecuted) > 1<<16 || !gtidText.MatchString(g.PrimaryExecuted) {
-			return errors.New("a rejoin names its account and the new primary's transactions")
 		}
 		fallthrough
 	case ClusterFollow:
@@ -202,6 +208,11 @@ type PGClusterProbe struct {
 	// Verifier is what account answers: the password's verifier, never the
 	// password, which stays on the member's server.
 	Verifier string `json:"verifier,omitempty"`
+	// Group and ClusterType are the SQL Server availability group the
+	// database is in, and who fails it over: NONE is Argus, WSFC and
+	// EXTERNAL a cluster manager of their own.
+	Group       string `json:"group,omitempty"`
+	ClusterType string `json:"clusterType,omitempty"`
 }
 
 // ParseLSN reads a WAL position as Postgres prints it: 16/B374D848.
