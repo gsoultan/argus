@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { ClusterPanel } from '~/components/DatabaseCluster'
 import { renderWithProviders } from '~/test/render'
-import { canStart, memberHealth, primaryDown, switchRefusal, validWindow, type ClusterMember, type DatabaseCluster } from '~/lib/clusterApi'
+import { canStart, memberHealth, primaryDown, probeServer, switchRefusal, validWindow, type ClusterMember, type DatabaseCluster } from '~/lib/clusterApi'
 import type { Database } from '~/types/domain'
 
 /**
@@ -64,6 +64,18 @@ describe('cluster words', () => {
     expect(memberHealth(member({ connected: false })).color).toBe('rose')
     expect(memberHealth(member({ probe: { running: false, inRecovery: false, lsn: 0, receiving: false, streaming: 0, fenced: true,
       fenceReason: 'the lease ran out' } })).words).toBe('fenced itself: the lease ran out')
+  })
+
+  // MySQL and MariaDB positions count transactions, not bytes, and each
+  // engine's server is named as it is.
+  it('speaks each engine', () => {
+    expect(memberHealth(replica({ lagBytes: 3 }), (n) => `${n} B`, 'mysql').words).toBe('streaming · 3 transactions behind')
+    expect(memberHealth(replica({ lagBytes: 1 }), (n) => `${n} B`, 'mysql').words).toBe('streaming · 1 transaction behind')
+    expect(memberHealth(replica({ lagBytes: 512 }), (n) => `${n} B`, 'mssql').words).toBe('streaming · 512 B behind')
+    expect(memberHealth(member({ probe: { running: false, inRecovery: false, lsn: 0, receiving: false, streaming: 0, engine: 'mariadb' } })).words)
+      .toBe('MariaDB does not answer')
+    expect(probeServer({ running: true, inRecovery: false, lsn: 0, receiving: true, streaming: 0, engine: 'mssql' })).toBe('SQL Server')
+    expect(probeServer(undefined)).toBe('Postgres')
   })
 
   it('knows when a switchover, a failover and a start are the way', () => {

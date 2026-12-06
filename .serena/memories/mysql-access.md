@@ -137,3 +137,10 @@ table and the server exits on a corrupt page; the confirmation says so.
 REPAIR is deliberately absent. The web ConfirmOp takes `onResult` so a panel
 can show the change's answer (the check rows).
 
+
+## Clusters (failover)
+- Same voting, lease, terms and order as Postgres (`control/db_cluster_run.go`); engine specifics in `control/db_cluster_engines.go` and agent `mycluster.go`. Members are servers Argus knows that already replicate from the primary by GTID; Argus does not make MySQL replicas yet.
+- Positions are transaction counts (MySQL: gtid_executed ∪ Retrieved_Gtid_Set; MariaDB: sum of seq_no), so `MaxLagBytes` is transactions for MySQL clusters. Errant check: `GTIDSet.Minus` / `MariaPos.Ahead` (`tunnel/gtid.go`).
+- Per-member account `argus_repl_<member>`: password and salt made and kept by that member's agent (`<leases dir>/<port>.account.json`, root only); only the verifier (`tunnel/myauth.go`: native `*SHA1(SHA1)`, caching_sha2 `$A$005$`) goes to the primary, created with `CREATE USER … AS`.
+- Read only is kept across restarts by `zz-argus-cluster-read-only.cnf` in the first existing of `myConfDirs`; MySQL also `RESET PERSIST` read_only/super_read_only. A start in the fence's own term turns it off again.
+- The admin pool has one connection: statements while a `*sql.Conn` is held go through it (`myExecer`).

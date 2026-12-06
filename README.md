@@ -386,14 +386,35 @@ Postgres's own local socket.
   (`02:00-04:00`). Applications should connect with the multi-host string the
   panel shows, which ends `target_session_attrs=read-write`, so they find the
   primary wherever it is. Automatic failover is off until you turn it on.
-  **Rolling upgrade** installs the Postgres updates the members have
-  waiting, one at a time, so the database keeps taking writes: the replicas
+  The same panel runs **MySQL and MariaDB** clusters (MySQL 8.0+, MariaDB
+  10.5+): servers Argus knows that already replicate from the primary by
+  GTID. Making the cluster gives every member a replication account of its
+  own, `argus_repl_<member>`, whose password stays on that member's server
+  (the primary gets only a verifier), and points each replica at the primary
+  with it. Fencing sets `super_read_only` (`read_only` on MariaDB), keeps it
+  across a restart with an option file, then stops the service. Promotion
+  applies the relay log first. A former primary rejoins by following the new
+  one, and is refused, left read only, when it holds transactions the new
+  primary never got. Lag is counted in transactions. **SQL Server** clusters
+  are availability groups with `CLUSTER_TYPE = NONE` (SQL Server 2017+ on
+  Linux), with the group's other replicas Argus knows as members; WSFC and
+  Pacemaker groups fail over by themselves and are refused. Argus does not
+  make the group. Fencing takes the group offline on the primary, promotion
+  is a forced failover once the candidate holds the primary's log, and the
+  former primary is made a secondary and resumed, as Microsoft documents for
+  such groups. A failover moves every database in the group. A rejoin is
+  refused when the former primary committed past what the new primary had
+  when it was promoted.
+  **Rolling upgrade** installs the server's own package updates the members
+  have waiting (Postgres, MySQL or MariaDB, or `mssql-server`), one at a
+  time, so the database keeps taking writes: the replicas
   first, a switchover, the old primary as a replica, and back to the
   preferred member. Each install is an ordinary package run on that server,
   under the same approval policy as its Updates tab, and starting one needs
   an organization admin as well as a DBA. A member must stream again before
-  the next starts. A new major version is refused on a server in a cluster,
-  since it would stop its replicas following.
+  the next starts. A new major Postgres version is refused on a server in a
+  cluster, since it would stop its replicas following; on the other engines
+  a new major version is a new package, which the upgrade never installs.
 - **Replication** on a RabbitMQ broker shows where each queue of the vhost
   keeps its copies: the nodes, the quorum leaders and members each one holds,
   and every queue with what it can lose. A quorum queue or stream running

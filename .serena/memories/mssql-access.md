@@ -113,3 +113,10 @@ roles, `MSSQLWrites`), `internal/agent/mssql.go` (sessions, caduceus/mssql),
 - Tuning is console only (`lib/mssqlTuning.ts`, `DatabaseMSSQLTuning.tsx`):
   reads `sys.configurations` (names keep their case, "max server memory
   (MB)") and opens `sp_configure` statements in an editor tab.
+
+## Clusters (failover)
+- A SQL Server cluster is an availability group with CLUSTER_TYPE = NONE; WSFC/EXTERNAL refused (their manager fails over). Argus never makes the group. Agent `mscluster.go`, control `db_cluster_mssql.go`.
+- Steps follow Microsoft's NONE-group failover: fence = `ALTER AVAILABILITY GROUP … OFFLINE` on the primary (service stopped only if that fails); promote = `FORCE_FAILOVER_ALLOW_DATA_LOSS` + resume; follow = `SET (ROLE = SECONDARY)` (refused until the new primary is online) + `SET HADR RESUME`, retried until data moves three looks in a row (the primary suspends a new secondary "from partner" right after it connects). `SET (ROLE = SECONDARY)` on a PRIMARY fails with a misleading WSFC error.
+- No fork point is kept by SQL Server (recovery_lsn on a primary is the all-max sentinel; fork_point_lsn stays NULL), so promote records the candidate's last_hardened_lsn in the lease file (`Began`) and the primary's probe answers it as `Executed`. Rejoin refused when the former primary's last_commit_lsn is at or past it. A secondary's own last_commit_lsn trails, so it is not the point.
+- LSN numeric(25,0) → `tunnel.MSLSN` (VLF, block, slot); `Pos()` is VLF<<36 + block*512 + slot.
+- Live test `TestMSSQLClusterSwitchover` (ARGUS_TEST_MSSQL_AG). SQL Server 2022 containers hang at 100% CPU on `AG JOIN` in the cloud sandbox; 2019 works.
