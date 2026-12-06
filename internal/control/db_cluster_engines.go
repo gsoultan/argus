@@ -173,6 +173,13 @@ func (a *API) myClusterAccounts(ctx context.Context, by string, members []Cluste
 
 // myRejoin makes the fenced former primary m follow the cluster's primary.
 func (a *API) myRejoin(ctx context.Context, c DatabaseCluster, m ClusterMember, by string) {
+	a.rejoinByStep(ctx, c, m, by, myClusterAccount(m.Name))
+}
+
+// rejoinByStep is a rejoin the member's agent does in one step, given
+// what the primary holds (MySQL's transactions, where SQL Server's log
+// began), so it can refuse when the member holds what the primary lacks.
+func (a *API) rejoinByStep(ctx context.Context, c DatabaseCluster, m ClusterMember, by, account string) {
 	prim, _ := c.primary()
 	done := func(state, reason string) { _ = a.store.releaseCluster(ctx, c.ID, state, reason) }
 	pp, err := a.clusterStep(ctx, by, prim.db, tunnel.GrantCluster{Op: tunnel.ClusterProbe})
@@ -180,8 +187,13 @@ func (a *API) myRejoin(ctx context.Context, c DatabaseCluster, m ClusterMember, 
 		done("degraded", m.Hostname+" did not rejoin: reading "+prim.Hostname+": "+err.Error())
 		return
 	}
+	if pp.Executed == "" {
+		done("degraded", m.Hostname+" did not rejoin: "+prim.Hostname+" does not say what it holds, so nothing shows "+
+			m.Hostname+" holds nothing more; rejoin it by hand")
+		return
+	}
 	_ = a.store.setMemberRole(ctx, c.ID, m.DatabaseID, "rejoining")
-	if _, err := a.clusterStep(ctx, by, m.db, tunnel.GrantCluster{Op: tunnel.ClusterRejoin, Term: uint64(c.Term), Account: myClusterAccount(m.Name),
+	if _, err := a.clusterStep(ctx, by, m.db, tunnel.GrantCluster{Op: tunnel.ClusterRejoin, Term: uint64(c.Term), Account: account,
 		PrimaryHost: prim.Address, PrimaryPort: prim.db.Port, PrimaryExecuted: pp.Executed}); err != nil {
 		_ = a.store.setMemberRole(ctx, c.ID, m.DatabaseID, "fenced")
 		a.auditDB(ctx, "db.cluster_rejoin_failed", "warning", by, m.Hostname, m.Hostname+" did not rejoin: "+err.Error())
