@@ -76,6 +76,8 @@ describe('cluster words', () => {
       .toBe('MariaDB does not answer')
     expect(probeServer({ running: true, inRecovery: false, lsn: 0, receiving: true, streaming: 0, engine: 'mssql' })).toBe('SQL Server')
     expect(probeServer(undefined)).toBe('Postgres')
+    expect(memberHealth(replica({ probe: { running: true, inRecovery: true, lsn: 1, receiving: false, streaming: 0, engine: 'mssql' } })).words)
+      .toBe('not replicating')
   })
 
   it('knows when a switchover, a failover and a start are the way', () => {

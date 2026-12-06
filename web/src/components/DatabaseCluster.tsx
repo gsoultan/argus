@@ -252,12 +252,12 @@ function Settings({ c, engine, fence, busy, onSave }: {
       <Text size={FS.micro} c="dimmed" maw={720}>
         While this is on, the primary holds a lease that Argus renews every few seconds. If it loses Argus and every replica for longer than the
         lease ({after * 2} s), its agent {fence}, so a replica can be promoted without two servers taking writes.
-        If only Argus is away and the replicas still stream, nothing stops.
+        If only Argus is away and the replicas still {engine === 'postgres' ? 'stream' : 'replicate'}, nothing stops.
       </Text>
       <Group gap="md" align="flex-end">
         <NumberInput label="After the primary is lost for (s)" size="xs" w={200} value={after} min={10} max={240} allowDecimal={false}
           onChange={(v) => setAfter(Number(v) || 30)} />
-        <NumberInput label={engine === 'mysql' ? 'Promote only within (transactions behind)' : 'Promote only within (MiB behind)'} size="xs" w={260}
+        <NumberInput label={engine === 'mysql' ? 'Promote only within (transactions behind)' : 'Promote only within (MiB behind)'} size="xs" w={220}
           value={lagMB} min={0} allowDecimal={false}
           onChange={(v) => setLagMB(Number(v) || 0)} />
       </Group>
@@ -338,8 +338,9 @@ function Upgrade({ c, database, server, dba, busy, onStart }: {
       <Group gap="xs"><IconPackage size={16} /><Text size={FS.body} fw={600}>Rolling upgrade</Text></Group>
       <Text size={FS.micro} c="dimmed" maw={720}>
         Installs the {server} updates each server has waiting, one member at a time, so the database keeps taking writes: the replicas first,
-        then a switchover, then the old primary as a replica. A new major version is not this: Postgres refuses one on a server in a cluster,
-        and on the others it is a new package, which this never installs.
+        then a switchover, then the old primary as a replica. A new major version is not this: {server === 'Postgres'
+          ? 'it is refused on a server in a cluster.'
+          : 'it comes as a new package, which this never installs.'}
       </Text>
       {last && (
         <Stack gap={4}>

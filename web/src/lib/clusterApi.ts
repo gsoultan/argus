@@ -43,6 +43,11 @@ export function probeServer(p?: ClusterProbe): string {
   return 'Postgres'
 }
 
+/** What a replica does with the primary's changes: Postgres streams its WAL; the others replicate. */
+export function replicaVerb(p?: ClusterProbe): string {
+  return p?.engine ? 'replicating' : 'streaming'
+}
+
 /**
  * How far behind a replica is, in the unit its engine counts: MySQL and
  * MariaDB count transactions, Postgres and SQL Server their log.
@@ -209,20 +214,21 @@ export function memberHealth(m: ClusterMember, size: (n: number) => string = (n)
   if (!p) return { color: 'dimmed', words: 'not looked at yet' }
   if (p.fenced) return { color: 'rose', words: `fenced itself: ${p.fenceReason ?? 'its lease ran out'}` }
   if (!p.running) return { color: 'rose', words: `${probeServer(p)} does not answer${p.error ? `: ${p.error}` : ''}` }
+  const flow = replicaVerb(p)
   if (m.role === 'primary') {
     return p.inRecovery
       ? { color: 'rose', words: 'is in recovery, not taking writes' }
-      : { color: 'teal', words: `taking writes · ${p.streaming} streaming from it` }
+      : { color: 'teal', words: `taking writes · ${p.streaming} ${flow} from it` }
   }
-  if (!p.receiving) return { color: 'amber', words: 'not streaming' }
-  return { color: 'teal', words: m.lagBytes > 0 ? `streaming · ${lagWords(engine, m.lagBytes, size)} behind` : 'streaming · caught up' }
+  if (!p.receiving) return { color: 'amber', words: `not ${flow}` }
+  return { color: 'teal', words: m.lagBytes > 0 ? `${flow} · ${lagWords(engine, m.lagBytes, size)} behind` : `${flow} · caught up` }
 }
 
 /** Why a member cannot be switched over to now, or undefined. */
 export function switchRefusal(c: DatabaseCluster, m: ClusterMember): string | undefined {
   if (c.busySince) return 'Another change is running'
   if (m.role !== 'replica') return 'Only a replica can become the primary'
-  if (!m.probe?.receiving) return `${m.hostname} is not streaming`
+  if (!m.probe?.receiving) return `${m.hostname} is not ${replicaVerb(m.probe)}`
   const prim = c.members.find((x) => x.databaseId === c.primaryDatabaseId)
   if (!prim?.probe?.running || prim.probe.inRecovery) return 'The primary is down: fail over instead'
   return undefined
