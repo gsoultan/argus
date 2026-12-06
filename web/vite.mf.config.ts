@@ -30,5 +30,14 @@ export default defineConfig({
     emptyOutDir: true,
     copyPublicDir: false,
     lib: { entry: here('./src/mf-secrets/index.tsx'), formats: ['es'], fileName: () => 'index.js' },
+    // Same as the console's build: terser so console.log/debug/info/trace drop
+    // from the shipped secrets bundle while warn/error stay. See vite.config.ts.
+    minify: 'terser',
+    terserOptions: {
+      compress: {
+        drop_debugger: true,
+        pure_funcs: ['console.log', 'console.debug', 'console.info', 'console.trace'],
+      },
+    },
   },
 })
