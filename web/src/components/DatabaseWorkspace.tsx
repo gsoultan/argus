@@ -1109,7 +1109,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (parts.length === 0) return
     if (parts.length > 1) {
       const t = tabs.find((x) => x.key === key)
-      const bulk = truncateSet(parts.map((x) => x.sql), dialect)
+      // ClickHouse has no foreign keys, so a set of TRUNCATEs needs no order.
+      const bulk = dialect === 'clickhouse' ? null : truncateSet(parts.map((x) => x.sql), dialect)
       enqueue({ tab: key, kind: 'script', stmts: parts.map((x) => ({ sql: x.sql, at: at + x.from })), maxRows: t?.maxRows ?? 1000, bulk: bulk ?? undefined })
       return
     }
@@ -1793,7 +1794,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       {importing && <ImportData target={importing} narrow={Boolean(narrow)} onClose={() => setImporting(null)} run={runImport} />}
       {building && (
         <Suspense fallback={null}>
-          <QueryBuilder collect={collect} dialect={dialect} start={building.start} narrow={Boolean(narrow)} onClose={() => setBuilding(null)}
+          {/* ClickHouse quotes and escapes as MySQL does: backticks, and a backslash in a string. */}
+          <QueryBuilder collect={collect} dialect={dialect === 'clickhouse' ? 'mysql' : dialect} start={building.start} narrow={Boolean(narrow)} onClose={() => setBuilding(null)}
             onOpen={(text, name) => { setBuilding(null); if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         </Suspense>
       )}
