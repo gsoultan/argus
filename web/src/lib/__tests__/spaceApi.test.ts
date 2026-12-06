@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  childrenOf, dirGrowth, growth, kindAdvice, mountOf, parentOf, restOf, trail, type SpaceFS,
+  childrenOf, deletable, dirGrowth, growth, kindAdvice, mountOf, parentOf, restOf, trail, type SpaceFS,
 } from '~/lib/spaceApi'
 
 const GB = 1 << 30
@@ -88,5 +88,16 @@ describe('advice', () => {
     expect(kindAdvice('swap')?.keep).toBe(true)
     expect(kindAdvice('log')?.tab).toBe('logs')
     expect(kindAdvice(undefined)).toBeNull()
+  })
+})
+
+describe('what can be deleted from here', () => {
+  // The same list the control plane plans from and the agent checks:
+  // anything a service needs is left to its own tab or tool.
+  it('offers only what is deleted by hand', () => {
+    expect(deletable(undefined)).toBe(true)
+    expect(deletable('archive')).toBe(true)
+    expect(deletable('dump')).toBe(true)
+    for (const k of ['log', 'database', 'swap', 'container', 'argus'] as const) expect(deletable(k)).toBe(false)
   })
 })

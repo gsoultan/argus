@@ -57,7 +57,7 @@ enforces all of it and CI runs it by name.
 | [software-install](software-install.md) | Installing and removing software: tunnel questions, previews with a hash, runs as package runs, protection, undo |
 | [log-cleanup](log-cleanup.md) | Log cleanup: what the scan reports, how a cleanup is planned and re-checked, the evidence never cleaned, rules |
 | [disk-grow](disk-grow.md) | Growing disks: each filesystem's stack and answer, NVMe and rescans, how a grow is planned, re-checked and run, rules |
-| [disk-space](disk-space.md) | What uses disk space: the daily walk, its bounds, the week of history, the Disks tab's second view |
+| [disk-space](disk-space.md) | What uses disk space: the daily walk, its bounds, the week of history, the Disks tab's second view, deleting what it finds |
 | [android-devices](android-devices.md) | Android devices as assets: kind, view/control, the android service, the Add-a-device wizard, the phone toolbar |
 | [cloud-findings](cloud-findings.md) | Cloud › Risks & waste: the checks, how each says how it knows, the account-wide read, keeping a finding |
 | [asset-types](asset-types.md) | Servers, workstations and devices: the kind, the tabs each type gets, the plan for who is asked before a session |

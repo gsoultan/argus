@@ -28,6 +28,7 @@ function view() {
   const scanned = ago(4 * 60_000)
   return {
     hostname: 'closed-healthy', enrolled: true, reported: true, supported: true, scanning: false, scanAsked: false,
+    runs: [] as unknown[], needsApproval: false, confirm: 'closed-healthy',
     report: {
       scanned_at: scanned, took_ms: 38_000,
       filesystems: [{
@@ -136,4 +137,61 @@ test('before the first walk, it says when one comes and offers to scan now', asy
   await page.getByRole('button', { name: 'Scan now' }).click()
   await expect.poll(() => asked).toBe(1)
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/space-first.png` })
+})
+
+test('Delete selected reviews the files, asks for the server name, and shows the deletion until it ends', async ({ page }) => {
+  let v = { ...view(), needsApproval: true }
+  await page.route('**/api/v1/assets/*/disk-space', (r) => r.fulfill({ json: v }))
+  await page.route('**/api/v1/assets/*/logs', (r) => r.fulfill({ json: logs() }))
+  let asked: { mount: string; paths: string[]; confirm: string } | null = null
+  await page.route('**/api/v1/assets/*/disk-space/delete', async (r) => {
+    asked = r.request().postDataJSON()
+    const files = v.report.filesystems[0]!.largest.filter((f) => asked!.paths.includes(f.path))
+    const run = {
+      id: 'run-1', assetHostname: 'closed-healthy', state: 'awaiting_approval', mount: '/', files, plannedBytes: 3.3 * GB,
+      summary: 'delete 2 files on /, 3.3 GB', requestedBy: 'someone@northwind.id', requestedAt: ago(60_000), decidedBy: null,
+      sentAt: null, finishedAt: null, message: '', freed: 0, removed: [], skipped: [],
+    }
+    v = { ...v, runs: [run, {
+      ...run, id: 'run-0', state: 'done', summary: 'delete 1 file on /, 0.6 GB', requestedAt: ago(3 * DAY), finishedAt: ago(3 * DAY),
+      freed: 0.6 * GB, decidedBy: 'second@northwind.id',
+      removed: [{ path: '/home/deploy/old-release.tar', bytes: 0.6 * GB }],
+      skipped: [{ path: '/home/deploy/app/core.1', why: 'it changed since the scan' }],
+    }] }
+    return r.fulfill({ status: 202, json: run })
+  })
+  await signIn(page)
+  await page.goto('/assets/a-closed-healthy?tab=disks')
+  await page.getByText('What uses space').click()
+
+  // Files a service needs have no box; a log, swap or database file stays.
+  await expect(page.getByRole('checkbox', { name: 'Select /swap.img' })).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: 'Select /var/log/nginx/access.log' })).toHaveCount(0)
+  await page.getByRole('checkbox', { name: 'Select /home/deploy/backup-2026-11-02.sql.gz' }).check()
+  await page.getByRole('checkbox', { name: 'Select /home/deploy/app/core.48211' }).check()
+  await page.getByRole('button', { name: 'Delete 2 selected…' }).click()
+
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Delete 2 files from closed-healthy?')).toBeVisible()
+  await expect(dialog.getByText(/88% → 80% used/)).toBeVisible()
+  await expect(dialog.getByText(/another admin approves before anything is deleted/)).toBeVisible()
+  const go = dialog.getByRole('button', { name: 'Ask to delete 2 files' })
+  await expect(go).toBeDisabled()
+  await dialog.getByLabel(/to confirm/).fill('closed-healthy')
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/space-delete.png` })
+  await go.click()
+  await expect.poll(() => asked?.paths.length).toBe(2)
+  expect(asked!.confirm).toBe('closed-healthy')
+  expect(asked!.mount).toBe('/')
+
+  // The deletion waits on the page, and the last one shows what it left.
+  await expect(page.getByText('Deleting files')).toBeVisible()
+  await expect(page.locator('#root').getByText('Waiting for approval')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Approve' })).toBeVisible()
+  await page.getByText('delete 1 file on /, 0.6 GB').click()
+  await expect(page.getByText(/it changed since the scan/)).toBeVisible()
+  if (SHOTS) {
+    await page.getByText('Recent deletions').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: `${SHOTS}/space-deletion.png` })
+  }
 })

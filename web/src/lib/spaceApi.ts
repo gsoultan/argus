@@ -71,7 +71,52 @@ export interface DiskSpaceView {
   report: SpaceReport | null
   /** Each filesystem, by mount, as a walk about a week before found it. */
   before: Record<string, SpaceBefore>
+  /** Deletions on this server, newest first. */
+  runs: SpaceRun[]
+  /** Whether a deletion waits for a second admin: the server's log cleanup rule says. */
+  needsApproval: boolean
+  /** What is typed to delete: the server's short name. */
+  confirm: string
 }
+
+export type SpaceRunState =
+  | 'awaiting_approval' | 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'cancelled' | 'denied'
+
+/** A deletion of files the walk found, as the control plane keeps it. */
+export interface SpaceRun {
+  id: string
+  assetHostname: string
+  state: SpaceRunState
+  mount: string
+  files: SpaceFile[]
+  plannedBytes: number
+  summary: string
+  requestedBy: string
+  requestedAt: string
+  decidedBy: string | null
+  sentAt: string | null
+  finishedAt: string | null
+  message: string
+  freed: number
+  removed: { path: string; bytes: number }[]
+  skipped: { path: string; why: string }[]
+}
+
+export function spaceRunFinished(s: SpaceRunState): boolean {
+  return s !== 'awaiting_approval' && s !== 'queued' && s !== 'running'
+}
+
+/**
+ * The kinds the console offers to delete; the control plane and the agent
+ * keep the same list, and the agent checks each file again before it goes.
+ * A file the path says nothing about is one of them.
+ */
+export function deletable(kind?: SpaceKind): boolean {
+  return !kind || kind === 'dump' || kind === 'archive' || kind === 'packages' || kind === 'trash'
+}
+
+/** The most files one deletion names. */
+export const MAX_SPACE_DELETE = 50
 
 export async function assetDiskSpace(assetId: string): Promise<DiskSpaceView> {
   return get(`/api/v1/assets/${encodeURIComponent(assetId)}/disk-space`)
@@ -79,6 +124,15 @@ export async function assetDiskSpace(assetId: string): Promise<DiskSpaceView> {
 
 export async function scanDiskSpace(assetId: string): Promise<{ scanId: string }> {
   return send('POST', `/api/v1/assets/${encodeURIComponent(assetId)}/disk-space/scan`, {})
+}
+
+export async function deleteSpaceFiles(assetId: string, body: { mount: string; paths: string[]; confirm: string }): Promise<SpaceRun> {
+  return send('POST', `/api/v1/assets/${encodeURIComponent(assetId)}/disk-space/delete`, body)
+}
+
+/** confirmSelf is the phrase for approving your own, when nobody else can (see selfApproval.ts). */
+export async function decideSpaceRun(id: string, action: 'approve' | 'deny' | 'cancel', confirmSelf?: string): Promise<SpaceRun> {
+  return send('POST', `/api/v1/disk-space-runs/${encodeURIComponent(id)}/${action}`, confirmSelf ? { confirmSelf } : undefined)
 }
 
 /* ── Arithmetic ──────────────────────────────────────────────────────────── */

@@ -4,7 +4,7 @@
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isConfigured } from '~/lib/live'
-import { assetDiskSpace, scanDiskSpace } from '~/lib/spaceApi'
+import { assetDiskSpace, decideSpaceRun, deleteSpaceFiles, scanDiskSpace, spaceRunFinished } from '~/lib/spaceApi'
 
 const viewKey = (assetId: string) => ['disk-space', 'asset', assetId] as const
 
@@ -17,7 +17,8 @@ export const assetDiskSpaceQuery = (assetId: string, enabled = true) =>
     refetchInterval: (q) => {
       const v = q.state.data
       if (!v) return false
-      return v.scanning || v.scanAsked ? 3_000 : 60_000
+      const going = v.runs?.some((r) => !spaceRunFinished(r.state) && r.state !== 'awaiting_approval')
+      return v.scanning || v.scanAsked || going ? 3_000 : 60_000
     },
   })
 
@@ -25,6 +26,23 @@ export function useScanDiskSpace(assetId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => scanDiskSpace(assetId),
+    onSettled: () => void qc.invalidateQueries({ queryKey: viewKey(assetId) }),
+  })
+}
+
+export function useDeleteSpaceFiles(assetId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { mount: string; paths: string[]; confirm: string }) => deleteSpaceFiles(assetId, body),
+    onSettled: () => void qc.invalidateQueries({ queryKey: viewKey(assetId) }),
+  })
+}
+
+export function useDecideSpaceRun(assetId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (v: { id: string; action: 'approve' | 'deny' | 'cancel'; confirmSelf?: string }) =>
+      decideSpaceRun(v.id, v.action, v.confirmSelf),
     onSettled: () => void qc.invalidateQueries({ queryKey: viewKey(assetId) }),
   })
 }

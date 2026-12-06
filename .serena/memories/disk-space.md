@@ -46,8 +46,23 @@ Not walked again: the view reads the Logs tab's last scan (`report.open`,
 which sees every process's fds) and shows the ones on this filesystem, with
 "Free it in Logs". Deleting more files never frees that space.
 
-## Not here yet
+## Deleting files
 
-Deleting selected files (PR 2): planned only from the report's own list,
-each file checked again on the server (same size and date, not through a
-symlink, not a kept kind), with the disk rule's approval.
+- Console: tick largest files of a deletable kind (none, dump, archive,
+  packages, trash; `deletable()` in spaceApi.ts), "Delete selected…", a review
+  with the server's short name typed (`confirmName`). `DiskSpaceDelete.tsx`.
+- Control (`disk_space_run.go`, migration 133 `disk_space_runs`): planned
+  only from the report's own `largest` for that mount (`planSpaceDelete`),
+  at most 50, sent with the size and mtime the walk saw. Waits for a second
+  admin where the server's **log cleanup** rule has `needsApproval` (both
+  remove files for good). One pending per server; sent once (`sent_at`),
+  cannot be taken back after; audited `disks.space_delete_*`, the end once,
+  naming every file removed and left. Quiet for an hour after sending:
+  interrupted.
+- Agent (`space_delete.go`, `space_linux.go`): `argus-agent space-delete`
+  as root via systemd-run. Leaves a file alone, saying why, when it changed
+  (blocks*512 or mtime), is not a regular file, is reached through a
+  symlinked folder, has other hard links, is open in a process (/proc/*/fd),
+  or is a log, database, swap, container, Argus or system file. A run cut
+  short by an agent restart is reported interrupted. Walks again after.
+- stat fields are narrower on 32-bit Linux: convert `Blocks`, `Mtim`, `Ino`.

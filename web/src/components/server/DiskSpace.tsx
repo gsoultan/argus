@@ -1,17 +1,19 @@
 import { useMemo, useState } from 'react'
 import {
-  Alert, Anchor, Badge, Box, Button, Card, Group, Loader, Progress, Select, SimpleGrid, Skeleton, Stack, Table, Text,
+  Alert, Anchor, Badge, Box, Button, Card, Checkbox, Group, Loader, Progress, Select, SimpleGrid, Skeleton, Stack, Table, Text,
   UnstyledButton,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import { IconChevronRight, IconFile, IconFolder, IconRefresh } from '@tabler/icons-react'
 import { absTime, inSentence, relTime } from '~/components/primitives'
 import { bytes } from '~/components/server/SystemCard'
+import { ActiveDeletion, DeleteDialog, RecentDeletions } from '~/components/server/DiskSpaceDelete'
 import { assetLogsQuery } from '~/lib/logQueries'
 import { isConfigured } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
 import {
-  baseName, childrenOf, dirGrowth, fullestFirst, growth, kindAdvice, mountOf, restOf, trail,
+  baseName, childrenOf, deletable, dirGrowth, fullestFirst, growth, kindAdvice, MAX_SPACE_DELETE, mountOf, restOf,
+  spaceRunFinished, trail,
   type DiskSpaceView, type SpaceBefore, type SpaceDir, type SpaceFile, type SpaceFS, type SpaceKind,
 } from '~/lib/spaceApi'
 import { assetDiskSpaceQuery, useScanDiskSpace } from '~/lib/spaceQueries'
@@ -24,9 +26,10 @@ import type { Asset } from '~/types/domain'
  * files with what to do about each, and space deleted files still hold.
  *
  * The agent walks each filesystem as `du -x` does, once a day or when asked,
- * and reads names, sizes and dates only. Nothing here changes the server:
- * logs have their own cleanup in the Logs tab, and the advice under each file
- * says where to go for the rest.
+ * and reads names, sizes and dates only. An admin can tick largest files of
+ * a kind deleted by hand and delete them after a review (DiskSpaceDelete);
+ * logs have their own cleanup in the Logs tab, and the advice under each
+ * other file says where to go.
  */
 export function DiskSpace({ asset, canEdit, onLogs }: { asset: Asset; canEdit: boolean; onLogs?: () => void }) {
   const { data: v, isLoading, error } = useQuery(assetDiskSpaceQuery(asset.id))
@@ -60,6 +63,7 @@ export function DiskSpace({ asset, canEdit, onLogs }: { asset: Asset; canEdit: b
   }
   const fss = fullestFirst(v.report?.filesystems ?? [])
   const f = fss.find((x) => x.mount === mount) ?? fss[0]
+  const active = v.runs.find((r) => !spaceRunFinished(r.state))
   return (
     <Stack gap="md">
       <Toolbar view={v} assetId={asset.id} canEdit={canEdit} fss={fss} current={f} onMount={setMount} />
@@ -68,10 +72,12 @@ export function DiskSpace({ asset, canEdit, onLogs }: { asset: Asset; canEdit: b
           The last scan failed: {inSentence(v.report.error)}.{fss.length > 0 ? ' What is shown is from the scan before.' : ''}
         </Text>
       )}
+      {active && <ActiveDeletion run={active} assetId={asset.id} canEdit={canEdit} />}
       {f && v.report && (
         <Filesystem key={f.mount} fs={f} before={v.before[f.mount]} scannedAt={v.report.scanned_at} tookMs={v.report.took_ms}
-          others={fss.map((x) => x.mount)} assetId={asset.id} onLogs={onLogs} />
+          others={fss.map((x) => x.mount)} assetId={asset.id} onLogs={onLogs} view={v} canDelete={canEdit && !active} />
       )}
+      <RecentDeletions runs={v.runs} />
     </Stack>
   )
 }
@@ -133,8 +139,9 @@ function Toolbar({ view: v, assetId, canEdit, fss, current, onMount }: {
 
 /* ── One filesystem ──────────────────────────────────────────────────────── */
 
-function Filesystem({ fs: f, before, scannedAt, tookMs, others, assetId, onLogs }: {
+function Filesystem({ fs: f, before, scannedAt, tookMs, others, assetId, onLogs, view, canDelete }: {
   fs: SpaceFS; before?: SpaceBefore; scannedAt: string; tookMs: number; others: string[]; assetId: string; onLogs?: () => void
+  view: DiskSpaceView; canDelete: boolean
 }) {
   const [at, setAt] = useState(f.mount)
   const g = growth(f, before, scannedAt)
@@ -150,7 +157,7 @@ function Filesystem({ fs: f, before, scannedAt, tookMs, others, assetId, onLogs 
       )}
       <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md" style={{ alignItems: 'start' }}>
         <Folders fs={f} at={at} onAt={setAt} before={before} days={g?.days} others={others} />
-        <Largest fs={f} onLogs={onLogs} />
+        <Largest fs={f} onLogs={onLogs} assetId={assetId} view={view} canDelete={canDelete} />
       </SimpleGrid>
     </Stack>
   )
@@ -329,15 +336,29 @@ function FolderRow({ dir: d, fs: f, scale, grew, onOpen }: {
 
 /* ── Largest files ───────────────────────────────────────────────────────── */
 
-function Largest({ fs: f, onLogs }: { fs: SpaceFS; onLogs?: () => void }) {
+function Largest({ fs: f, onLogs, assetId, view, canDelete }: {
+  fs: SpaceFS; onLogs?: () => void; assetId: string; view: DiskSpaceView; canDelete: boolean
+}) {
+  const [picked, setPicked] = useState<string[]>([])
+  const [review, setReview] = useState(false)
+  const shown = f.largest.slice(0, 20)
+  const chosen = shown.filter((x) => picked.includes(x.path))
+  const toggle = (p: string) => setPicked((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p].slice(0, MAX_SPACE_DELETE)))
+  const anyDeletable = shown.some((x) => deletable(x.kind))
   return (
     <Card padding={0} withBorder>
-      <Box px="md" py="sm" style={{ borderBottom: '1px solid var(--mantine-color-default-border)' }}>
+      <Group justify="space-between" wrap="nowrap" px="md" py="sm" style={{ borderBottom: '1px solid var(--mantine-color-default-border)' }}>
         <Text fw={600}>Largest files on <Text span ff="monospace" inherit>{f.mount}</Text></Text>
-      </Box>
+        {canDelete && anyDeletable && (
+          <Button size="compact-sm" variant="default" disabled={chosen.length === 0} onClick={() => setReview(true)}>
+            {chosen.length > 0 ? `Delete ${chosen.length} selected…` : 'Delete selected…'}
+          </Button>
+        )}
+      </Group>
       <Table verticalSpacing={8} horizontalSpacing="md">
         <Table.Thead>
           <Table.Tr>
+            {canDelete && anyDeletable && <Table.Th w={36} />}
             <Table.Th><Text size={FS.micro} c="dimmed" tt="uppercase">File</Text></Table.Th>
             <Table.Th ta="right"><Text size={FS.micro} c="dimmed" tt="uppercase">Size</Text></Table.Th>
             <Table.Th ta="right" visibleFrom="sm"><Text size={FS.micro} c="dimmed" tt="uppercase">Changed</Text></Table.Th>
@@ -345,22 +366,37 @@ function Largest({ fs: f, onLogs }: { fs: SpaceFS; onLogs?: () => void }) {
         </Table.Thead>
         <Table.Tbody>
           {f.largest.length === 0 && (
-            <Table.Tr><Table.Td colSpan={3}><Text size={FS.meta} c="dimmed">No files.</Text></Table.Td></Table.Tr>
+            <Table.Tr><Table.Td colSpan={4}><Text size={FS.meta} c="dimmed">No files.</Text></Table.Td></Table.Tr>
           )}
-          {f.largest.slice(0, 20).map((x) => <FileRow key={x.path} file={x} onLogs={onLogs} />)}
+          {shown.map((x) => (
+            <FileRow key={x.path} file={x} onLogs={onLogs}
+              pick={canDelete && anyDeletable ? { on: picked.includes(x.path), can: deletable(x.kind), toggle: () => toggle(x.path) } : undefined} />
+          ))}
         </Table.Tbody>
       </Table>
       <Text size={FS.meta} c="dimmed" px="md" py="sm" style={{ borderTop: '1px solid var(--mantine-color-default-border)' }}>
         The {Math.min(20, f.largest.length)} largest, by the space each takes on disk.
+        {canDelete && anyDeletable ? ' Files a service needs cannot be selected.' : ''}
       </Text>
+      {review && chosen.length > 0 && (
+        <DeleteDialog assetId={assetId} view={view} fs={f} files={chosen} onClose={() => setReview(false)}
+          onDone={() => { setReview(false); setPicked([]) }} />
+      )}
     </Card>
   )
 }
 
-function FileRow({ file: x, onLogs }: { file: SpaceFile; onLogs?: () => void }) {
+function FileRow({ file: x, onLogs, pick }: {
+  file: SpaceFile; onLogs?: () => void; pick?: { on: boolean; can: boolean; toggle: () => void }
+}) {
   const stale = staleDays(x.modified)
   return (
-    <Table.Tr>
+    <Table.Tr bg={pick?.on ? 'var(--mantine-primary-color-light)' : undefined}>
+      {pick && (
+        <Table.Td w={36}>
+          {pick.can && <Checkbox size="xs" checked={pick.on} onChange={pick.toggle} aria-label={`Select ${x.path}`} />}
+        </Table.Td>
+      )}
       <Table.Td maw={0} style={{ width: '70%' }}>
         <Group gap={SP.snug} wrap="nowrap">
           <IconFile size={14} color="var(--mantine-color-dimmed)" style={{ flexShrink: 0 }} />
