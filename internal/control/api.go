@@ -555,6 +555,7 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	a.registerSoftwareFileRoutes(mux)
 	a.registerLogCleanupRoutes(mux)
 	a.registerDiskGrowRoutes(mux)
+	a.registerDiskSpaceRoutes(mux)
 	a.registerCloudRoutes(mux)
 	a.registerCloudChangeRoutes(mux)
 	a.registerScaleGroupRoutes(mux)
@@ -1180,6 +1181,9 @@ func (a *API) postHeartbeat(w http.ResponseWriter, r *http.Request) {
 		// Disks is each filesystem's stack and how a grow it was sent is
 		// going. Absent from an agent older than disk growing.
 		Disks *DiskBeat `json:"disks"`
+		// Space is what uses each disk, from a walk once a day. Absent from
+		// an agent older than it.
+		Space *SpaceBeat `json:"space"`
 		// Wgnet is this server's keys for its WireGuard networks and how
 		// its last change went. Absent from an agent older than them.
 		Wgnet *WGNetBeat `json:"wgnet"`
@@ -1321,6 +1325,10 @@ func (a *API) postHeartbeat(w http.ResponseWriter, r *http.Request) {
 		// Growing disks, likewise.
 		if o := a.heartbeatDisks(r.Context(), in.Hostname, in.Disks); o != nil {
 			reply["disks"] = o
+		}
+		// What uses each disk, likewise.
+		if o := a.heartbeatSpace(r.Context(), in.Hostname, in.Space); o != nil {
+			reply["space"] = o
 		}
 		// WireGuard networks, likewise.
 		if o := a.heartbeatWGNet(r.Context(), in.Hostname, in.Wgnet); o != nil {

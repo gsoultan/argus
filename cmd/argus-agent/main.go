@@ -119,6 +119,12 @@ func main() {
 		req := fs.String("req", "", "the scan request the daemon wrote")
 		_ = fs.Parse(os.Args[2:])
 		os.Exit(agent.RunLogsScan(*req, os.Stdout))
+	case "space-scan":
+		// Run by the daemon outside its sandbox: what uses each disk.
+		fs := flag.NewFlagSet("space-scan", flag.ExitOnError)
+		req := fs.String("req", "", "the scan request the daemon wrote")
+		_ = fs.Parse(os.Args[2:])
+		os.Exit(agent.RunSpaceScan(*req, os.Stdout))
 	case "logs-clean":
 		// Run by the daemon in a unit of its own to clean the logs the
 		// console asked for.
@@ -372,6 +378,8 @@ func runDaemon(args []string) int {
 	logs := agent.NewLogs(*stateDir, exe, log)
 	// Growing disks: the same, from the same binary.
 	disks := agent.NewDisks(*stateDir, exe, log)
+	// What uses each disk's space: the same, from the same binary.
+	space := agent.NewSpace(*stateDir, exe, log)
 	// WireGuard networks between servers: the same, from the same binary.
 	wgnets := agent.NewWGNets(*stateDir, exe, log)
 	// No peer may carry the control plane's address.
@@ -869,6 +877,7 @@ func runDaemon(args []string) int {
 		pkgBeat := pkgs.Beat()
 		logBeat := logs.Beat()
 		diskBeat := disks.Beat()
+		spaceBeat := space.Beat()
 		wgBeat := wgnets.Beat()
 		fwBeat := hostfw.Beat()
 		reply, ok := rep.HeartbeatWithReply(ctx, map[string]any{
@@ -891,6 +900,7 @@ func runDaemon(args []string) int {
 			"packages":          pkgBeat,
 			"logs":              logBeat,
 			"disks":             diskBeat,
+			"space":             spaceBeat,
 			"wgnet":             wgBeat,
 			"firewall":          fwBeat,
 			// Every session recorded here now, so the console ends one
@@ -988,6 +998,16 @@ func runDaemon(args []string) int {
 				}
 			}
 			disks.Handle(ctx, diskOrders)
+			space.Delivered(spaceBeat)
+			var spaceOrders *agent.SpaceOrders
+			if len(reply.Space) > 0 && string(reply.Space) != "null" {
+				spaceOrders = &agent.SpaceOrders{}
+				if err := json.Unmarshal(reply.Space, spaceOrders); err != nil {
+					log.Error("space: cannot read the console's orders", "error", err)
+					spaceOrders = nil
+				}
+			}
+			space.Handle(spaceOrders)
 			wgnets.Delivered(wgBeat)
 			var wgOrders *agent.WGNetOrders
 			if len(reply.Wgnet) > 0 && string(reply.Wgnet) != "null" {
@@ -1149,9 +1169,11 @@ func runDaemon(args []string) int {
 	}
 	logs.RunEnded = func() {
 		disks.ScanSoon("logs")
+		space.ScanSoon("logs")
 	}
 	disks.RunEnded = func() {
 		logs.ScanSoon("disks")
+		space.ScanSoon("disks")
 	}
 	go agent.Supervise(ctx, log, "package updates", pkgs.Watch)
 	logs.Changed = func() {
@@ -1166,6 +1188,12 @@ func runDaemon(args []string) int {
 		}
 	}
 	go agent.Supervise(ctx, log, "disks", disks.Watch)
+	space.Changed = func() {
+		if rep.Enabled() {
+			heartbeat()
+		}
+	}
+	go agent.Supervise(ctx, log, "disk space", space.Watch)
 	wgnets.Changed = func() {
 		if rep.Enabled() {
 			heartbeat()
