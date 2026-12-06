@@ -24,7 +24,18 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 shrinks, optimizes and obfuscates the Kotlin shell, so a
+            // release APK ships renamed classes with no debug metadata -- the
+            // mobile analog of the -s -w the Go binaries already get. The keep
+            // rules in proguard-rules.pro preserve the gomobile bridge, which
+            // the native agent reaches by exact name through JNI, and resource
+            // shrinking runs in its default safe mode.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
     compileOptions {
