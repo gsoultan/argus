@@ -33,7 +33,7 @@ describe('folders', () => {
   // the lines add up to the folder.
   it('tells the rest of a folder as a remainder', () => {
     const v = root.dirs[1]
-    expect(restOf(v, childrenOf(root, '/var'))).toEqual({ bytes: 7 * GB, items: 7 })
+    expect(restOf(v!, childrenOf(root, '/var'))).toEqual({ bytes: 7 * GB, items: 7 })
   })
 
   it('walks back to the mount for the path above the list', () => {
@@ -67,8 +67,8 @@ describe('growth', () => {
   // the disk: it is told apart from one that grew by its whole size.
   it('tells a folder not listed before apart from one that grew', () => {
     const b = { scannedAt: '2026-11-29T10:00:00Z', used: 30 * GB, dirs: { '/var': 19 * GB } }
-    expect(dirGrowth(f.dirs[0], b)).toBe(2 * GB)
-    expect(dirGrowth(f.dirs[1], b)).toBeNull()
+    expect(dirGrowth(f.dirs[0]!, b)).toBe(2 * GB)
+    expect(dirGrowth(f.dirs[1]!, b)).toBeNull()
   })
 })
 
