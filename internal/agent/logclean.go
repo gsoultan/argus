@@ -43,6 +43,11 @@ wiping logs is the first thing an intruder does to break that claim. So:
     under the root it was found in, not protected, the same size and age.
     One that changed is skipped and reported, so a stale list never deletes
     the wrong thing.
+  - A log still being written is emptied in place, never deleted: a process
+    holding a deleted file keeps its space and writes on where nobody sees.
+    That goes for an application's own logs under a rule's Also clean too
+    (customers.log, sys.log), which the helper empties only while the rule
+    still names their path.
   - The journal holds sshd and sudo records too, so a vacuum always keeps at
     least a week of it.
   - The helper reports every file it removed or emptied, with its size and

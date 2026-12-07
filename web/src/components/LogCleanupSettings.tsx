@@ -144,7 +144,7 @@ export function LogCleanupSettings({ canEdit }: { canEdit: boolean }) {
       </SectionCard>
 
       <SectionCard title="Also clean"
-        description="Application logs outside the usual places, as absolute paths with * in them. Only files matching these are ever touched there, under the rotated-log age above.">
+        description="Application logs outside the usual places, as absolute paths with * in them. Only files matching these are ever touched there. A log the application still writes to, such as customers.log, is emptied in place and never deleted, so the application keeps writing to it; older copies go under the rotated-log age above.">
         <TagsInput aria-label="Also clean" value={p.paths} disabled={!canEdit} clearable splitChars={[',', ' ']}
           placeholder={p.paths.length === 0 ? '/srv/*/logs/*.log, D:\\apps\\shop\\logs\\*.log' : undefined}
           onChange={(paths) => set({ ...p, paths })} />

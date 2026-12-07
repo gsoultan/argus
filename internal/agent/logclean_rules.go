@@ -143,6 +143,28 @@ var reRotated = regexp.MustCompile(`(\.[0-9]+(\.(gz|xz|bz2|zst|lz4))?|\.(gz|xz|b
 
 func isRotated(name string) bool { return reRotated.MatchString(name) }
 
+const (
+	// appLogLiveFloor is the smallest live application log worth a line. A
+	// rule's Also clean names its paths, so it is lower than the gigabyte
+	// that makes a /var/log file worth one.
+	appLogLiveFloor = 10 << 20
+	// appLogLiveWithin is how recently a log was written to count as still
+	// being written.
+	appLogLiveWithin = 7 * 24 * time.Hour
+)
+
+// appLogLive is whether a file under a rule's Also clean is a log the
+// application still writes: not a rotated copy, written to this week, and
+// big enough to be worth emptying. Such a file is emptied, never deleted:
+// a process holding a deleted file open keeps its space until it closes
+// it, and keeps writing where nobody can see.
+func appLogLive(p string, fi interface {
+	Size() int64
+	ModTime() time.Time
+}, now time.Time) bool {
+	return !isRotated(filepath.Base(p)) && fi.Size() >= appLogLiveFloor && now.Sub(fi.ModTime()) < appLogLiveWithin
+}
+
 // stillAsScanned says why f is not the file the scan saw, or "".
 func stillAsScanned(f LogFile, size int64, mod time.Time) string {
 	if !mod.Equal(f.Modified) && mod.After(f.Modified) {

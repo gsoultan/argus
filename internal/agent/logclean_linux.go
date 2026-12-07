@@ -160,12 +160,20 @@ func (s linuxLogScan) scan(ctx context.Context) LogReport {
 	// Containers' logs, which Docker keeps outside /var/log.
 	r.Items = append(r.Items, s.containers()...)
 
-	// A rule's extra paths.
+	// A rule's extra paths: an application's own logs. One it still writes
+	// to is emptied, never deleted, so the application keeps writing to the
+	// file it holds open; old copies go by age as before. Two globs naming
+	// the same file offer it once.
+	seen := map[string]bool{}
+	for _, a := range actives {
+		seen[a.Root] = true
+	}
 	for _, g := range s.req.Paths {
 		if ValidLogGlob(g) != nil {
 			continue
 		}
 		set := newFileSet("path:"+g, LogFiles, g, filepath.Dir(g))
+		var live []LogItem
 		matches, _ := filepath.Glob(s.real(g))
 		for _, m := range matches {
 			p := strings.TrimPrefix(m, s.root)
@@ -176,12 +184,25 @@ func (s linuxLogScan) scan(ctx context.Context) LogReport {
 			if protectedLinux(p, s.req.StateDir, s.req.Protect) != "" {
 				continue
 			}
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if appLogLive(p, fi, now) {
+				m := fi.ModTime().UTC()
+				live = append(live, LogItem{Key: "active:" + p, Kind: LogActive, Title: p,
+					Detail: "still being written; from the rule's Also clean", Root: p, Bytes: fi.Size(), Count: 1,
+					Oldest: &m, Newest: &m})
+				continue
+			}
 			set.add(p, fi)
 		}
 		set.item.Detail = "from the rule's Also clean"
 		if set.item.Count > 0 {
 			r.Items = append(r.Items, set.done())
 		}
+		sort.Slice(live, func(i, j int) bool { return live[i].Bytes > live[j].Bytes })
+		r.Items = append(r.Items, live...)
 	}
 
 	// Argus's own.

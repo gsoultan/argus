@@ -139,6 +139,24 @@ export function diskFilling(v: LogsView): boolean {
   return (v.report?.disks ?? []).some((d) => diskPercent(d.used, d.avail) >= line)
 }
 
+/** Kinds a cleanup empties in place: the file stays, and whatever writes it goes on writing. */
+const EMPTIED = new Set(['active', 'container'])
+
+/**
+ * What the confirm says a cleanup does. A live log is emptied, not removed,
+ * so saying "removed for good" of one would be wrong.
+ */
+export function cleanSays(items: LogItem[]): string {
+  const emptied = items.filter((it) => EMPTIED.has(it.kind)).length
+  const after = 'Each one is checked again just before, and one that changed since the scan is skipped. The list of what was done is kept with the run in Activity.'
+  if (emptied === 0) {
+    return 'These files are removed for good. Each one is checked again just before it goes, and one that changed since the scan is skipped. The list of what was removed is kept with the run in Activity.'
+  }
+  const live = 'Logs still being written are emptied in place, never deleted: the file stays, and the application goes on writing to it.'
+  if (emptied === items.length) return `${live} ${after}`
+  return `Old files are removed for good. ${live} ${after}`
+}
+
 /** The kinds picked unless someone unticks them: old files nobody writes to. */
 const PICKED_FIRST = new Set(['journal', 'rotated', 'winlogs', 'iis'])
 
@@ -524,7 +542,7 @@ function ConfirmClean({ assetId, view: v, pick: initial, onClose }: {
         <Text size={FS.body} c="dimmed" lh={1.5}>
           {resizeOnly
             ? 'Nothing is removed. Windows keeps more events before it overwrites the oldest.'
-            : 'These files are removed for good. Each one is checked again just before it goes, and one that changed since the scan is skipped. The list of what was removed is kept with the run in Activity.'}
+            : cleanSays(items)}
         </Text>
         <Card padding={0} withBorder>
           <Table verticalSpacing={8} fz="sm">

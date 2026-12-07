@@ -311,3 +311,105 @@ func TestUnitOf(t *testing.T) {
 		t.Errorf("unit = %q", u)
 	}
 }
+
+// An application's log under a rule's Also clean used to be offered only
+// for deletion when old, so a big customers.log the application was still
+// writing could not be cleaned at all, and deleting it would not have freed
+// the space while the application held it open. It is now offered to be
+// emptied in place, and only then: the file stays, so the application goes
+// on writing to it.
+func TestLogScanOffersToEmptyAnApplicationsLiveLog(t *testing.T) {
+	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
+	root := logTree(t, now, []logFixture{
+		{"/srv/billing/logs/customers.log", appLogLiveFloor + 5000, 0},
+		{"/srv/billing/logs/sys.log", appLogLiveFloor + 9000, 1},
+		{"/srv/billing/logs/small.log", 4000, 0},
+		{"/srv/billing/logs/quiet.log", appLogLiveFloor + 1, 30},
+		{"/srv/billing/logs/customers.log.1", appLogLiveFloor + 1, 0},
+	})
+	r := scanFixture(root, now, LogScanRequest{StateDir: "/var/lib/argus",
+		Paths: []string{"/srv/*/logs/*", "/srv/billing/logs/*.log"}})
+
+	for _, p := range []string{"/srv/billing/logs/customers.log", "/srv/billing/logs/sys.log"} {
+		a := itemByKey(r, "active:"+p)
+		if a == nil || a.Kind != LogActive || a.Root != p || a.Title != p {
+			t.Fatalf("%s was not offered to be emptied: %+v", p, a)
+		}
+	}
+	if r.Items[len(r.Items)-1].Key != "active:/srv/billing/logs/customers.log" {
+		t.Error("live logs should come biggest first")
+	}
+	set := itemByKey(r, "path:/srv/*/logs/*")
+	if set == nil || set.Count != 3 {
+		t.Fatalf("rule path = %+v", set)
+	}
+	for _, f := range set.Files {
+		if strings.HasSuffix(f.Path, "/customers.log") || strings.HasSuffix(f.Path, "/sys.log") {
+			t.Errorf("a live log was offered for deletion: %s", f.Path)
+		}
+	}
+	// The second glob names the same files: each is offered once.
+	n := 0
+	for _, it := range r.Items {
+		if it.Key == "active:/srv/billing/logs/customers.log" {
+			n++
+		}
+	}
+	if n != 1 || itemByKey(r, "path:/srv/billing/logs/*.log") != nil {
+		t.Errorf("a file two globs name was offered twice")
+	}
+}
+
+func TestLogCleanEmptiesAnApplicationsLogOnlyUnderTheRule(t *testing.T) {
+	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
+	root := logTree(t, now, []logFixture{
+		{"/srv/billing/logs/customers.log", 20000, 0},
+		{"/srv/billing/data/ledger.db", 20000, 0},
+	})
+	glob := "/srv/*/logs/*"
+	empty := func(p string) LogAction {
+		return LogAction{Kind: LogActTruncate, Item: "active:" + p, Path: p, Bytes: 20000}
+	}
+	// Held open, as the application would: it keeps the same file.
+	held, err := os.OpenFile(root+"/srv/billing/logs/customers.log", os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	c := cleanerFor(t, root, now, LogCleanRequest{ID: "run-00000005", Paths: []string{glob},
+		Actions: []LogAction{empty("/srv/billing/logs/customers.log"), empty("/srv/billing/data/ledger.db")}})
+	st := c.Clean(context.Background())
+	if len(st.Removed) != 1 || st.Removed[0].Path != "/srv/billing/logs/customers.log" ||
+		st.Removed[0].Action != "truncated" || st.Removed[0].After != 0 {
+		t.Fatalf("removed = %+v", st.Removed)
+	}
+	if fi, err := os.Stat(root + "/srv/billing/logs/customers.log"); err != nil || fi.Size() != 0 {
+		t.Errorf("customers.log should still be there, empty: %v %v", fi, err)
+	}
+	if fi, _ := os.Stat(root + "/srv/billing/data/ledger.db"); fi == nil || fi.Size() != 20000 {
+		t.Error("a file outside the rule's path was emptied")
+	}
+	// The application writes on, into the file it held.
+	if _, err := held.WriteString("next line\n"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(root + "/srv/billing/logs/customers.log"); string(b) != "next line\n" {
+		t.Errorf("after emptying, the log reads %q", b)
+	}
+
+	// Taken out of the rule, the path is not emptied any more.
+	_ = os.WriteFile(root+"/srv/billing/logs/customers.log", make([]byte, 20000), 0o644)
+	c = cleanerFor(t, root, now, LogCleanRequest{ID: "run-00000006",
+		Actions: []LogAction{empty("/srv/billing/logs/customers.log")}})
+	if st := c.Clean(context.Background()); len(st.Removed) != 0 {
+		t.Errorf("emptied without a rule: %+v", st.Removed)
+	}
+	// Nor a protected one, even under the rule.
+	c = cleanerFor(t, root, now, LogCleanRequest{ID: "run-00000007", Paths: []string{glob},
+		Protect: []string{"/srv/billing/logs/customers.log"},
+		Actions: []LogAction{empty("/srv/billing/logs/customers.log")}})
+	if st := c.Clean(context.Background()); len(st.Removed) != 0 {
+		t.Errorf("emptied a protected log: %+v", st.Removed)
+	}
+}
