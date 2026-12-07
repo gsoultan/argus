@@ -6,14 +6,14 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { endedIds, refreshAfterChange, useOnRunsEnded } from '~/lib/afterChange'
 import {
-  IconAlertTriangle, IconArrowBigUpLines, IconCalendarClock, IconCheck, IconCircleDashed, IconFolderOff, IconPackage, IconPower, IconRefresh,
+  IconAlertTriangle, IconArrowBigUpLines, IconCalendarClock, IconCheck, IconCircleDashed, IconFolderOff, IconKey, IconPackage, IconPower, IconRefresh,
   IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { absTime, AssetDialogTitle, relTime, Stat, inSentence } from '~/components/primitives'
 import {
   isConfigured,
-  type AptRefused, type AptUnreachable, type AutoRelease, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
+  type AptRefused, type AptUnreachable, type AptUnsigned, type AutoRelease, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
   type StrandedPackages,
 } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
@@ -826,6 +826,70 @@ function Refused({ sources, canEdit, busy, onFix }: {
   )
 }
 
+/** What was wrong with the key, in words. */
+export function keyProblemText(u: AptUnsigned): string {
+  switch (u.problem) {
+    case 'missing': return 'apt does not have the key it is signed with'
+    case 'expired': return 'the key it is signed with has expired in apt\'s copy'
+    case 'revoked': return 'the key it is signed with is revoked'
+    case 'weak': return 'apt no longer accepts how the key it is signed with was made'
+    default: return 'apt could not check its signature'
+  }
+}
+
+/**
+ * Third-party sources apt would not read because it could not check their
+ * signature, as Docker's on 2026-12-07. The look went on with the rest; a
+ * run installs the vendor's current key where Argus knows where it is
+ * published, or turns the source off.
+ */
+function Unsigned({ sources, canEdit, busy, onFix }: {
+  sources: AptUnsigned[]
+  canEdit: boolean
+  busy: boolean
+  onFix: () => void
+}) {
+  const fixable = sources.filter((u) => u.action)
+  const one = sources.length === 1
+  const only = fixable.length === 1 ? fixable[0] : undefined
+  const label = !only ? `Fix ${fixable.length} sources…`
+    : only.action === 'key' ? `Install ${only.host}'s key…` : `Turn off ${only.host}…`
+  return (
+    <Box px="md" pt="sm">
+      <Alert color="amber" p="xs" icon={<IconAlertTriangle size={16} />}
+        title={one ? `apt skipped ${sources[0]?.host}: its signature could not be checked`
+          : `apt skipped ${sources.length} sources whose signature it could not check`}>
+        <Stack gap={SP.cozy}>
+          {sources.map((u) => (
+            <Text key={u.uri} size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
+              <Code>{u.uri} {u.suite}</Code>: {keyProblemText(u)}
+              {u.keys?.length ? <> (key <Code>{u.keys.join(', ')}</Code>)</> : null}
+              {u.file ? <>, as <Code>/etc/apt/{u.file}</Code> lists it{u.signed_by ? <>, trusting <Code>{u.signed_by}</Code></> : null}</> : null}.
+              {u.action === 'key' && <> Argus can install {u.host}&apos;s current key from <Code>{u.key_url}</Code>, and only if it holds the key apt asked for.</>}
+              {u.action === 'off' && <> Argus does not know where {u.host} publishes its key, so it can only turn the source off.</>}
+              {!u.action && u.why_not ? <Text span size={FS.meta} c="dimmed"> Not offered here: {inSentence(u.why_not)}.</Text> : null}
+              {u.why ? <Text span size={FS.meta} c="dimmed" display="block">apt said: {u.why}</Text> : null}
+            </Text>
+          ))}
+          <Text size={FS.meta} lh={1.5}>
+            The other sources were read, so the operating system&apos;s own updates below, installs and release upgrades
+            {' '}go ahead without {one ? 'it' : 'them'}. What came from {one ? 'it' : 'them'} gets no updates until {one ? 'it is' : 'they are'} fixed.
+          </Text>
+          {canEdit && fixable.length > 0 && (
+            <Group gap={SP.cozy} wrap="wrap">
+              <Button size="compact-sm" variant="default" leftSection={<IconKey size={14} />} disabled={busy}
+                title={busy ? 'Once the run going now has ended' : undefined} onClick={onFix}>
+                {label}
+              </Button>
+              <Text size={FS.meta} c="dimmed">Copies are kept, and both are put back if apt still cannot check it.</Text>
+            </Group>
+          )}
+        </Stack>
+      </Alert>
+    </Box>
+  )
+}
+
 function Packages({ view: v, assetId, name, canEdit, busy }: {
   view: PackagesView
   assetId: string
@@ -843,6 +907,7 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   const [confirm, setConfirm] = useState<null | { mode: 'all' | 'security' | 'selected'; names: string[] }>(null)
   const unreachable = v.report?.apt_sources?.unreachable ?? []
   const refused = v.report?.apt_sources?.refused ?? []
+  const unsigned = v.report?.apt_sources?.unsigned ?? []
   const [turningOff, setTurningOff] = useState(false)
 
   const shown = updates.filter((u) =>
@@ -901,6 +966,9 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
       {refused.length > 0 && (
         <Refused sources={refused} canEdit={canEdit} busy={busy} onFix={() => setTurningOff(true)} />
       )}
+      {unsigned.length > 0 && (
+        <Unsigned sources={unsigned} canEdit={canEdit} busy={busy} onFix={() => setTurningOff(true)} />
+      )}
       {turningOff && v.report?.apt_sources && (
         <ConfirmSources assetId={assetId} name={name} view={v} src={v.report.apt_sources} onClose={() => setTurningOff(false)} />
       )}
@@ -908,7 +976,7 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
         <Box p="md">
           <Text size={FS.body} c="dimmed">
             {v.report?.error ? 'Nothing was waiting at the last look that worked.'
-              : v.report ? unreachable.length + refused.length > 0
+              : v.report ? unreachable.length + refused.length + unsigned.length > 0
                 ? 'Nothing to install from the sources apt could read.'
                 : 'Nothing to install. This server is up to date.'
               : looking

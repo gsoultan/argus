@@ -29,6 +29,7 @@ type PackageChecker struct {
 	// and refused the third-party sources it refused.
 	unreachable []AptUnreachable
 	refused     []AptRefused
+	unsigned    []AptUnsigned
 	// didRefresh is this checker having refreshed apt's lists itself.
 	didRefresh bool
 }
@@ -40,7 +41,7 @@ func (c *PackageChecker) refreshed(ctx context.Context, m pkgManager, log io.Wri
 	c.didRefresh = true
 	var ue *unreachableError
 	if errors.As(err, &ue) {
-		c.unreachable, c.refused = ue.sources, ue.refused
+		c.unreachable, c.refused, c.unsigned = ue.sources, ue.refused, ue.unsigned
 		if log != nil {
 			fmt.Fprintf(log, "argus: warning: %s\n", ue.Error())
 			for _, s := range ue.sources {
@@ -49,7 +50,7 @@ func (c *PackageChecker) refreshed(ctx context.Context, m pkgManager, log io.Wri
 		}
 		return nil
 	}
-	c.unreachable, c.refused = nil, nil
+	c.unreachable, c.refused, c.unsigned = nil, nil, nil
 	return err
 }
 
@@ -103,7 +104,7 @@ func (c PackageChecker) listInto(ctx context.Context, m pkgManager, r PackageRep
 	if _, apt := m.(aptManager); apt {
 		installed, pgdg := c.pgInstalled(ctx)
 		r.Postgres = c.postgres(ctx, installed)
-		r.AptSources = aptSourcesFix(osRelease(), pgdg, c.unreachable, c.refused)
+		r.AptSources = aptSourcesFix(osRelease(), pgdg, c.unreachable, c.refused, c.unsigned)
 	}
 	return r, nil
 }
@@ -493,7 +494,7 @@ func (a *PackageApplier) writeReport(ctx context.Context, m pkgManager) {
 	if !a.didRefresh {
 		// This run did not refresh: what the last refresh could not reach
 		// or refused still is, as far as anyone knows.
-		a.unreachable, a.refused = a.lastUnreachable()
+		a.unreachable, a.refused, a.unsigned = a.lastUnreachable()
 	}
 	_, off := a.Now().Zone()
 	r := PackageReport{CheckedAt: a.Now().UTC(), Manager: m.name(), Supported: true,
@@ -507,16 +508,16 @@ func (a *PackageApplier) writeReport(ctx context.Context, m pkgManager) {
 	}
 }
 
-// lastUnreachable is the unreachable and refused sources of the report
-// the agent keeps, with where they are now.
-func (a *PackageApplier) lastUnreachable() ([]AptUnreachable, []AptRefused) {
+// lastUnreachable is the unreachable, refused and unsigned sources of the
+// report the agent keeps, with where they are now.
+func (a *PackageApplier) lastUnreachable() ([]AptUnreachable, []AptRefused, []AptUnsigned) {
 	b, err := os.ReadFile(filepath.Join(a.Plan.StateDir, packagesReportFile))
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var prev PackageReport
 	if json.Unmarshal(b, &prev) != nil || prev.AptSources == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	us := prev.AptSources.Unreachable
 	entries := aptSourceEntries()
@@ -528,7 +529,11 @@ func (a *PackageApplier) lastUnreachable() ([]AptUnreachable, []AptRefused) {
 	for i := range rs {
 		rs[i].locate()
 	}
-	return us, rs
+	ss := prev.AptSources.Unsigned
+	for i := range ss {
+		ss[i].locate()
+	}
+	return us, rs, ss
 }
 
 func (a *PackageApplier) fail(msg string) PackageRunStatus {

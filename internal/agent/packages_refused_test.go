@@ -191,7 +191,7 @@ func TestApplyAptSourcesFixPointsARefusedSourceWhereItIsServed(t *testing.T) {
 	dir := writeSources(t, map[string]string{"redis.list": "deb [signed-by=/k.gpg] https://redis.io noble main\n"})
 	fakeRepos(t, false, "https://packages.redis.io/deb/dists/resolute/Release")
 	a := aptFixApplier(t, redisFixRun(t, dir, false), "")
-	f := aptSourcesFix(osRelease(), true, nil, aptRefused(context.Background(), []byte(redisRefused), osRelease()))
+	f := aptSourcesFix(osRelease(), true, nil, aptRefused(context.Background(), []byte(redisRefused), osRelease()), nil)
 	a.Plan.Expect = f.Fingerprint
 	st := a.Apply(context.Background())
 	if st.State != RunDone || !strings.Contains(st.Message, "Pointed redis.io at https://packages.redis.io/deb resolute") {
@@ -214,7 +214,7 @@ func TestApplyAptSourcesFixPutsBackARefusedSourceAptStillRefuses(t *testing.T) {
 	dir := writeSources(t, map[string]string{"redis.list": orig})
 	fakeRepos(t, false, "https://packages.redis.io/deb/dists/resolute/Release")
 	a := aptFixApplier(t, redisFixRun(t, dir, true), "")
-	f := aptSourcesFix(osRelease(), true, nil, aptRefused(context.Background(), []byte(redisRefused), osRelease()))
+	f := aptSourcesFix(osRelease(), true, nil, aptRefused(context.Background(), []byte(redisRefused), osRelease()), nil)
 	a.Plan.Expect = f.Fingerprint
 	st := a.Apply(context.Background())
 	if st.State == RunDone || !strings.Contains(st.Message, "put back as it was") {

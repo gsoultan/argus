@@ -146,7 +146,8 @@ func (aptManager) refresh(ctx context.Context, run cmdRunner, log io.Writer) err
 		// Third parties' sources apt refused, the rest read: a warning
 		// that says what each repository serves (packages_refused.go).
 		if onlyThirdPartyRefused(b.Bytes()) {
-			return &unreachableError{sources: aptUnreachable(b.Bytes()), refused: aptRefused(ctx, b.Bytes(), osRelease())}
+			return &unreachableError{sources: aptUnreachable(b.Bytes()), refused: aptRefused(ctx, b.Bytes(), osRelease()),
+				unsigned: aptUnsigned(b.Bytes())}
 		}
 		if why := aptMissingRelease(b.Bytes(), osRelease()); why != "" {
 			return errors.New(why)

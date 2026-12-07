@@ -851,7 +851,11 @@ func (a *API) postAssetPackageRun(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "update run", err)
 		return
 	}
-	a.packageRunsAsked(r, sess.Email, runs, map[string]string{asset.Hostname: asset.ID})
+	var src *AptSourcesFix
+	if t.view.Report != nil {
+		src = t.view.Report.AptSources
+	}
+	a.packageRunsAsked(r, sess.Email, runs, map[string]string{asset.Hostname: asset.ID}, src)
 	a.recordDirectPackageRuns(r.Context(), dr, sess.Email, runs)
 	writeJSON(w, http.StatusAccepted, runs[0])
 }
@@ -952,7 +956,7 @@ func (a *API) postPackageRuns(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, "update runs", err)
 		return
 	}
-	a.packageRunsAsked(r, sess.Email, out, links)
+	a.packageRunsAsked(r, sess.Email, out, links, nil)
 	a.recordDirectPackageRuns(r.Context(), dr, sess.Email, out)
 	writeJSON(w, http.StatusAccepted, out)
 }
@@ -965,8 +969,10 @@ func (a *API) recordDirectPackageRuns(ctx context.Context, dr directRuns, by str
 }
 
 // packageRunsAsked audits runs asked for and asks for the approvals they
-// wait on.
-func (a *API) packageRunsAsked(r *http.Request, by string, runs []PackageRun, links map[string]string) {
+// wait on. src is what an apt_sources_fix run was asked against, named in
+// its audit entry; nil for any other.
+func (a *API) packageRunsAsked(r *http.Request, by string, runs []PackageRun, links map[string]string,
+	src *AptSourcesFix) {
 	for _, run := range runs {
 		reboot := "not to reboot"
 		if run.Reboot == "if_needed" {
@@ -998,7 +1004,7 @@ func (a *API) packageRunsAsked(r *http.Request, by string, runs []PackageRun, li
 			what := map[string]string{
 				PackagesPostgresUpgrade: "upgrade " + describeMode(run) + " (a backup first, the old cluster kept stopped)",
 				PackagesPostgresDropOld: "drop " + describeMode(run) + " and remove its packages",
-				PackagesAptSourcesFix:   "move aside the files apt ignores and point apt.postgresql.org at the server's release",
+				PackagesAptSourcesFix:   "fix apt's sources as its Updates tab showed them (" + aptSourcesWhat(src) + ")",
 				PackagesPostgresReindex: "rebuild every index of " + strings.TrimSuffix(describeMode(run), "'s indexes") +
 					" and record the system's collation version",
 			}[run.Mode]
@@ -1263,4 +1269,51 @@ func describePolicy(p PackagePolicy) string {
 		clock = p.TimeZone + " time"
 	}
 	return "[" + strings.Join(parts, "; ") + "; " + holds + "; windows on " + clock + "]"
+}
+
+// aptSourcesWhat names what an apt_sources_fix run is to change, from the
+// report it was asked against, so its audit entry says which repository
+// and which key rather than only "apt's sources".
+func aptSourcesWhat(src *AptSourcesFix) string {
+	if src == nil {
+		return "as last reported"
+	}
+	var w []string
+	for _, u := range src.Unsigned {
+		switch u.Action {
+		case "key":
+			w = append(w, "install "+u.Host+"'s signing key from "+u.KeyURL+" as "+u.KeyFile)
+		case "off":
+			w = append(w, "turn off "+u.Host+", whose signature apt could not check")
+		}
+	}
+	for _, r := range src.Refused {
+		switch r.Action {
+		case "point":
+			w = append(w, "point "+r.URI+" at "+r.Want)
+		case "off":
+			w = append(w, "turn off "+r.Host)
+		}
+	}
+	for _, u := range src.Unreachable {
+		if u.Movable {
+			w = append(w, "turn off "+u.Host+", which apt could not reach")
+		}
+	}
+	n := 0
+	for _, l := range src.Leftovers {
+		if l.Movable {
+			n++
+		}
+	}
+	if n > 0 {
+		w = append(w, fmt.Sprintf("move aside %d file(s) apt ignores", n))
+	}
+	if src.PGDG != nil {
+		w = append(w, "point apt.postgresql.org at "+src.PGDG.Want)
+	}
+	if len(w) == 0 {
+		return "nothing it can change"
+	}
+	return strings.Join(w, "; ")
 }

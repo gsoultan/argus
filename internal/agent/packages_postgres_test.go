@@ -408,7 +408,7 @@ func TestAptSourcesFix(t *testing.T) {
 		"pgdg.sources.distUpgrade": "z", "lonely.list.migrate": "deb q", "ubuntu.sources": "Types: deb\n",
 		"thing.list.save": "s",
 	})
-	f := aptSourcesFix(osRelease(), true, nil, nil)
+	f := aptSourcesFix(osRelease(), true, nil, nil, nil)
 	if f == nil || f.PGDG == nil || !f.PGDG.Disabled || f.PGDG.Want != "resolute-pgdg" ||
 		f.PGDG.File != "sources.list.d/pgdg.sources" || len(f.Fingerprint) != 64 {
 		t.Fatalf("fix = %+v", f)
@@ -423,7 +423,7 @@ func TestAptSourcesFix(t *testing.T) {
 		t.Fatalf("leftovers = %+v", f.Leftovers)
 	}
 	// Nothing came from PGDG: its source is left alone.
-	if f := aptSourcesFix(osRelease(), false, nil, nil); f == nil || f.PGDG != nil {
+	if f := aptSourcesFix(osRelease(), false, nil, nil, nil); f == nil || f.PGDG != nil {
 		t.Errorf("fix without pgdg packages = %+v", f)
 	}
 }
@@ -435,7 +435,7 @@ func TestAptSourcesFixQuietWhenRight(t *testing.T) {
 		// Silent leftovers alone are not worth a card.
 		"pgdg.sources.distUpgrade": "z",
 	})
-	if f := aptSourcesFix(osRelease(), true, nil, nil); f != nil {
+	if f := aptSourcesFix(osRelease(), true, nil, nil, nil); f != nil {
 		t.Errorf("fix = %+v", f)
 	}
 }
@@ -475,7 +475,7 @@ func TestApplyAptSourcesFix(t *testing.T) {
 	dir := writeSources(t, map[string]string{"pgdg.sources": pgdgSourcesOff, "pgdg.list.migrate": "deb x"})
 	sr := &scriptRun{on: map[string]func(io.Writer, []string) int{}}
 	a := aptFixApplier(t, sr, "")
-	f := aptSourcesFix(osRelease(), true, nil, nil)
+	f := aptSourcesFix(osRelease(), true, nil, nil, nil)
 	a.Plan.Expect = f.Fingerprint
 	st := a.Apply(context.Background())
 	if st.State != RunDone || !strings.Contains(st.Message, "Moved pgdg.list.migrate aside") ||
@@ -505,7 +505,7 @@ func TestApplyAptSourcesFixPutsPGDGBack(t *testing.T) {
 		},
 	}}
 	a := aptFixApplier(t, sr, "")
-	a.Plan.Expect = aptSourcesFix(osRelease(), true, nil, nil).Fingerprint
+	a.Plan.Expect = aptSourcesFix(osRelease(), true, nil, nil, nil).Fingerprint
 	st := a.Apply(context.Background())
 	b, _ := os.ReadFile(filepath.Join(dir, "pgdg.sources"))
 	if st.State != RunFailed || st.Outcome.Changed != ChangedNo || string(b) != pgdgSourcesOff {

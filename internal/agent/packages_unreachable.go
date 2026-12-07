@@ -52,10 +52,13 @@ type AptUnreachable struct {
 
 // unreachableError is a refresh that reached some of apt's sources and not
 // others: a warning, not a failure.
-// refused are the third-party sources it refused (packages_refused.go).
+// refused are the third-party sources it refused (packages_refused.go),
+// unsigned those it would not read for their signature
+// (packages_unsigned.go).
 type unreachableError struct {
-	sources []AptUnreachable
-	refused []AptRefused
+	sources  []AptUnreachable
+	refused  []AptRefused
+	unsigned []AptUnsigned
 }
 
 func (e *unreachableError) Error() string {
@@ -75,6 +78,17 @@ func (e *unreachableError) Error() string {
 	}
 	if len(refused) > 0 {
 		said = append(said, "refused "+strings.Join(refused, "; ")+" (no Release file there)")
+	}
+	var unsigned []string
+	for _, u := range e.unsigned {
+		w := u.URI + " " + u.Suite
+		if len(u.Keys) > 0 {
+			w += " (key " + strings.Join(u.Keys, ", ") + " " + u.Problem + ")"
+		}
+		unsigned = append(unsigned, w)
+	}
+	if len(unsigned) > 0 {
+		said = append(said, "could not check the signature of "+strings.Join(unsigned, "; "))
 	}
 	return fmt.Sprintf("apt %s; the other sources were refreshed", strings.Join(said, " and "))
 }

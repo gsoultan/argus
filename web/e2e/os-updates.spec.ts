@@ -103,3 +103,62 @@ test("a server's Updates tab says when its rule upgrades it", async ({ page }) =
   await expect(page.getByTestId('auto-release')).toContainText('01:00, Asia/Jakarta time')
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/server-updates.png`, fullPage: true })
 })
+
+// The look that failed on 2026-12-07 over Docker's key: now a warning that
+// names the repository and the key apt asked for, with the server's own
+// updates still listed, and a fix that installs Docker's key.
+test("a third party's source apt could not check is named, and its key can be installed", async ({ page }) => {
+  const now = Date.now()
+  let asked: unknown = null
+  await page.route('**/api/v1/assets/a-closed-healthy/packages/runs', async (r) => {
+    asked = r.request().postDataJSON()
+    await r.fulfill({ status: 202, json: { id: 'r1', hostname: 'closed-healthy', assetHostname: 'closed-healthy',
+      mode: 'apt_sources_fix', packages: [], holds: [], reboot: 'never', trigger: 'manual', state: 'queued',
+      requestedBy: 'dev@northwind.id', requestedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      step: '', message: '', planned: 0, upgraded: [], restarted: [], rebootRequired: false, rebooted: false } })
+  })
+  await page.route('**/api/v1/assets/a-closed-healthy/packages', (r) => r.fulfill({ json: {
+    hostname: 'closed-healthy', enrolled: true, reported: true, supported: true, canReboot: true, canUpgradeRelease: true,
+    checking: false, checkAsked: false, heardAt: new Date(now - 10_000).toISOString(),
+    report: {
+      checked_at: new Date(now - 4 * 60_000).toISOString(), manager: 'apt', supported: true, utc_offset_minutes: 420,
+      updates: [
+        { name: 'openssl', installed: '3.0.13-0ubuntu3.5', available: '3.0.13-0ubuntu3.6', security: true, origin: 'noble-security' },
+        { name: 'libssl3t64', installed: '3.0.13-0ubuntu3.5', available: '3.0.13-0ubuntu3.6', security: true, origin: 'noble-security' },
+        { name: 'vim', installed: '2:9.1.0016-1ubuntu7.8', available: '2:9.1.0016-1ubuntu7.9', origin: 'noble-updates' },
+      ],
+      apt_sources: {
+        fingerprint: 'd'.repeat(64),
+        unsigned: [{
+          uri: 'https://download.docker.com/linux/ubuntu', host: 'download.docker.com', suite: 'noble', problem: 'missing',
+          keys: ['7EA0A9C3F273FCD8'],
+          why: "The following signatures couldn't be verified because the public key is not available: NO_PUBKEY 7EA0A9C3F273FCD8",
+          file: 'sources.list.d/docker.list', signed_by: '/etc/apt/keyrings/docker.gpg',
+          key_url: 'https://download.docker.com/linux/ubuntu/gpg', key_file: '/etc/apt/keyrings/argus-download.docker.com.asc',
+          action: 'key',
+        }],
+      },
+    },
+    rule: rules()[1], holds: [], timeZone: 'Asia/Jakarta', clockOffsetMinutes: 420, nextWindow: null, runs: [],
+  } }))
+  await signIn(page)
+  await page.goto('/assets/a-closed-healthy?tab=updates')
+  await expect(page.getByText('apt skipped download.docker.com: its signature could not be checked')).toBeVisible()
+  await expect(page.getByText('openssl', { exact: true })).toBeVisible()
+  await expect(page.getByText(/The last look failed/)).toHaveCount(0)
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/unsigned.png`, fullPage: true })
+  await page.getByRole('button', { name: "Install download.docker.com's key…" }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('The key is refused unless it holds 7EA0A9C3F273FCD8')
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/unsigned-confirm.png` })
+  await dialog.getByRole('button', { name: "Install download.docker.com's signing key" }).click()
+  await expect.poll(() => asked).toEqual({ mode: 'apt_sources_fix', reboot: 'never', expect: 'd'.repeat(64) })
+  if (SHOTS) {
+    await page.keyboard.press('Escape')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.reload()
+    await expect(page.getByText(/apt skipped download.docker.com/)).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/unsigned-phone.png`, fullPage: true })
+  }
+})

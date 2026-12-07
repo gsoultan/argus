@@ -154,3 +154,21 @@ zypper only through unit tests.
   `report.UTCOffsetMinutes` directly; the view sends `timeZone` and
   `clockOffsetMinutes` so the console shows times on the same clock.
   `time/tzdata` is embedded so zones resolve on hosts without zoneinfo.
+
+## Third-party sources apt cannot check (2026-12)
+
+- `E: The repository '<uri> <suite> InRelease' is not signed` for a third
+  party (Docker's NO_PUBKEY on 2026-12-07) used to fail the whole check. Now
+  `onlyThirdPartyRefused` takes it as a warning like a refused source, and
+  the report carries `apt_sources.unsigned` (`packages_unsigned.go`): the
+  key ids apt named (gpgv's NO_PUBKEY/EXPKEYSIG and sqv's "Missing key"),
+  the problem, the file, its signed-by. The OS archive unsigned still fails.
+- `vendorKeyURL` is the whole list of vendors whose key Argus fetches
+  (Docker, Redis, PGDG, Microsoft, NodeSource, Grafana, HashiCorp, nginx),
+  always over HTTPS. Unknown vendors are offered "off" only, never guessed.
+- The apt_sources_fix run refuses a key file that does not hold every key
+  apt named (fingerprints parsed by hand, v4 and v6; a secret key packet is
+  refused), writes it to `/etc/apt/keyrings/<existing>.asc` or
+  `argus-<host>.asc`, repoints signed-by, runs apt update, and puts key and
+  entry back if apt still refuses. The run's audit entry names host, key URL
+  and key file (`aptSourcesWhat`).

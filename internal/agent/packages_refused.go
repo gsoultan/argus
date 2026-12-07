@@ -99,8 +99,13 @@ func aptRefusedRepos(out []byte) (uris []string, suites map[string][]string) {
 // onlyThirdPartyRefused is apt's failure being nothing but third-party
 // sources it refused or could not reach, with the rest read: a warning,
 // not a failed check. Anything else apt said was wrong keeps it a failure.
+// Sources apt would not read for their signature count the same
+// (packages_unsigned.go).
 func onlyThirdPartyRefused(out []byte) bool {
 	uris, _ := aptRefusedRepos(out)
+	for _, u := range aptUnsignedRepos(out) {
+		uris = append(uris, u.URI)
+	}
 	if len(uris) == 0 || !aptRefreshed(out) {
 		return false
 	}
@@ -114,7 +119,8 @@ func onlyThirdPartyRefused(out []byte) bool {
 		if !strings.HasPrefix(l, "E:") {
 			continue
 		}
-		if reAptNoRelease.MatchString(l) || strings.HasPrefix(l, "E: Some index files failed to download") {
+		if reAptNoRelease.MatchString(l) || reAptNotSigned.MatchString(l) ||
+			strings.HasPrefix(l, "E: Some index files failed to download") {
 			continue
 		}
 		if m := reAptFetchFail.FindStringSubmatch(l); m != nil && !osArchive(m[1]) {

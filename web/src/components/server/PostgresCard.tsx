@@ -589,13 +589,18 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
   const movable = (src.leftovers ?? []).filter((l) => l.movable)
   const off = (src.unreachable ?? []).filter((u) => u.movable)
   const refused = (src.refused ?? []).filter((r) => r.action)
+  const unsigned = (src.unsigned ?? []).filter((u) => u.action)
   // Only turning off sources apt cannot reach: say that, not "fix".
-  const onlyOff = off.length > 0 && movable.length === 0 && !src.pgdg && refused.length === 0
+  const onlyOff = off.length > 0 && movable.length === 0 && !src.pgdg && refused.length === 0 && unsigned.length === 0
   const offWhat = off.length === 1 ? off[0]?.host ?? '' : `${off.length} sources`
   // Only pointing one refused source elsewhere: say where.
   const onlyPoint = refused.length === 1 && refused[0]?.action === 'point' && off.length === 0 &&
-    movable.length === 0 && !src.pgdg ? refused[0] : undefined
-  const verb = onlyOff ? `Turn off ${offWhat}` : onlyPoint ? `Point ${onlyPoint.host} at ${onlyPoint.want}` : "Fix apt's sources"
+    movable.length === 0 && !src.pgdg && unsigned.length === 0 ? refused[0] : undefined
+  // Only installing one vendor's key: say whose.
+  const onlyKey = unsigned.length === 1 && unsigned[0]?.action === 'key' && refused.length === 0 && off.length === 0 &&
+    movable.length === 0 && !src.pgdg ? unsigned[0] : undefined
+  const verb = onlyOff ? `Turn off ${offWhat}` : onlyPoint ? `Point ${onlyPoint.host} at ${onlyPoint.want}`
+    : onlyKey ? `Install ${onlyKey.host}'s signing key` : "Fix apt's sources"
   return (
     <Modal opened onClose={onClose} size="md"
       title={<AssetDialogTitle text={`${verb} on ${name}?`} name={name} hostname={v.hostname} />}>
@@ -624,6 +629,23 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
               )}
             </List.Item>
           ))}
+          {unsigned.map((u) => (
+            <List.Item key={u.uri}>
+              {u.action === 'key' ? (
+                <>
+                  Downloads {u.host}&apos;s signing key from <Code>{u.key_url}</Code> and installs it as <Code>{u.key_file}</Code>
+                  {u.signed_by !== u.key_file ? <>, points its entry in <Code>/etc/apt/{u.file}</Code> at it</> : null}, then runs
+                  {' '}apt update. The key is refused unless it holds {u.keys?.length ? <Code>{u.keys.join(', ')}</Code> : 'a public key'},
+                  {' '}and if apt still cannot check {u.host}, the key and the entry are put back as they were.
+                </>
+              ) : (
+                <>
+                  Turns off {u.host} by moving <Code>/etc/apt/{u.file}</Code> aside. Nothing installed from it is removed,
+                  {' '}but it gets no updates from there until the file is put back.
+                </>
+              )}
+            </List.Item>
+          ))}
           {movable.length > 0 && (
             <List.Item>
               Moves {movable.map((l, i) => <span key={l.name}>{i > 0 ? ', ' : ''}<Code>{l.name}</Code></span>)} out
@@ -639,7 +661,7 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
           )}
         </List>
         <Text size={FS.body} lh={1.5}>
-          Nothing is installed. Copies of every file it moves or changes are kept in
+          No packages are installed. Copies of every file it moves or changes are kept in
           {' '}<Code>/var/backups/argus-apt-sources</Code>.
         </Text>
         <Approval v={v} what="this" />
