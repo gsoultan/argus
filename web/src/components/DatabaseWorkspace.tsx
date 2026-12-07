@@ -11,7 +11,7 @@ import {
   IconChevronDown, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
   IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
-  IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconClock, IconCode, IconSchema,
+  IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconLayoutColumns, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
@@ -56,6 +56,7 @@ import { ClickHousePerformancePanel } from '~/components/DatabaseClickHousePerfo
 import { ExplainView, planSummary, type PlanRun } from '~/components/ExplainView'
 import { SchemaDiagram } from '~/components/SchemaDiagram'
 import { SqlIndexes } from '~/components/indexes/SqlIndexes'
+import { SqlPartitions } from '~/components/partitions/SqlPartitions'
 import type { IxFocus } from '~/lib/indexes/model'
 import { WriteCheckDialog, dropFactsSQL, type PGCheck, type WriteCheckState } from '~/components/WriteCheck'
 import { GUARD_DROP_DB, needsCheck, type PGGuard } from '~/lib/sqlClass'
@@ -173,7 +174,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'integrity' | 'jobs' | 'dbsettings' | 'events'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'partitions' | 'integrity' | 'jobs' | 'dbsettings' | 'events'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -331,7 +332,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // Statements the administration panels run: collected whole, by request
   // id, without touching the editor's result.
   const collectors = useRef(new Map<number, Collected>())
-  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'clickhouse') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes'))) || (dialect === 'clickhouse' && railFor('clickhouse').some((m) => m.key === initialPanel)) ? initialPanel as Panel : 'query')
+  const [panel, setPanel] = useState<Panel>((dialect === 'mssql' && MSSQL_MANAGE.some((m) => m.key === initialPanel)) || (initialPanel === 'network' && dialect !== 'clickhouse') || (!notPg && MANAGE.some((m) => m.key === initialPanel && (!m.only || m.only === 'postgres'))) || (dialect === 'mysql' && MANAGE.some((m) => m.key === initialPanel && (m.only === 'mysql' || m.key === 'indexes' || m.key === 'partitions'))) || (dialect === 'clickhouse' && railFor('clickhouse').some((m) => m.key === initialPanel)) ? initialPanel as Panel : 'query')
   const [view, setView] = useState<'query' | 'diagram'>('query')
   // Where the Indexes page opens when another panel sends the person there.
   const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
@@ -558,7 +559,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // collect runs one statement for a panel and resolves with everything it
   // returned. Recorded like any other statement; it is one. onId hears the
   // request id, so a plan in progress can be cancelled.
-  const collectWithId = useCallback((text: string, max = 1000, onId?: (id: number) => void, params?: (string | null)[], approval?: string) => new Promise<Collected>((resolve) => {
+  const collectWithId = useCallback((text: string, max = 1000, onId?: (id: number) => void, params?: (string | null)[], approval?: string, confirm?: string) => new Promise<Collected>((resolve) => {
     const id = nextId.current++
     onId?.(id)
     const c: Collected = { cols: [], rows: [] }
@@ -570,11 +571,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       }
       pending.current.delete(id)
       collectors.current.delete(id)
-      if (a.type !== 'done') c.error = { error: a.error, code: a.code }
+      if (a.type !== 'done') c.error = { error: a.error, code: a.code, ...(a.guard ? { guard: a.guard } : {}) }
       else { c.tag = a.tag; if (a.trash?.length) c.trashed = true }
       resolve(c)
     })
-    if (!send({ id, op: 'run', sql: text, maxRows: max, params: params?.length ? params : undefined, approval, whole: true })) {
+    if (!send({ id, op: 'run', sql: text, maxRows: max, params: params?.length ? params : undefined, approval, confirm, whole: true })) {
       pending.current.delete(id)
       collectors.current.delete(id)
       resolve({ cols: [], rows: [], error: { error: 'the session ended' } })
@@ -594,13 +595,26 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // changes need approval, the first refusal asks once for every step and the
   // steps run again under that one approval. When a step fails nothing after
   // it runs, and cleanup undoes what a failed first step left behind.
-  const runSteps: RunSteps = useCallback(async (steps, cleanup) => {
+  // opts.guarded says the person already confirmed these steps in the
+  // panel (by typing what goes), so a step the agent's guard stops is sent
+  // again with the phrase the guard named. opts.undo runs after a failure
+  // at any step (a ROLLBACK of the transaction the steps opened).
+  const runSteps: RunSteps = useCallback(async (steps, cleanup, opts) => {
     const attempt = async (approval?: string) => {
       for (let i = 0; i < steps.length; i++) {
-        const r = await collectWithId(steps[i]!, 1, undefined, undefined, approval)
+        let r = await collectWithId(steps[i]!, 1, undefined, undefined, approval)
+        const phrase = r.error?.guard?.confirm
+        if (opts?.guarded && phrase && r.error?.code !== GUARD_DROP_DB) r = await collectWithId(steps[i]!, 1, undefined, undefined, approval, phrase)
         if (!r.error) continue
-        if (r.error.code === NEEDS_APPROVAL && !approval && i === 0) return { ok: false as const, at: 0, error: r.error.error ?? '', approve: true }
+        // A refusal for approval comes at the first step that changes
+        // anything: after a BEGIN it is the second. What ran before it is
+        // undone, and all the steps run again under the approval.
+        if (r.error.code === NEEDS_APPROVAL && !approval) {
+          if (i > 0) for (const u of opts?.undo ?? []) await collectWithId(u, 1)
+          return { ok: false as const, at: i, error: r.error.error ?? '', approve: true }
+        }
         if (i === 0) for (const c of cleanup ?? []) await collectWithId(c, 1, undefined, undefined, approval)
+        for (const u of opts?.undo ?? []) await collectWithId(u, 1, undefined, undefined, approval)
         return { ok: false as const, at: i, error: `${r.error.error ?? 'the server refused it'}${r.error.code ? ` (${r.error.code})` : ''}` }
       }
       return { ok: true as const }
@@ -1714,6 +1728,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'indexes' && (dialect === 'postgres' || dialect === 'mysql') && (
           <SqlIndexes {...adminProps} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} focus={ixFocus} />
         )}
+        {view === 'query' && panel === 'partitions' && <SqlPartitions {...adminProps} engine={dialect} statementLimitS={database.policy?.statementTimeoutS} />}
         {view === 'query' && dialect === 'mssql' && panel in MSSQL_PANELS && (() => {
           const P = MSSQL_PANELS[panel as keyof typeof MSSQL_PANELS]
           if (level === 'dba' && panel === 'indexes') {
@@ -2188,6 +2203,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change, PgBouncer included', group: 'care', only: 'postgres' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, indexes, InnoDB settings', dba: true, group: 'care', only: 'mysql' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: its columns, size, how often it is read, and what to change', group: 'care' },
+  { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Partitioned tables and their partitions, the tables worth partitioning and how, and splitting one', group: 'care' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, parts and merges, mutations, replicas, memory and disks', dba: true, group: 'care', only: 'clickhouse' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'CHECK TABLE on the tables you pick, and what the server found', dba: true, group: 'care', only: 'mysql' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
@@ -2215,6 +2231,7 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'activity', label: 'Activity & blocking', icon: IconActivity, hint: 'Who is connected, what each runs and waits on, and who blocks whom', dba: true, group: 'care' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: waits, costly queries, indexes, memory and settings', dba: true, group: 'care' },
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: size, fragmentation, use, rebuild and reorganize; statistics; the indexes SQL Server asked for', dba: true, group: 'care' },
+  { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Partitioned tables, their functions, schemes and partitions, the tables worth partitioning and how, and splitting one', group: 'care' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'DBCC CHECKDB, and pages found damaged', dba: true, group: 'care' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Change data capture and who reads it: the capture and cleanup jobs, readers that stay away, columns not captured', group: 'care' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
@@ -2320,9 +2337,9 @@ export function railFor(dialect: Dialect): RailItem[] {
   const manage = dialect === 'mssql'
     ? MSSQL_MANAGE
     : dialect === 'mysql'
-      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network' || m.key === 'indexes' || m.key === 'backups')
+      ? MANAGE.filter((m) => m.only === 'mysql' || m.key === 'network' || m.key === 'indexes' || m.key === 'partitions' || m.key === 'backups')
       : dialect === 'clickhouse'
-        ? MANAGE.filter((m) => m.only === 'clickhouse' || m.key === 'backups')
+        ? MANAGE.filter((m) => m.only === 'clickhouse' || m.key === 'partitions' || m.key === 'backups')
         : MANAGE.filter((m) => !m.only || m.only === 'postgres')
   return [
     ...WORK_SQL,

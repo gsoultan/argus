@@ -89,7 +89,8 @@ export function WriteCheckDialog({ state, label, onRun, onClose, onBackups, step
     ? guard?.code === GUARD_DROP_DB ? 'Not from a session'
       : guard?.verb === 'truncate' ? `Empty ${guard.targets?.join(', ')}?`
         : guard?.verb === 'drop' ? `Drop ${guard.object} ${guard.targets?.join(', ')}?`
-          : 'Change every row?'
+          : guard?.object === 'partition' ? `Drop partitions of ${guard.targets?.join(', ')}?`
+            : 'Change every row?'
     : 'Check before it runs'
 
   let body: React.ReactNode = null
@@ -220,7 +221,7 @@ export function WriteCheckDialog({ state, label, onRun, onClose, onBackups, step
       </Stack>
     )
     if (guard.code !== GUARD_DROP_DB) {
-      const label = guard.verb === 'truncate' ? 'Empty it' : guard.verb === 'drop' ? 'Drop it' : 'Run it on every row'
+      const label = guard.verb === 'truncate' ? 'Empty it' : guard.verb === 'drop' ? 'Drop it' : guard.object === 'partition' ? 'Drop their rows' : 'Run it on every row'
       action = goesToTrash(guard) && databaseId && canBackup
         ? <BackupFirst databaseId={databaseId} label={label} disabled={!phraseOK} what={state.sql} onGo={() => onRun(typed)} />
         : <Button color="rose" disabled={!phraseOK} onClick={() => onRun(typed)}>{label}</Button>

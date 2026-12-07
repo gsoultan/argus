@@ -167,6 +167,13 @@ function lastWord(t: Tok[]): string {
   return ''
 }
 
+/** The words after ALTER TABLE's name drop or empty a partition. */
+function dropsPartition(t: Tok[]): boolean {
+  const word = (i: number, w: string) => i < t.length && t[i]!.depth === 0 && !t[i]!.punct && !t[i]!.quoted && t[i]!.text === w
+  return t.some((_, i) => (word(i, 'drop') || word(i, 'truncate'))
+    && (word(i + 1, 'partition') || (word(i, 'drop') && word(i + 1, 'detached') && word(i + 2, 'partition'))))
+}
+
 /** classifySQL mirrors tunnel.ClassifySQL. Absent fields are left out, as the Go JSON omits them. */
 export function classifySQL(sql: string): SQLClass {
   let t = lex(sql)
@@ -217,6 +224,18 @@ export function classifySQL(sql: string): SQLClass {
       const names = readNameList(rest, skip(rest, 0, 'table'))
       if (names.length) c.targets = names
       if (lastWord(rest) === 'cascade') c.cascade = true
+      break
+    }
+    case 'alter': {
+      // ALTER TABLE t … DROP / TRUNCATE / DROP DETACHED PARTITION loses rows.
+      if (!at(rest, 0) || at(rest, 0).text !== 'table' || at(rest, 0).quoted) break
+      let j = 1
+      if (at(rest, j).text === 'if' && at(rest, j + 1).text === 'exists') j += 2
+      j = skip(rest, j, 'only')
+      const [name, k] = readName(rest, j)
+      if (!name || !dropsPartition(rest.slice(k))) break
+      c.object = 'partition'
+      c.targets = [name]
       break
     }
     case 'drop': {

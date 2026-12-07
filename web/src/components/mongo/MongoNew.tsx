@@ -47,11 +47,11 @@ export function collectionLine(f: {
   return { line: `db.createCollection(${q(n)}${opts.length ? `, { ${opts.join(', ')} }` : ''})`, error: '' }
 }
 
-export function NewCollection({ opened, onClose, onRun }: {
-  opened: boolean; onClose: () => void; onRun: (line: string) => Promise<boolean>
+export function NewCollection({ opened, onClose, onRun, initialKind = 'plain' }: {
+  opened: boolean; onClose: () => void; onRun: (line: string) => Promise<boolean>; initialKind?: 'plain' | 'timeseries' | 'capped'
 }) {
   const [name, setName] = useState('')
-  const [kind, setKind] = useState<'plain' | 'timeseries' | 'capped'>('plain')
+  const [kind, setKind] = useState<'plain' | 'timeseries' | 'capped'>(initialKind)
   const [timeField, setTimeField] = useState('ts')
   const [metaField, setMetaField] = useState('')
   const [granularity, setGranularity] = useState<string | null>(null)
@@ -60,7 +60,7 @@ export function NewCollection({ opened, onClose, onRun }: {
   const [cappedDocs, setCappedDocs] = useState<number | string>('')
   const [validator, setValidator] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => { if (opened) { setName(''); setValidator('') } }, [opened])
+  useEffect(() => { if (opened) { setName(''); setValidator(''); setKind(initialKind) } }, [opened, initialKind])
   const { line, error } = collectionLine({ name, kind, timeField, metaField, granularity: granularity ?? '', keepDays, cappedMB, cappedDocs, validator })
   const go = async () => { setBusy(true); try { if (await onRun(line)) onClose() } finally { setBusy(false) } }
   return (

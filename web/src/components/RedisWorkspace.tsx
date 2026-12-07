@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { RedisPartitions } from '~/components/redis/RedisPartitions'
 import {
   ActionIcon, Anchor, Badge, Box, Button, Checkbox, Drawer, Group, Loader, ScrollArea, SegmentedControl, Select, Stack, Table,
   Text, TextInput, Tooltip, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
-import { IconGauge, IconKey, IconNetwork, IconSettings, IconUsersGroup, IconFolder, IconList, IconMenu2, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconSitemap, IconStack2 } from '@tabler/icons-react'
+import { IconGauge, IconKey, IconLayoutColumns, IconNetwork, IconSettings, IconUsersGroup, IconFolder, IconList, IconMenu2, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconSitemap, IconStack2 } from '@tabler/icons-react'
 import { redisArg } from '~/lib/redisArg'
 import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
@@ -37,7 +38,7 @@ const RedisUsers = lazy(() => import('~/components/redis/RedisUsers').then((m) =
 const RedisNetwork = lazy(() => import('~/components/redis/RedisNetwork').then((m) => ({ default: m.RedisNetwork })))
 const RedisBulk = lazy(() => import('~/components/redis/RedisBulk').then((m) => ({ default: m.RedisBulk })))
 
-type Tab = 'overview' | 'keys' | 'config' | 'users' | 'network'
+type Tab = 'overview' | 'keys' | 'partitions' | 'config' | 'users' | 'network'
 
 export interface RedisWorkspaceProps {
   database: Database
@@ -71,6 +72,7 @@ export function RedisWorkspace({ database, access, getTicket, endpoint, onAskFor
   const railItems: RailItem[] = [
     { key: 'keys', label: 'Keys', icon: IconKey, hint: 'Find, read and change keys; the command line', group: 'work' },
     ...(can('info') ? [{ key: 'overview', label: 'Overview', icon: IconGauge, hint: 'Memory, operations, hit rate, saves and replicas', group: 'care' as const }] : []),
+    { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Why Redis has none to manage, and what does the same work', group: 'care' },
     ...(can('config_get') ? [{ key: 'config', label: 'Configuration', icon: IconSettings, hint: 'The server’s settings, and changing them', group: 'dba' as const }] : []),
     ...(can('acl_list') ? [{ key: 'users', label: 'Users & ACL', icon: IconUsersGroup, hint: 'Users, what each may run, and changing them', group: 'dba' as const }] : []),
     ...(can('network') ? [{ key: 'network', label: 'Network', icon: IconNetwork, hint: 'Where it listens and which machines can connect', group: 'dba' as const }] : []),
@@ -376,6 +378,7 @@ export function RedisWorkspace({ database, access, getTicket, endpoint, onAskFor
         <Box style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
           <Suspense fallback={<Loader size="sm" m="md" />}>
             {tab === 'overview' && <RedisOverview s={s} canSave={can('save')} change={change} go={setTab} />}
+            {tab === 'partitions' && <RedisPartitions server={s.ready?.server} />}
             {tab === 'config' && <RedisConfig s={s} canSet={can('config_set')} change={change} />}
             {tab === 'users' && <RedisUsers s={s} database={database} canManage={can('acl_setuser')} canCheck={can('acl_dryrun')} change={change} />}
             {tab === 'network' && <RedisNetwork s={s} canChange={can('network_set')} change={change} assetId={database.assetId} />}

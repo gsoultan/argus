@@ -305,6 +305,27 @@ Postgres's own local socket.
   `RESTORE DATABASE … AS`. ClickHouse in a container needs `backup_dir` set to
   a folder the agent sees at the same path. MongoDB takes no backups in Argus
   yet.
+- **Partitions** (Postgres, MySQL / MariaDB, SQL Server, ClickHouse) lists
+  every partitioned table and its partitions with rows and size, and suggests
+  which tables to partition, by which column and by what period, from how each
+  is used (size, deletes, which columns queries filter on). The suggested
+  ranges start at the oldest row, read cheaply through the column's index.
+  It partitions a new or an existing table, and adds, drops, attaches,
+  detaches, empties and merges partitions. Every change shows the statements
+  first and runs as the person's own role, recorded and, where the database
+  needs it, approved; a drop or a detach asks for its name typed. Splitting
+  an existing table runs in one transaction that waits at most 5 s for the
+  table's lock, so it never holds other queries up, and any failure (a
+  timeout, a lost connection, a killed server) leaves the table as it was.
+  The old table stays beside it as `<name>_unpartitioned` until the person
+  drops it. A copy too big for the database's statement limit is warned about
+  first. ClickHouse, which has no transactions, copies into
+  `<name>__partitioned` and swaps with `EXCHANGE TABLES`; a copy left by a
+  failed try is named, never dropped automatically. MongoDB has no table
+  partitions: the page makes time series collections (new, or copied from a
+  collection) with a keep time, and writes out the sharding command for a
+  cluster admin. Redis and Valkey have none either, and the page says how
+  keys are split by period instead.
 - **Change capture** (Postgres, SQL Server, MySQL / MariaDB and MongoDB) lists every replication slot on the
   server, who reads it now or last read it (application, address, the Argus
   server there), the WAL each keeps and how fast it grows, and when the disk

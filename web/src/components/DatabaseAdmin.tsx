@@ -6,6 +6,7 @@ import { IconArrowLeft, IconLock, IconRefresh } from '@tabler/icons-react'
 import { FS, INK, SP } from '~/theme'
 import { SummaryTiles } from '~/components/DatabaseShell'
 import type { DBLevel } from '~/types/domain'
+import type { PGGuard } from '~/lib/sqlClass'
 
 /*
 The two administration panels of the query workspace. Both are ordinary
@@ -21,7 +22,7 @@ type Cell = string | null
 export interface Collected {
   cols: { name: string; type: string; table?: number; attnum?: number }[]
   rows: Cell[][]
-  error?: { error?: string; code?: string }
+  error?: { error?: string; code?: string; guard?: PGGuard }
   /** Postgres's command tag, when it finished: "INSERT 0 500". */
   tag?: string
   /** A DELETE, DROP or TRUNCATE kept what it removed in the trash. */
@@ -157,7 +158,10 @@ export interface AdminPanelProps {
   writesNeedApproval?: boolean
 }
 
-export type RunSteps = (steps: string[], cleanup?: string[]) => Promise<{ ok: true } | { ok: false; at: number; error: string }>
+/** How a panel's steps run: already confirmed by the person (so the agent's guard is answered), and what undoes a failure part way. */
+export interface StepOptions { guarded?: boolean; undo?: string[] }
+
+export type RunSteps = (steps: string[], cleanup?: string[], opts?: StepOptions) => Promise<{ ok: true } | { ok: false; at: number; error: string }>
 
 const REFRESH_MS = 10_000
 
