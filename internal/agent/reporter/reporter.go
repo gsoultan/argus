@@ -173,6 +173,10 @@ type HeartbeatReply struct {
 	// decodes it. Absent from a control plane older than disk growing: the
 	// agent then does not scan.
 	Disks json.RawMessage `json:"disks"`
+	// Space is whether the console wants to know what uses each disk, as
+	// the agent decodes it. Absent from a control plane older than it: the
+	// agent then does not walk its disks.
+	Space json.RawMessage `json:"space"`
 	// Wgnet is the WireGuard networks the console wants this server in, as
 	// the agent decodes it. Absent from a control plane older than server
 	// networks: the agent then leaves its interfaces as they are.

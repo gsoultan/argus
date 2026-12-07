@@ -238,7 +238,7 @@ function AssetDetail() {
         {tab === 'apps' && <AppsTab asset={asset} canEdit={canEdit} />}
         {tab === 'software' && seesSoftware && <SoftwareTab asset={asset} canEdit={canEdit} />}
         {tab === 'updates' && seesUpdates && <UpdatesTab asset={asset} canEdit={canEdit} />}
-        {tab === 'disks' && seesUpdates && <DisksTab asset={asset} canEdit={canEdit} />}
+        {tab === 'disks' && seesUpdates && <DisksTab asset={asset} canEdit={canEdit} onTab={setTab} />}
         {tab === 'firewall' && seesUpdates && <FirewallTab asset={asset} />}
         {tab === 'dbproxy' && canEdit && <DBProxyTab asset={asset} />}
         {tab === 'logs' && seesUpdates && <LogsTab asset={asset} canEdit={canEdit} />}

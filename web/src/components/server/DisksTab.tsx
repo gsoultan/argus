@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  Alert, Badge, Box, Button, Card, Code, Group, Loader, Modal, NumberInput, Progress, ScrollArea, Skeleton, Stack,
+  Alert, Badge, Box, Button, Card, Code, Group, Loader, Modal, NumberInput, Progress, ScrollArea, SegmentedControl, Skeleton, Stack,
   Table, Text, ThemeIcon, useMatches,
 } from '@mantine/core'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -23,6 +23,8 @@ import { FS, INK, SP } from '~/theme'
 import { TimeLeft } from '~/components/TimeLeft'
 import { expectFromRuns } from '~/lib/eta'
 import type { Asset } from '~/types/domain'
+import { DiskSpace } from '~/components/server/DiskSpace'
+import type { ServerTab } from '~/components/server/tabs'
 
 /**
  * A server's disks: each filesystem drawn as its whole stack, from the disk
@@ -36,7 +38,21 @@ import type { Asset } from '~/types/domain'
  * again just before it writes, so a scan that is out of date stops the grow
  * rather than growing the wrong thing.
  */
-export function DisksTab({ asset, canEdit }: { asset: Asset; canEdit: boolean }) {
+export function DisksTab({ asset, canEdit, onTab }: { asset: Asset; canEdit: boolean; onTab?: (t: ServerTab) => void }) {
+  const [view, setView] = useState<'filesystems' | 'space'>('filesystems')
+  if (!isConfigured()) return <Filesystems asset={asset} canEdit={canEdit} />
+  return (
+    <Stack gap="md">
+      <SegmentedControl size="sm" w="fit-content" value={view} onChange={(x) => setView(x as typeof view)}
+        data={[{ value: 'filesystems', label: 'Filesystems' }, { value: 'space', label: 'What uses space' }]} />
+      {view === 'filesystems'
+        ? <Filesystems asset={asset} canEdit={canEdit} />
+        : <DiskSpace asset={asset} canEdit={canEdit} onLogs={onTab ? () => onTab('logs') : undefined} />}
+    </Stack>
+  )
+}
+
+function Filesystems({ asset, canEdit }: { asset: Asset; canEdit: boolean }) {
   const { data: v, isLoading, error } = useQuery(assetDisksQuery(asset.id))
   // A change that ended moved free space, what runs and what is installed:
   // every tab reads again, not only this one.

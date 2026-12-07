@@ -1796,6 +1796,9 @@ func All() []any {
 		&HostKeyPin{},
 		&DiskGrowRun{},
 		&DiskGrowRule{},
+		&DiskSpace{},
+		&DiskSpaceHistory{},
+		&DiskSpaceRun{},
 		&FirewallServer{},
 		&FirewallPolicy{},
 		&FirewallPolicyVersion{},
@@ -2029,6 +2032,81 @@ func (m *DiskGrowRule) Schema(t *storm.Table) {
 	t.Col(&m.AutoPercent).Default("0")
 	t.UniqueNamed("disk_grow_rules_tag_key", &m.Tag)
 	t.CheckNamed("disk_grow_rules_auto_percent_check", "(auto_percent = 0) OR ((auto_percent >= 50) AND (auto_percent <= 99))")
+}
+
+// DiskSpace is table disk_space: what uses each server's disks, as its
+// agent last walked them (migration 132).
+type DiskSpace struct {
+	Hostname  string
+	Report    *storm.JSON
+	State     *storm.JSON
+	ScanID    *string
+	ScanAt    *time.Time
+	UpdatedAt time.Time
+}
+
+func (m *DiskSpace) Schema(t *storm.Table) {
+	t.Name("disk_space")
+	t.PrimaryKey(&m.Hostname)
+	t.Col(&m.UpdatedAt).Default("now()")
+}
+
+// DiskSpaceHistory is table disk_space_history: one walk a day per
+// filesystem, the folders' sizes only (migration 132).
+type DiskSpaceHistory struct {
+	Hostname  string
+	Mount     string
+	Day       string
+	ScannedAt time.Time
+	Used      int64
+	Dirs      storm.JSON
+}
+
+func (m *DiskSpaceHistory) Schema(t *storm.Table) {
+	t.Name("disk_space_history")
+	t.PrimaryKey(&m.Hostname, &m.Mount, &m.Day)
+}
+
+// DiskSpaceRun is table disk_space_runs: files deleted from "What uses
+// space", and what each deletion removed and left (migration 133).
+type DiskSpaceRun struct {
+	ID            [16]byte
+	Hostname      string
+	AssetHostname string
+	State         string
+	Mount         string
+	Files         storm.JSON
+	PlannedBytes  int64
+	Summary       string
+	RequestedBy   string
+	RequestedAt   time.Time
+	DecidedBy     *string
+	DecidedAt     *time.Time
+	SentAt        *time.Time
+	StartedAt     *time.Time
+	FinishedAt    *time.Time
+	UpdatedAt     time.Time
+	Message       string
+	Freed         int64
+	Removed       storm.JSON
+	Skipped       storm.JSON
+}
+
+func (m *DiskSpaceRun) Schema(t *storm.Table) {
+	t.Name("disk_space_runs")
+	t.PrimaryKey(&m.ID)
+	t.Col(&m.ID).Default("gen_random_uuid()")
+	t.Col(&m.PlannedBytes).Default("0")
+	t.Col(&m.Summary).Default("''::text")
+	t.Col(&m.RequestedAt).Default("now()")
+	t.Col(&m.UpdatedAt).Default("now()")
+	t.Col(&m.Message).Default("''::text")
+	t.Col(&m.Freed).Default("0")
+	t.Col(&m.Removed).Default("'[]'::jsonb")
+	t.Col(&m.Skipped).Default("'[]'::jsonb")
+	t.CheckNamed("disk_space_runs_state_check", "state = ANY (ARRAY['awaiting_approval'::text, 'queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'interrupted'::text, 'cancelled'::text, 'denied'::text])")
+	t.Index(storm.Lower(&m.Hostname), storm.Desc(&m.RequestedAt)).Named("disk_space_runs_host")
+	t.Index(storm.Lower(&m.Hostname)).Unique().Where("state = ANY (ARRAY['queued'::text, 'running'::text])").Named("disk_space_runs_one_active")
 }
 
 // LogCleanupRun is table log_cleanup_runs: a log cleanup on one server
