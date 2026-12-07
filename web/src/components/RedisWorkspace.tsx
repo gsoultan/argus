@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { RedisPartitions } from '~/components/redis/RedisPartitions'
 import {
   ActionIcon, Anchor, Badge, Box, Button, Checkbox, Drawer, Group, Loader, ScrollArea, SegmentedControl, Select, Stack, Table,
   Text, TextInput, Tooltip, UnstyledButton,
@@ -35,7 +36,6 @@ const RedisOverview = lazy(() => import('~/components/redis/RedisOverview').then
 const RedisConfig = lazy(() => import('~/components/redis/RedisConfig').then((m) => ({ default: m.RedisConfig })))
 const RedisUsers = lazy(() => import('~/components/redis/RedisUsers').then((m) => ({ default: m.RedisUsers })))
 const RedisNetwork = lazy(() => import('~/components/redis/RedisNetwork').then((m) => ({ default: m.RedisNetwork })))
-const RedisPartitions = lazy(() => import('~/components/redis/RedisPartitions').then((m) => ({ default: m.RedisPartitions })))
 const RedisBulk = lazy(() => import('~/components/redis/RedisBulk').then((m) => ({ default: m.RedisBulk })))
 
 type Tab = 'overview' | 'keys' | 'partitions' | 'config' | 'users' | 'network'
