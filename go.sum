@@ -98,6 +98,8 @@ github.com/gsoultan/gsmail v0.11.0 h1:q5UWTn4HHpdusv5lERwpiH8XwK7d/6BaWxC/ZoKSJh
 github.com/gsoultan/gsmail v0.11.0/go.mod h1:FXkwGTT1Qph1Qi7El+wwr7OXuC0/rW7+Jue3/ZIYeOk=
 github.com/gsoultan/nextar v1.2.4 h1:el3rWy8EokU4Bppm6ejHGwU7w5XmxjDmOTzVtmajxWU=
 github.com/gsoultan/nextar v1.2.4/go.mod h1:EjFR4Gt6QzN1foY52V2+4/2RngnFSMwikqAsJFfsA4k=
+github.com/gsoultan/nextar v1.2.5-0.20261207063717-827f308e18a0 h1:ZTdQ49SptVpBoHbQA/n7NCGuXWP9M+V28HoVmblPvb4=
+github.com/gsoultan/nextar v1.2.5-0.20261207063717-827f308e18a0/go.mod h1:EjFR4Gt6QzN1foY52V2+4/2RngnFSMwikqAsJFfsA4k=
 github.com/gsoultan/panmail-sdk v0.1.1 h1:dpYmvHugluCkRxReKqiNv0K3jdBTQZamX465DoFv2Xo=
 github.com/gsoultan/panmail-sdk v0.1.1/go.mod h1:nyPtNdRsP3kg4Vlk+3LJ2r3fBzwj1cahRpHGlcNMEaQ=
 github.com/gsoultan/storm/v2 v2.0.0-20261128060413-3a670af7df24 h1:lkt4eZnhVcv+uOf1hBHfMVTm2bAbwls2V4/tOg8iqr4=

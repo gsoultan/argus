@@ -336,7 +336,7 @@ function LiveCharts({ live: liveU, cpus }: { live: LiveUsage; cpus: number }) {
   )
 }
 
-function Tile({ label, value, sub, tone, mono }: { label: string; value: string; sub: string; tone?: 'amber' | 'rose'; mono?: boolean }) {
+export function Tile({ label, value, sub, tone, mono }: { label: string; value: string; sub: string; tone?: 'amber' | 'rose'; mono?: boolean }) {
   return (
     <Card padding="md" data-testid={`now-${label}`} data-tone={tone}>
       <Text size={FS.meta} c="dimmed">{label}</Text>
@@ -348,14 +348,14 @@ function Tile({ label, value, sub, tone, mono }: { label: string; value: string;
 
 /* ── Charts ─────────────────────────────────────────────────────────────── */
 
-const C = {
+export const C = {
   azure: 'var(--mantine-color-azure-6)', azureSoft: 'var(--mantine-color-azure-3)',
   teal: 'var(--mantine-color-teal-6)', sky: 'var(--mantine-color-sky-6)',
   slate: 'var(--mantine-color-slate-5)', rose: 'var(--mantine-color-rose-6)', amber: 'var(--mantine-color-amber-6)',
 }
 const DISK_COLORS = [C.azure, C.teal, C.sky, C.slate, C.amber, C.rose]
 
-interface Line { label: string; color: string; dashed?: boolean; values: (number | null)[] }
+export interface Line { label: string; color: string; dashed?: boolean; values: (number | null)[] }
 
 export function MetricsHistory({ m, picked = null, onPick }: {
   m: AssetMetrics
@@ -535,7 +535,7 @@ function pct1(v: number): string {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)}%`
 }
 
-function niceMax(v: number): number {
+export function niceMax(v: number): number {
   if (v <= 0) return 1000
   const p = Math.pow(10, Math.floor(Math.log10(v)))
   for (const k of [1, 2, 2.5, 5, 10]) if (k * p >= v) return k * p
@@ -556,7 +556,7 @@ function timeLabel(t: number, spanMs: number): string {
       : { hour: '2-digit', minute: '2-digit' })
 }
 
-function Chart({ title, summary, lines, times, from, to, step, max, fmt, threshold, thresholdLabel, limit, events = [], testId, picked = null, onPick }: {
+export function Chart({ title, summary, lines, times, from, to, step, max, fmt, threshold, thresholdLabel, limit, events = [], testId, picked = null, onPick }: {
   title: string
   summary: string
   lines: Line[]

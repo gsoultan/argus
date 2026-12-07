@@ -935,6 +935,9 @@ func (s *Store) Heartbeat(ctx context.Context, hostname, version string,
 		if err := recordUsageHistory(ctx, tx, hostname, *usageAt, u); err != nil {
 			return err
 		}
+		if err := recordPoolerHistory(ctx, tx, hostname, *usageAt, u.Poolers); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

@@ -220,6 +220,12 @@ type dbproxyStats struct {
 	MaxPinned     int                     `json:"maxPinned"`
 	PinsRefused   int64                   `json:"pinsRefused"`
 	PinnedClients []tunnel.PGPinnedClient `json:"pinnedClients,omitempty"`
+	// Transactions and Queries are what the pool has relayed since it
+	// started, and Process what it uses doing so (dbproxy_self_linux.go).
+	// A pool from an older agent leaves all three out.
+	Transactions int64        `json:"transactions"`
+	Queries      int64        `json:"queries"`
+	Process      *dbproxySelf `json:"process,omitempty"`
 }
 
 func (s *dbproxyState) reloadError() string {
@@ -258,6 +264,7 @@ func serveStats(ln net.Listener, p *pgproxy.Proxy, state *dbproxyState, started 
 		for _, r := range p.RouteStats() {
 			pinned, maxPinned, refused = pinned+r.Pinned, maxPinned+r.MaxPinned, refused+r.PinsRefused
 		}
+		traffic, self := p.Traffic(), readDBProxySelf("/proc")
 		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_ = json.NewEncoder(c).Encode(dbproxyStats{
 			Clients: p.Clients(), Waiting: p.Waiting(),
@@ -266,6 +273,7 @@ func serveStats(ln net.Listener, p *pgproxy.Proxy, state *dbproxyState, started 
 			Timeouts: st.CanceledAcquireCount(), StartedAt: started.Format(time.RFC3339),
 			Reloadable: true, MaxConns: int(state.maxConns.Load()), Reloads: reloads, ReloadError: state.reloadError(),
 			PinningKnown: true, Pinned: pinned, MaxPinned: maxPinned, PinsRefused: refused, PinnedClients: dbproxyPinnedClients(p),
+			Transactions: traffic.Transactions, Queries: traffic.Queries, Process: &self,
 		})
 		c.Close()
 	}

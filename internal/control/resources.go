@@ -195,6 +195,7 @@ func (a *API) registerResourcesRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/resources-low", a.getResourcesLow)
 	mux.HandleFunc("GET /api/v1/assets/{id}/metrics", a.getMetrics)
 	mux.HandleFunc("GET /api/v1/assets/{id}/programs", a.getPrograms)
+	mux.HandleFunc("GET /api/v1/assets/{id}/poolers/{port}", a.getPoolerMetrics)
 	mux.HandleFunc("GET /api/v1/assets-usage", a.getAssetsUsage)
 }
 
@@ -249,6 +250,9 @@ func (a *API) RunResourceWatch(ctx context.Context, interval time.Duration) {
 				a.watchReservations(tctx, now)
 				// Suggestions read hours, so hourly is often enough too.
 				a.watchSuggestions(tctx, now)
+				if err := a.store.prunePoolerHistory(tctx, now); err != nil {
+					a.log.Error("pooler history prune", "error", err)
+				}
 				if err := a.store.pruneUsageHistory(tctx, now); err != nil {
 					a.log.Error("usage history prune", "error", err)
 				}

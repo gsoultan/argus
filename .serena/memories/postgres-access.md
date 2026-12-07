@@ -519,6 +519,28 @@ server.
   ARGUS_TEST_PG_REPLICA_ADDR), `TestDatabaseProxyThroughTheAgent` (control),
   `dbProxyTab.test.tsx`.
 
+## Pooler metrics (2026-12)
+
+- Both kinds of argus-dbproxy report their own usage and traffic on the stats
+  line: `transactions`/`queries` (nextar `Proxy.Traffic`, counted at each
+  ReadyForQuery relayed, 'I' = a transaction) and `process`
+  (`dbproxy_self_linux.go`: rusage CPU seconds, /proc/self statm/status/fd,
+  RLIMIT_NOFILE; read in-process because the dynamic user's fds are behind
+  ptrace). The hub also gives each route's totals in `DBProxyPoolStat`.
+- `agent.PoolerSampler` (pooler.go) reads every service with the heartbeat's
+  usage sample (main.go sets `Usage.Poolers`, not UsageSampler, so the live
+  stream does not dial sockets) and makes rates from two readings of the same
+  run (`startedAt`); a restart or a pool from an older binary (no `process`)
+  gives no rate, never a negative or a zero.
+- Control: `HostUsage.Poolers` (bounded, one per port, ≤32), folded into
+  `pooler_history` (migration 134, PK hostname+port+bucket) in the heartbeat
+  transaction, pruned with usage history, 30 days, no hourly roll-up.
+  `GET /api/v1/assets/{id}/poolers/{port}?range=6h|24h|7d|30d` (fleet roles)
+  answers points plus `latest` from agents.usage.
+- Console: `components/PoolerMetrics.tsx` (reuses MetricsTab's Chart/Tile),
+  lazy in the Pooling panel (`PoolCharts`, a port picker), direct in each
+  ProxyCard. 403 says which roles see it. e2e `pooler-metrics.spec.ts`.
+
 ## Tuning (2026-11)
 
 DBA › Tuning (Postgres, DBA) recommends memory, WAL, planner and parallel

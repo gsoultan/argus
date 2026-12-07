@@ -141,6 +141,9 @@ type HostUsage struct {
 	// Top is what is using the machine now, at most maxTopProcs; nil from
 	// an agent older than it.
 	Top []HostProcess `json:"top,omitempty"`
+	// Poolers is each argus-dbproxy service on the server
+	// (pooler_history.go); nil from an agent older than them.
+	Poolers []HostPooler `json:"poolers,omitempty"`
 }
 
 // HostProcess mirrors agent.Process: a program's name (never its command
@@ -331,6 +334,7 @@ func (u *HostUsage) bounded() *HostUsage {
 	}
 	c.DiskIO = boundedDiskIO(c.DiskIO)
 	c.Top = boundedTop(c.Top)
+	c.Poolers = boundedPoolers(c.Poolers)
 	return &c
 }
 
