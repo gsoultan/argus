@@ -558,7 +558,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // collect runs one statement for a panel and resolves with everything it
   // returned. Recorded like any other statement; it is one. onId hears the
   // request id, so a plan in progress can be cancelled.
-  const collectWithId = useCallback((text: string, max = 1000, onId?: (id: number) => void, params?: (string | null)[], approval?: string) => new Promise<Collected>((resolve) => {
+  const collectWithId = useCallback((text: string, max = 1000, onId?: (id: number) => void, params?: (string | null)[], approval?: string, confirm?: string) => new Promise<Collected>((resolve) => {
     const id = nextId.current++
     onId?.(id)
     const c: Collected = { cols: [], rows: [] }
@@ -574,7 +574,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       else { c.tag = a.tag; if (a.trash?.length) c.trashed = true }
       resolve(c)
     })
-    if (!send({ id, op: 'run', sql: text, maxRows: max, params: params?.length ? params : undefined, approval, whole: true })) {
+    if (!send({ id, op: 'run', sql: text, maxRows: max, params: params?.length ? params : undefined, approval, confirm, whole: true })) {
       pending.current.delete(id)
       collectors.current.delete(id)
       resolve({ cols: [], rows: [], error: { error: 'the session ended' } })
@@ -594,13 +594,17 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // changes need approval, the first refusal asks once for every step and the
   // steps run again under that one approval. When a step fails nothing after
   // it runs, and cleanup undoes what a failed first step left behind.
-  const runSteps: RunSteps = useCallback(async (steps, cleanup) => {
+  // opts.confirm answers a step's guard with the phrase the person already
+  // typed in the panel; opts.undo runs after a failure at any step (a
+  // ROLLBACK of the transaction the steps opened).
+  const runSteps: RunSteps = useCallback(async (steps, cleanup, opts) => {
     const attempt = async (approval?: string) => {
       for (let i = 0; i < steps.length; i++) {
-        const r = await collectWithId(steps[i]!, 1, undefined, undefined, approval)
+        const r = await collectWithId(steps[i]!, 1, undefined, undefined, approval, opts?.confirm?.[i])
         if (!r.error) continue
         if (r.error.code === NEEDS_APPROVAL && !approval && i === 0) return { ok: false as const, at: 0, error: r.error.error ?? '', approve: true }
         if (i === 0) for (const c of cleanup ?? []) await collectWithId(c, 1, undefined, undefined, approval)
+        for (const u of opts?.undo ?? []) await collectWithId(u, 1, undefined, undefined, approval)
         return { ok: false as const, at: i, error: `${r.error.error ?? 'the server refused it'}${r.error.code ? ` (${r.error.code})` : ''}` }
       }
       return { ok: true as const }

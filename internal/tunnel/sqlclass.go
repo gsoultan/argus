@@ -30,7 +30,9 @@ type SQLClass struct {
 	// when the text holds no words.
 	Verb string `json:"verb"`
 	// Object is what a DROP drops: table, schema, database, view,
-	// materialized view, or the word that followed DROP.
+	// materialized view, or the word that followed DROP. On an ALTER TABLE
+	// that drops or empties partitions (MySQL, MariaDB, ClickHouse) it is
+	// "partition".
 	Object string `json:"object,omitempty"`
 	// Targets are the tables (or schemas, or databases) an UPDATE, DELETE,
 	// TRUNCATE or DROP names, as written, without quotes.
@@ -58,7 +60,7 @@ type SQLClass struct {
 // class Postgres never uses, so the console can tell them from Postgres's own.
 const (
 	GuardNoWhere   = "AR001" // UPDATE or DELETE of every row
-	GuardDrop      = "AR002" // DROP TABLE / SCHEMA / VIEW, TRUNCATE
+	GuardDrop      = "AR002" // DROP TABLE / SCHEMA / VIEW, TRUNCATE, DROP PARTITION
 	GuardDropDB    = "AR003" // DROP DATABASE: never from a session
 	GuardCheckOnly = "AR004" // a check of something that is not DML
 	// GuardNoRoom is the trash's refusal to keep a copy it has no room
@@ -144,6 +146,14 @@ func GuardSQL(c SQLClass, dbName, confirm string) *PGGuard {
 		default:
 			return nil
 		}
+	case "alter":
+		if c.Object != "partition" || len(c.Targets) == 0 {
+			return nil
+		}
+		g.Code = GuardDrop
+		g.Confirm = dbName + "/" + c.Targets[0]
+		g.Reason = "This ALTER TABLE drops or empties partitions of " + c.Targets[0] +
+			": their rows are gone, and nothing keeps a copy."
 	default:
 		return nil
 	}
@@ -377,6 +387,27 @@ func ClassifySQL(sql string) SQLClass {
 		j := skipWords(rest, 0, "table")
 		c.Targets, c.Names = readNameList(rest, j)
 		c.Cascade = lastWord(rest) == "cascade"
+	case "alter":
+		// ALTER TABLE t … DROP PARTITION / TRUNCATE PARTITION / DROP
+		// DETACHED PARTITION removes rows the way a DROP TABLE does, and
+		// no engine keeps a copy. Anything else an ALTER does is left to
+		// the server.
+		if len(rest) == 0 || rest[0].text != "table" || rest[0].quoted {
+			break
+		}
+		j := 1
+		if j+1 < len(rest) && rest[j].text == "if" && rest[j+1].text == "exists" {
+			j += 2
+		}
+		j = skipWords(rest, j, "only")
+		name, k := readName(rest, j)
+		if name == "" || !dropsPartition(rest[k:]) {
+			break
+		}
+		parts, _ := readParts(rest, j)
+		c.Object = "partition"
+		c.Targets = []string{name}
+		c.Names = [][]string{parts}
 	case "drop":
 		j := 0
 		if j < len(rest) && rest[j].text == "materialized" && !rest[j].quoted {
@@ -395,6 +426,23 @@ func ClassifySQL(sql string) SQLClass {
 		c.Cascade = lastWord(rest) == "cascade"
 	}
 	return c
+}
+
+// dropsPartition says the words after ALTER TABLE's name drop or empty a
+// partition: DROP PARTITION, TRUNCATE PARTITION, DROP DETACHED PARTITION.
+func dropsPartition(toks []sqlToken) bool {
+	word := func(i int, w string) bool {
+		return i < len(toks) && toks[i].depth == 0 && toks[i].punct == 0 && !toks[i].quoted && toks[i].text == w
+	}
+	for i := range toks {
+		if !word(i, "drop") && !word(i, "truncate") {
+			continue
+		}
+		if word(i+1, "partition") || word(i, "drop") && word(i+1, "detached") && word(i+2, "partition") {
+			return true
+		}
+	}
+	return false
 }
 
 // skipCTEs moves past "[RECURSIVE] name [(cols)] AS [NOT] [MATERIALIZED]

@@ -157,7 +157,10 @@ export interface AdminPanelProps {
   writesNeedApproval?: boolean
 }
 
-export type RunSteps = (steps: string[], cleanup?: string[]) => Promise<{ ok: true } | { ok: false; at: number; error: string }>
+/** How a panel's steps run: the guard phrase each step was confirmed with, and what undoes a failure part way. */
+export interface StepOptions { confirm?: (string | undefined)[]; undo?: string[] }
+
+export type RunSteps = (steps: string[], cleanup?: string[], opts?: StepOptions) => Promise<{ ok: true } | { ok: false; at: number; error: string }>
 
 const REFRESH_MS = 10_000
 

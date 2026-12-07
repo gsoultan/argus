@@ -91,6 +91,17 @@ func TestGuardSQL(t *testing.T) {
 		{"DROP DATABASE orders", "", GuardDropDB},
 		{"DROP DATABASE orders", "orders/orders", GuardDropDB},
 		{"DROP INDEX orders_status_idx", "", ""},
+		// Dropping or emptying a partition loses its rows like a DROP TABLE
+		// does; it used to run unasked because only DROP and TRUNCATE were read.
+		{"ALTER TABLE events DROP PARTITION p2024_01", "", GuardDrop},
+		{"ALTER TABLE events DROP PARTITION p2024_01, p2024_02", "orders/events", ""},
+		{"alter table `shop`.`events` truncate partition all", "", GuardDrop},
+		{"ALTER TABLE events ON CLUSTER main DROP PARTITION 202401", "orders/events", ""},
+		{"ALTER TABLE events DROP DETACHED PARTITION '202401' SETTINGS allow_drop_detached = 1", "", GuardDrop},
+		{"ALTER TABLE events DETACH PARTITION events_2024_01", "", ""},
+		{"ALTER TABLE events ADD PARTITION (PARTITION p2025 VALUES LESS THAN (2026))", "", ""},
+		{"ALTER TABLE events DROP COLUMN note", "", ""},
+		{"ALTER TABLE events REORGANIZE PARTITION pmax INTO (PARTITION p1 VALUES LESS THAN (10), PARTITION pmax VALUES LESS THAN MAXVALUE)", "", ""},
 		{"SELECT * FROM orders", "", ""},
 		{"-- DELETE FROM orders\nSELECT 1", "", ""},
 		{"SELECT 'DELETE FROM orders'", "", ""},
