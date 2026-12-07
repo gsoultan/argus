@@ -86,7 +86,7 @@ describe('Workspace layout', () => {
     await open('owner', db, 'backups')
     const names = within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
     expect(names).toEqual([
-      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Change capture', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
+      'Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Partitions', 'Change capture', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
       'Tuning', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Cluster', 'Network',
     ])
     // Below DBA the DBA section says so once, and each of its items carries a lock.
@@ -201,7 +201,7 @@ describe('MySQL workspace', () => {
   it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Cluster', 'Network'])
+    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Partitions', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Cluster', 'Network'])
   })
 
   it('draws the Diagram from MySQL’s own catalogue, on the session’s database', async () => {
@@ -243,7 +243,7 @@ describe('SQL Server workspace', () => {
     const rail = () => screen.getByRole('navigation', { name: 'Database' })
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
-      'Query', 'Diagram', 'Activity & blocking', 'Performance', 'Indexes', 'Integrity', 'Change capture', 'Backups',
+      'Query', 'Diagram', 'Activity & blocking', 'Performance', 'Indexes', 'Partitions', 'Integrity', 'Change capture', 'Backups',
       'Agent jobs', 'Replication', 'Cluster', 'Logins & access', 'Settings', 'Network', 'Tuning',
     ])
     expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(11)

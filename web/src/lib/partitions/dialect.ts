@@ -38,8 +38,8 @@ export interface PtDialect {
   catchWord: string
   /** Names a new partition after its table and range; SQL Server and ClickHouse name none. */
   names: boolean
-  /** Adds ranges after the last one, and the catch-all when asked and missing. */
-  addRanges: (t: PtTable, rs: Range[]) => Plan
+  /** Adds ranges after the last one; absent where the engine makes partitions itself (ClickHouse). */
+  addRanges?: (t: PtTable, rs: Range[]) => Plan
   /** Adds one list partition. */
   addList?: (t: PtTable, name: string, values: string[]) => Plan
   /** Adds the catch-all partition. */
@@ -56,6 +56,12 @@ export interface PtDialect {
   convert: (t: PtTable, s: PtSpec, f: PtFacts) => Plan
   /** Creates a new partitioned table from column lines. */
   create: (schema: string | undefined, name: string, columns: string[], s: PtSpec, extra?: { orderBy?: string }) => Plan
+  /** A list split can have a partition for every other value: Postgres's DEFAULT, MariaDB's DEFAULT; not MySQL's. */
+  listDefault?: boolean
+  /** Splitting an existing table can add the key column to unique keys that lack it. */
+  extendsKeys?: boolean
+  /** What creating a table asks for beyond its columns: ClickHouse's ORDER BY. */
+  orderBy?: boolean
   /** Why a method cannot be used on a column type, or ''. */
   methodProblem?: (m: PtMethod, type: string) => string
 }

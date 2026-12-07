@@ -580,3 +580,29 @@ constraint, or one disabled, invalid or TTL, is never offered for dropping.
   STATS, DATABASES only. No socket, a container, root, or a refusal: the
   answer says why in `liveError` and keeps the pgbouncer.ini settings.
   `TestReadPoolerConsole` runs a real PgBouncer when it is on PATH.
+
+## Partitions page (every engine, 2026-12)
+
+`web/src/lib/partitions/`: `model.ts` (shared `PtTable`, ranges, `plainError`),
+one adapter per engine (`postgres`, `mysql`, `mssql`, `clickhouse`, `mongo`)
+with its catalog reads, facts and plans, `dialect.ts` the plan interface,
+`advice.ts` + `stats.ts` the usage-based suggestions, `safety.ts` wrapping
+every plan. `components/partitions/PartitionsPage.tsx` is the one SQL UI;
+MongoDB has `MongoPartitions.tsx`, Redis a static explainer.
+- Changes run through `runSteps` with `undo`; nothing is run without showing
+  its statements. Destructive ones are guarded by the typed name.
+- Splitting a table: Postgres one transaction with `SET LOCAL lock_timeout`,
+  old indexes renamed `_unpartitioned` first so new names carry no `1`
+  suffix; MySQL/SQL Server bound the lock wait (`lock_wait_timeout`,
+  `SET LOCK_TIMEOUT`) and reset it, also in undo. Keys lacking the partition
+  column are widened only when the person asks (`extendKeys`).
+- ClickHouse copies into `t__partitioned`, `EXCHANGE TABLES` on Atomic
+  databases; a leftover copy is refused by name, never auto-dropped.
+- SQL Server truncate is refused when a nonclustered index is unaligned;
+  partition function names skip ones taken.
+- Suggestions: min/max read only for a column that leads an index (cheap on
+  every engine, ClickHouse uses the minmax projection), at most 20 tables;
+  `spanSpec` starts ranges at the oldest row, coarser unit past 500 ranges.
+- Verified on real pg 17, mysql 8.4, mariadb 11.4, mssql 2022, clickhouse
+  25.3, mongo 8.0, including kill -9 mid-split (nothing lost), statement
+  timeout and a held lock.

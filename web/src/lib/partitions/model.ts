@@ -67,6 +67,8 @@ export interface PtTable {
   rangeRight?: boolean
   /** SQL Server: other tables and indexes on the same partition scheme. */
   sharedWith?: number
+  /** SQL Server: indexes not on the table's partition scheme, which stop emptying one partition. */
+  unaligned?: string[]
   /** ClickHouse: the table engine, and the whole ENGINE clause. */
   engine?: string
   engineFull?: string
@@ -79,7 +81,7 @@ export interface PtTable {
 export type PtSeverity = 'medium' | 'low' | 'info'
 
 /** What the page offers to fix a note. */
-export type PtFix = 'add-next' | 'add-catch-all'
+export type PtFix = 'add-next' | 'add-catch-all' | 'partition'
 
 export interface PtNote {
   id: string
@@ -89,6 +91,10 @@ export interface PtNote {
   title: string
   why: string
   fix?: PtFix
+  /** For a table worth splitting: how, to start the form from. */
+  spec?: Partial<PtSpec>
+  /** The numbers the note rests on, one a line. */
+  evidence?: string[]
 }
 
 export interface PtReport {
@@ -398,3 +404,15 @@ export function sizePhrase(t: { rows?: number; bytes?: number }): string {
 
 /** A copy of a table this big gets a warning about time, disk and blocked writes. */
 export const BIG_COPY = 1024 ** 3
+
+/**
+ * A server's refusal as one readable sentence: ClickHouse's code prefix and
+ * its "while executing" trail come off, so the page shows what to do.
+ */
+export function plainError(msg: string): string {
+  return msg
+    .replace(/^Code: \d+\. DB::Exception: /, '')
+    .replace(/: while executing '[\s\S]*$/, '')
+    .replace(/\.?\s*\([A-Z_]+\)\s*\(version .*\)\s*$/, '')
+    .trim()
+}

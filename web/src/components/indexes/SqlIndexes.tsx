@@ -21,8 +21,8 @@ export interface SqlIndexesProps extends AdminPanelProps {
   focus?: IxFocus | null
 }
 
-export function useIndexReport(read: () => Promise<IxReport>) {
-  const [report, setReport] = useState<IxReport | null>(null)
+export function useIndexReport<R = IxReport>(read: () => Promise<R>) {
+  const [report, setReport] = useState<R | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [asOf, setAsOf] = useState<Date | null>(null)

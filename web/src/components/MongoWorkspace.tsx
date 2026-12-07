@@ -3,7 +3,7 @@ import {
   ActionIcon, Badge, Box, Button, Drawer, Group, Loader, ScrollArea, Stack, Text, TextInput, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
-import { IconDatabaseShare, IconGauge, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react'
+import { IconDatabaseShare, IconGauge, IconLayoutColumns, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
 import { JsonView } from '~/components/JsonView'
@@ -32,6 +32,7 @@ const NewCollection = lazy(() => import('~/components/mongo/MongoNew').then((m) 
 const NewIndex = lazy(() => import('~/components/mongo/MongoNew').then((m) => ({ default: m.NewIndex })))
 const MongoNetwork = lazy(() => import('~/components/mongo/MongoNetwork').then((m) => ({ default: m.MongoNetwork })))
 const MongoPerformance = lazy(() => import('~/components/mongo/MongoPerformance').then((m) => ({ default: m.MongoPerformance })))
+const MongoPartitions = lazy(() => import('~/components/partitions/MongoPartitions').then((m) => ({ default: m.MongoPartitions })))
 const MongoIndexes = lazy(() => import('~/components/indexes/MongoIndexes').then((m) => ({ default: m.MongoIndexes })))
 const MongoCDC = lazy(() => import('~/components/DatabaseCDCLogs').then((m) => ({ default: m.MongoCDC })))
 
@@ -110,6 +111,7 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
   const canPerf = s.ready?.ops?.includes('perf') ?? false
   const [indexes, setIndexes] = useState<IxFocus | null | false>(initialPanel === 'indexes' ? null : false)
   const [cdc, setCDC] = useState(initialPanel === 'cdc')
+  const [parts, setParts] = useState(initialPanel === 'partitions')
   const { data: cdcView } = useQuery({ ...databaseCDCQuery(database.id), refetchInterval: 300_000 })
 
   // Collections.
@@ -242,13 +244,15 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
     { key: 'collections', label: 'Collections', icon: IconLeaf, hint: 'The collections, their first documents, and the command line', group: 'work' },
     ...(canPerf ? [{ key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Slow operations, indexes and what to change', group: 'care' as const }] : []),
     { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, collection by collection: keys, size, use, and what to change', group: 'care' },
+    { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Time series collections and sharding, the ways MongoDB splits a collection, and the collections worth splitting', group: 'care' },
     { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads change streams, and how long one that went away has before the oplog moves past it', group: 'care', count: cdcCount(cdcView) },
     ...(canNetwork ? [{ key: 'network', label: 'Network', icon: IconNetwork, hint: 'Where it listens and which machines can connect', group: 'dba' as const }] : []),
   ]
   // Performance and Network open over the collections, as before.
-  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : cdc ? 'cdc' : network && canNetwork ? 'network' : 'collections'
+  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : parts ? 'partitions' : cdc ? 'cdc' : network && canNetwork ? 'network' : 'collections'
   const pick = (key: string) => {
     setCDC(key === 'cdc')
+    setParts(key === 'partitions')
     setPerf(key === 'performance')
     setNetwork(key === 'network')
     setIndexes(key === 'indexes' ? null : false)
@@ -322,6 +326,12 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
         <Suspense fallback={null}>
           <MongoPerformance s={s} opened onClose={() => setPerf(false)} narrow={narrow} onUse={setCmd}
             onShowIndexes={(f) => { setPerf(false); setIndexes(f) }} />
+        </Suspense>
+      )}
+      {parts && (
+        <Suspense fallback={null}>
+          <MongoPartitions s={s} db={database.dbname} level={level} opened onClose={() => setParts(false)} narrow={narrow} onMade={() => void list()}
+            collections={colls.filter((c) => c.type === 'collection').map((c) => ({ name: c.name, count: c.count }))} />
         </Suspense>
       )}
       {indexes !== false && (

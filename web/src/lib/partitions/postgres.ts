@@ -378,10 +378,13 @@ export function extendFirstList(def: string, col: string): string {
   return def
 }
 
-/** An index definition moved onto another table, with no name so Postgres picks a free one. */
-export function moveIndexDef(def: string, onto: string): string {
-  return def.replace(/^CREATE (UNIQUE )?INDEX (?:"(?:[^"]|"")+"|\S+) ON (?:ONLY )?.+? USING /s, (_m, u: string | undefined) => `CREATE ${u ?? ''}INDEX ON ${onto} USING `)
+/** An index definition moved onto another table, under the name given, or none so Postgres picks a free one. */
+export function moveIndexDef(def: string, onto: string, name?: string): string {
+  return def.replace(/^CREATE (UNIQUE )?INDEX (?:"(?:[^"]|"")+"|\S+) ON (?:ONLY )?.+? USING /s, (_m, u: string | undefined) => `CREATE ${u ?? ''}INDEX ${name ? `${pgIdent(name)} ` : ''}ON ${onto} USING `)
 }
+
+/** What an index of the old table is renamed to, so its name is free for the new one. */
+export const oldIndexName = (name: string, i: number) => name.length <= 49 ? `${name}_unpartitioned` : pgName(`${name.slice(0, 40)}_${i}_unpartitioned`)
 
 function partitionBy(s: PtSpec): string {
   const col = pgIdent(s.column)
@@ -440,7 +443,10 @@ function convert(t: PtTable, s: PtSpec, f: PtFacts): Plan {
   const nu = q(t)
   const steps: Step[] = [
     { title: 'Start one transaction: all of it holds, or none', sql: 'BEGIN;' },
+    { title: 'Wait at most 5 s for the table’s lock, so other queries are never held up longer', sql: "SET LOCAL lock_timeout = '5s';" },
     { title: `Rename the table out of the way, to ${oldName}`, sql: `ALTER TABLE ${nu} RENAME TO ${pgIdent(oldName)};` },
+    // Index names are unique in a schema: the old table's give theirs up, so the new ones keep them.
+    ...x.indexes.map((i, n) => ({ title: `Rename the old ${i.name} out of the way`, sql: `ALTER INDEX ${pgQualified(t.schema, i.name)} RENAME TO ${pgIdent(oldIndexName(i.name, n))};` })),
     { title: `Create the partitioned ${t.name} with the same columns, defaults and checks`, sql: `CREATE TABLE ${nu} (LIKE ${old} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING GENERATED INCLUDING IDENTITY INCLUDING STORAGE INCLUDING COMMENTS) ${partitionBy(s)};` },
     ...specPartitions(t, s),
   ]
@@ -450,13 +456,13 @@ function convert(t: PtTable, s: PtSpec, f: PtFacts): Plan {
   const extend = (cols: string[], def: string) => (cols.includes(s.column) ? def : extendFirstList(def, pgIdent(s.column)))
   for (const i of x.indexes) {
     if (i.contype === 'p' || i.contype === 'u') {
-      steps.push({ title: `${i.primary ? 'Primary key' : 'Unique constraint'} like ${i.name}`, sql: `ALTER TABLE ${nu} ADD ${extend(i.columns, i.condef)};` })
+      steps.push({ title: `${i.primary ? 'Primary key' : 'Unique constraint'} ${i.name}`, sql: `ALTER TABLE ${nu} ADD CONSTRAINT ${pgIdent(i.name)} ${extend(i.columns, i.condef)};` })
     } else {
-      const def = moveIndexDef(i.def, nu)
-      steps.push({ title: `Index like ${i.name}`, sql: `${i.unique ? extend(i.columns, def) : def};` })
+      const def = moveIndexDef(i.def, nu, i.name)
+      steps.push({ title: `Index ${i.name}`, sql: `${i.unique ? extend(i.columns, def) : def};` })
     }
   }
-  for (const k of x.foreignKeys) steps.push({ title: `Foreign key like ${k.name}`, sql: `ALTER TABLE ${nu} ADD ${k.def};` })
+  for (const k of x.foreignKeys) steps.push({ title: `Foreign key ${k.name}`, sql: `ALTER TABLE ${nu} ADD CONSTRAINT ${pgIdent(k.name)} ${k.def};` })
   for (const c of x.columns) {
     if (c.serial && !c.identity) steps.push({ title: `Keep ${c.serial} with the new table, so dropping the old one leaves it`, sql: `ALTER SEQUENCE ${c.serial} OWNED BY ${nu}.${pgIdent(c.name)};` })
     if (c.identity) steps.push({ title: `Start ${c.name}’s numbering after the copied rows`, sql: `SELECT setval(pg_get_serial_sequence(${lit(nu)}, ${lit(c.name)}), coalesce(max(${pgIdent(c.name)}), 0) + 1, false) FROM ${nu};` })
@@ -497,6 +503,7 @@ export const pgPtDialect: PtDialect = {
     { value: 'list', label: 'List', hint: 'By value: a partition for each region, tenant or status.' },
     { value: 'hash', label: 'Hash', hint: 'Spread evenly over a fixed number of partitions. The number cannot change later without another copy.' },
   ],
+  listDefault: true, extendsKeys: true,
   addRanges, addList, addCatchAll, partitionActions,
   tableActions: () => [],
   readFacts: readPgFacts,

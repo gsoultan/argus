@@ -126,3 +126,33 @@ func TestParseMongoLineFromTheNewForms(t *testing.T) {
 }
 
 func norm(s string) string { return strings.NewReplacer(" ", "", "\n", "").Replace(s) }
+
+// The Partitions panel's commands (web/src/lib/partitions/mongo.ts) go
+// through this parser like typed ones. Before the panel, nothing tested
+// that $out with timeseries, collMod and the read commands it sends parse
+// into the command documents MongoDB expects.
+func TestParseMongoLineFromThePartitionsPanel(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{`db.runCommand({ hello: 1 })`, `{"hello":1}`},
+		{`db.getCollectionInfos()`, `{"listCollections":1,"nameOnly":false}`},
+		{`db.runCommand({ collStats: "orders", scale: 1 })`, `{"collStats":"orders","scale":1}`},
+		{`db.readings.aggregate([{ $out: { db: "app", coll: "readings_series", timeseries: { timeField: "at", metaField: "sensor", granularity: "minutes" } } }])`,
+			`{"aggregate":"readings","pipeline":[{"$out":{"db":"app","coll":"readings_series","timeseries":{"timeField":"at","metaField":"sensor","granularity":"minutes"}}}],"cursor":{}}`},
+		{`db.getCollection("order items").aggregate([{ $collStats: { storageStats: {} } }])`,
+			`{"aggregate":"order items","pipeline":[{"$collStats":{"storageStats":{}}}],"cursor":{}}`},
+		{`db.runCommand({ collMod: "readings_series", expireAfterSeconds: 7776000 })`, `{"collMod":"readings_series","expireAfterSeconds":7776000}`},
+		{`db.createCollection("metrics", { timeseries: { timeField: "ts", metaField: "host", granularity: "minutes" }, expireAfterSeconds: 2592000 })`,
+			`{"create":"metrics","timeseries":{"timeField":"ts","metaField":"host","granularity":"minutes"},"expireAfterSeconds":2592000}`},
+	} {
+		call, err := parseMongoLine(c.line)
+		if err != nil {
+			t.Fatalf("%s: %v", c.line, err)
+		}
+		if got := extJSON(t, call.Cmd); got != c.want {
+			t.Errorf("%s\n got %s\nwant %s", c.line, got, c.want)
+		}
+		if call.Confirm != "" || call.Refuse != "" {
+			t.Errorf("%s: should run as it is, got confirm %q refuse %q", c.line, call.Confirm, call.Refuse)
+		}
+	}
+}
