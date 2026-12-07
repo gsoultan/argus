@@ -96,6 +96,9 @@ type Usage struct {
 	// disk most, at most fifteen. Names only, never command lines. Nil
 	// where the platform reports none.
 	Top []Process `json:"top,omitempty"`
+	// Poolers is each argus-dbproxy service here (pooler.go). The heartbeat
+	// fills it, not Sample: the live stream has no use for it.
+	Poolers []PoolerUsage `json:"poolers,omitempty"`
 }
 
 // Process is one running program in Top: every process with its name.

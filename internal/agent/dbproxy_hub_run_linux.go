@@ -47,6 +47,11 @@ type hubStats struct {
 	Clients   int           `json:"clients"`
 	StartedAt string        `json:"startedAt"`
 	Routes    []hubPoolStat `json:"routes"`
+	// Transactions and Queries are every route's since the proxy started,
+	// and Process what the proxy uses; absent from an older agent's.
+	Transactions int64        `json:"transactions"`
+	Queries      int64        `json:"queries"`
+	Process      *dbproxySelf `json:"process,omitempty"`
 }
 
 // hubPoolStat is one pgproxy route: a database's name or its read name.
@@ -234,13 +239,16 @@ func serveHubStats(ln net.Listener, p *pgproxy.Proxy, started time.Time) {
 		if err != nil {
 			return
 		}
-		st := hubStats{Clients: p.Clients(), StartedAt: started.Format(time.RFC3339)}
+		traffic, self := p.Traffic(), readDBProxySelf("/proc")
+		st := hubStats{Clients: p.Clients(), StartedAt: started.Format(time.RFC3339),
+			Transactions: traffic.Transactions, Queries: traffic.Queries, Process: &self}
 		for _, r := range p.RouteStats() {
 			s := r.Stat
 			ps := hubPoolStat{Database: r.Database, DBProxyPoolStat: tunnel.DBProxyPoolStat{
 				Total: int(s.TotalConnections()), Idle: int(s.IdleConnections()), InUse: int(s.ActiveConnections()),
 				Waiting: r.Waiting, Acquires: s.AcquireCount(), WaitedMS: s.AcquireDuration().Milliseconds(),
-				Timeouts: s.CanceledAcquireCount(), Pinned: r.Pinned, MaxPinned: r.MaxPinned, PinsRefused: r.PinsRefused}}
+				Timeouts: s.CanceledAcquireCount(), Pinned: r.Pinned, MaxPinned: r.MaxPinned, PinsRefused: r.PinsRefused,
+				Transactions: r.Traffic.Transactions, Queries: r.Traffic.Queries}}
 			for _, h := range r.Hosts {
 				ps.Hosts = append(ps.Hosts, tunnel.DBProxyServerAt{Address: h.Address, Role: h.Role, Down: h.Down})
 			}

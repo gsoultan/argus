@@ -849,6 +849,7 @@ func runDaemon(args []string) int {
 	// server page to be current, and half the writes of every beat.
 	var (
 		usage     agent.UsageSampler
+		poolers   agent.PoolerSampler
 		usageSent time.Time
 	)
 	heartbeat := func() {
@@ -878,6 +879,9 @@ func runDaemon(args []string) int {
 		var usageReport any
 		if time.Since(usageSent) >= 55*time.Second {
 			if u, ok := usage.Sample(); ok {
+				// The connection poolers here, read on the same minute so
+				// their history lines up with the server's.
+				u.Poolers = poolers.Sample()
 				usageReport, usageSent = u, time.Now()
 			}
 		}

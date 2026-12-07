@@ -1855,6 +1855,7 @@ func All() []any {
 		&Team{},
 		&TeamMember{},
 		&UsageHistory{},
+		&PoolerHistory{},
 		&UsageHourly{},
 		&User{},
 	}
@@ -2906,6 +2907,47 @@ func (m *UsageHistory) Schema(t *storm.Table) {
 	usageDefaults(t, &m.Samples, &m.CpuSum, &m.CpuN, &m.RxSum, &m.TxSum, &m.NetN,
 		&m.StealSum, &m.StealN, &m.RopsSum, &m.WopsSum, &m.RbpsSum, &m.WbpsSum, &m.IoN)
 	t.Index(&m.Bucket).Named("usage_history_bucket")
+}
+
+// PoolerHistory is table pooler_history: each argus-dbproxy service's
+// reports folded into 5-minute buckets per server and port, kept 30 days,
+// for the pooler charts (migration 134).
+type PoolerHistory struct {
+	Hostname   string
+	Port       int32
+	Bucket     time.Time
+	Kind       string
+	Database   string
+	Samples    int32
+	RunningN   int32
+	CpuSum     float64
+	CpuN       int32
+	CpuMax     *float32
+	MemMax     *int64
+	FdsMax     *int32
+	FdLimit    *int32
+	ClientsMax *int32
+	ServersMax *int32
+	InUseMax   *int32
+	WaitingMax *int32
+	MaxConns   *int32
+	TpsSum     float64
+	QpsSum     float64
+	RateN      int32
+	TpsMax     *float64
+	QpsMax     *float64
+	WaitSum    float64
+	WaitN      int32
+	WaitMax    *float32
+}
+
+func (m *PoolerHistory) Schema(t *storm.Table) {
+	t.PrimaryKey(&m.Hostname, &m.Port, &m.Bucket)
+	t.Name("pooler_history")
+	t.Col(&m.Database).Default("''::text")
+	usageDefaults(t, &m.Samples, &m.RunningN, &m.CpuSum, &m.CpuN, &m.TpsSum, &m.QpsSum, &m.RateN,
+		&m.WaitSum, &m.WaitN)
+	t.Index(&m.Bucket).Named("pooler_history_bucket")
 }
 
 // UsageHourly is table usage_hourly: usage_history rolled up by the hour

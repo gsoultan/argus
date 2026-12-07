@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ActionIcon, Badge, Box, Button, Checkbox, Code, Group, Loader, NumberInput, PasswordInput, ScrollArea, Stack, Table, Text, Textarea, TextInput, Tooltip,
+  ActionIcon, Badge, Box, Button, Checkbox, Code, Group, Loader, NumberInput, PasswordInput, ScrollArea, SegmentedControl, Skeleton, Stack, Table, Text,
+  Textarea, TextInput, Tooltip,
 } from '@mantine/core'
 import { IconPencil, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { AnchorLink } from '~/components/links'
 import { FS, SP } from '~/theme'
 import { PanelFrame, SAFE, type AdminPanelProps } from '~/components/DatabaseAdmin'
+
+// The charts share the server Metrics tab's drawing, which this panel's
+// chunk need not carry until a pool is there to chart.
+const PoolerMetricsView = lazy(() => import('~/components/PoolerMetrics').then((m) => ({ default: m.PoolerMetricsView })))
 
 /*
 The Pooling panel for Postgres: argus-dbproxy pools on this database's
@@ -326,6 +331,7 @@ export function PoolingPanel(props: PoolingPanelProps) {
                   onEdit={level === 'dba' ? (port) => { setEditing(port); setAdding(false) } : undefined} />
               )}
               <PinnedClients pools={data.pools} narrow={narrow} />
+              {assetId && data.pools.length > 0 && <PoolCharts assetId={assetId} ports={data.pools.map((p) => p.port)} />}
               {editing !== null && data.pools.some((p) => p.port === editing) && (
                 <EditForm key={editing} admin={admin} pool={data.pools.find((p) => p.port === editing)!} sizing={data.sizing}
                   onDone={(d) => { setData(d); setEditing(null) }} onCancel={() => setEditing(null)} />
@@ -343,6 +349,23 @@ export function PoolingPanel(props: PoolingPanelProps) {
         </Stack>
       </ScrollArea>
     </PanelFrame>
+  )
+}
+
+/** The charts of one pool at a time: its own resources and what it carries. */
+function PoolCharts({ assetId, ports }: { assetId: string; ports: number[] }) {
+  const [picked, setPicked] = useState(ports[0]!)
+  const port = ports.includes(picked) ? picked : ports[0]!
+  return (
+    <Stack gap="xs">
+      {ports.length > 1 && (
+        <SegmentedControl size="xs" value={String(port)} onChange={(v) => setPicked(Number(v))} aria-label="Pool"
+          data={ports.map((p) => ({ value: String(p), label: `Port ${p}` }))} style={{ alignSelf: 'flex-start' }} />
+      )}
+      <Suspense fallback={<Skeleton h={200} />}>
+        <PoolerMetricsView assetId={assetId} port={port} what="pool" />
+      </Suspense>
+    </Stack>
   )
 }
 

@@ -251,6 +251,17 @@ Postgres's own local socket.
   zone. For several proxies behind one address, put a TCP load balancer in
   front of them; Argus does not build one. Passwords go to the agent in a
   frame of their own, never in a grant, a log or Activity.
+- **How a pooler performs** is charted under both: the Pooling panel, one
+  pool at a time, and each proxy on the Database proxy tab. It shows what the
+  pooler carries (transactions and queries a second, the figures PgBouncer
+  calls xact_count and query_count, applications connected and waiting,
+  server connections open and busy, the average wait for one) beside what it
+  uses (its share of the server's processor, resident memory, open
+  descriptors against its limit). The pooler counts these itself; the agent
+  reads them once a minute with the server's usage, and the control plane
+  keeps 5-minute buckets for 30 days. Admins, owners and auditors see them,
+  as the server's own Metrics tab. A pool started by an older agent shows its
+  connections only until it is restarted on the new one.
 
 - **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps
   them on the server, in control-plane storage or both, and restores any of

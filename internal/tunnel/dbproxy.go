@@ -219,6 +219,10 @@ type DBProxyPoolStat struct {
 	Pinned      int   `json:"pinned"`
 	MaxPinned   int   `json:"maxPinned"`
 	PinsRefused int64 `json:"pinsRefused"`
+	// Transactions and Queries are what this database's pool has relayed
+	// since it was made; 0 from an agent older than them.
+	Transactions int64 `json:"transactions,omitempty"`
+	Queries      int64 `json:"queries,omitempty"`
 }
 
 // DBProxyServerAt is one server behind a database, as the proxy last found

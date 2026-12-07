@@ -52,6 +52,8 @@ describe('Database proxy tab', () => {
     expect(within(row).getByText('replica')).toBeInTheDocument()
     expect(within(row).getByText('4 busy, 2 idle, of 20')).toBeInTheDocument()
     expect(screen.getByText('running')).toBeInTheDocument()
+    // How the proxy performs: its own charts, by its port.
+    expect(screen.getByTestId('pooler-metrics-6432')).toHaveTextContent('How the proxy on port 6432 performs')
   })
 
   it('says why when the agent cannot be asked', async () => {

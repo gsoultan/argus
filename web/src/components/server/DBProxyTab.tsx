@@ -6,6 +6,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { IconPencil, IconPlus, IconTrash } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
+import { PoolerMetricsView } from '~/components/PoolerMetrics'
 import { POOLING_FIX, POOL_MAX_CLIENTS, POOL_MAX_CONNS, POOL_MAX_REPLICATION } from '~/components/DatabasePooling'
 import { SAFE } from '~/components/DatabaseAdmin'
 import {
@@ -170,6 +171,7 @@ function ProxyCard({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
           <RouteForm key={editing} asset={asset} proxy={p} route={p.routes.find((r) => r.name === editing)} onDone={() => setEditing(null)} />
         )}
         {adding && <RouteForm asset={asset} proxy={p} onDone={() => setAdding(false)} />}
+        {p.routes.length > 0 && <PoolerMetricsView assetId={asset.id} port={p.port} what="proxy" />}
       </Stack>
     </SectionCard>
   )

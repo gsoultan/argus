@@ -1500,6 +1500,40 @@ func _assertPackageUpdateRuleShape(m m0.PackageUpdateRule) {
 	}
 }
 
+// _assertPoolerHistoryShape fails to compile if m0.PoolerHistory gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertPoolerHistoryShape(m m0.PoolerHistory) {
+	type shape m0.PoolerHistory
+	_ = shape{
+		m.Hostname,
+		m.Port,
+		m.Bucket,
+		m.Kind,
+		m.Database,
+		m.Samples,
+		m.RunningN,
+		m.CpuSum,
+		m.CpuN,
+		m.CpuMax,
+		m.MemMax,
+		m.FdsMax,
+		m.FdLimit,
+		m.ClientsMax,
+		m.ServersMax,
+		m.InUseMax,
+		m.WaitingMax,
+		m.MaxConns,
+		m.TpsSum,
+		m.QpsSum,
+		m.RateN,
+		m.TpsMax,
+		m.QpsMax,
+		m.WaitSum,
+		m.WaitN,
+		m.WaitMax,
+	}
+}
+
 // _assertRecordingPolicyShape fails to compile if m0.RecordingPolicy gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertRecordingPolicyShape(m m0.RecordingPolicy) {
