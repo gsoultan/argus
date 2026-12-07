@@ -98,7 +98,7 @@ func TestApplyAptSourcesFixTurnsOffAnUnreachableSource(t *testing.T) {
 		},
 	}}
 	a := aptFixApplier(t, sr, "")
-	f := aptSourcesFix(osRelease(), true, aptUnreachable([]byte(keydbUpdate)), nil)
+	f := aptSourcesFix(osRelease(), true, aptUnreachable([]byte(keydbUpdate)), nil, nil)
 	a.Plan.Expect = f.Fingerprint
 	st := a.Apply(context.Background())
 	if st.State != RunDone || !strings.Contains(st.Message, "download.keydb.dev") {

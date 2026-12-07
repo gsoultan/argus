@@ -45,6 +45,10 @@ type AptSourcesFix struct {
 	// their repository does not serve (packages_refused.go); a run points
 	// them at one it does, or turns them off.
 	Refused []AptRefused `json:"refused,omitempty"`
+	// Unsigned are third-party sources apt would not read because it could
+	// not check their signature (packages_unsigned.go); a run installs the
+	// vendor's key, or turns them off.
+	Unsigned []AptUnsigned `json:"unsigned,omitempty"`
 	// Fingerprint names what a run would change, so it changes nothing if
 	// the files moved on since the console showed them.
 	Fingerprint string `json:"fingerprint"`
@@ -87,15 +91,15 @@ var aptBackupDir = "/var/backups/argus-apt-sources"
 // aptSourcesFix reads sources.list.d. nil when there is nothing to fix.
 // pgdgUsed is whether anything installed came from apt.postgresql.org.
 // unreachable is what the last refresh could not reach, refused what it
-// refused.
+// refused, unsigned what it would not read for its signature.
 func aptSourcesFix(osr map[string]string, pgdgUsed bool, unreachable []AptUnreachable,
-	refused []AptRefused) *AptSourcesFix {
+	refused []AptRefused, unsigned []AptUnsigned) *AptSourcesFix {
 	dir := filepath.Join(aptSourcesRoot, "sources.list.d")
 	ents, err := os.ReadDir(dir)
-	if err != nil && len(unreachable) == 0 && len(refused) == 0 {
+	if err != nil && len(unreachable) == 0 && len(refused) == 0 && len(unsigned) == 0 {
 		return nil
 	}
-	f := &AptSourcesFix{Unreachable: unreachable, Refused: refused}
+	f := &AptSourcesFix{Unreachable: unreachable, Refused: refused, Unsigned: unsigned}
 	real := map[string]bool{}
 	for _, e := range ents {
 		if e.Type().IsRegular() && (strings.HasSuffix(e.Name(), ".list") || strings.HasSuffix(e.Name(), ".sources")) {
@@ -133,7 +137,11 @@ func aptSourcesFix(osr map[string]string, pgdgUsed bool, unreachable []AptUnreac
 	if len(f.Refused) == 0 {
 		f.Refused = nil
 	}
-	if len(f.Leftovers) == 0 && f.PGDG == nil && len(f.Unreachable) == 0 && len(f.Refused) == 0 {
+	if len(f.Unsigned) == 0 {
+		f.Unsigned = nil
+	}
+	if len(f.Leftovers) == 0 && f.PGDG == nil && len(f.Unreachable) == 0 && len(f.Refused) == 0 &&
+		len(f.Unsigned) == 0 {
 		return nil
 	}
 	f.Fingerprint = f.fingerprint()
@@ -155,6 +163,7 @@ func (f *AptSourcesFix) fingerprint() string {
 	}
 	unreachableFingerprint(h, f.Unreachable)
 	refusedFingerprint(h, f.Refused)
+	unsignedFingerprint(h, f.Unsigned)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

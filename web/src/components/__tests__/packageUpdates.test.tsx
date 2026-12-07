@@ -177,6 +177,53 @@ describe('UpdatesTab', () => {
       { mode: 'apt_sources_fix', reboot: 'never', expect: 'e'.repeat(64) }))
   })
 
+  // The look that failed on 2026-12-07: Docker's entry trusted a key apt
+  // did not have, and the whole look failed over it, so the list shown was
+  // the one from before. Now it is a warning, the rest is listed, and the
+  // fix installs Docker's key.
+  it('names a source apt could not check, still lists the rest, and offers to install its key', async () => {
+    const v = view()
+    v.report!.apt_sources = {
+      fingerprint: 'd'.repeat(64),
+      unsigned: [{
+        uri: 'https://download.docker.com/linux/ubuntu', host: 'download.docker.com', suite: 'noble', problem: 'missing',
+        keys: ['7EA0A9C3F273FCD8'], why: 'The following signatures couldn\'t be verified because the public key is not available: NO_PUBKEY 7EA0A9C3F273FCD8',
+        file: 'sources.list.d/docker.list', signed_by: '/etc/apt/keyrings/docker.gpg',
+        key_url: 'https://download.docker.com/linux/ubuntu/gpg', key_file: '/etc/apt/keyrings/argus-download.docker.com.asc',
+        action: 'key',
+      }],
+    }
+    live.assetPackages.mockResolvedValue(v)
+    live.startPackageRun.mockResolvedValue(runOf({ mode: 'apt_sources_fix' as PackageRun['mode'] }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText('apt skipped download.docker.com: its signature could not be checked')).toBeTruthy()
+    expect(screen.getByText(/apt does not have the key it is signed with/)).toBeTruthy()
+    expect(screen.getByText('openssl')).toBeTruthy()
+    expect(screen.queryByText(/The last look failed/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: "Install download.docker.com's key…" }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/The key is refused unless it holds/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: "Install download.docker.com's signing key" }))
+    await waitFor(() => expect(live.startPackageRun).toHaveBeenCalledWith('a1',
+      { mode: 'apt_sources_fix', reboot: 'never', expect: 'd'.repeat(64) }))
+  })
+
+  it('offers only to turn off an unchecked source whose key Argus does not know', async () => {
+    const v = view()
+    v.report!.apt_sources = {
+      fingerprint: 'c'.repeat(64),
+      unsigned: [{
+        uri: 'https://apt.example.com/repo', host: 'apt.example.com', suite: 'noble', problem: 'expired',
+        keys: ['8D81803C0EBFCD88'], file: 'sources.list.d/vendor.list', action: 'off',
+      }],
+    }
+    live.assetPackages.mockResolvedValue(v)
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText(/has expired in apt's copy/)).toBeTruthy()
+    expect(screen.getByText(/can only turn the source off/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Turn off apt.example.com…' })).toBeTruthy()
+  })
+
   it('says why a refused source is left to a person', async () => {
     const v = view()
     v.report!.apt_sources = {

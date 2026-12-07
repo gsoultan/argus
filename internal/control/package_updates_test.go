@@ -1272,7 +1272,11 @@ func TestPackagePostgresRuns(t *testing.T) {
 				Packages: []string{"postgresql-19"}, Blockers: blockers},
 		}
 		r.AptSources = &AptSourcesFix{Fingerprint: fp,
-			Leftovers: []AptLeftover{{Name: "pgdg.list.migrate", Noticed: true, Movable: true}}}
+			Leftovers: []AptLeftover{{Name: "pgdg.list.migrate", Noticed: true, Movable: true}},
+			Unsigned: []AptUnsigned{{URI: "https://download.docker.com/linux/ubuntu", Host: "download.docker.com",
+				Suite: "noble", Problem: "missing", Keys: []string{"7EA0A9C3F273FCD8"},
+				File: "sources.list.d/docker.list", KeyURL: "https://download.docker.com/linux/ubuntu/gpg",
+				KeyFile: "/etc/apt/keyrings/argus-download.docker.com.asc", Action: "key"}}}
 		return r
 	}
 	e.ask(t, asset, "admin-token", `{"mode":"postgres_upgrade","expect":"17/main:19"}`, http.StatusConflict)
@@ -1337,6 +1341,17 @@ func TestPackagePostgresRuns(t *testing.T) {
 	fix := e.ask(t, asset, "admin-token", `{"mode":"apt_sources_fix","expect":"`+fp+`"}`, http.StatusAccepted)
 	if fix.Mode != PackagesAptSourcesFix || fix.Reboot != "never" {
 		t.Fatalf("fix = %+v", fix)
+	}
+	// The audit entry names the repository and the key the run installs,
+	// which is what a reconstruction of a changed trust root needs.
+	if a := lastAuditOn(t, e.s, asset.Hostname); a.Action != "packages.run_requested" ||
+		!strings.Contains(a.Detail, "install download.docker.com's signing key from "+
+			"https://download.docker.com/linux/ubuntu/gpg as /etc/apt/keyrings/argus-download.docker.com.asc") ||
+		!strings.Contains(a.Detail, "move aside 1 file(s) apt ignores") {
+		t.Errorf("fix audit = %s: %s", a.Action, a.Detail)
+	}
+	if u := e.view(t, asset).Report.AptSources.Unsigned; len(u) != 1 || u[0].Action != "key" || u[0].Problem != "missing" {
+		t.Errorf("view unsigned = %+v", u)
 	}
 }
 

@@ -2637,7 +2637,34 @@ export interface AptSourcesFix {
   unreachable?: AptUnreachable[]
   /** Third-party sources apt refused; a run points or turns off those with an action. */
   refused?: AptRefused[]
+  /** Third-party sources apt would not read for their signature; a run installs the key or turns them off. */
+  unsigned?: AptUnsigned[]
   fingerprint: string
+}
+
+/**
+ * A third-party source apt would not read because it could not check the
+ * repository's signature: the key its entry trusts is missing, expired,
+ * revoked, or signed in a way apt no longer accepts.
+ */
+export interface AptUnsigned {
+  uri: string
+  host: string
+  suite: string
+  problem: 'missing' | 'expired' | 'revoked' | 'weak' | 'unverified'
+  /** The key ids or fingerprints apt named. */
+  keys?: string[]
+  /** apt's own words about the signature. */
+  why?: string
+  file?: string
+  /** The keyring the entry trusts now. */
+  signed_by?: string
+  /** Where the vendor publishes its key, when Argus knows; key_file where a run puts it. */
+  key_url?: string
+  key_file?: string
+  /** What a run does: install the vendor's key, turn the source off, or neither (why_not). */
+  action?: 'key' | 'off'
+  why_not?: string
 }
 
 /**

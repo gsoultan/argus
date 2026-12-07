@@ -341,15 +341,16 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	// back is left on.
 	var unreachable []AptUnreachable
 	var refused []AptRefused
+	var unsigned []AptUnsigned
 	if m := detectManager(a.Look); m != nil {
 		if _, apt := m.(aptManager); apt {
 			a.update(func(s *PackageRunStatus) { s.Message = "asking apt which sources it can reach" })
 			if err := a.refreshed(ctx, m, a.lw); err == nil {
-				unreachable, refused = a.unreachable, a.refused
+				unreachable, refused, unsigned = a.unreachable, a.refused, a.unsigned
 			}
 		}
 	}
-	f := aptSourcesFix(osr, pgdg, unreachable, refused)
+	f := aptSourcesFix(osr, pgdg, unreachable, refused, unsigned)
 	if f == nil {
 		a.writeReportNow(ctx)
 		return a.finish(RunDone, "apt's sources need nothing any more; nothing was changed", nil)
@@ -398,6 +399,18 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 		} else {
 			done = append(done, what)
 			a.refused = removeRefused(a.refused, r.URI)
+		}
+	}
+	for _, u := range f.Unsigned {
+		if u.Action == "" {
+			continue
+		}
+		if what, err := a.fixUnsigned(ctx, u, keep); err != nil {
+			fmt.Fprintf(a.lw, "argus: %s: %v\n", u.URI, err)
+			failed = append(failed, err.Error())
+		} else {
+			done = append(done, what)
+			a.unsigned = removeUnsigned(a.unsigned, u.URI)
 		}
 	}
 	if p := f.PGDG; p != nil {

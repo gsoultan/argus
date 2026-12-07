@@ -194,8 +194,30 @@ type AptSourcesFix struct {
 	Unreachable []AptUnreachable `json:"unreachable,omitempty"`
 	// Refused are third-party sources apt refused for naming a release
 	// their repository does not serve; absent from an older agent.
-	Refused     []AptRefused `json:"refused,omitempty"`
-	Fingerprint string       `json:"fingerprint"`
+	Refused []AptRefused `json:"refused,omitempty"`
+	// Unsigned are third-party sources apt would not read because it could
+	// not check their signature; absent from an older agent.
+	Unsigned    []AptUnsigned `json:"unsigned,omitempty"`
+	Fingerprint string        `json:"fingerprint"`
+}
+
+// AptUnsigned is a third-party source apt would not read for its
+// signature, the key apt asked for, and what a run does with it: "key"
+// (installs the vendor's key from KeyURL as KeyFile and points signed-by at
+// it), "off", or "" with WhyNot (internal/agent/packages_unsigned.go).
+type AptUnsigned struct {
+	URI      string   `json:"uri"`
+	Host     string   `json:"host"`
+	Suite    string   `json:"suite"`
+	Problem  string   `json:"problem"`
+	Keys     []string `json:"keys,omitempty"`
+	Why      string   `json:"why,omitempty"`
+	File     string   `json:"file,omitempty"`
+	SignedBy string   `json:"signed_by,omitempty"`
+	KeyURL   string   `json:"key_url,omitempty"`
+	KeyFile  string   `json:"key_file,omitempty"`
+	Action   string   `json:"action,omitempty"`
+	WhyNot   string   `json:"why_not,omitempty"`
 }
 
 // AptRefused is a third-party source apt refused, what its repository
@@ -436,6 +458,30 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 			clip(&r.WhyNot, 300)
 			if r.Action != "point" && r.Action != "off" {
 				r.Action = ""
+			}
+		}
+		if len(a.Unsigned) > 20 {
+			a.Unsigned = a.Unsigned[:20]
+		}
+		for i := range a.Unsigned {
+			u := &a.Unsigned[i]
+			clip(&u.URI, 500)
+			clip(&u.Host, 255)
+			clip(&u.Suite, 100)
+			clip(&u.Why, 500)
+			u.Keys = list(u.Keys, 10, 64)
+			clip(&u.File, 300)
+			clip(&u.SignedBy, 300)
+			clip(&u.KeyURL, 500)
+			clip(&u.KeyFile, 300)
+			clip(&u.WhyNot, 300)
+			switch u.Problem {
+			case "missing", "expired", "revoked", "weak", "unverified":
+			default:
+				u.Problem = "unverified"
+			}
+			if u.Action != "key" && u.Action != "off" {
+				u.Action = ""
 			}
 		}
 		if p := a.PGDG; p != nil {
