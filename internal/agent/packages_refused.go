@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -457,10 +456,8 @@ func (a *PackageApplier) fixRefused(ctx context.Context, r AptRefused, keep stri
 	if err := writeFileAtomic(path, pointRefused(orig, strings.HasSuffix(path, ".sources"), r), mode); err != nil {
 		return "", fmt.Errorf("could not write /etc/apt/%s: %w", r.File, err)
 	}
-	var b strings.Builder
-	_, err = a.Run(ctx, io.MultiWriter(&b, a.lw), aptEnv, "apt-get", append(append([]string{}, aptLock...),
-		"-q", "update")...)
-	if err != nil || stillRefused([]byte(b.String()), r) {
+	out, _, err := aptUpdate(ctx, a.Run, a.lw, append(append([]string{}, aptLock...), "-q", "update")...)
+	if err != nil || stillRefused(out, r) {
 		_ = writeFileAtomic(path, orig, mode)
 		return "", fmt.Errorf("apt still refused %s, so /etc/apt/%s was put back as it was", where, r.File)
 	}

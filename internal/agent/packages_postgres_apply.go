@@ -57,7 +57,7 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 	a.update(func(s *PackageRunStatus) {
 		s.Step, s.Message = "preflight", fmt.Sprintf("checking PostgreSQL %s %s can move to %s", from, name, to)
 	})
-	if code, err := a.Run(ctx, a.lw, aptEnv, "apt-get", append(append([]string{}, aptLock...), "-q", "update")...); err != nil || code != 0 {
+	if _, code, err := aptUpdate(ctx, a.Run, a.lw, append(append([]string{}, aptLock...), "-q", "update")...); err != nil || code != 0 {
 		return a.nothingChanged(fmt.Sprintf("apt-get update failed (exit %d%s), so the new packages cannot be "+
 			"installed; nothing was changed", code, errSuffix(err)))
 	}
@@ -438,10 +438,8 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 			return a.failWith("could not write /etc/apt/"+p.File+": "+err.Error(), RunOutcome{Changed: changedIf(done),
 				Why: err.Error()})
 		}
-		var b strings.Builder
-		code, err := a.Run(ctx, io.MultiWriter(&b, a.lw), aptEnv, "apt-get", append(append([]string{}, aptLock...),
-			"-q", "update")...)
-		if err != nil || code != 0 || pgdgRefused(b.String()) {
+		out, code, err := aptUpdate(ctx, a.Run, a.lw, append(append([]string{}, aptLock...), "-q", "update")...)
+		if err != nil || code != 0 || pgdgRefused(string(out)) {
 			_ = writeFileAtomic(path, orig, mode)
 			msg := fmt.Sprintf("apt.postgresql.org did not answer for %s, so /etc/apt/%s was put back as it was",
 				p.Want, p.File)
@@ -457,7 +455,7 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	if len(done) == 0 {
 		return a.nothingChanged("nothing could be moved; see the log below")
 	}
-	if _, err := a.Run(ctx, a.lw, aptEnv, "apt-get", append(append([]string{}, aptLock...), "-q", "update")...); err != nil {
+	if _, _, err := aptUpdate(ctx, a.Run, a.lw, append(append([]string{}, aptLock...), "-q", "update")...); err != nil {
 		fmt.Fprintln(a.lw, "argus: apt-get update: "+err.Error())
 	}
 	a.writeReportNow(ctx)
