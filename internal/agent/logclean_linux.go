@@ -80,7 +80,7 @@ func (p *linuxLogs) launch(ctx context.Context, planPath, unit string) error {
 }
 
 func (p *linuxLogs) active(unit string) bool {
-	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+	return unitActive(unit)
 }
 
 func (p *linuxLogs) bootID() string { return readBootID() }

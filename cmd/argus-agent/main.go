@@ -1363,6 +1363,14 @@ func runDaemon(args []string) int {
 			// to end, and SSH logins resume recording on the next agent, so
 			// a drain would only keep the logins waiting meanwhile.
 			_ = col.CloseWithin(updateDrain)
+		} else if systemStopping() {
+			// The server itself is going down, for a reboot or power-off:
+			// every session ends with it whatever the agent waits for, and
+			// the full drain only held the reboot up -- by half a minute on
+			// any server where someone was signed in, a release upgrade's
+			// reboot included. Seal promptly instead.
+			log.Info("the server is shutting down; ending sessions now", "drain", shutdownDrain)
+			_ = col.CloseWithin(shutdownDrain)
 		} else {
 			_ = col.Close()
 		}
@@ -1371,6 +1379,11 @@ func runDaemon(args []string) int {
 		return 0
 	}
 }
+
+// shutdownDrain is how long an agent stopped because the server is shutting
+// down waits for sessions before it disconnects them and seals their
+// recordings: long enough for the person at a terminal to read why.
+const shutdownDrain = 5 * time.Second
 
 // updateDrain is how long an agent restarting for an update waits for
 // sessions before it disconnects them and seals their recordings.

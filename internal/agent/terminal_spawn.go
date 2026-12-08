@@ -230,13 +230,12 @@ func spawnSystemd(a loginAccount, tty *os.File, actor string) (shellProc, error)
 		if code, ok := unitExitStatus(p.summary); ok {
 			p.code = code
 		}
-		out, _ := exec.Command("systemctl", "show", "--property=ExecMainCode,ExecMainStatus",
-			unit).Output()
+		out, _ := systemctl("show", "--property=ExecMainCode,ExecMainStatus", unit)
 		if code, ok := execMainStatus(string(out)); ok {
 			p.code = code
 		}
 		// A failed unit stays until this; a successful one is gone already.
-		_ = exec.Command("systemctl", "reset-failed", unit).Run()
+		_, _ = systemctl("reset-failed", unit)
 		_ = os.Remove(fifo)
 		close(p.done)
 	}()
@@ -245,7 +244,7 @@ func spawnSystemd(a loginAccount, tty *os.File, actor string) (shellProc, error)
 	// tracing attaches to, so the session cannot start without it.
 	deadline := time.Now().Add(10 * time.Second)
 	for p.pid == 0 && time.Now().Before(deadline) {
-		out, _ := exec.Command("systemctl", "show", "--property=MainPID", "--value", unit).Output()
+		out, _ := systemctl("show", "--property=MainPID", "--value", unit)
 		if n, _ := strconv.Atoi(strings.TrimSpace(string(out))); n > 0 {
 			p.pid = n
 			break
@@ -319,7 +318,7 @@ func (p *systemdProc) Release() error {
 // Abort stops the unit; its launcher never ran anything.
 func (p *systemdProc) Abort() {
 	_ = os.Remove(p.fifo)
-	_ = exec.Command("systemctl", "stop", "--no-block", p.unit).Run()
+	_, _ = systemctl("stop", "--no-block", p.unit)
 }
 
 func (p *systemdProc) Wait() int {
@@ -335,7 +334,7 @@ func (p *systemdProc) Summary() string {
 // Hangup stops the unit: SIGTERM and SIGHUP to everything in it, then
 // SIGKILL after its stop timeout, which is hangupWait.
 func (p *systemdProc) Hangup() {
-	_ = exec.Command("systemctl", "stop", "--no-block", p.unit).Run()
+	_, _ = systemctl("stop", "--no-block", p.unit)
 }
 
 // unitExitStatus reads the main process's status from the summary

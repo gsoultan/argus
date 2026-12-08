@@ -104,5 +104,5 @@ func (p unixFWPlatform) active(unit string) bool {
 	if !hostSystemd() {
 		return true
 	}
-	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+	return unitActive(unit)
 }

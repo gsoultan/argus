@@ -83,7 +83,7 @@ func (p *linuxDisks) launch(ctx context.Context, planPath, unit string) error {
 }
 
 func (p *linuxDisks) active(unit string) bool {
-	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+	return unitActive(unit)
 }
 
 func (p *linuxDisks) bootID() string { return readBootID() }

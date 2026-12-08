@@ -227,3 +227,33 @@ database. Use the container IP (`192.168.65.8:5432`) for anything that must be
 certain. Apple `container` networking also stalls intermittently, which produced
 `dial tcp ...: i/o timeout` refusals during the soak and cost two wrong
 diagnoses.
+
+## Hardening pass (2026-12-08): full disks, reboots, power cuts
+
+Each found by running the agent, not by reading it.
+
+- **A disk that filled mid-session sealed a TAMPERED recording.** `Chain.Emit`
+  advanced the head before the write, and the failed record's partial bytes
+  stayed on the file. Now the head moves only after a write succeeds and
+  `unwrite` truncates a partial record (any writer with Seek+Truncate).
+  `open` removes the file when even the header would not fit.
+- **A reboot waited the full 30 s drain** wherever someone was signed in.
+  When `systemctl is-system-running` says `stopping` (Windows: a Shutdown or
+  PreShutdown control) the drain is `shutdownDrain`, 5 s. Measured 31.5 s →
+  5.1 s with one open session.
+- **A failed `systemctl is-active` read as "helper gone".** While systemd
+  re-executes itself during a release upgrade the bus is briefly down, and
+  every follower (packages, disks, logs, firewall, wireguard) would settle a
+  still-running helper as interrupted and start a repair beside it.
+  `unitActive` counts only systemd printing inactive/failed/unknown as gone;
+  every systemctl on a waited-on path goes through `systemctl()`, bounded by
+  `unitQueryTimeout`.
+- **Writes that must survive a power cut** (`writePrivate`, `writeFileAtomic`,
+  `copyFile`) go through `WriteFileDurable`: fsync the file, rename, fsync the
+  directory. XFS in particular leaves an empty file behind an unsynced rename.
+- **The unit had systemd's default start limit**, so five fast failures left
+  the agent stopped for good. `StartLimitIntervalSec=0`, guarded by
+  `TestAgentUnitNeverGivesUpRestarting`.
+- **The tunnel reset its backoff after any connection**, so a control plane
+  dropping connections at once was redialled every second by every agent.
+  `afterSession` backs off unless the connection lasted `tunnelSettled`.

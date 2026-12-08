@@ -195,15 +195,38 @@ func runTunnel(ctx context.Context, cfg TunnelConfig, log *slog.Logger) {
 		}
 
 		lastRefusal = ""
-		backoff = time.Second
+		connected := time.Now()
 		for sess != nil {
 			sess = hold(ctx, sess, cfg, log, quicPort, quicFailed)
 		}
-		// A session that lasted is not a failure to back off from.
-		if !sleep(ctx, jitter(time.Second)) {
+		var wait time.Duration
+		wait, backoff = afterSession(time.Since(connected), backoff)
+		if !sleep(ctx, jitter(wait)) {
 			return
 		}
 	}
+}
+
+// tunnelSettled is how long a connection must last before its end is taken
+// as an ordinary end rather than as the control plane failing.
+const tunnelSettled = 30 * time.Second
+
+// afterSession is how long to wait before reconnecting once a connection
+// that lasted for lasted has ended, and the backoff to carry on with.
+//
+// A connection that lasted is not a failure to back off from: reconnect in a
+// second and start the backoff over. One that the control plane dropped
+// straight after accepting it -- overloaded as a whole fleet comes back from
+// its reboots, or a proxy that cuts the stream -- once reset the backoff all
+// the same, so every agent reconnected every second for as long as that went
+// on, and a fleet held the control plane down. Those back off like a failed
+// dial does.
+func afterSession(lasted, backoff time.Duration) (wait, next time.Duration) {
+	if lasted >= tunnelSettled {
+		return time.Second, time.Second
+	}
+	backoff = max(backoff, time.Second)
+	return backoff, min(backoff*2, 5*time.Minute)
 }
 
 // hold serves one session until it ends. On the HTTPS fallback it also tries
