@@ -21,6 +21,7 @@ import { assetsQuery, meQuery } from '~/lib/queries'
 import { useDecidesAlone } from '~/lib/selfApproval'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
+import { serverPicker } from '~/components/serverPicker'
 
 /**
  * Changing a server's firewall from its Firewall tab
@@ -415,7 +416,7 @@ export function LineForm({ value: l, onChange, ufw, policyId }: {
       {kind === 'server' && (
         <MultiSelect label="Servers" searchable placeholder="Pick servers"
           description="Their addresses as they report them; a server that moves is followed within the hour."
-          data={(assets ?? []).filter((a) => a.kind === 'server' || a.kind === 'workstation').map((a) => ({ value: a.id, label: a.hostname }))}
+          {...serverPicker((assets ?? []).filter((a) => a.kind === 'server' || a.kind === 'workstation'))}
           value={l.from.map((s) => s.value ?? '').filter(Boolean)}
           onChange={(vs) => setFrom(vs.map((value) => ({ kind: 'server', value })))} />
       )}

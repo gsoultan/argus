@@ -14,6 +14,7 @@ import {
 } from '~/lib/networks'
 import { assetsQuery } from '~/lib/queries'
 import { FS, SP } from '~/theme'
+import { serverPicker } from '~/components/serverPicker'
 
 /*
  * Server networks: WireGuard networks Argus sets up between servers through
@@ -223,7 +224,7 @@ function NetworkEditor({ n, taken, onClose }: { n: WGNetwork | null; taken: WGNe
           <Text size={FS.meta} c="dimmed">{SHAPE[shape].hint}</Text>
         </Stack>
         <MultiSelect label="Servers" placeholder="Pick two or more" searchable value={members.map((m) => m.assetId)} onChange={pick}
-          data={servers.map((s) => ({ value: s.id, label: s.hostname }))} maxValues={64} />
+          {...serverPicker(servers)} maxValues={64} />
         {members.length > 0 && (
           <Table withTableBorder>
             <Table.Thead><Table.Tr>

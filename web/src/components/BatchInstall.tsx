@@ -8,6 +8,7 @@ import type { BatchResult, SoftwareFile, SoftwareScript } from '~/lib/softwareAp
 import { useSoftwareBatch } from '~/lib/softwareQueries'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
+import { serverPicker } from '~/components/serverPicker'
 
 export type BatchTarget = { kind: 'script'; script: SoftwareScript } | { kind: 'file'; file: SoftwareFile }
 
@@ -77,7 +78,7 @@ export function BatchInstall({ target, onClose }: { target: BatchTarget; onClose
               data={[{ value: 'install', label: 'Install' }, { value: 'uninstall', label: 'Uninstall' }]} />
           )}
           <MultiSelect label="Servers" placeholder={options.length ? 'Pick servers' : 'No server can take this'} searchable
-            data={options.map((a) => ({ value: a.id, label: `${a.hostname}${isProductionAsset(a) ? ' (production)' : ''}` }))}
+            {...serverPicker(options, { suffix: (a) => isProductionAsset(a) ? ' (production)' : undefined })}
             value={ids} onChange={setIds} maxValues={100} />
           {v?.params.map((p) => (
             <ParamInput key={p.name} p={p} value={values[p.name]} onChange={(val) => setValues((x) => ({ ...x, [p.name]: val }))} />

@@ -19,6 +19,7 @@ import { TimeLeft } from '~/components/TimeLeft'
 import { expectFromRuns } from '~/lib/eta'
 import { canSee } from '~/lib/roles'
 import type { Database, DatabaseReplica, ReadEndpoint, ReadEndpointAsk, ReadEndpointChoice } from '~/types/domain'
+import { serverPicker } from '~/components/serverPicker'
 
 const MONO = { input: { fontFamily: 'var(--mantine-font-family-monospace)' } }
 
@@ -315,7 +316,7 @@ export function AskReplica({ database, replicas, onClose }: { database: Database
         <Select label="Replica server" placeholder={assets.isPending ? 'Reading servers…' : 'Pick a server'} searchable value={targetId} onChange={pick}
           description="An Argus server with the same Postgres major version installed and nothing of its own in it yet."
           nothingFoundMessage="No other servers"
-          data={options.map(({ a, why }) => ({ value: a.id, label: why ? `${assetName(a)} · ${why}` : assetName(a), disabled: Boolean(why) }))} />
+          {...serverPicker(options.map(({ a, why }) => ({ ...a, why })), { suffix: (a) => a.why ? ` · ${a.why}` : undefined, disabled: (a) => Boolean(a.why) })} />
         <Group grow align="flex-start">
           <TextInput label="Replica name" value={name} styles={MONO} error={nameError} maxLength={40}
             description={name && validReplicaName(name) ? `Role argus_repl_${name}, slot argus_replica_${name}` : undefined}

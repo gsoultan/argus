@@ -23,6 +23,7 @@ import { assetsQuery, meQuery } from '~/lib/queries'
 import { useDecidesAlone } from '~/lib/selfApproval'
 import { FS, SP } from '~/theme'
 import { TimeLeft } from '~/components/TimeLeft'
+import { serverPicker } from '~/components/serverPicker'
 
 export const Route = createFileRoute('/assets/firewall-policies/$policyId')({
   beforeLoad: ({ context }) => guard(context.queryClient, 'fleet'),
@@ -284,7 +285,7 @@ function TargetsCard({ p, admin }: { p: FirewallPolicy; admin: boolean }) {
               aria-label="Tag" />
           ) : (
             <Select style={{ flex: 1 }} searchable placeholder="Pick a server" value={value} onChange={setValue} aria-label="Server"
-              data={(assets ?? []).filter((a) => a.kind === 'server' || a.kind === 'workstation').map((a) => ({ value: a.id, label: a.hostname }))} />
+              {...serverPicker((assets ?? []).filter((a) => a.kind === 'server' || a.kind === 'workstation'))} />
           )}
           <Button disabled={!value?.trim()} loading={target.isPending} data-testid="policy-put-on"
             onClick={() => void notifyRun(() => target.mutateAsync({ add: kind === 'tag' ? { tag: value!.trim() } : { assetId: value! } }),

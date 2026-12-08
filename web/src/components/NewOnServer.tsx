@@ -6,6 +6,7 @@ import { lazy, Suspense, useState } from 'react'
 import { assetsQuery } from '~/lib/queries'
 import { FS } from '~/theme'
 import type { AddKind } from '~/components/AddChoose'
+import { serverPicker } from '~/components/serverPicker'
 
 const AddDatabase = lazy(() => import('~/components/DatabasesOnServer').then((m) => ({ default: m.AddDatabase })))
 
@@ -27,9 +28,7 @@ export function NewOnServer({ label, kind }: { label: string; kind: AddKind }) {
       <Button size="sm" leftSection={<IconPlus size={16} />} onClick={() => setPicking(true)}>{label}</Button>
       <Modal opened={picking} onClose={() => setPicking(false)} title={label} centered={!narrow} fullScreen={narrow}>
         <Stack gap="sm">
-          <Select label="On which server" searchable data={withAgent.map((a) => ({
-            value: a.id, label: `${a.hostname}${a.agentState === 'stale' ? ' (agent not heard from lately)' : ''}`,
-          }))} value={assetId} onChange={setAssetId} placeholder="Pick a server" data-autofocus />
+          <Select label="On which server" searchable {...serverPicker(withAgent, { suffix: (a) => a.agentState === 'stale' ? ' (agent not heard from lately)' : undefined })} value={assetId} onChange={setAssetId} placeholder="Pick a server" data-autofocus />
           <Text size={FS.micro} c="dimmed">
             Only servers with the Argus agent are listed: it creates it there as the engine’s admin, so no password is typed in.
           </Text>

@@ -30,6 +30,8 @@ import { ApproveOwn } from '~/components/ApproveOwn'
 import { impactOf } from '~/lib/changeApproval'
 import { levelName } from '~/lib/engines'
 import type { AccessRequest, DBLevel, DirectLogin, StatementAsk } from '~/types/domain'
+import { serverPicker } from '~/components/serverPicker'
+import { assetHostnameAside } from '~/lib/assetType'
 
 /**
  * Everything waiting on a person, in one place: logins straight to a server
@@ -663,14 +665,13 @@ function NewRequestModal({ opened, onClose, host, account }: {
     close()
   }
 
-  const assetOptions =
-    assets?.map((a) => ({
-      value: a.hostname,
-      label: `${a.hostname.split('.')[0]} — ${a.address}`,
-    })) ?? []
+  const picker = serverPicker(assets ?? [], {
+    value: (a) => a.hostname,
+    aside: (a) => `${assetHostnameAside(a) ? `${a.hostname} · ` : ''}${a.address}`,
+  })
   // A server you cannot open is not in your list, so the one you came from is
   // added by name. The control plane decides whether it exists.
-  if (host && !assetOptions.some((o) => o.value === host)) assetOptions.unshift({ value: host, label: host })
+  if (host && !picker.data.some((o) => o.value === host)) picker.data.unshift({ value: host, label: host })
 
   return (
     <Modal opened={opened} onClose={close} title="Ask for access" size="lg">
@@ -684,7 +685,7 @@ function NewRequestModal({ opened, onClose, host, account }: {
             searchable
             clearable
             maxDropdownHeight={240}
-            data={assetOptions}
+            {...picker}
             value={value.assetHostnames}
             onChange={(v) => set('assetHostnames', v)}
             onBlur={() => setTouched((t) => ({ ...t, assetHostnames: true }))}

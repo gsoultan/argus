@@ -13,6 +13,7 @@ import {
 import { assetsQuery, teamsQuery } from '~/lib/queries'
 import { FS, SP } from '~/theme'
 import { ServerNetwork } from './NetworksWireGuard'
+import { serverPicker } from '~/components/serverPicker'
 
 /*
  * The staff VPN, as an admin sets it up (internal/control/wg_staff.go): the
@@ -235,7 +236,7 @@ function SetUpStaff({ onClose }: { onClose: () => void }) {
         <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} />
         <Group grow align="flex-start">
           <Select label="Server" description="Devices connect to it; Argus sets up WireGuard and its firewall" searchable value={assetId}
-            onChange={setAssetId} data={servers.map((s) => ({ value: s.id, label: s.hostname }))} />
+            onChange={setAssetId} {...serverPicker(servers)} />
           <TextInput label="Its public address" description="A hostname or IPv4 address devices reach" placeholder="vpn.northwind.id"
             styles={mono} value={endpoint} onChange={(e) => setEndpoint(e.currentTarget.value)} />
         </Group>
