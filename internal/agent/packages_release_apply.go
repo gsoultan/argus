@@ -144,6 +144,9 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 			return a.fail(fmt.Sprintf("%s finished, but the server says it is on %s, not %s; look at %s",
 				info.Tool, orUnknown(now), info.Next, change.logFile()))
 		}
+		// Said where an agent coming back without this helper can read it:
+		// the tool finished, so a new os-release means a whole upgrade.
+		markReleaseToolDone(a.Plan.StateDir, a.Plan.ID)
 	}
 
 	// An upgrader that exited 0 can still leave a package unconfigured (a
@@ -375,13 +378,29 @@ func (a *PackageApplier) upgradeUbuntu(ctx context.Context, info *ReleaseInfo) e
 	// Which package dpkg failed on is only in the terminal log.
 	termLog := &tailer{files: ubuntuUpgradeLogs[1:], offsets: map[string]int64{}}
 	termLog.start()
+	env := releaseEnv
+	if dir := a.upgraderTmp(); dir != "" {
+		defer os.RemoveAll(dir)
+		env = append(append([]string{}, releaseEnv...), "TMPDIR="+dir)
+	}
 	var b bytes.Buffer
 	stop := a.follow(ctx, "upgrading", ubuntuUpgradeLogs)
-	code, err := a.Run(ctx, io.MultiWriter(&b, a.lw), releaseEnv, "do-release-upgrade",
+	code, err := a.Run(ctx, io.MultiWriter(&b, a.lw), env, "do-release-upgrade",
 		"-f", "DistUpgradeViewNonInteractive")
 	stop()
 	if err != nil {
 		return err
+	}
+	if why := distUpgradeRefused(b.Bytes()); why != "" {
+		// It refused before unpacking its upgrader, so before changing
+		// anything, and still exited 0. Said as itself: the run once ended
+		// on "it finished but the server is on the old release; look at
+		// main.log", a log this refusal never writes.
+		return &outcomeError{
+			msg: fmt.Sprintf("do-release-upgrade would not start, so the server is still on %s and nothing was "+
+				"changed. It said: %s", info.Current, why),
+			outcome: RunOutcome{Changed: ChangedNo, Why: why, Next: againSteps},
+		}
 	}
 	if code == 0 {
 		return nil
@@ -429,7 +448,10 @@ var (
 )
 
 // distUpgradeNoise are ERROR lines the upgrader logs on runs that go on fine.
-var distUpgradeNoise = []string{"failed to import AptClone", "view.abort called"}
+var distUpgradeNoise = []string{"failed to import AptClone", "view.abort called",
+	// Logged on every server without pciutils (most VMs and containers),
+	// ahead of the real reason, which it pushed out of the message.
+	"NvidiaDetection returned a error"}
 
 // distUpgradeFailure reads the upgrader's log for why it stopped: its last
 // few errors, and whether it gave up before upgrading anything. It gave up
@@ -662,4 +684,85 @@ func (p *Packages) settleRelease(ctx context.Context, st *PackageRunStatus) {
 		msg += ". " + strings.Join(more, ". ")
 	}
 	st.Message = msg
+}
+
+// distUpgradeCannotRun is what do-release-upgrade prints when it cannot run
+// the upgrader it fetched, which it does before changing anything.
+const distUpgradeCannotRun = "Can not run the upgrade"
+
+// distUpgradeRefused is why do-release-upgrade would not start the upgrade,
+// from its output, or "" when it did not refuse that way.
+func distUpgradeRefused(out []byte) string {
+	text := string(out)
+	i := strings.Index(text, distUpgradeCannotRun)
+	if i < 0 {
+		return ""
+	}
+	why := []string{distUpgradeCannotRun}
+	for _, line := range strings.Split(text[i+len(distUpgradeCannotRun):], "\n")[1:] {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			if len(why) > 1 {
+				break
+			}
+			continue
+		}
+		why = append(why, line)
+		if len(why) == 3 {
+			break
+		}
+	}
+	return strings.Join(why, ": ")
+}
+
+// upgraderTmp is a directory do-release-upgrade may run its upgrader from,
+// when /tmp would not let it, or "" to leave TMPDIR alone.
+//
+// It unpacks the new release's upgrader into a temporary directory and runs
+// it from there, and refuses outright when /tmp is mounted noexec -- which
+// the CIS benchmarks ask for, so on hardened servers every release upgrade
+// stopped at "Can not run the upgrade". The agent's state directory is on
+// /var, which those benchmarks leave executable; when it is not either, the
+// upgrader says so as before.
+func (a *PackageApplier) upgraderTmp() string {
+	if !mountedNoexec(os.TempDir()) {
+		return ""
+	}
+	base := a.Plan.StateDir
+	if base == "" || mountedNoexec(base) {
+		return ""
+	}
+	dir, err := os.MkdirTemp(base, "release-upgrader-")
+	if err != nil {
+		return ""
+	}
+	fmt.Fprintln(a.lw, "argus: "+os.TempDir()+" does not allow running programs, so the upgrader runs from "+dir)
+	return dir
+}
+
+// releaseToolDoneFile names the run whose upgrade tool finished: written,
+// flushed to disk, the moment do-release-upgrade or apt has finished and the
+// server says it is on the new release.
+//
+// os-release alone cannot say that. base-files, which carries it, is among
+// the first packages an upgrade unpacks, so a server that lost power part way
+// through the upgrade already reads as the new release. The agent that came
+// back took that for a finished upgrade and reported "upgraded, and the server
+// rebooted into it" on a server with hundreds of packages still on the old
+// release and sshd failing to start. Seen in a test with the plug pulled
+// while perl-base was being unpacked.
+const releaseToolDoneFile = "release-tool-done"
+
+func markReleaseToolDone(stateDir, id string) {
+	dir := filepath.Join(stateDir, packagesDir)
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	_ = WriteFileDurable(filepath.Join(dir, releaseToolDoneFile), []byte(id), 0o600)
+}
+
+// releaseToolDone reports whether run id's upgrade tool finished.
+func releaseToolDone(stateDir, id string) bool {
+	b, err := os.ReadFile(filepath.Join(stateDir, packagesDir, releaseToolDoneFile))
+	return err == nil && strings.TrimSpace(string(b)) == id
 }

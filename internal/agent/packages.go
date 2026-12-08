@@ -799,9 +799,15 @@ func (p *Packages) settle(ctx context.Context, st PackageRunStatus) PackageRunSt
 		if len(st.Upgraded) == 0 {
 			st.Message = "the reboot did not happen, so the server still needs one"
 		}
-	case st.Release != nil && versionIs(osRelease()["VERSION_ID"], st.Release.To):
+	case st.Release != nil && versionIs(osRelease()["VERSION_ID"], st.Release.To) &&
+		(!rebooted || releaseToolDone(p.StateDir, st.ID)):
 		// The helper went before it said how the upgrade ended, but the
-		// server is on the new release: the upgrade got there.
+		// server is on the new release: the upgrade got there. Across a
+		// reboot that needs the tool's own word as well: a server that lost
+		// power part way through already has the new os-release, and is
+		// part way between releases (releaseToolDoneFile). Without a
+		// reboot the repair below finishes whatever is left, and the
+		// unfinished-package guard holds the reboot until it has.
 		if rebooted {
 			p.settleRelease(ctx, &st)
 		} else {
