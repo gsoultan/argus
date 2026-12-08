@@ -838,21 +838,27 @@ func copyFile(from, to string, mode os.FileMode) error {
 		_ = out.Close()
 		return err
 	}
+	// Flushed before the rename: this is how a binary is put back, and a
+	// power cut must not leave an empty one where the agent was.
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, to)
+	if err := os.Rename(tmp, to); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(to))
+	return nil
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return WriteFileDurable(path, data, mode)
 }
 
 func mustJSON(v any) []byte {

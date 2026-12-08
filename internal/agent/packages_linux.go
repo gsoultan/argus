@@ -69,9 +69,7 @@ func (p *linuxPackages) launch(ctx context.Context, planPath, unit string) error
 }
 
 func (p *linuxPackages) active(unit string) bool {
-	// is-active exits 0 for active, activating, deactivating or reloading:
-	// the helper is still there.
-	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+	return unitActive(unit)
 }
 
 func (p *linuxPackages) repair(ctx context.Context) error {

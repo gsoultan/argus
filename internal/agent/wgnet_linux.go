@@ -48,7 +48,7 @@ func (p linuxWGNets) listSA(ctx context.Context, conn string) (string, error) {
 }
 
 func (p linuxWGNets) active(unit string) bool {
-	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+	return unitActive(unit)
 }
 
 /* ── The helper's operations, as root ───────────────────────────────────── */
@@ -157,7 +157,7 @@ func (linuxWGNetOps) removeConf(iface string) error {
 	if err != nil {
 		return err
 	}
-	_ = exec.Command("systemctl", "disable", "--quiet", "wg-quick@"+iface).Run()
+	_, _ = systemctl("disable", "--quiet", "wg-quick@"+iface)
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -172,7 +172,7 @@ func (linuxWGNetOps) up(ctx context.Context, iface string) error {
 		return err
 	}
 	// Up again after a restart.
-	_ = exec.Command("systemctl", "enable", "--quiet", "wg-quick@"+iface).Run()
+	_, _ = systemctl("enable", "--quiet", "wg-quick@"+iface)
 	return nil
 }
 
@@ -187,12 +187,13 @@ func (linuxWGNetOps) down(ctx context.Context, iface string) error {
 }
 
 func ufwActive() bool {
-	out, err := exec.Command("ufw", "status").Output()
+	out, err := quickOutput("ufw", "status")
 	return err == nil && strings.Contains(string(out), "Status: active")
 }
 
 func firewalldRunning() bool {
-	return exec.Command("firewall-cmd", "--state").Run() == nil
+	_, err := quickOutput("firewall-cmd", "--state")
+	return err == nil
 }
 
 func (linuxWGNetOps) openPort(ctx context.Context, port int) (bool, error) {
@@ -326,7 +327,7 @@ func (linuxWGNetOps) removeSwan(conn string) error {
 // connection and secret; a connection whose file went is unloaded.
 func (linuxWGNetOps) swanReload(ctx context.Context) error {
 	for _, unit := range []string{"strongswan", "strongswan-swanctl"} {
-		if exec.Command("systemctl", "cat", unit+".service").Run() == nil {
+		if _, err := systemctl("cat", unit+".service"); err == nil {
 			_ = wgRun(ctx, "systemctl", "enable", "--now", unit+".service")
 			break
 		}

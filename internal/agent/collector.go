@@ -746,7 +746,11 @@ func (c *Collector) open(m SessionStart) (*activeSession, error) {
 		},
 	})
 	if err != nil {
+		// Typically a full disk. The file holds at most part of a header and
+		// no session: left behind, every refused login on a full disk added
+		// another empty recording that no report would ever name.
 		_ = f.Close()
+		_ = os.Remove(path)
 		return nil, err
 	}
 

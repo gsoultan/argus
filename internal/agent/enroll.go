@@ -266,9 +266,5 @@ func (e *Enrollment) TLS() (*tls.Config, error) {
 // writePrivate writes a file only root can read, replacing it atomically so a
 // crash never leaves half a credential.
 func writePrivate(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return WriteFileDurable(path, data, 0o600)
 }

@@ -6,6 +6,12 @@ Documentation=https://github.com/gsoultan/argus
 # reboot never leaves a window where sessions are refused for the wrong reason.
 Before=sshd.service ssh.service
 After=network.target
+# Never give up restarting. With systemd's default start limit (5 starts in
+# 10s) and RestartSec=2s, an agent that fell over a few times in a row -- a
+# disk that was full at boot, a control plane that refused it at once after
+# a release upgrade -- was left stopped for good, and with it every SSH login
+# that is not break-glass, until someone reached the machine's console.
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec

@@ -92,18 +92,24 @@ func (c *Chain) emitLocked(line []byte) error {
 		return fmt.Errorf("chain is closed")
 	}
 
-	c.sum.Reset()
-	c.sum.Write(c.head[:])
-	c.sum.Write(line)
-	hex.Encode(c.head[:], c.sum.Sum(c.digest[:0]))
-
-	if _, err := c.w.Write(append(line, '\n')); err != nil {
+	if n, err := c.w.Write(append(line, '\n')); err != nil {
 		// Write failures are fatal by design: the caller is expected to
 		// terminate the session rather than let it continue unrecorded. An
 		// auditor asking "are all privileged sessions recorded?" needs that to
 		// be true without an asterisk.
+		//
+		// The head stays where it was and what part of the record reached
+		// the file is cut off again. Advancing first, as this once did, made
+		// a disk that filled mid-session seal a head over a record the file
+		// does not hold, and the recording then verified as TAMPERED: a false
+		// incident on exactly the day the disk was already the problem.
+		c.unwrite(n)
 		return fmt.Errorf("write record: %w", err)
 	}
+	c.sum.Reset()
+	c.sum.Write(c.head[:])
+	c.sum.Write(line)
+	hex.Encode(c.head[:], c.sum.Sum(c.digest[:0]))
 	c.lines++
 	c.bytes += int64(len(line)) + 1
 
@@ -116,6 +122,28 @@ func (c *Chain) emitLocked(line []byte) error {
 		c.tap(frame)
 	}
 	return nil
+}
+
+// truncater is a writer whose end can be cut back, as an *os.File's can.
+type truncater interface {
+	Seek(offset int64, whence int) (int64, error)
+	Truncate(size int64) error
+}
+
+// unwrite cuts the n bytes of a failed record off the end of the writer,
+// where it can, so the file ends at the last record the head covers.
+func (c *Chain) unwrite(n int) {
+	t, ok := c.w.(truncater)
+	if !ok || n <= 0 {
+		return
+	}
+	end, err := t.Seek(0, io.SeekCurrent)
+	if err != nil || end < int64(n) {
+		return
+	}
+	if t.Truncate(end-int64(n)) == nil {
+		_, _ = t.Seek(end-int64(n), io.SeekStart)
+	}
 }
 
 // Head returns the current chain head without closing.

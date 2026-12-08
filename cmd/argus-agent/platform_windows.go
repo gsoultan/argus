@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -31,6 +32,13 @@ const privilegedName = "an administrator (an elevated prompt)"
 
 // serviceStop is closed when the service manager asks the daemon to stop.
 var serviceStop = make(chan struct{})
+
+// shuttingDown is set when Windows itself is shutting down, not only the
+// service being stopped.
+var shuttingDown atomic.Bool
+
+// systemStopping reports whether Windows is shutting down or restarting.
+func systemStopping() bool { return shuttingDown.Load() }
 
 func stopRequests() <-chan struct{} {
 	sig := make(chan os.Signal, 1)
@@ -91,6 +99,7 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest,
 			case svc.Interrogate:
 				status <- r.CurrentStatus
 			case svc.Stop, svc.Shutdown, svc.PreShutdown:
+				shuttingDown.Store(r.Cmd != svc.Stop)
 				// Sealing open recordings can take a while: say so, or the
 				// service manager gives up on us.
 				status <- svc.Status{State: svc.StopPending, WaitHint: 70000}
