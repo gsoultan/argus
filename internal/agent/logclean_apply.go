@@ -260,7 +260,7 @@ func (c *LogCleaner) truncate(a LogAction) string {
 		if ok, _ := filepath.Match(glob, p); !ok || !hasString(c.Plan.Paths, glob) {
 			return "not under the rule's path"
 		}
-	} else if !underRoots(p, roots) {
+	} else if !underRoots(p, roots) && !c.underRulePath(a.Item, p) {
 		return "not where this kind of log is kept"
 	}
 	if why := c.plainFile(p); why != "" {
@@ -310,6 +310,21 @@ func (c *LogCleaner) truncate(a LogAction) string {
 	c.removed(LogRemoved{Path: p, Action: "truncated", Bytes: size, After: int64(len(tailBuf)),
 		Modified: fi.ModTime().UTC()})
 	return ""
+}
+
+// underRulePath is whether a live log outside the usual places is one the
+// rule's Also clean still names: an application's own log, as the scan
+// offered it. A path taken out of the rule is no longer emptied.
+func (c *LogCleaner) underRulePath(item, p string) bool {
+	if item != "active:"+p {
+		return false
+	}
+	for _, g := range c.Plan.Paths {
+		if ok, _ := filepath.Match(g, p); ok && ValidLogGlob(g) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *LogCleaner) removed(r LogRemoved) {

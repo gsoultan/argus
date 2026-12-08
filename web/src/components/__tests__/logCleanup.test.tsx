@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanable, diskFilling, diskPercent, LogsTab, manifestCsv, mountOf } from '~/components/server/LogsTab'
+import { cleanable, cleanSays, diskFilling, diskPercent, LogsTab, manifestCsv, mountOf } from '~/components/server/LogsTab'
 import { LogCleanupSettings } from '~/components/LogCleanupSettings'
 import type { LogCleanupPolicy, LogRun, LogsView } from '~/lib/live'
 import { theme } from '~/theme'
@@ -257,5 +257,24 @@ describe('LogCleanupSettings', () => {
     renderWith(<LogCleanupSettings canEdit={false} />)
     expect(((await screen.findByLabelText('Servers tagged')) as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByRole('button', { name: 'Add rule' })).toBeNull()
+  })
+})
+
+// The confirm said "These files are removed for good" of an application's
+// live log too, which is emptied in place and stays. It now says which.
+describe('cleanSays', () => {
+  const items = view().report!.items
+  const appLog = { key: 'active:/srv/billing/logs/customers.log', kind: 'active', title: '/srv/billing/logs/customers.log',
+    root: '/srv/billing/logs/customers.log', bytes: 6 * GB, count: 1 }
+  it('says old files are removed for good', () => {
+    expect(cleanSays(items.filter((it) => it.kind === 'rotated'))).toMatch(/^These files are removed for good/)
+  })
+  it('says a live log is emptied, never deleted', () => {
+    const s = cleanSays([appLog])
+    expect(s).toMatch(/emptied in place, never deleted/)
+    expect(s).not.toMatch(/removed for good/)
+  })
+  it('says both when both are picked', () => {
+    expect(cleanSays([items[1]!, appLog])).toMatch(/^Old files are removed for good\. Logs still being written are emptied/)
   })
 })
