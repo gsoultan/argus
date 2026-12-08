@@ -19,6 +19,7 @@ import {
 import { usePreview } from '~/components/DatabaseExtensions'
 import { StreamingReplicas } from '~/components/DatabaseStreamingReplicas'
 import { isLogCDC, isMSCDC, type CDCSlot, type Database } from '~/types/domain'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 Logical replication: what this database publishes and what it subscribes to.
@@ -712,12 +713,12 @@ function ConnFields({ conn, setConn, note }: { conn: ConnInfo; setConn: (c: Conn
   return (
     <>
       <Group grow mt="sm" align="flex-start">
-        <TextInput size="xs" label="Publisher host" value={conn.host} onChange={(e) => setConn({ ...conn, host: e.currentTarget.value })} placeholder="eu-db-01.internal" style={{ flex: 3 }} />
+        <TextInput size="xs" label="Publisher host" value={conn.host} onChange={(e) => setConn({ ...conn, host: e.currentTarget.value })} placeholder="eu-db-01.internal" style={{ flex: 3 }} {...NOT_A_SIGN_IN} />
         <NumberInput size="xs" label="Port" value={conn.port ?? 5432} min={1} max={65535} onChange={(v) => setConn({ ...conn, port: typeof v === 'number' ? v : 5432 })} style={{ flex: 1 }} />
-        <TextInput size="xs" label="Database" value={conn.dbname} onChange={(e) => setConn({ ...conn, dbname: e.currentTarget.value })} style={{ flex: 2 }} />
+        <TextInput size="xs" label="Database" value={conn.dbname} onChange={(e) => setConn({ ...conn, dbname: e.currentTarget.value })} style={{ flex: 2 }} {...NOT_A_SIGN_IN} />
       </Group>
       <Group grow mt="xs" align="flex-start">
-        <TextInput size="xs" label="User" value={conn.user} onChange={(e) => setConn({ ...conn, user: e.currentTarget.value })} autoComplete="off" />
+        <TextInput size="xs" label="User" value={conn.user} onChange={(e) => setConn({ ...conn, user: e.currentTarget.value })} {...NOT_A_SIGN_IN} />
         <PasswordInput size="xs" label="Password" value={conn.password ?? ''} onChange={(e) => setConn({ ...conn, password: e.currentTarget.value })} autoComplete="new-password" />
         <Select size="xs" label="SSL" data={['require', 'verify-ca', 'verify-full', 'prefer', 'disable']} value={conn.sslmode ?? 'require'} onChange={(v) => setConn({ ...conn, sslmode: v ?? 'require' })} />
       </Group>

@@ -14,6 +14,7 @@ import {
   MY_COMMON, MY_PRIVILEGES, myKey, myName, myRef, outOfReach, sameAccount, sortAccounts, throughRoles,
   type MyAccount, type MyAccounts,
 } from '~/lib/mysqlAccess'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 Accounts, roles and privileges for one MySQL or MariaDB database. Accounts
@@ -359,9 +360,9 @@ function AccountForm({ admin, account, role, roles, flavor, canRoles, onCancel, 
     <ScrollArea style={{ flex: 1 }} type="auto">
       <Box p="md" maw={640}>
         <Group gap="sm" align="flex-end">
-          <TextInput size="xs" label={role ? 'Role name' : 'User name'} value={user} disabled={!!account} onChange={(e) => setUser(e.currentTarget.value)} w={240} />
+          <TextInput size="xs" label={role ? 'Role name' : 'User name'} value={user} disabled={!!account} onChange={(e) => setUser(e.currentTarget.value)} w={240} {...NOT_A_SIGN_IN} />
           {!(role && flavor === 'mariadb') && (
-            <TextInput size="xs" label={role ? 'Host' : 'Signs in from'} value={host} disabled={!!account || role} onChange={(e) => setHost(e.currentTarget.value)} w={200}
+            <TextInput size="xs" label={role ? 'Host' : 'Signs in from'} value={host} disabled={!!account || role} onChange={(e) => setHost(e.currentTarget.value)} w={200} {...NOT_A_SIGN_IN}
               description={role ? undefined : '% anywhere; localhost; an address, or a pattern like 10.0.%'} />
           )}
         </Group>

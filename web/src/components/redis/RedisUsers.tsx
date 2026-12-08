@@ -16,6 +16,7 @@ import {
 import { dataOf, type ChangeAnswer } from '~/components/redis/useRedisChange'
 import { LoginResult, TestSignIn } from '~/components/redis/RedisNetwork'
 import type { RedisLoginResult } from '~/lib/redisManage'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 The server's own Redis users (ACL), for the applications that sign in to it,
@@ -201,7 +202,7 @@ function UserForm({ s, user, existing, onClose, onSave }: {
   return (
     <Drawer opened onClose={onClose} position="right" size="lg" title={create ? 'New Redis user' : `Edit ${user!.name}`}>
       <Stack gap="md">
-        {create && <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} error={name ? nameErr : undefined} styles={{ input: { fontFamily: 'var(--font-mono)' } }} placeholder="checkout-api" />}
+        {create && <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} error={name ? nameErr : undefined} styles={{ input: { fontFamily: 'var(--font-mono)' } }} placeholder="checkout-api" {...NOT_A_SIGN_IN} />}
         <Switch label={on ? 'On: can sign in' : 'Off: nobody can sign in as it; signed-in clients stay'} checked={on} onChange={(e) => setOn(e.currentTarget.checked)} />
 
         <Stack gap={SP.cozy}>
@@ -255,7 +256,7 @@ function UserForm({ s, user, existing, onClose, onSave }: {
             <Select size="xs" placeholder="Start from…" w={200} data={USER_TEMPLATES.map((t) => ({ value: t.id, label: t.label }))}
               onChange={(id) => { const t = USER_TEMPLATES.find((x) => x.id === id); if (t) setRules(t.rules.join(' ')) }} aria-label="Rule template" />
           </Group>
-          <Textarea value={rules} onChange={(e) => setRules(e.currentTarget.value)} autosize minRows={2} error={rulesErr ?? undefined}
+          <Textarea value={rules} onChange={(e) => setRules(e.currentTarget.value)} {...NOT_A_SIGN_IN} autosize minRows={2} error={rulesErr ?? undefined}
             styles={{ input: { fontFamily: 'var(--font-mono)', fontSize: 12.5 } }} aria-label="ACL rules"
             description="Key patterns (~cart:* or %R~cache:*), channels (&orders:*), then commands and categories (+@read -@dangerous). Replaces what it has." />
           <RulesWords rules={ruleList} />

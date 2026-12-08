@@ -15,6 +15,7 @@ import {
 } from '~/lib/rabbitUsers'
 import { FS } from '~/theme'
 import type { Database } from '~/types/domain'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 The users that applications sign in to RabbitMQ with on this vhost: what each
@@ -241,7 +242,7 @@ function NewRabbitUser({ vhost, names, existing, narrow, change, onClose, onMade
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg" style={{ gridTemplateColumns: narrow ? undefined : 'minmax(0,1fr) 340px' }}>
         <Stack gap="sm">
           <SimpleGrid cols={2} spacing="sm">
-            <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} styles={MONO} placeholder="invoices-app" data-autofocus error={nameErr ?? undefined} />
+            <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} styles={MONO} placeholder="invoices-app" data-autofocus error={nameErr ?? undefined} {...NOT_A_SIGN_IN} />
             <Stack gap={4}>
               <Text size={FS.meta} fw={500}>Tags</Text>
               <SegmentedControl size="xs" value={tag} onChange={setTag} data={TAGS} />

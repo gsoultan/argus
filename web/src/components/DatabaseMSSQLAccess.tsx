@@ -11,6 +11,7 @@ import { serverTime } from '~/lib/objectFacts'
 import {
   AdminRefused, PanelFrame, type Admin, type AdminFailure, type AdminOp, type AdminPanelProps,
 } from '~/components/DatabaseAdmin'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 SQL Server logins and access for one database, the way SSMS's Security folder
@@ -566,7 +567,7 @@ function UserForm({ admin, user, roles, logins, onCancel, onDone }: {
   return (
     <ScrollArea style={{ flex: 1 }} type="auto">
       <Box p="md" maw={640}>
-        <TextInput size="xs" label={editing ? 'Name' : 'User name'} value={name} onChange={(e) => setName(e.currentTarget.value)} w={320}
+        <TextInput size="xs" label={editing ? 'Name' : 'User name'} value={name} onChange={(e) => setName(e.currentTarget.value)} w={320} {...NOT_A_SIGN_IN}
           description={editing ? 'Renaming keeps its login, permissions and what it owns' : undefined} />
         {!editing && (
           <>
@@ -620,7 +621,7 @@ function RoleForm({ admin, role, roles, onCancel, onDone }: {
   return (
     <ScrollArea style={{ flex: 1 }} type="auto">
       <Box p="md" maw={640}>
-        <TextInput size="xs" label="Role name" value={name} onChange={(e) => setName(e.currentTarget.value)} w={320} />
+        <TextInput size="xs" label="Role name" value={name} onChange={(e) => setName(e.currentTarget.value)} w={320} {...NOT_A_SIGN_IN} />
         {!role && (
           <MultiSelect size="xs" mt="sm" label="Itself a member of" searchable w={480} data={roles} value={memberOf} onChange={setMemberOf}
             description="Optional: its members also hold what these roles hold" />

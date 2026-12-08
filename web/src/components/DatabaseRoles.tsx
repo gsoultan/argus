@@ -11,6 +11,7 @@ import {
   AdminRefused, PanelFrame, ident, literal, type Admin, type AdminFailure, type AdminOp, type AdminPanelProps,
 } from '~/components/DatabaseAdmin'
 import type { DBLevel } from '~/types/domain'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 Roles and privileges, the way pgAdmin manages them: every role on the server,
@@ -733,7 +734,7 @@ function RoleForm({ admin, role, roles, onCancel, onDone }: {
       <Box p="md" maw={680}>
         <Group grow align="flex-start">
           <TextInput size="xs" label={editing ? 'Name (change to rename)' : 'Name'} value={name} onChange={(e) => setName(e.currentTarget.value)}
-            placeholder="hermod" autoComplete="off" disabled={editing && role!.helper} data-autofocus />
+            placeholder="hermod" {...NOT_A_SIGN_IN} name="role-name" disabled={editing && role!.helper} data-autofocus />
           <Switch size="sm" mt={22} label="Can log in" checked={login} onChange={(e) => setLogin(e.currentTarget.checked)} disabled={editing && role!.helper} />
         </Group>
         {login && (
@@ -742,7 +743,7 @@ function RoleForm({ admin, role, roles, onCancel, onDone }: {
               value={password} onChange={(e) => { setPassword(e.currentTarget.value); if (e.currentTarget.value) setNoPassword(false) }} autoComplete="new-password"
               description="Sent to the server only as a SCRAM verifier; never recorded" />
             <TextInput size="xs" label="Password works until" placeholder="never (e.g. 2027-01-31)" value={until} onChange={(e) => setUntil(e.currentTarget.value)}
-              description="A date, or a date and time with UTC" />
+              description="A date, or a date and time with UTC" {...NOT_A_SIGN_IN} name="valid-until" spellCheck={false} />
           </Group>
         )}
         {editing && role!.hasPassword && (
@@ -750,11 +751,11 @@ function RoleForm({ admin, role, roles, onCancel, onDone }: {
             onChange={(e) => { setNoPassword(e.currentTarget.checked); if (e.currentTarget.checked) setPassword('') }} />
         )}
         <Group grow align="flex-start" mt="sm">
-          <NumberInput size="xs" label="Connections at once" placeholder="no limit" min={0} max={100000} value={limit} onChange={(v) => setLimit(v === '' ? '' : Number(v))} />
-          <TextInput size="xs" label="Description" value={comment} onChange={(e) => setComment(e.currentTarget.value)} placeholder="What uses this role" />
+          <NumberInput size="xs" label="Connections at once" placeholder="no limit" min={0} max={100000} value={limit} onChange={(v) => setLimit(v === '' ? '' : Number(v))} {...NOT_A_SIGN_IN} />
+          <TextInput size="xs" label="Description" value={comment} onChange={(e) => setComment(e.currentTarget.value)} placeholder="What uses this role" {...NOT_A_SIGN_IN} />
         </Group>
         {!editing && (
-          <MultiSelect size="xs" mt="sm" label="Member of" description="It holds what these roles hold" data={groups} value={memberOf} onChange={setMemberOf} searchable clearable />
+          <MultiSelect size="xs" mt="sm" label="Member of" description="It holds what these roles hold" data={groups} value={memberOf} onChange={setMemberOf} searchable clearable {...NOT_A_SIGN_IN} />
         )}
         <Text size={FS.meta} fw={600} mt="md">What it may do on the server</Text>
         {FLAGS.map((f) => (
