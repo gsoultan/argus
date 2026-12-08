@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -532,10 +531,8 @@ func (a *PackageApplier) fixUnsigned(ctx context.Context, r AptUnsigned, keep st
 	}
 	fmt.Fprintf(a.lw, "argus: installed %s's signing key from %s as %s\n", r.Host, r.KeyURL, r.KeyFile)
 	a.update(func(s *PackageRunStatus) { s.Message = "asking apt to read " + r.Host + " with its new key" })
-	var b strings.Builder
-	_, err = a.Run(ctx, io.MultiWriter(&b, a.lw), aptEnv, "apt-get", append(append([]string{}, aptLock...),
-		"-q", "update")...)
-	if err != nil || stillUnsigned([]byte(b.String()), r) {
+	out, _, err := aptUpdate(ctx, a.Run, a.lw, append(append([]string{}, aptLock...), "-q", "update")...)
+	if err != nil || stillUnsigned(out, r) {
 		putBack()
 		return "", fmt.Errorf("apt still could not check %s's signature with the key from %s, so the key and "+
 			"/etc/apt/%s were put back as they were", r.Host, r.KeyURL, r.File)

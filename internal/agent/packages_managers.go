@@ -130,34 +130,34 @@ var aptEnv = []string{"DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l", "N
 var aptLock = []string{"-o", "DPkg::Lock::Timeout=120"}
 
 func (aptManager) refresh(ctx context.Context, run cmdRunner, log io.Writer) error {
-	var b bytes.Buffer
-	w := io.Writer(&b)
-	if log != nil {
-		w = io.MultiWriter(&b, log)
-	}
-	code, err := run(ctx, w, aptEnv, "apt-get", append(append([]string{}, aptLock...), "-q", "update")...)
+	// A mirror caught mid-sync is run again before anything is read from it
+	// (packages_apt_retry.go): out is the last run's alone.
+	out, code, err := aptUpdate(ctx, run, log, append(append([]string{}, aptLock...), "-q", "update")...)
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		if why := aptLockHeld(b.Bytes(), procCmdline); why != "" {
+		if why := aptLockHeld(out, procCmdline); why != "" {
 			return errors.New(why)
 		}
 		// Third parties' sources apt refused, the rest read: a warning
 		// that says what each repository serves (packages_refused.go).
-		if onlyThirdPartyRefused(b.Bytes()) {
-			return &unreachableError{sources: aptUnreachable(b.Bytes()), refused: aptRefused(ctx, b.Bytes(), osRelease()),
-				unsigned: aptUnsigned(b.Bytes())}
+		if onlyThirdPartyRefused(out) {
+			return &unreachableError{sources: aptUnreachable(out), refused: aptRefused(ctx, out, osRelease()),
+				unsigned: aptUnsigned(out)}
 		}
-		if why := aptMissingRelease(b.Bytes(), osRelease()); why != "" {
+		if why := aptMissingRelease(out, osRelease()); why != "" {
 			return errors.New(why)
 		}
-		if why := aptMirrorFailed(b.Bytes()); why != "" {
+		if why := aptStillSyncing(out); why != "" {
 			return errors.New(why)
 		}
-		return fmt.Errorf("apt-get update failed (exit %d): %s", code, aptError(b.Bytes()))
+		if why := aptMirrorFailed(out); why != "" {
+			return errors.New(why)
+		}
+		return fmt.Errorf("apt-get update failed (exit %d): %s", code, aptError(out))
 	}
-	return aptFetchFailed(b.Bytes())
+	return aptFetchFailed(out)
 }
 
 // reAptLock reads apt's refusal to run beside another apt:

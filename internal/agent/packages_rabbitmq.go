@@ -177,7 +177,7 @@ func (a *PackageApplier) applyPrepareRabbitMQ(ctx context.Context) PackageRunSta
 		args := append(append([]string{"install", "-y", "--only-upgrade",
 			"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}, aptLock...),
 			"rabbitmq-server")
-		if code, err := a.Run(ctx, a.lw, aptEnv, "apt-get", "update"); err != nil || code != 0 {
+		if _, code, err := aptUpdate(ctx, a.Run, a.lw, "update"); err != nil || code != 0 {
 			return nothing(fmt.Sprintf("apt-get update failed after adding %s (exit %d%s); RabbitMQ was not touched",
 				rabbitMQPPA, code, errSuffix(err)))
 		}
