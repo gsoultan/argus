@@ -294,7 +294,15 @@ or `deb.debian.org`).
 
 A run cut off part way (power, a person stopping the unit) is marked
 interrupted, says the server may be between releases, and the package
-manager is repaired as for any interrupted update. A run that goes quiet for
+manager is repaired as for any interrupted update. That holds even when the
+server already reports the new release: `/etc/os-release` changes early in an
+upgrade, so after a reboot Argus calls the upgrade done only if the upgrader
+itself had finished. The next check lists what is still waiting for the new
+release; install those updates before anything else.
+
+On a server whose `/tmp` is mounted `noexec`, as the CIS benchmarks ask,
+`do-release-upgrade` cannot run its upgrader from there; Argus runs it from a
+directory under `/var/lib/argus` instead. A run that goes quiet for
 eight hours is marked interrupted by the control plane; a late report from
 the agent still lands as the real outcome.
 

@@ -172,3 +172,27 @@ zypper only through unit tests.
   `argus-<host>.asc`, repoints signed-by, runs apt update, and puts key and
   entry back if apt still refuses. The run's audit entry names host, key URL
   and key file (`aptSourcesWhat`).
+
+## Tried for real: 22.04 → 24.04 in a systemd container (2026-12-08)
+
+Ubuntu 22.04 with systemd as PID 1 in a privileged container, the agent under
+its packaged unit, a run started through `Packages.Handle`, the reboot played
+by restarting the container with a fresh boot id bind-mounted over
+`/proc/sys/kernel/random/boot_id`. Clean run: about 2.5 minutes, settled done
+on the new boot. Agent SIGKILLed nine times mid-upgrade: the helper went on,
+settled done. Not enough room in /var/cache/apt/archives: refused before any
+change, said so.
+
+- **/tmp mounted noexec** (CIS) made do-release-upgrade print "Can not run the
+  upgrade" and exit 0; the run ended on "finished, but the server says 22.04;
+  look at main.log", a log that refusal never writes. The upgrader now runs
+  with TMPDIR under the state dir when /tmp is noexec (`upgraderTmp`), and the
+  refusal is quoted (`distUpgradeRefused`).
+- **Power cut mid-upgrade read as success.** base-files is unpacked early, so
+  os-release named 24.04 on a half-upgraded server (packages `ri`, sshd
+  failing), and settle took that for done. Across a reboot, a new os-release
+  now counts only with `release-tool-done` naming the run, which the helper
+  writes (durably) once the tool finished and the version checked. Without
+  it: interrupted, part way, repaired; the next check lists what is left
+  (112 updates) and blocks another release upgrade until they are in.
+- The upgrader's "NvidiaDetection returned a error" (no lspci) is noise.
