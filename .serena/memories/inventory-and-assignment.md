@@ -190,3 +190,7 @@ A label only: nothing that decides whether a session opens reads it, and
 sessions, grants and the audit chain keep naming the hostname. The hostname
 stays a DNS name; the form says so and points at the alias. An existing
 asset with no login accounts can still be edited (Save used to stay grey).
+Every picker that chooses a server (Select/MultiSelect) spreads
+`serverPicker()` from `web/src/components/serverPicker.tsx`: the alias as the
+option, the hostname under it, search matching both. A new server picker uses
+it rather than mapping `label: a.hostname`.

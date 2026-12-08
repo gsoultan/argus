@@ -15,6 +15,7 @@ import {
 import { assetsQuery } from '~/lib/queries'
 import { MakeAWSVPN, useAWSManage } from './NetworksCloudVPN'
 import { FS, SP } from '~/theme'
+import { serverPicker } from '~/components/serverPicker'
 
 /*
  * IPsec links from an Argus server to a cloud VPN gateway or an office
@@ -178,7 +179,7 @@ function LinkEditor({ l, onClose }: { l: IPsecLink | null; onClose: () => void }
         </Alert>
         <TextInput label="Name" placeholder="Jakarta office to AWS" value={name} onChange={(e) => setName(e.currentTarget.value)} maxLength={80} />
         <Select label="This side's gateway" description="The Argus server strongSwan runs on" searchable value={assetId} onChange={setAssetId}
-          data={servers.map((s) => ({ value: s.id, label: s.hostname }))} />
+          {...serverPicker(servers)} />
         <TextInput label="Other end" description="The cloud tunnel's outside address, or the office firewall's public address" placeholder="52.1.2.3"
           value={peer} onChange={(e) => setPeer(e.currentTarget.value)} styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }} />
         <Group grow align="flex-start">

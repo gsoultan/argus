@@ -6,6 +6,7 @@ import { RoleNeedsUpdate } from '~/components/cloud/StorageActions'
 import { cloudAccountsQuery, cloudItemsQuery, roleLacks } from '~/lib/cloud'
 import { assetsQuery } from '~/lib/queries'
 import { FS } from '~/theme'
+import { serverPicker } from '~/components/serverPicker'
 
 /*
  * Making the AWS end of an IPsec link (internal/control/cloud_vpn_routes.go).
@@ -77,7 +78,7 @@ export function MakeAWSVPN({ onClose }: { onClose: () => void }) {
           label: `${v.resource.name} · ${v.resource.size ?? ''} · ${v.accountName}, ${v.resource.region}` }))} />
       <Group grow align="flex-start">
         <Select label="Your server" description="The Argus server strongSwan runs on" searchable value={assetId} onChange={setAssetId}
-          data={servers.map((s) => ({ value: s.id, label: s.hostname }))} />
+          {...serverPicker(servers)} />
         <TextInput label="Its public address" description="As AWS sees it; behind NAT, the NAT's" placeholder="36.72.1.9" styles={mono}
           value={address} onChange={(e) => setAddress(e.currentTarget.value)} error={addressError} />
       </Group>

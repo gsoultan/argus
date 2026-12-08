@@ -24,6 +24,7 @@ import {
 } from '~/lib/sessions'
 import type { Asset } from '~/types/domain'
 import { assetShortName } from '~/lib/assetType'
+import { serverPicker } from '~/components/serverPicker'
 import { FS } from '~/theme'
 
 /** Each way in, said the way a person would pick it. */
@@ -91,7 +92,7 @@ export function ConnectPanel({ hostname, initialPrincipal, initialWay, autoOpen 
           nothingFoundMessage="You have nothing by that name"
           value={target}
           onChange={setTarget}
-          data={assets?.map((a) => ({ value: a.hostname, label: a.alias ? `${a.alias} (${a.hostname})` : a.hostname })) ?? []}
+          {...serverPicker(assets ?? [], { value: (a) => a.hostname })}
         />
       )}
       {target && !asset && <Text size={FS.meta} c="dimmed">Loading your accounts…</Text>}
