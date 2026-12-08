@@ -908,6 +908,22 @@ func (a *API) agentOf(ctx context.Context, host string) (string, error) {
 	return a.store.AgentNameFor(ctx, host)
 }
 
+// agentAndName is what a one-off request to host's agent needs: the name the
+// agent goes by, which the grant names and its tunnel is found under (see
+// agentOf), and the server as a person reads it, its alias first when it has
+// one. A server added under its full name, ip-10-0-2-211.example.internal,
+// whose agent enrolled as ip-10-0-2-211 is reached under the short one.
+func (a *API) agentAndName(ctx context.Context, host string) (agent, shown string, err error) {
+	shown = host
+	if a.store != nil {
+		if alias := a.store.AliasFor(ctx, host); alias != "" {
+			shown = alias + " (" + host + ")"
+		}
+	}
+	agent, err = a.agentOf(ctx, host)
+	return agent, shown, err
+}
+
 // agentTerminalService is the agent's name for it; see agent.TerminalService.
 const agentTerminalService = "terminal"
 

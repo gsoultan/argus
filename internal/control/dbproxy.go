@@ -148,7 +148,12 @@ func (a *API) askDBProxy(ctx context.Context, actor, hostname string, op tunnel.
 	if a.Tunnels == nil || a.Tunnels.GrantKey == nil {
 		return none, "failed", "this control plane cannot reach agents: set signing_secret"
 	}
-	g := tunnel.NewGrant(actor, hostname, "dbproxy", "")
+	// Under the agent's own name; see askCreate.
+	agentHost, shown, err := a.agentAndName(ctx, hostname)
+	if err != nil {
+		return none, "failed", "could not find the agent on " + shown + ": " + err.Error()
+	}
+	g := tunnel.NewGrant(actor, agentHost, "dbproxy", "")
 	g.Service = tunnel.DBProxyService
 	g.DBProxy = &op
 	tok, err := tunnel.SignGrant(a.Tunnels.grantKeyFor(ctx), g)
@@ -157,16 +162,17 @@ func (a *API) askDBProxy(ctx context.Context, actor, hostname string, op tunnel.
 	}
 	octx, cancel := context.WithTimeout(ctx, dbproxyWait)
 	defer cancel()
-	st, open, err := a.Tunnels.OpenWith(octx, hostname, tunnel.Header{Service: g.Service, Grant: tok})
+	st, open, err := a.Tunnels.OpenWith(octx, agentHost, tunnel.Header{Service: g.Service, Grant: tok})
 	switch {
 	case errors.Is(err, ErrNoTunnel):
-		return none, "offline", "the agent on " + hostname + " is not connected; the database proxy needs it"
+		return none, "offline", "Argus cannot reach the agent on " + shown + " right now, and the database proxy needs it. " +
+			"Check the server's Agent tab; once it shows connected, try again"
 	case tunnel.IsRefused(err) && strings.Contains(open.Error, "unknown service"):
-		return none, "unsupported", "the agent on " + hostname + " is too old to run a database proxy; update it from the server's Agent tab"
+		return none, "unsupported", "the agent on " + shown + " is too old to run a database proxy; update it from the server's Agent tab"
 	case tunnel.IsRefused(err):
 		return none, "failed", open.Error
 	case err != nil:
-		return none, "failed", agentUnreachable(hostname, err)
+		return none, "failed", agentUnreachable(shown, err)
 	}
 	defer st.Close()
 	stop := context.AfterFunc(octx, func() { _ = st.Close() })

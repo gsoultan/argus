@@ -527,7 +527,14 @@ func (a *API) askCreate(ctx context.Context, actor, hostname string, c tunnel.Gr
 	if a.Tunnels == nil || a.Tunnels.GrantKey == nil {
 		return none, "failed", "this control plane cannot reach agents: set signing_secret"
 	}
-	g := tunnel.NewGrant(actor, hostname, "create", "")
+	// The agent is asked under its own name, which is not hostname when the
+	// server was added under its full name or renamed: asked under hostname
+	// it read as not connected while it was, and only creating failed.
+	agentHost, shown, err := a.agentAndName(ctx, hostname)
+	if err != nil {
+		return none, "failed", "could not find the agent on " + shown + ": " + err.Error()
+	}
+	g := tunnel.NewGrant(actor, agentHost, "create", "")
 	g.Service = tunnel.CreateServiceFor(c)
 	g.Create = &c
 	tok, err := tunnel.SignGrant(a.Tunnels.grantKeyFor(ctx), g)
@@ -536,19 +543,20 @@ func (a *API) askCreate(ctx context.Context, actor, hostname string, c tunnel.Gr
 	}
 	octx, cancel := context.WithTimeout(ctx, createWait)
 	defer cancel()
-	st, open, err := a.Tunnels.OpenWith(octx, hostname, tunnel.Header{Service: g.Service, Grant: tok})
+	st, open, err := a.Tunnels.OpenWith(octx, agentHost, tunnel.Header{Service: g.Service, Grant: tok})
 	switch {
 	case errors.Is(err, ErrNoTunnel):
-		return none, "offline", "the agent on " + hostname + " is not connected; creating needs it"
+		return none, "offline", "Argus cannot reach the agent on " + shown + " right now, and creating needs it. " +
+			"Check the server's Agent tab; once it shows connected, try again"
 	case tunnel.IsRefused(err) && strings.Contains(open.Error, "unknown service"):
 		if g.Service == tunnel.CreateOwnedService {
-			return none, "unsupported", "the agent on " + hostname + " is too old to make a database's owner user; update it from the server's Agent tab"
+			return none, "unsupported", "the agent on " + shown + " is too old to make a database's owner user; update it from the server's Agent tab"
 		}
-		return none, "unsupported", "the agent on " + hostname + " is too old to create databases; update it from the server's Agent tab"
+		return none, "unsupported", "the agent on " + shown + " is too old to create databases; update it from the server's Agent tab"
 	case tunnel.IsRefused(err):
 		return none, "failed", open.Error
 	case err != nil:
-		return none, "failed", agentUnreachable(hostname, err)
+		return none, "failed", agentUnreachable(shown, err)
 	}
 	defer st.Close()
 	go func() {
@@ -558,7 +566,7 @@ func (a *API) askCreate(ctx context.Context, actor, hostname string, c tunnel.Gr
 	if c.NeedsPassword() {
 		// Never in the grant: a frame of its own, read once by the agent.
 		if err := tunnel.WriteFrame(st, tunnel.FrameCreatePassword, []byte(pw)); err != nil {
-			return none, "failed", "could not send the password to the agent on " + hostname
+			return none, "failed", "could not send the password to the agent on " + shown
 		}
 	}
 	fr := tunnel.NewFrameReader(st)
