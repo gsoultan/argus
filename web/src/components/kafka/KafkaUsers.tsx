@@ -16,6 +16,7 @@ import { ChoiceCards, ConfirmTyped, MONO, PasswordChoice, Section, Step, madeTex
 import { scramCredential, type ScramMechanism } from '~/lib/scram'
 import { FS } from '~/theme'
 import type { Database } from '~/types/domain'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 The users that applications sign in to Kafka with, inside this entry's scope:
@@ -249,7 +250,7 @@ function NewKafkaUser({ scope, topics, existing, narrow, change, onClose, onMade
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg" style={{ gridTemplateColumns: narrow ? undefined : 'minmax(0,1fr) 340px' }}>
         <Stack gap="sm">
           <SimpleGrid cols={2} spacing="sm">
-            <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} styles={MONO} placeholder="invoices-app" data-autofocus error={nameErr ?? undefined} />
+            <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} styles={MONO} placeholder="invoices-app" data-autofocus error={nameErr ?? undefined} {...NOT_A_SIGN_IN} />
             <Select label="Signs in with" value={mechanism} onChange={(v) => v && setMechanism(v as ScramMechanism)} allowDeselect={false}
               data={['SCRAM-SHA-512', 'SCRAM-SHA-256']} />
           </SimpleGrid>

@@ -5,6 +5,7 @@ import {
 import { FS, INK } from '~/theme'
 import { PanelFrame, type AdminOp, type AdminPanelProps } from '~/components/DatabaseAdmin'
 import { ConfirmOp, Failed, RefreshButton, stickyHead, useRead, when, type Pending } from '~/components/DatabaseMSSQLDBA'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 SQL Server replication for one database, what SSMS spreads over Always On High
@@ -335,13 +336,13 @@ function PublicationCard({ p, data, narrow, ask }: { p: Publication; data: MSRep
         </Table>
       )}
       <Group gap="sm" align="end" mt={4} wrap="wrap">
-        <TextInput size="xs" label="Subscriber server" placeholder="this server" value={server} onChange={(e) => setServer(e.currentTarget.value)} w={200} />
+        <TextInput size="xs" label="Subscriber server" placeholder="this server" value={server} onChange={(e) => setServer(e.currentTarget.value)} w={200} {...NOT_A_SIGN_IN} />
         {remote
-          ? <TextInput size="xs" label="Database there" value={db} onChange={(e) => setDb(e.currentTarget.value)} w={160} />
+          ? <TextInput size="xs" label="Database there" value={db} onChange={(e) => setDb(e.currentTarget.value)} w={160} {...NOT_A_SIGN_IN} />
           : <Select size="xs" label="Database there" data={data.databases ?? []} value={db || null} onChange={(v) => setDb(v ?? '')} searchable w={180} />}
         {remote && <>
-          <TextInput size="xs" label="Login there" value={login} onChange={(e) => setLogin(e.currentTarget.value)} w={140} />
-          <PasswordInput size="xs" label="Its password" value={pw} onChange={(e) => setPw(e.currentTarget.value)} w={160} />
+          <TextInput size="xs" label="Login there" value={login} onChange={(e) => setLogin(e.currentTarget.value)} w={140} {...NOT_A_SIGN_IN} />
+          <PasswordInput size="xs" label="Its password" value={pw} onChange={(e) => setPw(e.currentTarget.value)} w={160} autoComplete="new-password" />
         </>}
         <Button size="xs" variant="default" disabled={!canSub} onClick={() => ask({
           op: op('ms.repl.sub.add', remote

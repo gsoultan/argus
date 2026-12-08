@@ -17,6 +17,7 @@ import { dbProxyQuery, useChangeDBProxy } from '~/lib/dbProxyQueries'
 import { isConfigured } from '~/lib/live'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /**
  * A database proxy on this server: argus-dbproxy in front of Postgres
@@ -428,15 +429,15 @@ function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBPro
           </Text>
         )}
         <Group gap="md" align="flex-start" wrap="wrap">
-          <TextInput label="Name applications use" size="xs" w={200} value={name} onChange={(e) => setName(e.currentTarget.value)}
+          <TextInput label="Name applications use" size="xs" w={200} value={name} onChange={(e) => setName(e.currentTarget.value)} {...NOT_A_SIGN_IN}
             disabled={editing} error={nameErr} />
-          <TextInput label="Server" size="xs" w={240} value={host} onChange={(e) => setHost(e.currentTarget.value)}
+          <TextInput label="Server" size="xs" w={240} value={host} onChange={(e) => setHost(e.currentTarget.value)} {...NOT_A_SIGN_IN}
             placeholder="10.0.0.5 or db1.internal" description="The primary, or any one of its servers" />
           <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1} max={65535} allowDecimal={false} />
-          <TextInput label="Database on it" size="xs" w={200} value={database} onChange={(e) => setDatabase(e.currentTarget.value)} />
+          <TextInput label="Database on it" size="xs" w={200} value={database} onChange={(e) => setDatabase(e.currentTarget.value)} {...NOT_A_SIGN_IN} />
         </Group>
         <Group gap="md" align="flex-start" wrap="wrap">
-          <TextInput label="Role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)} disabled={editing} error={roleErr}
+          <TextInput label="Role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)} disabled={editing} error={roleErr} {...NOT_A_SIGN_IN}
             description={editing ? 'To use another role, remove the database and add it again' : undefined} />
           <PasswordInput label={editing ? 'New password for the role' : 'Its password'} size="xs" w={240} value={password}
             onChange={(e) => setPassword(e.currentTarget.value)} autoComplete="new-password" placeholder={editing ? 'unchanged' : undefined}

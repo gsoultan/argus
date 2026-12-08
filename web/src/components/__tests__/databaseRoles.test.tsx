@@ -119,4 +119,24 @@ describe('Roles & access', () => {
     await waitFor(() => expect(ops.some((o) => o.kind === 'role.create' && !o.preview)).toBe(true))
     expect(ops.find((o) => o.kind === 'role.create' && !o.preview)!.role).toMatchObject({ name: 'loki', login: true, password: 'pw-loki-123' })
   })
+
+  // A password manager read New role as a sign-up page and filled the role's
+  // password into "Password works until" as well: the preview said
+  // "mimir@1234" is not a date, and Create role stayed disabled. Only the
+  // password box may be offered to a manager; every other field opts out.
+  it('keeps password managers out of every field but the password', async () => {
+    const { admin } = fakeAdmin()
+    ui(<RolesManager {...base} admin={admin} level="dba" />)
+    await waitFor(() => expect(screen.getByText('hermod')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('New role'))
+    expect(screen.getByLabelText(/^Password$/)).toHaveAttribute('autocomplete', 'new-password')
+    for (const label of ['Name', 'Password works until', 'Connections at once', 'Description']) {
+      const field = screen.getByLabelText(label)
+      expect(field, label).toHaveAttribute('autocomplete', 'off')
+      expect(field, label).toHaveAttribute('data-1p-ignore')
+      expect(field, label).toHaveAttribute('data-lpignore', 'true')
+      expect(field, label).toHaveAttribute('data-bwignore')
+    }
+    expect(screen.getByLabelText('Password works until')).toHaveAttribute('name', 'valid-until')
+  })
 })

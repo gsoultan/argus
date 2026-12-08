@@ -15,6 +15,7 @@ import {
 import { notifyError, notifyOk } from '~/lib/notify'
 import { FS } from '~/theme'
 import type { Database } from '~/types/domain'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /*
 The users this account's apps sign in with. In operator mode the server
@@ -255,7 +256,7 @@ function NewUser({ initialName, initialSpec, narrow, onClose, onSign }: {
     <Modal opened onClose={onClose} title={initialName ? `Sign a new ${initialName}` : 'New user for an app'} size="lg" fullScreen={narrow}>
       <Stack gap="md">
         {keysOk === false && <Alert color="rose" variant="light">This browser cannot make NATS keys (Ed25519). Use a current Chrome, Firefox, Safari or Edge.</Alert>}
-        <TextInput label="Name" description="As the app is known; it shows in Connections." value={name} onChange={(e) => setName(e.currentTarget.value.trim())} styles={MONO} data-autofocus />
+        <TextInput label="Name" description="As the app is known; it shows in Connections." value={name} onChange={(e) => setName(e.currentTarget.value.trim())} styles={MONO} data-autofocus {...NOT_A_SIGN_IN} />
         <Section title="What the app does">
           <ChoiceCards value={preset} onChange={pick} options={PRESETS} cols={5} />
           {preset !== 'custom' && (

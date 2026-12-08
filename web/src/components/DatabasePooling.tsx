@@ -7,6 +7,7 @@ import { IconPencil, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-reac
 import { AnchorLink } from '~/components/links'
 import { FS, SP } from '~/theme'
 import { PanelFrame, SAFE, type AdminPanelProps } from '~/components/DatabaseAdmin'
+import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 // The charts share the server Metrics tab's drawing, which this panel's
 // chunk need not carry until a pool is there to chart.
@@ -604,11 +605,11 @@ function SetupForm({ admin, pgPort, poolerPort, pools, database, sizing, onDone,
           role, so permissions and the audit trail still see the application. Argus checks the password before it installs anything.
         </Text>
         <Group gap="md" align="flex-start" wrap="wrap">
-          <TextInput label="Role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)}
+          <TextInput label="Role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)} {...NOT_A_SIGN_IN}
             error={role !== '' && !roleOk ? 'a plain role name: lowercase letters, digits, _' : undefined} />
           <PasswordInput label="Its password" size="xs" w={200} value={password} onChange={(e) => setPassword(e.currentTarget.value)}
             autoComplete="new-password" />
-          <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1024} max={65535} allowDecimal={false}
+          <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1024} max={65535} allowDecimal={false} {...NOT_A_SIGN_IN}
             error={port === pgPort ? 'Postgres’s own port' : port === poolerPort ? 'PgBouncer’s port' : undefined} />
         </Group>
         <Group gap="md" align="flex-start" wrap="wrap">
