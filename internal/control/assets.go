@@ -936,6 +936,18 @@ const agentNameSQL = `COALESCE(
 	  WHERE c.revoked_at IS NULL AND lower(c.hostname) = lower(split_part(a.hostname, '.', 1))),
 	NULLIF(a.agent_hostname, ''), a.hostname)`
 
+// AliasFor is the alias of the server Argus calls hostname, for naming it
+// in a message; "" when it has none or there is no such server. A label
+// only: nothing that decides access reads it.
+func (s *Store) AliasFor(ctx context.Context, hostname string) string {
+	var alias string
+	_ = s.db(ctx).QueryRow(ctx, `
+		SELECT alias FROM assets
+		 WHERE archived_at IS NULL AND hostname = lower($1)
+		 LIMIT 1`, hostname).Scan(&alias)
+	return alias
+}
+
 // AgentNameFor is the name the agent on target goes by (see agentNameSQL),
 // for signing a grant it will accept and finding its tunnel.
 //
