@@ -157,12 +157,62 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 		}
 	}
 
-	// 4. The upgrade itself. The old cluster stops here.
+	// 4. pg_upgradecluster's own package check, asked first: every package
+	// of the old version must be there for the new one, or be one the offer
+	// said stays behind.
+	untouched := func(why string) PackageRunStatus {
+		msg := why + "; PostgreSQL " + from + " " + name + " was not touched"
+		return a.failWith(msg, RunOutcome{Changed: ChangedYes, Why: msg, Next: back(
+			"Install those for PostgreSQL " + to + ", or remove them for " + from + " if nothing needs them, then press " +
+				"Check for updates and upgrade again.")})
+	}
+	now, _ := c.pgInstalled(ctx)
+	gap := pgPackageGap(now, up)
+	may, stray, err := a.pgCloseGap(ctx, c, up, gap)
+	switch {
+	case err != nil:
+		return untouched(err.Error())
+	case len(stray) > 0:
+		return untouched(pgStrayMessage(stray, gap, to))
+	}
+	force := len(may) > 0
+	if force {
+		fmt.Fprintln(a.lw, pgLeftLine(may, to))
+	}
+
+	// 5. The upgrade itself. The old cluster stops here.
 	a.update(func(s *PackageRunStatus) {
 		s.Step, s.Message = "upgrade", fmt.Sprintf("pg_upgradecluster -m %s: PostgreSQL %s %s to %s; it is down "+
 			"until this ends", up.Method, from, name, to)
 	})
-	if code, err := a.Run(ctx, a.lw, nil, "pg_upgradecluster", "-v", to, "-m", up.Method, from, name); err != nil || code != 0 {
+	out, code, err := a.pgUpgradecluster(ctx, up, force)
+	if miss := pgUpgradeclusterMissing(out); (err != nil || code != 0) && miss != nil {
+		// Its package check stopped it before it changed anything: install
+		// what it names, and try once more.
+		fmt.Fprintln(a.lw, "argus: pg_upgradecluster stopped at its package check, before touching PostgreSQL "+
+			from+" "+name+"; installing what it named and trying once more")
+		may, stray, gerr := a.pgCloseGap(ctx, c, up, miss)
+		switch {
+		case gerr != nil:
+			return untouched(gerr.Error())
+		case len(stray) > 0:
+			return untouched(pgStrayMessage(stray, miss, to))
+		}
+		if len(may) > 0 {
+			fmt.Fprintln(a.lw, pgLeftLine(may, to))
+			force = true
+		}
+		a.update(func(s *PackageRunStatus) {
+			s.Step, s.Message = "upgrade", fmt.Sprintf("pg_upgradecluster -m %s, again: PostgreSQL %s %s to %s; it "+
+				"is down until this ends", up.Method, from, name, to)
+		})
+		out, code, err = a.pgUpgradecluster(ctx, up, force)
+	}
+	if err != nil || code != 0 {
+		if pgUpgradeclusterMissing(out) != nil {
+			return untouched(fmt.Sprintf("pg_upgradecluster still stopped at its package check (exit %d%s), "+
+				"after Argus installed what it named", code, errSuffix(err)))
+		}
 		msg := fmt.Sprintf("pg_upgradecluster failed (exit %d%s)", code, errSuffix(err))
 		return a.failWith(msg, RunOutcome{Changed: ChangedUnknown, Why: msg, Next: back(
 			"Look at `sudo pg_lsclusters`.",
@@ -170,9 +220,9 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 				"start the old one again (`sudo pg_ctlcluster "+from+" "+name+" start`): it was not changed.")})
 	}
 
-	// 5. Check: the new cluster up on the old port, the old one down.
+	// 6. Check: the new cluster up on the old port, the old one down.
 	a.update(func(s *PackageRunStatus) { s.Step, s.Message = "verify", "checking the new cluster answers" })
-	out, _, _ := output(ctx, a.Run, nil, "pg_lsclusters", "--no-header")
+	out, _, _ = output(ctx, a.Run, nil, "pg_lsclusters", "--no-header")
 	var newOK, oldDown bool
 	oldPort := 0
 	for _, cl := range parsePgLsclusters(out) {
@@ -198,7 +248,7 @@ func (a *PackageApplier) applyPostgresUpgrade(ctx context.Context) PackageRunSta
 	fmt.Fprintln(a.lw, "argus: "+strings.TrimSpace(string(ver)))
 	replication := a.pgLogicalKept(ctx, up, port)
 
-	// 6. Statistics, which an upgrade does not carry.
+	// 7. Statistics, which an upgrade does not carry.
 	a.update(func(s *PackageRunStatus) {
 		s.Step, s.Message = "analyze", "vacuumdb --all --analyze-in-stages, so queries are planned well again"
 	})

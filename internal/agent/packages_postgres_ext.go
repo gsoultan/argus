@@ -115,6 +115,24 @@ func pgPackageUse(pkg, ver string, exts map[string]string, libs map[string]bool)
 // could be asked; without it, every installed extension package is taken as
 // needed, as before.
 func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, installed map[string]string) {
+	known, unasked, noBuild := c.pgExtensionPackagesFor(ctx, u, installed)
+	noBuild = append(noBuild, c.pgCompanionsFor(ctx, u, installed, known)...)
+	if len(noBuild) > 0 {
+		// One reason, one list: the same sentence a dozen times over hid
+		// that the cause was Argus not hearing from the cluster.
+		u.Blockers = append(u.Blockers, fmt.Sprintf("%s; it cannot tell whether anything needs %s, which apt has "+
+			"no PostgreSQL %s build of: %s. Check again once Argus can reach the cluster; packages no database uses "+
+			"then stop being in the way", unasked, pluralThese(len(noBuild), "this package", "these packages"), u.To,
+			strings.Join(noBuild, ", ")))
+	}
+}
+
+// pgExtensionPackagesFor is pgExtensionsFor's part for the postgresql-<from>-*
+// packages and what the databases use. When the cluster could not be asked,
+// known is false, why says so, and noBuild are the packages apt has no new
+// build of, which Argus then cannot tell are unused.
+func (c PackageChecker) pgExtensionPackagesFor(ctx context.Context, u *PgUpgrade,
+	installed map[string]string) (known bool, why string, noBuild []string) {
 	from, to := u.From, u.To
 	use := c.postgresUse(ctx)
 	exts, known := use.extensions[from]
@@ -141,7 +159,6 @@ func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, insta
 	}
 
 	// The installed postgresql-<from>-* packages apt has no <to> build of.
-	var noBuild []string
 	for _, p := range pgVersionPackages(installed, from) {
 		if p == "postgresql-"+from {
 			continue
@@ -168,21 +185,13 @@ func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, insta
 			u.Unused = append(u.Unused, p)
 		}
 	}
-	if !known && len(noBuild) > 0 {
-		// One reason, one list: the same sentence a dozen times over hid
-		// that the cause was Argus not hearing from the cluster.
+	if !known {
 		why := use.unasked[from]
 		if why == "" {
 			why = fmt.Sprintf("Argus found no %s/%s/*/postgresql.conf, so it could not ask PostgreSQL %s what its "+
 				"databases use", pgClusterDir, from, from)
 		}
-		u.Blockers = append(u.Blockers, fmt.Sprintf("%s; it cannot tell whether anything needs %s, which apt has "+
-			"no PostgreSQL %s build of: %s. Check again once Argus can reach the cluster; packages no database uses "+
-			"then stop being in the way", why, pluralThese(len(noBuild), "this package", "these packages"), to,
-			strings.Join(noBuild, ", ")))
-	}
-	if !known {
-		return
+		return false, why, noBuild
 	}
 
 	// What the databases use that no postgresql-<from>-* package brought.
@@ -224,6 +233,7 @@ func (c PackageChecker) pgExtensionsFor(ctx context.Context, u *PgUpgrade, insta
 			// version) is checked by the run, once it is installed.
 		}
 	}
+	return true, "", nil
 }
 
 // pgNotThere is what the cluster's databases use that the new version still

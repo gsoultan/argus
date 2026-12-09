@@ -215,11 +215,13 @@ func TestApplyPostgresUpgradeChecksExtensionsFirst(t *testing.T) {
 		t.Errorf("calls = %q", sr.calls)
 	}
 
-	// With tds_fdw there, it goes on to the upgrade.
+	// With tds_fdw there, it goes on to the upgrade. postgresql-17-unused
+	// has no 18 build and no database uses it, which pg_upgradecluster's
+	// own package check would stop at, so it is told to go on without it.
 	writeFiles(t, pgFilesRoot, map[string]string{"usr/share/postgresql/18/extension/tds_fdw.control": ""})
 	sr.calls = nil
 	pgApplier(t, sr, PackagesPostgresUpgrade, "17/main:18").Apply(context.Background())
-	if !sr.ran("pg_upgradecluster -v 18 -m dump 17 main") {
+	if !sr.ran("pg_upgradecluster -v 18 -m dump --force-packages 17 main") {
 		t.Errorf("did not upgrade: %q", sr.calls)
 	}
 }
