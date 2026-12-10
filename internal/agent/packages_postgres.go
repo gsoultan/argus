@@ -114,10 +114,14 @@ type PgUpgrade struct {
 
 	// exts and libs are what the cluster's databases use and its settings
 	// preload, when it could be asked; missingFor is what the new version
-	// has no package for.
+	// has no package for. leftBehind are the old version's other packages
+	// (postgresql-server-dev-17, say) apt has no new build of and nothing
+	// the databases use comes from: the run passes --force-packages over
+	// them.
 	exts       map[string]string
 	libs       map[string]bool
 	missingFor []string
+	leftBehind []string
 }
 
 // PgWaitingSlot is a logical slot that keeps a cluster from moving: nobody
@@ -565,6 +569,13 @@ func (u *PgUpgrade) logicalReplication(slots, subs string) []string {
 	return blockers
 }
 
+// pgDpkgInstalled says whether a db:Status-Abbrev is an installed package,
+// held ("hi") as well, as pg_upgradecluster counts them.
+func pgDpkgInstalled(status string) bool {
+	s := strings.TrimSpace(status)
+	return strings.HasPrefix(s, "ii") || strings.HasPrefix(s, "hi")
+}
+
 // pgInstalled reads every installed package whose name starts with
 // postgresql, and whether anything came from apt.postgresql.org.
 func (c PackageChecker) pgInstalled(ctx context.Context) (map[string]string, bool) {
@@ -577,7 +588,7 @@ func (c PackageChecker) pgInstalled(ctx context.Context) (map[string]string, boo
 	got, pgdg := map[string]string{}, false
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) < 3 || !strings.HasPrefix(strings.TrimSpace(f[1]), "ii") {
+		if len(f) < 3 || !pgDpkgInstalled(f[1]) {
 			continue
 		}
 		got[f[0]] = f[2]

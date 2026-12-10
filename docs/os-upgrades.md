@@ -361,6 +361,24 @@ On Debian and Ubuntu servers with PostgreSQL's own packages
   packages are in, the run checks every extension and library is there for N
   before it touches the cluster; otherwise it stops, with the old cluster
   running as before.
+
+  `pg_upgradecluster` (postgresql-common 269 and later) has a package check
+  of its own: every installed package matching `postgresql*-17*` (not
+  `-dbgsym`, `-doc` or `postgresql-contrib-17`) must be there for N too, or it
+  stops with "postgresql-server-dev-17 is installed, but
+  postgresql-server-dev-19 is missing". Argus applies the same rule. The run
+  installs the N build of every such package apt has: the headers
+  (`postgresql-server-dev-N`), the procedural languages
+  (`postgresql-plperl-N`), and the rest. One apt has no build for N either
+  comes from something a database uses, which stops the offer and names the
+  database, or not: the headers, an unused language or extension package.
+  Those stay installed for the old version, the card says so, and the run
+  passes `--force-packages`, only once the narrower check above has found
+  every extension and library the databases use there for N, and only for
+  the packages the card named. Anything else still missing stops the run
+  before the cluster is touched. If `pg_upgradecluster` still stops at its
+  package check, which changes nothing, the run installs the packages it
+  names that apt has and tries once more.
 - **Indexes to rebuild after a release upgrade.** A new release brings a new
   glibc (Ubuntu 24.04 to 26.04: 2.39 to 2.43), which can sort text
   differently, so indexes on text may be out of order and PostgreSQL warns of
