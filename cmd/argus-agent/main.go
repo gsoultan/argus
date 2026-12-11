@@ -85,6 +85,10 @@ func main() {
 		// Run by an argus-dbproxy systemd unit: one Postgres connection
 		// pool, set up from Databases > Pooling (pgpooling_linux.go).
 		os.Exit(agent.RunDBProxy(os.Args[2:], os.Stderr))
+	case "dbproxy-file":
+		// Run by the daemon as root outside its sandbox, which has /etc
+		// read only: one change to a pool's files, a request on stdin.
+		os.Exit(agent.RunDBProxyFile(os.Stdin, os.Stderr))
 	case "pgbouncer-stats":
 		// Run by the postgres service as the account PgBouncer runs as, to
 		// read its admin console's SHOW commands over its unix socket.

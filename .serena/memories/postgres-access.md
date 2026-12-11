@@ -451,6 +451,13 @@ Windows poller, so the runtime is `//go:build linux`).
   .userlist (0600 root), handed to the unit as `LoadCredential`; the unit is
   DynamicUser, ProtectSystem=strict. Stats: one JSON line from
   /run/argus-dbproxy-<port>/stats.sock (0600).
+- The agent's own unit has /etc read only (ProtectSystem=strict), so every
+  write, removal and mkdir of those files (pools and database proxies) goes
+  through `dbproxyHost.Files`: on a server `argus-agent dbproxy-file` as root
+  via systemd-run, which refuses any path but /etc/argus/dbproxy/<file> and
+  /etc/systemd/system/argus-dbproxy-<port>.service. Never write them with
+  os.* from the agent: that is the "mkdir /etc/argus: read-only file system"
+  bug. Tests leave Files nil and write under Root.
 - Setup proves the password (pgSignIn) before writing anything, signs in
   through the new port after starting, and removes everything on any
   failure. Remove of a missing pool succeeds. It never opens the firewall;
