@@ -51,6 +51,7 @@ import (
 	"github.com/gsoultan/argus/internal/control/rgen/databasestatement"
 	"github.com/gsoultan/argus/internal/control/rgen/databasestatementitem"
 	"github.com/gsoultan/argus/internal/control/rgen/dbmaintrun"
+	"github.com/gsoultan/argus/internal/control/rgen/dbmaintsurvey"
 	"github.com/gsoultan/argus/internal/control/rgen/firewallchange"
 	"github.com/gsoultan/argus/internal/control/rgen/firewallpolicy"
 	"github.com/gsoultan/argus/internal/control/rgen/firewallpolicytarget"
@@ -109,89 +110,90 @@ var FlushOrder = map[string]int{
 	"console_alerts":            20,
 	"databases":                 21,
 	"db_maint_runs":             22,
-	"direct_login_requests":     23,
-	"disk_grow_rules":           24,
-	"disk_grow_runs":            25,
-	"disk_space":                26,
-	"disk_space_history":        27,
-	"disk_space_runs":           28,
-	"firewall_policies":         29,
-	"firewall_policy_targets":   30,
-	"firewall_policy_versions":  31,
-	"firewall_rollouts":         32,
-	"firewall_servers":          33,
-	"gateway_policy":            34,
-	"host_key_pins":             35,
-	"ipsec_links":               36,
-	"log_cleanup_rules":         37,
-	"log_cleanup_runs":          38,
-	"package_runs":              39,
-	"package_update_rules":      40,
-	"pooler_history":            41,
-	"recording_policies":        42,
-	"recording_storages":        43,
-	"redeemed_tickets":          44,
-	"revoked_sessions":          45,
-	"saved_queries":             46,
-	"scale_groups":              47,
-	"schema_migrations":         48,
-	"secret_apps":               49,
-	"secret_read_requests":      50,
-	"secret_rules":              51,
-	"secrets_servers":           52,
-	"server_logins":             53,
-	"sessions":                  54,
-	"sign_in_devices":           55,
-	"software_files":            56,
-	"software_previews":         57,
-	"software_scripts":          58,
-	"teams":                     59,
-	"telegram_bots":             60,
-	"telegram_routes":           61,
-	"ui_preferences":            62,
-	"usage_history":             63,
-	"usage_hourly":              64,
-	"users":                     65,
-	"website_alert_settings":    66,
-	"website_checks":            67,
-	"website_outages":           68,
-	"website_rounds":            69,
-	"wg_networks":               70,
-	"wg_staff_devices":          71,
-	"wg_staff_grants":           72,
-	"wg_staff_modes":            73,
-	"access_requests":           74,
-	"agent_enrollment_tokens":   75,
-	"asset_assignments":         76,
-	"asset_team_assignments":    77,
-	"cdc_ms_dbs":                78,
-	"check_outages":             79,
-	"check_rounds":              80,
-	"check_viewers":             81,
-	"cloud_access":              82,
-	"cloud_schedule_runs":       83,
-	"console_alert_reads":       84,
-	"database_access_rules":     85,
-	"database_assignments":      86,
-	"database_backup_schedules": 87,
-	"database_backups":          88,
-	"database_changes":          89,
-	"database_clusters":         90,
-	"database_read_endpoints":   91,
-	"database_replicas":         92,
-	"database_restores":         93,
-	"database_statements":       94,
-	"firewall_changes":          95,
-	"recovery_codes":            96,
-	"scale_group_activity":      97,
-	"scale_group_members":       98,
-	"software_script_versions":  99,
-	"team_members":              100,
-	"wg_members":                101,
-	"agent_credentials":         102,
-	"database_backup_tests":     103,
-	"database_cluster_members":  104,
-	"database_statement_items":  105,
+	"db_maint_survey":           23,
+	"direct_login_requests":     24,
+	"disk_grow_rules":           25,
+	"disk_grow_runs":            26,
+	"disk_space":                27,
+	"disk_space_history":        28,
+	"disk_space_runs":           29,
+	"firewall_policies":         30,
+	"firewall_policy_targets":   31,
+	"firewall_policy_versions":  32,
+	"firewall_rollouts":         33,
+	"firewall_servers":          34,
+	"gateway_policy":            35,
+	"host_key_pins":             36,
+	"ipsec_links":               37,
+	"log_cleanup_rules":         38,
+	"log_cleanup_runs":          39,
+	"package_runs":              40,
+	"package_update_rules":      41,
+	"pooler_history":            42,
+	"recording_policies":        43,
+	"recording_storages":        44,
+	"redeemed_tickets":          45,
+	"revoked_sessions":          46,
+	"saved_queries":             47,
+	"scale_groups":              48,
+	"schema_migrations":         49,
+	"secret_apps":               50,
+	"secret_read_requests":      51,
+	"secret_rules":              52,
+	"secrets_servers":           53,
+	"server_logins":             54,
+	"sessions":                  55,
+	"sign_in_devices":           56,
+	"software_files":            57,
+	"software_previews":         58,
+	"software_scripts":          59,
+	"teams":                     60,
+	"telegram_bots":             61,
+	"telegram_routes":           62,
+	"ui_preferences":            63,
+	"usage_history":             64,
+	"usage_hourly":              65,
+	"users":                     66,
+	"website_alert_settings":    67,
+	"website_checks":            68,
+	"website_outages":           69,
+	"website_rounds":            70,
+	"wg_networks":               71,
+	"wg_staff_devices":          72,
+	"wg_staff_grants":           73,
+	"wg_staff_modes":            74,
+	"access_requests":           75,
+	"agent_enrollment_tokens":   76,
+	"asset_assignments":         77,
+	"asset_team_assignments":    78,
+	"cdc_ms_dbs":                79,
+	"check_outages":             80,
+	"check_rounds":              81,
+	"check_viewers":             82,
+	"cloud_access":              83,
+	"cloud_schedule_runs":       84,
+	"console_alert_reads":       85,
+	"database_access_rules":     86,
+	"database_assignments":      87,
+	"database_backup_schedules": 88,
+	"database_backups":          89,
+	"database_changes":          90,
+	"database_clusters":         91,
+	"database_read_endpoints":   92,
+	"database_replicas":         93,
+	"database_restores":         94,
+	"database_statements":       95,
+	"firewall_changes":          96,
+	"recovery_codes":            97,
+	"scale_group_activity":      98,
+	"scale_group_members":       99,
+	"software_script_versions":  100,
+	"team_members":              101,
+	"wg_members":                102,
+	"agent_credentials":         103,
+	"database_backup_tests":     104,
+	"database_cluster_members":  105,
+	"database_statement_items":  106,
 }
 
 // NewUnit stages writes across this context and flushes them in foreign-key
@@ -6387,6 +6389,123 @@ func (p DbMaintRunWithDatabaseQuery) All(ctx context.Context, ex runtime.Executo
 			// A foreign key pointing at a row that is not there. The database
 			// forbids it, so reaching this means the constraint was dropped.
 			return nil, fmt.Errorf("storm: %s references a missing %s row", "db_maint_runs", "databases")
+		}
+		out[i].Database = targets[j]
+	}
+	return out, nil
+}
+
+// DbMaintSurveyWithDatabaseRow is db_maint_survey with its Database loaded.
+type DbMaintSurveyWithDatabaseRow struct {
+	dbmaintsurvey.Row
+	Database database.Row
+}
+
+type DbMaintSurveyWithDatabaseQuery struct {
+	q dbmaintsurvey.Query
+}
+
+// DbMaintSurveyWithDatabase starts the plan.
+func DbMaintSurveyWithDatabase() DbMaintSurveyWithDatabaseQuery {
+	return DbMaintSurveyWithDatabaseQuery{q: dbmaintsurvey.New()}
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) Where(ps ...dbmaintsurvey.Pred) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) WhereIf(cond bool, pr dbmaintsurvey.Pred) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) Any(ps ...dbmaintsurvey.Pred) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) Not(pr dbmaintsurvey.Pred) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) NotAny(ps ...dbmaintsurvey.Pred) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) Order(ts ...dbmaintsurvey.Sort) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) Limit(n int64) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p DbMaintSurveyWithDatabaseQuery) Offset(n int64) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p DbMaintSurveyWithDatabaseQuery) After(r DbMaintSurveyWithDatabaseRow) DbMaintSurveyWithDatabaseQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p DbMaintSurveyWithDatabaseQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p DbMaintSurveyWithDatabaseQuery) All(ctx context.Context, ex runtime.Executor) ([]DbMaintSurveyWithDatabaseRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]DbMaintSurveyWithDatabaseRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = DbMaintSurveyWithDatabaseRow{Row: r}
+		key := r.DatabaseID
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := database.New().Unordered().
+		Where(database.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key := out[i].Row.DatabaseID
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "db_maint_survey", "databases")
 		}
 		out[i].Database = targets[j]
 	}

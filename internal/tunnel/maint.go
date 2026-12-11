@@ -3,6 +3,9 @@ package tunnel
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -40,6 +43,17 @@ const (
 	// MaintPGReindex rebuilds one index, or every index of one table,
 	// without blocking writes (Postgres 12 and later).
 	MaintPGReindex = "pg.reindex"
+	// MaintPGVacuumFull rewrites a table into new files, giving its empty
+	// space back to the disk. It locks the table out of reads and writes
+	// for as long as it runs.
+	MaintPGVacuumFull = "pg.vacuum_full"
+	// MaintPGDropInvalid drops an index Postgres marks invalid, such as the
+	// copy a cancelled REINDEX CONCURRENTLY leaves. The agent refuses it for
+	// an index that is valid when it runs.
+	MaintPGDropInvalid = "pg.drop_invalid"
+	// MaintPGAutovacuum sets (or resets) a table's own autovacuum settings,
+	// from the allowlist in MaintAutovacuumOptions.
+	MaintPGAutovacuum = "pg.autovacuum"
 )
 
 // Weights: how much a kind disturbs the database, which decides who must
@@ -57,7 +71,8 @@ const (
 
 // MaintKinds are the kinds this build runs, in the order the console offers
 // them.
-var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGReindex}
+var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGReindex,
+	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid}
 
 // MaintWeight is a kind's weight; empty for a kind this build does not know.
 func MaintWeight(kind string) string {
@@ -66,8 +81,34 @@ func MaintWeight(kind string) string {
 		return MaintLight
 	case MaintPGVacuum, MaintPGFreeze, MaintPGReindex:
 		return MaintHeavy
+	case MaintPGAutovacuum:
+		// A settings change: one brief lock, but it changes how the table
+		// is looked after, so the control plane asks for approval where
+		// changes wait for it (MaintIsChange).
+		return MaintLight
+	case MaintPGVacuumFull:
+		return MaintLocks
+	case MaintPGDropInvalid:
+		return MaintDrops
 	}
 	return ""
+}
+
+// MaintIsChange says a kind changes the database's definition rather than
+// only working on its data, so it waits for approval wherever changes do,
+// whatever its weight.
+func MaintIsChange(kind string) bool { return kind == MaintPGAutovacuum }
+
+// MaintAutovacuumOptions are the table settings a pg.autovacuum run may
+// set, each with its range. A value of "" resets the setting to the
+// server's default.
+var MaintAutovacuumOptions = map[string][2]float64{
+	"autovacuum_vacuum_scale_factor":  {0, 100},
+	"autovacuum_analyze_scale_factor": {0, 100},
+	"autovacuum_vacuum_threshold":     {0, 2147483647},
+	"autovacuum_analyze_threshold":    {0, 2147483647},
+	"autovacuum_vacuum_cost_limit":    {-1, 10000},
+	"autovacuum_vacuum_cost_delay":    {-1, 100},
 }
 
 // MaintEngine is the engine a kind is for.
@@ -114,6 +155,9 @@ type GrantMaint struct {
 	// MinFreeBytes refuses a rebuild that would leave less than this free
 	// on the data directory's disk, over and above the copy it makes.
 	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
+	// Options are a kind's settings: for pg.autovacuum, table storage
+	// parameters from MaintAutovacuumOptions, "" to reset one.
+	Options map[string]string `json:"options,omitempty"`
 }
 
 // MaintLockTimeoutMS is how long a maintenance statement that blocks others
@@ -128,7 +172,10 @@ const MaintLockTimeoutMS = 5000
 // a lock timeout would only make them fail on a busy database. Kinds that
 // lock the table out will give up after the timeout instead.
 func MaintBlocksWhileWaiting(kind string) bool {
-	return MaintWeight(kind) == MaintLocks
+	// ALTER TABLE SET takes SHARE UPDATE EXCLUSIVE too, but behind a
+	// running vacuum it would wait for the whole vacuum: better to say so
+	// at once than to sit in the queue.
+	return MaintWeight(kind) == MaintLocks || kind == MaintPGAutovacuum
 }
 
 // MaintRunTag is the application_name of the connection that runs id: the
@@ -156,7 +203,7 @@ func (g *GrantMaint) Validate(engine string) error {
 	if g.MinFreeBytes < 0 {
 		return errors.New("the free space floor cannot be negative")
 	}
-	_, err := MaintText(g.Kind, g.Target)
+	_, err := MaintText(g.Kind, g.Target, g.Options)
 	return err
 }
 
@@ -182,21 +229,27 @@ func validRunID(id string) bool {
 
 // MaintText is the statement a run sends: what is recorded, shown and
 // approved.
-func MaintText(kind string, t MaintTarget) (string, error) {
+func MaintText(kind string, t MaintTarget, opts map[string]string) (string, error) {
+	if len(opts) > 0 && kind != MaintPGAutovacuum {
+		return "", fmt.Errorf("%s takes no options", kind)
+	}
 	switch MaintEngine(kind) {
 	case EnginePostgres:
-		return pgMaintText(kind, t)
+		return pgMaintText(kind, t, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
 }
 
-func pgMaintText(kind string, t MaintTarget) (string, error) {
+func pgMaintText(kind string, t MaintTarget, opts map[string]string) (string, error) {
 	for _, n := range []string{t.Schema, t.Table, t.Index} {
 		if n == "" {
 			continue
 		}
 		if _, err := QuoteIdent(n); err != nil {
 			return "", err
+		}
+		if strings.ContainsAny(n, "\r\n") {
+			return "", errors.New("a name with a line break in it is not one Argus runs maintenance on")
 		}
 	}
 	if (t.Table != "" || t.Index != "") && t.Schema == "" {
@@ -233,8 +286,75 @@ func pgMaintText(kind string, t MaintTarget) (string, error) {
 			return "REINDEX TABLE CONCURRENTLY" + table, nil
 		}
 		return "", errors.New("name the index or the table to rebuild; Argus does not rebuild a whole database at once")
+	case MaintPGVacuumFull:
+		if t.Table == "" || t.Index != "" {
+			return "", errors.New("VACUUM FULL locks what it rewrites, so it runs on one named table only")
+		}
+		return "VACUUM (FULL, ANALYZE)" + table, nil
+	case MaintPGDropInvalid:
+		if t.Index == "" || t.Table != "" {
+			return "", errors.New("name the invalid index to drop")
+		}
+		return "DROP INDEX CONCURRENTLY " + maintIdent(t.Schema) + "." + maintIdent(t.Index), nil
+	case MaintPGAutovacuum:
+		if t.Table == "" || t.Index != "" {
+			return "", errors.New("autovacuum settings are set on one named table")
+		}
+		return pgAutovacuumText(table, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
+}
+
+// pgAutovacuumText is ALTER TABLE … SET (…) for the settings with a value
+// and RESET (…) for those set to "", in name order: one statement each, as
+// one string, for the record.
+func pgAutovacuumText(table string, opts map[string]string) (string, error) {
+	if len(opts) == 0 {
+		return "", errors.New("choose at least one autovacuum setting")
+	}
+	var set, reset []string
+	for _, k := range slices.Sorted(maps.Keys(opts)) {
+		r, ok := MaintAutovacuumOptions[k]
+		if !ok {
+			return "", fmt.Errorf("%s is not an autovacuum setting Argus changes", k)
+		}
+		v := strings.TrimSpace(opts[k])
+		if v == "" {
+			reset = append(reset, k)
+			continue
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || f < r[0] || f > r[1] || strings.ContainsAny(v, "eE") {
+			return "", fmt.Errorf("%s must be a number from %g to %g", k, r[0], r[1])
+		}
+		if strings.HasSuffix(k, "_threshold") || strings.HasSuffix(k, "_cost_limit") {
+			if f != float64(int64(f)) {
+				return "", fmt.Errorf("%s must be a whole number", k)
+			}
+		}
+		set = append(set, k+" = "+strconv.FormatFloat(f, 'f', -1, 64))
+	}
+	var out []string
+	if len(set) > 0 {
+		out = append(out, "ALTER TABLE"+table+" SET ("+strings.Join(set, ", ")+");")
+	}
+	if len(reset) > 0 {
+		out = append(out, "ALTER TABLE"+table+" RESET ("+strings.Join(reset, ", ")+");")
+	}
+	return strings.Join(out, "\n"), nil
+}
+
+// MaintStatements splits a run's text into the statements to send, one at
+// a time: only a settings change has more than one.
+func MaintStatements(text string) []string {
+	if !strings.HasPrefix(text, "ALTER TABLE ") {
+		return []string{text}
+	}
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		out = append(out, strings.TrimSuffix(l, ";"))
+	}
+	return out
 }
 
 // maintIdent is PGIdent, except that public stays bare: it is not a
@@ -280,4 +400,7 @@ type MaintResult struct {
 	// CleanupError says why the clean-up did not finish: the copies are
 	// still there, and the console says so.
 	CleanupError string `json:"cleanupError,omitempty"`
+	// Before are, for pg.autovacuum, each setting as it was before the run
+	// ("" for one the table did not set): the settings that undo it.
+	Before map[string]string `json:"before,omitempty"`
 }

@@ -492,6 +492,7 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	// db_read_endpoint.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/maintenance", a.withPostgres("maintenance", tunnel.LevelRead, a.getMaintenance))
 	mux.HandleFunc("POST /api/v1/databases/{id}/maintenance/runs", a.withPostgres("maintenance", tunnel.LevelDBA, a.postMaintRun))
+	mux.HandleFunc("POST /api/v1/databases/{id}/maintenance/survey", a.withPostgres("maintenance", tunnel.LevelDBA, a.postMaintSurvey))
 	mux.HandleFunc("GET /api/v1/databases/{id}/maintenance/runs/{run}", a.withPostgres("maintenance", tunnel.LevelRead, a.getMaintRun))
 	mux.HandleFunc("POST /api/v1/databases/{id}/maintenance/runs/{run}/cancel", a.withPostgres("maintenance", tunnel.LevelDBA, a.postMaintCancel))
 	mux.HandleFunc("GET /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelRead, a.getReadEndpoint))

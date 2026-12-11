@@ -453,6 +453,8 @@ type BackupResult struct {
 	CDC *PGCDCStatus `json:"cdc,omitempty"`
 	// Maint is a maintenance job's answer (maint.go).
 	Maint *MaintResult `json:"maint,omitempty"`
+	// MaintSurvey is a maintenance survey's answer (maint_survey.go).
+	MaintSurvey *PGMaintSurvey `json:"maintSurvey,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
@@ -529,7 +531,7 @@ func (b *GrantBackup) Validate() error {
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,
 		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster,
-		BackupJobCDC, BackupJobMaint:
+		BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey:
 	default:
 		return fmt.Errorf("unknown backup job %q", b.Job)
 	}
@@ -621,6 +623,10 @@ func (b *GrantBackup) Validate() error {
 		}
 	case BackupJobMaint:
 		if err := b.Maint.Validate(b.Engine); err != nil {
+			return err
+		}
+	case BackupJobMaintSurvey:
+		if err := ValidateMaintSurvey(b.Engine); err != nil {
 			return err
 		}
 	case BackupJobCDC:

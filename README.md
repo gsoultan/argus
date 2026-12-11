@@ -153,6 +153,23 @@ Postgres's own local socket.
   default). Performance's vacuum and analyze findings open it filled in.
   Every run is kept with its statement, sizes before and after, and who asked,
   decided and cancelled, and is in the audit log as `db.maint_*`.
+- **What a Postgres database needs (Due).** Every 6 hours, or on *Survey
+  now* (DBA, at most every 15 minutes), the agent reads the statistics of the
+  500 largest tables and indexes, the 50 oldest by transaction ID age, invalid
+  indexes, sequences at half their range or more, and transactions holding
+  back cleanup for over 5 minutes (never their query text). The control
+  plane turns that into *Due*: tables near freeze age or wraparound, dead
+  rows, stale statistics, invalid indexes (including a cancelled rebuild's
+  `_ccnew`), bloated btree indexes and tables (estimates from statistics, and
+  labelled so), sequences running out, a long transaction blocking vacuum,
+  and autovacuum turned off. Each item says what was measured and offers the
+  run that fixes it. New kinds: `VACUUM FULL` on one table and `DROP INDEX
+  CONCURRENTLY` of an index that is still invalid, which always wait for an
+  approver and are confirmed in the form, and per-table autovacuum settings,
+  whose run keeps the settings as they were so *Undo* puts them back.
+  Wraparound past 1.2 billion (critical past 1.6) and a sequence 80% used
+  ring an alert for administrators, closed when a later survey no longer
+  finds it. `pg_repack` is not offered yet.
   They also have *Integrity*, which runs `CHECK TABLE` (optionally `QUICK`)
   on the tables picked and shows what the server answered for each, with no
   repair offered, and *Events*, which lists the database's scheduled events,

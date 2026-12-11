@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -219,5 +220,154 @@ func TestMaintCancelledRebuildStopsAndCleansUp(t *testing.T) {
 func TestMaintErrorExplainsALockTimeout(t *testing.T) {
 	if got := maintError("canceling statement due to lock timeout"); !strings.Contains(got, "lock limit") {
 		t.Fatalf("a lock timeout is not explained: %s", got)
+	}
+}
+
+func TestMaintSurveyReadsWhatTheDueListNeeds(t *testing.T) {
+	dsn, host, port, dbname := pgTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	// A table with dead rows and statistics, an invalid index (a unique
+	// build that failed on duplicates), and an int column filled by a
+	// bigint sequence that is past half of what the column holds.
+	mustExec(t, dsn, `DROP TABLE IF EXISTS maint_sv CASCADE; DROP SEQUENCE IF EXISTS maint_sv_seq;
+		CREATE TABLE maint_sv (id int, v int) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.05);
+		INSERT INTO maint_sv SELECT g, g % 10 FROM generate_series(1, 20000) g;
+		INSERT INTO maint_sv VALUES (1, 1);
+		CREATE INDEX maint_sv_v ON maint_sv (v);
+		ANALYZE maint_sv;
+		DELETE FROM maint_sv WHERE id % 3 = 0;
+		CREATE SEQUENCE maint_sv_seq AS bigint OWNED BY maint_sv.id;
+		ALTER TABLE maint_sv ALTER COLUMN id SET DEFAULT nextval('maint_sv_seq');
+		SELECT setval('maint_sv_seq', 1800000000)`)
+	mustExecFails(t, dsn, `CREATE UNIQUE INDEX CONCURRENTLY maint_sv_id ON maint_sv (id)`)
+
+	g := backupGrant(tunnel.BackupJobMaintSurvey, host, port, dbname)
+	h := runJob(t, svc, pub, key, g, nil)
+	if !h.answer.OK || !h.result.OK || h.result.MaintSurvey == nil {
+		t.Fatalf("survey: %+v / %+v", h.answer, h.result)
+	}
+	s := h.result.MaintSurvey
+	if s.VersionNum < 130000 || s.BlockSize != 8192 || s.DatabaseXIDAge <= 0 || s.FreezeMaxAge <= 0 || s.AutovacuumWorkers <= 0 {
+		t.Fatalf("head: %+v", s)
+	}
+	var tb *tunnel.PGMaintTable
+	for i := range s.Tables {
+		if s.Tables[i].Name == "maint_sv" {
+			tb = &s.Tables[i]
+		}
+	}
+	if tb == nil {
+		t.Fatalf("maint_sv not in the survey's %d tables", len(s.Tables))
+	}
+	if tb.Schema != "public" || tb.Dead < 6000 || tb.RowWidth != 8 || tb.FillFactor != 80 || tb.Pages <= 0 || tb.XIDAge <= 0 ||
+		tb.LastAnalyze == nil || !slices.Contains(tb.Options, "autovacuum_vacuum_scale_factor=0.05") {
+		t.Fatalf("table: %+v", *tb)
+	}
+	var invalid, plain *tunnel.PGMaintIndex
+	for i := range s.Indexes {
+		switch s.Indexes[i].Name {
+		case "maint_sv_id":
+			invalid = &s.Indexes[i]
+		case "maint_sv_v":
+			plain = &s.Indexes[i]
+		}
+	}
+	if invalid == nil || invalid.Valid || !invalid.Unique || invalid.Table != "maint_sv" {
+		t.Fatalf("invalid index: %+v", invalid)
+	}
+	if plain == nil || !plain.Valid || plain.Method != "btree" || plain.KeyWidth != 4 || plain.FillFactor != 90 || plain.Bytes <= 0 {
+		t.Fatalf("plain index: %+v", plain)
+	}
+	var seq *tunnel.PGMaintSequence
+	for i := range s.Sequences {
+		if s.Sequences[i].Name == "maint_sv_seq" {
+			seq = &s.Sequences[i]
+		}
+	}
+	// The sequence's own limit is 9.2e18; the int column runs out at 2^31.
+	if seq == nil || seq.Last != 1800000000 || seq.Max != 2147483647 || seq.Column != "maint_sv.id" || seq.ColumnType != "integer" {
+		t.Fatalf("sequence: %+v", seq)
+	}
+	if s.DataFreeBytes <= 0 {
+		t.Fatal("free space on the data directory's disk was not read")
+	}
+}
+
+// The survey that offers to drop an invalid index may be hours old; by the
+// time it runs, a rebuild may have made an index of that name valid, and
+// then it must not be dropped.
+func TestMaintDropsOnlyAnIndexThatIsStillInvalid(t *testing.T) {
+	dsn, host, port, dbname := pgTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	mustExec(t, dsn, `DROP TABLE IF EXISTS maint_di; CREATE TABLE maint_di (id int);
+		INSERT INTO maint_di VALUES (1), (1), (2); CREATE INDEX maint_di_ok ON maint_di (id)`)
+	mustExecFails(t, dsn, `CREATE UNIQUE INDEX CONCURRENTLY maint_di_bad ON maint_di (id)`)
+	valid := runJob(t, svc, pub, key, maintGrant(host, port, dbname, tunnel.MaintPGDropInvalid,
+		tunnel.MaintTarget{Schema: "public", Index: "maint_di_ok"}), nil)
+	if valid.result.OK || !strings.Contains(valid.result.Error, "is valid now") {
+		t.Fatalf("a valid index was not refused: %+v", valid.result)
+	}
+	bad := runJob(t, svc, pub, key, maintGrant(host, port, dbname, tunnel.MaintPGDropInvalid,
+		tunnel.MaintTarget{Schema: "public", Index: "maint_di_bad"}), nil)
+	if !bad.result.OK {
+		t.Fatalf("drop: %s %s", bad.result.Stage, bad.result.Error)
+	}
+	if n := queryOne(t, dsn, `SELECT count(*) FROM pg_class WHERE relname IN ('maint_di_ok', 'maint_di_bad')`); n != "1" {
+		t.Fatalf("%s of the two indexes left; want only the valid one", n)
+	}
+}
+
+func TestMaintVacuumFullAndAutovacuumSettings(t *testing.T) {
+	dsn, host, port, dbname := pgTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	mustExec(t, dsn, `DROP TABLE IF EXISTS maint_vf; CREATE TABLE maint_vf (id int, note text) WITH (autovacuum_enabled = false);
+		INSERT INTO maint_vf SELECT g, repeat('x', 300) FROM generate_series(1, 20000) g;
+		DELETE FROM maint_vf WHERE id > 2000`)
+	full := runJob(t, svc, pub, key, maintGrant(host, port, dbname, tunnel.MaintPGVacuumFull,
+		tunnel.MaintTarget{Schema: "public", Table: "maint_vf"}), nil)
+	if !full.result.OK || full.result.Maint == nil {
+		t.Fatalf("vacuum full: %s %s", full.result.Stage, full.result.Error)
+	}
+	// It gave the space back to the disk, which a plain VACUUM does not.
+	if m := full.result.Maint; m.BytesAfter*4 > m.BytesBefore {
+		t.Fatalf("VACUUM FULL left %d of %d bytes", m.BytesAfter, m.BytesBefore)
+	}
+
+	g := maintGrant(host, port, dbname, tunnel.MaintPGAutovacuum, tunnel.MaintTarget{Schema: "public", Table: "maint_vf"})
+	g.Backup.Maint.Options = map[string]string{"autovacuum_vacuum_scale_factor": "0.02", "autovacuum_vacuum_threshold": "500"}
+	set := runJob(t, svc, pub, key, g, nil)
+	if !set.result.OK {
+		t.Fatalf("set: %s %s", set.result.Stage, set.result.Error)
+	}
+	opts := queryOne(t, dsn, `SELECT array_to_string(reloptions, ',') FROM pg_class WHERE relname = 'maint_vf'`)
+	if opts != "autovacuum_enabled=false,autovacuum_vacuum_scale_factor=0.02,autovacuum_vacuum_threshold=500" {
+		t.Fatalf("options after set: %s", opts)
+	}
+	// The run says what it changed from, which is the undo: neither was set.
+	if b := set.result.Maint.Before; len(b) != 2 || b["autovacuum_vacuum_scale_factor"] != "" || b["autovacuum_vacuum_threshold"] != "" {
+		t.Fatalf("before: %v", b)
+	}
+	// Undo: one reset, one put back as it was.
+	// A grant is good once, so the undo is a run of its own.
+	g = maintGrant(host, port, dbname, tunnel.MaintPGAutovacuum, tunnel.MaintTarget{Schema: "public", Table: "maint_vf"})
+	g.Backup.Maint.Options = map[string]string{"autovacuum_vacuum_scale_factor": "", "autovacuum_vacuum_threshold": "50"}
+	undo := runJob(t, svc, pub, key, g, nil)
+	if !undo.result.OK {
+		t.Fatalf("undo: %s %s", undo.result.Stage, undo.result.Error)
+	}
+	if b := undo.result.Maint.Before; b["autovacuum_vacuum_scale_factor"] != "0.02" || b["autovacuum_vacuum_threshold"] != "500" {
+		t.Fatalf("before the undo: %v", b)
+	}
+	if opts := queryOne(t, dsn, `SELECT array_to_string(reloptions, ',') FROM pg_class WHERE relname = 'maint_vf'`); opts != "autovacuum_enabled=false,autovacuum_vacuum_threshold=50" {
+		t.Fatalf("options after undo: %s", opts)
+	}
+}
+
+// mustExecFails runs sql that is meant to fail, such as a unique index
+// built concurrently over duplicates, which leaves the index invalid.
+func mustExecFails(t *testing.T, dsn, sql string) {
+	t.Helper()
+	if err := pgRun(context.Background(), mustConn(t, dsn), sql); err == nil {
+		t.Fatalf("%s: succeeded, and the test needs it to fail", sql)
 	}
 }

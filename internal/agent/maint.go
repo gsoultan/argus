@@ -57,12 +57,15 @@ type maintSize struct {
 	// Invalid are the invalid indexes of the target table now, as
 	// schema.name; a rebuild's clean-up leaves these alone.
 	Invalid []string `json:"invalid,omitempty"`
+	// Options are the target table's storage settings now (reloptions, as
+	// key=value), read for pg.autovacuum so its run can be undone.
+	Options []string `json:"options,omitempty"`
 }
 
 // maint runs the grant's one statement and reports how it went.
 func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 	g := *j.b.Maint
-	stmt, err := tunnel.MaintText(g.Kind, g.Target)
+	stmt, err := tunnel.MaintText(g.Kind, g.Target, g.Options)
 	if err != nil {
 		return j.fail("start", err)
 	}
@@ -101,15 +104,22 @@ func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 		return out(j.fail("checking", err))
 	}
 	res.BytesBefore = before.Bytes
+	if g.Kind == tunnel.MaintPGAutovacuum {
+		res.Before = maintBefore(before.Options, g.Options)
+	}
 	if before.InRecovery {
 		return out(j.fail("checking", errors.New("this server is a standby; maintenance runs on the primary, and reaches the standbys through it")))
 	}
-	if g.Kind == tunnel.MaintPGReindex {
-		if before.VersionNum < 120000 {
+	if g.Kind == tunnel.MaintPGReindex || g.Kind == tunnel.MaintPGVacuumFull {
+		if g.Kind == tunnel.MaintPGReindex && before.VersionNum < 120000 {
 			return out(j.fail("checking", fmt.Errorf("rebuilding without blocking writes needs Postgres 12 or later; this server runs %s",
 				pgVersionWords(before.VersionNum))))
 		}
-		if why := maintRoom(before, g.MinFreeBytes); why != "" {
+		what := "rebuilding"
+		if g.Kind == tunnel.MaintPGVacuumFull {
+			what = "VACUUM FULL"
+		}
+		if why := maintRoomFor(before, g.MinFreeBytes, what); why != "" {
 			return out(j.fail("checking", errors.New(why)))
 		}
 	}
@@ -189,6 +199,12 @@ func (j *backupJob) maintProgress(p tunnel.MaintProgress) {
 // data directory's disk on top of the reserve. Empty is room enough, or a
 // disk that could not be measured (Postgres then says so itself).
 func maintRoom(s maintSize, floor int64) string {
+	return maintRoomFor(s, floor, "rebuilding")
+}
+
+// maintRoomFor is maintRoom for what does the writing: a rebuild, or a
+// VACUUM FULL, which writes the whole table again beside the old one.
+func maintRoomFor(s maintSize, floor int64, what string) string {
 	if s.DataDir == "" {
 		return ""
 	}
@@ -200,8 +216,8 @@ func maintRoom(s maintSize, floor int64) string {
 		floor = tunnel.DiskReserve(disk)
 	}
 	if need := s.Bytes + floor; free < need {
-		return fmt.Sprintf("rebuilding needs %s free for the new copy and %s to spare, %s in all; the disk under %s has %s",
-			humanBytes(s.Bytes), humanBytes(floor), humanBytes(need), s.DataDir, humanBytes(free))
+		return fmt.Sprintf("%s needs %s free for the new copy and %s to spare, %s in all; the disk under %s has %s",
+			what, humanBytes(s.Bytes), humanBytes(floor), humanBytes(need), s.DataDir, humanBytes(free))
 	}
 	return ""
 }
@@ -274,7 +290,7 @@ func pgMaintOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 // VACUUM and REINDEX CONCURRENTLY refuse to run inside a transaction, which
 // several statements in one simple query would be.
 func maintRun(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) error {
-	stmt, err := tunnel.MaintText(g.Kind, g.Target)
+	stmt, err := tunnel.MaintText(g.Kind, g.Target, g.Options)
 	if err != nil {
 		return err
 	}
@@ -285,15 +301,37 @@ func maintRun(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) err
 			lock = tunnel.MaintLockTimeoutMS
 		}
 	}
-	for _, s := range []string{
+	if g.Kind == tunnel.MaintPGDropInvalid {
+		if err := maintStillInvalid(ctx, conn, g.Target); err != nil {
+			return err
+		}
+	}
+	steps := []string{
 		"SET application_name = " + tunnel.PGLiteral(tunnel.MaintRunTag(g.RunID)),
 		"SET lock_timeout = " + strconv.Itoa(lock),
 		"SET statement_timeout = 0",
-		stmt,
-	} {
+	}
+	for _, s := range append(steps, tunnel.MaintStatements(stmt)...) {
 		if _, err := pgExec(ctx, conn, s); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// maintStillInvalid refuses to drop an index that is valid now: the survey
+// that offered it may be hours old, and a valid index is one that queries
+// may be using.
+func maintStillInvalid(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget) error {
+	r, err := row(ctx, conn, `SELECT x.indisvalid FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`, t.Schema, t.Index)
+	switch {
+	case err != nil:
+		return err
+	case r == nil:
+		return fmt.Errorf("%s is not in this database any more", t)
+	case string(r[0]) == "t":
+		return fmt.Errorf("%s is valid now, so Argus will not drop it; it only drops indexes Postgres marks invalid", t)
 	}
 	return nil
 }
@@ -334,10 +372,42 @@ func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) 
 		return s, fmt.Errorf("%s is not in this database (dropped or renamed since it was picked?)", t)
 	}
 	s.Bytes, _ = strconv.ParseInt(string(size[0]), 10, 64)
-	if g.Kind == tunnel.MaintPGReindex {
+	switch g.Kind {
+	case tunnel.MaintPGReindex:
 		s.Invalid, err = maintInvalid(ctx, conn, t)
+	case tunnel.MaintPGAutovacuum:
+		s.Options, err = maintOptions(ctx, conn, t)
 	}
 	return s, err
+}
+
+// maintOptions reads a table's storage settings.
+func maintOptions(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget) ([]string, error) {
+	res := pgRead(ctx, conn, `SELECT unnest(c.reloptions) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = $1 AND c.relname = $2`, [][]byte{[]byte(t.Schema), []byte(t.Table)})
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	var out []string
+	for _, r := range res.Rows {
+		out = append(out, string(r[0]))
+	}
+	return out, nil
+}
+
+// maintBefore is what each option a run sets was before it: the value, or
+// "" for one the table did not set. Setting these back undoes the run.
+func maintBefore(now []string, opts map[string]string) map[string]string {
+	out := make(map[string]string, len(opts))
+	for k := range opts {
+		out[k] = ""
+		for _, o := range now {
+			if v, ok := strings.CutPrefix(o, k+"="); ok {
+				out[k] = v
+			}
+		}
+	}
+	return out
 }
 
 // maintInvalidSQL lists the invalid indexes of the table a rebuild works
@@ -419,7 +489,8 @@ func maintProgressOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMai
 }
 
 // maintProgressSQL joins the run's connection to the vacuum (9.6+),
-// create-index (12+) and analyze (13+) progress views.
+// create-index and cluster (12+; VACUUM FULL reports in the cluster view)
+// and analyze (13+) progress views.
 func maintProgressSQL(num int) string {
 	ci := `NULL::text AS c_phase, 0::bigint AS c_bt, 0::bigint AS c_bd, 0::bigint AS c_tt, 0::bigint AS c_td, 0::bigint AS c_lt, 0::bigint AS c_ld`
 	ciJoin := ""
@@ -433,11 +504,17 @@ func maintProgressSQL(num int) string {
 		an = `an.phase, an.sample_blks_total, an.sample_blks_scanned, coalesce(an.relid::regclass::text, '')`
 		anJoin = ` LEFT JOIN pg_stat_progress_analyze an ON an.pid = a.pid`
 	}
+	cl := `NULL::text AS l_phase, 0::bigint AS l_bt, 0::bigint AS l_bs`
+	clJoin := ""
+	if num >= 120000 {
+		cl = `cl.phase, cl.heap_blks_total, cl.heap_blks_scanned`
+		clJoin = ` LEFT JOIN pg_stat_progress_cluster cl ON cl.pid = a.pid`
+	}
 	return `SELECT a.pid, coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''),
 		v.phase, v.heap_blks_total, v.heap_blks_scanned, v.heap_blks_vacuumed, coalesce(v.relid::regclass::text, ''),
-		` + ci + `, ` + an + `
+		` + ci + `, ` + an + `, ` + cl + `
 		FROM pg_stat_activity a
-		LEFT JOIN pg_stat_progress_vacuum v ON v.pid = a.pid` + ciJoin + anJoin + `
+		LEFT JOIN pg_stat_progress_vacuum v ON v.pid = a.pid` + ciJoin + anJoin + clJoin + `
 		WHERE a.application_name = $1 AND a.state = 'active' AND a.pid <> pg_backend_pid()
 		LIMIT 1`
 }
@@ -464,6 +541,11 @@ func readMaintProgress(r [][]byte) tunnel.MaintProgress {
 		}
 		if strings.HasPrefix(p.Phase, "waiting for") && n(13) > 0 {
 			p.Waiting = fmt.Sprintf("%d of %d older transactions still to finish", n(13)-n(14), n(13))
+		}
+	case len(r) > 21 && r[19] != nil && s(19) != "": // VACUUM FULL
+		p.Phase = "rewriting: " + s(19)
+		if n(20) > 0 {
+			p.Done, p.Total, p.Unit = n(21), n(20), "blocks"
 		}
 	case r[3] != nil && s(3) != "": // vacuum
 		p.Phase, p.Table = s(3), s(7)
