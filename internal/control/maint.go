@@ -37,28 +37,32 @@ const maintStaleAfter = 2 * time.Minute
 
 // MaintRun is one maintenance run.
 type MaintRun struct {
-	ID           string                `json:"id"`
-	DatabaseID   string                `json:"databaseId"`
-	Kind         string                `json:"kind"`
-	Target       tunnel.MaintTarget    `json:"target"`
-	Statement    string                `json:"statement"`
-	Weight       string                `json:"weight"`
-	State        string                `json:"state"`
-	Stage        string                `json:"stage,omitempty"`
-	Error        string                `json:"error,omitempty"`
-	RequestedBy  string                `json:"requestedBy"`
-	RequestID    *string               `json:"requestId,omitempty"`
-	DecidedBy    *string               `json:"decidedBy,omitempty"`
-	CancelledBy  *string               `json:"cancelledBy,omitempty"`
-	Progress     *tunnel.MaintProgress `json:"progress,omitempty"`
-	BytesBefore  int64                 `json:"bytesBefore,omitempty"`
-	BytesAfter   int64                 `json:"bytesAfter,omitempty"`
-	CleanedUp    []string              `json:"cleanedUp"`
-	CleanupError string                `json:"cleanupError,omitempty"`
-	CreatedAt    time.Time             `json:"createdAt"`
-	StartedAt    *time.Time            `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time            `json:"finishedAt,omitempty"`
-	UpdatedAt    time.Time             `json:"updatedAt"`
+	ID          string                `json:"id"`
+	DatabaseID  string                `json:"databaseId"`
+	Kind        string                `json:"kind"`
+	Target      tunnel.MaintTarget    `json:"target"`
+	Statement   string                `json:"statement"`
+	Weight      string                `json:"weight"`
+	State       string                `json:"state"`
+	Stage       string                `json:"stage,omitempty"`
+	Error       string                `json:"error,omitempty"`
+	RequestedBy string                `json:"requestedBy"`
+	RequestID   *string               `json:"requestId,omitempty"`
+	DecidedBy   *string               `json:"decidedBy,omitempty"`
+	CancelledBy *string               `json:"cancelledBy,omitempty"`
+	Progress    *tunnel.MaintProgress `json:"progress,omitempty"`
+	BytesBefore int64                 `json:"bytesBefore,omitempty"`
+	BytesAfter  int64                 `json:"bytesAfter,omitempty"`
+	CleanedUp   []string              `json:"cleanedUp"`
+	// Options are a kind's settings (pg.autovacuum), and Undo the settings
+	// that put the table back as it was before this run.
+	Options      map[string]string `json:"options,omitempty"`
+	Undo         map[string]string `json:"undo,omitempty"`
+	CleanupError string            `json:"cleanupError,omitempty"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	StartedAt    *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time        `json:"finishedAt,omitempty"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
 }
 
 // Active says the run is queued or running: it holds the database's one
@@ -81,16 +85,16 @@ var (
 
 const maintCols = `id::text, database_id::text, kind, target, statement, weight, state, stage, error, requested_by,
 	request_id::text, decided_by, cancelled_by, progress, bytes_before, bytes_after, cleaned_up, cleanup_error,
-	created_at, started_at, finished_at, updated_at`
+	created_at, started_at, finished_at, updated_at, options, undo`
 
 func scanMaintRun(row rowScanner) (MaintRun, error) {
 	var (
-		r                         MaintRun
-		target, progress, cleaned []byte
+		r                                        MaintRun
+		target, progress, cleaned, options, undo []byte
 	)
 	err := row.Scan(&r.ID, &r.DatabaseID, &r.Kind, &target, &r.Statement, &r.Weight, &r.State, &r.Stage, &r.Error,
 		&r.RequestedBy, &r.RequestID, &r.DecidedBy, &r.CancelledBy, &progress, &r.BytesBefore, &r.BytesAfter,
-		&cleaned, &r.CleanupError, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt)
+		&cleaned, &r.CleanupError, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt, &options, &undo)
 	if err != nil {
 		return r, err
 	}
@@ -105,6 +109,10 @@ func scanMaintRun(row rowScanner) (MaintRun, error) {
 	if r.CleanedUp == nil {
 		r.CleanedUp = []string{}
 	}
+	_ = json.Unmarshal(options, &r.Options)
+	if len(undo) > 0 && string(undo) != "null" {
+		_ = json.Unmarshal(undo, &r.Undo)
+	}
 	return r, nil
 }
 
@@ -114,10 +122,20 @@ func (s *Store) CreateMaintRun(ctx context.Context, r MaintRun) (MaintRun, error
 	if err != nil {
 		return r, err
 	}
+	opts := []byte("{}")
+	if len(r.Options) > 0 {
+		opts, _ = json.Marshal(r.Options)
+	}
+	var undo *string
+	if r.Undo != nil {
+		b, _ := json.Marshal(r.Undo)
+		u := string(b)
+		undo = &u
+	}
 	out, err := scanMaintRun(s.db(ctx).QueryRow(ctx, `INSERT INTO db_maint_runs
-		(database_id, kind, target, statement, weight, state, requested_by)
-		VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7) RETURNING `+maintCols,
-		r.DatabaseID, r.Kind, string(target), r.Statement, r.Weight, r.State, r.RequestedBy))
+		(database_id, kind, target, statement, weight, state, requested_by, options, undo)
+		VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8::jsonb, $9::jsonb) RETURNING `+maintCols,
+		r.DatabaseID, r.Kind, string(target), r.Statement, r.Weight, r.State, r.RequestedBy, string(opts), undo))
 	if err != nil && isUniqueViolation(err) {
 		return r, ErrMaintBusy
 	}
@@ -233,11 +251,18 @@ func (s *Store) FinishMaintRun(ctx context.Context, id, state, stage, errText st
 			cleaned, _ = json.Marshal(m.CleanedUp)
 		}
 	}
+	// The undo is kept only for a run that changed something.
+	var undo *string
+	if m != nil && len(m.Before) > 0 && state == "done" {
+		b, _ := json.Marshal(m.Before)
+		u := string(b)
+		undo = &u
+	}
 	_, err := s.db(ctx).Exec(ctx, `UPDATE db_maint_runs SET state = $2, stage = $3, error = $4,
 		bytes_before = $5, bytes_after = $6, cleaned_up = $7::jsonb, cleanup_error = $8,
-		finished_at = now(), updated_at = now()
+		undo = $9::jsonb, finished_at = now(), updated_at = now()
 		WHERE id = $1::uuid AND state IN ('queued', 'running', 'cancelling')`,
-		id, state, stage, errText, before, after, string(cleaned), cleanupErr)
+		id, state, stage, errText, before, after, string(cleaned), cleanupErr, undo)
 	return err
 }
 

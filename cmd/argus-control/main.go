@@ -698,6 +698,7 @@ func serve(sig context.Context, loc configLocation) (retErr error) {
 	// Streaming replicas Argus made: lag, and the bell when one falls behind.
 	go api.RunReplicaWatch(ctx, control.ReplicaWatchInterval)
 	go api.RunCDCWatch(ctx, control.CDCWatchInterval)
+	go api.RunMaintSurveys(ctx, control.MaintSurveyInterval)
 	go api.RunClusterWatch(ctx, control.ClusterWatchInterval)
 	// argus-secret servers: rules out, read logs in; see secrets_servers.go.
 	go api.RunSecretsSync(ctx, control.SecretsSyncInterval)

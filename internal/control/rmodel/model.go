@@ -1857,6 +1857,7 @@ func All() []any {
 		&UsageHistory{},
 		&PoolerHistory{},
 		&DbMaintRun{},
+		&DbMaintSurvey{},
 		&UsageHourly{},
 		&User{},
 	}
@@ -3996,6 +3997,10 @@ type DbMaintRun struct {
 	CleanupError string
 	StartedAt    *time.Time
 	FinishedAt   *time.Time
+	// Options are a kind's settings, and Undo the settings that put them
+	// back (migration 136).
+	Options storm.JSON
+	Undo    *storm.JSON
 }
 
 func (m *DbMaintRun) Schema(t *storm.Table) {
@@ -4013,4 +4018,26 @@ func (m *DbMaintRun) Schema(t *storm.Table) {
 	t.Index(&m.Database, storm.Desc(&m.CreatedAt)).Named("db_maint_runs_history")
 	t.Index(&m.Database).Unique().Where("state = ANY (ARRAY['queued'::text, 'running'::text, 'cancelling'::text])").Named("db_maint_runs_one_active")
 	t.Index(&m.RequestID).Where("request_id IS NOT NULL").Named("db_maint_runs_request")
+	t.Col(&m.Options).Default("'{}'::jsonb")
+}
+
+// DbMaintSurvey is table db_maint_survey: a database's latest maintenance
+// survey, from which the Due list is worked out (migration 136).
+type DbMaintSurvey struct {
+	Database Database
+	ReadAt   *time.Time
+	Facts    *storm.JSON
+	Error    string
+	TriedAt  time.Time
+	Alerted  []string
+}
+
+func (m *DbMaintSurvey) Schema(t *storm.Table) {
+	t.PrimaryKey(&m.Database)
+	t.Name("db_maint_survey")
+	t.Col(&m.Database).ConstraintName("db_maint_survey_database_id_fkey")
+	t.Col(&m.Database).OnDelete(storm.Cascade)
+	t.Col(&m.Error).Default("''::text")
+	t.Col(&m.TriedAt).Default("now()")
+	t.Col(&m.Alerted).Default("'{}'::text[]")
 }

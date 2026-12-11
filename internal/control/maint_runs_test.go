@@ -23,6 +23,8 @@ type maintAgent struct {
 	mu   sync.Mutex
 	ran  []string // the statement each job would run
 	busy chan struct{}
+	// survey is what a maint-survey job answers, or its error when nil.
+	survey *tunnel.PGMaintSurvey
 }
 
 func (f *maintAgent) seen() []string {
@@ -48,8 +50,21 @@ func (f *maintAgent) open(_ context.Context, host string, hd tunnel.Header) (tun
 
 func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	defer c.Close()
+	write := func(typ byte, v any) { _ = tunnel.WriteFrame(c, typ, tunnel.EncodeBackupMessage(v)) }
+	if b.Job == tunnel.BackupJobMaintSurvey {
+		f.mu.Lock()
+		sv := f.survey
+		f.ran = append(f.ran, "survey")
+		f.mu.Unlock()
+		if sv == nil {
+			write(tunnel.FrameBackupResult, tunnel.BackupResult{Stage: "survey", Error: "permission denied for table pg_class"})
+			return
+		}
+		write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MaintSurvey: sv})
+		return
+	}
 	m := b.Maint
-	stmt, err := tunnel.MaintText(m.Kind, m.Target)
+	stmt, err := tunnel.MaintText(m.Kind, m.Target, m.Options)
 	if err != nil {
 		f.t.Errorf("the agent could not build the statement: %v", err)
 		return
@@ -58,12 +73,22 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	f.ran = append(f.ran, stmt)
 	hold := f.hold
 	f.mu.Unlock()
-	write := func(typ byte, v any) { _ = tunnel.WriteFrame(c, typ, tunnel.EncodeBackupMessage(v)) }
 	write(tunnel.FrameBackupProgress, tunnel.BackupProgress{Stage: "running",
 		Maint: &tunnel.MaintProgress{Phase: "scanning heap", Done: 10, Total: 100, Unit: "blocks", PID: 4242}})
 	if !hold {
-		write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done",
-			Maint: &tunnel.MaintResult{Statement: stmt, BytesBefore: 8 << 20, BytesAfter: 6 << 20}})
+		res := &tunnel.MaintResult{Statement: stmt, BytesBefore: 8 << 20, BytesAfter: 6 << 20}
+		if m.Kind == tunnel.MaintPGAutovacuum {
+			// As the agent does: each setting as it was, here never set
+			// but the threshold.
+			res.Before = map[string]string{}
+			for k := range m.Options {
+				res.Before[k] = ""
+			}
+			if _, ok := m.Options["autovacuum_vacuum_threshold"]; ok {
+				res.Before["autovacuum_vacuum_threshold"] = "50"
+			}
+		}
+		write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", Maint: res})
 		return
 	}
 	if f.busy != nil {
@@ -187,12 +212,15 @@ func TestMaintenanceRuns(t *testing.T) {
 	w = do(t, h, http.MethodGet, base, "admin-token", ``)
 	var v maintView
 	_ = json.Unmarshal(w.Body.Bytes(), &v)
-	if w.Code != http.StatusOK || len(v.Runs) != 2 || v.Runs[0].ID != held.ID || !v.AgentConnected || len(v.Kinds) != 4 {
+	if w.Code != http.StatusOK || len(v.Runs) != 2 || v.Runs[0].ID != held.ID || !v.AgentConnected || len(v.Kinds) != len(tunnel.MaintKinds) {
 		t.Fatalf("view: %d %+v", w.Code, v)
 	}
 	for _, k := range v.Kinds {
-		if k.Approval {
-			t.Fatalf("staging needs no approval for %s", k.Kind)
+		// What locks a table or drops something waits for someone else
+		// everywhere; the rest only where changes do.
+		always := k.Weight == tunnel.MaintLocks || k.Weight == tunnel.MaintDrops
+		if k.Approval != always {
+			t.Fatalf("staging: approval for %s is %v", k.Kind, k.Approval)
 		}
 	}
 

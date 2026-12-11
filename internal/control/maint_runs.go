@@ -37,10 +37,14 @@ const maintProgressEvery = 5 * time.Second
 // maintApprovalMin is how long an approval for a run is open.
 const maintApprovalMin = 120
 
-// maintNeedsApproval says whether a run of weight on db waits for someone
+// maintNeedsApproval says whether a run of kind on db waits for someone
 // else to approve it.
-func maintNeedsApproval(weight string, db Database) bool {
-	switch weight {
+func maintNeedsApproval(kind string, db Database) bool {
+	if tunnel.MaintIsChange(kind) {
+		// A setting is a change to the schema, approved where changes are.
+		return db.WritesNeedApproval()
+	}
+	switch tunnel.MaintWeight(kind) {
 	case tunnel.MaintLocks, tunnel.MaintDrops:
 		return true
 	case tunnel.MaintHeavy:
@@ -57,6 +61,14 @@ type maintView struct {
 	Kinds []maintKind `json:"kinds"`
 	// AgentConnected says a run could start now.
 	AgentConnected bool `json:"agentConnected"`
+	// Due is what the latest survey says the database needs, and the rest
+	// says when it was read and how the latest try went.
+	Due         []MaintDue `json:"due"`
+	SurveyedAt  *time.Time `json:"surveyedAt,omitempty"`
+	SurveyError string     `json:"surveyError,omitempty"`
+	SurveyTried *time.Time `json:"surveyTriedAt,omitempty"`
+	Surveying   bool       `json:"surveying"`
+	SurveyEvery string     `json:"surveyEvery"`
 }
 
 type maintKind struct {
@@ -81,11 +93,23 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		a.dbErr(w, "maintenance", err)
 		return
 	}
-	v := maintView{Runs: runs, AgentConnected: db.TunnelConnected, Kinds: []maintKind{}}
+	v := maintView{Runs: runs, AgentConnected: db.TunnelConnected, Kinds: []maintKind{}, Due: []MaintDue{},
+		SurveyEvery: "6h"}
+	if sv, ok, err := a.store.MaintSurvey(r.Context(), db.ID); err != nil {
+		a.dbErr(w, "maintenance", err)
+		return
+	} else if ok {
+		now := time.Now()
+		v.SurveyedAt, v.SurveyError, v.Surveying = sv.ReadAt, sv.Error, sv.surveying(now)
+		v.SurveyTried = &sv.TriedAt
+		if sv.Facts != nil && sv.ReadAt != nil {
+			v.Due = maintDue(sv.Facts, *sv.ReadAt)
+		}
+	}
 	for _, k := range tunnel.MaintKinds {
 		if tunnel.MaintEngine(k) == db.Engine {
 			wt := tunnel.MaintWeight(k)
-			v.Kinds = append(v.Kinds, maintKind{Kind: k, Weight: wt, Approval: maintNeedsApproval(wt, db)})
+			v.Kinds = append(v.Kinds, maintKind{Kind: k, Weight: wt, Approval: maintNeedsApproval(k, db)})
 		}
 	}
 	writeJSON(w, http.StatusOK, v)
@@ -107,6 +131,8 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 	var in struct {
 		Kind   string             `json:"kind"`
 		Target tunnel.MaintTarget `json:"target"`
+		// Options are pg.autovacuum's settings, "" to reset one.
+		Options map[string]string `json:"options"`
 		// Reason is shown to approvers; asked for only when it waits.
 		Reason string `json:"reason"`
 	}
@@ -119,12 +145,12 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 		writeErr(w, http.StatusBadRequest, "not a maintenance kind for "+engineName(db.Engine)+": "+in.Kind)
 		return
 	}
-	stmt, err := tunnel.MaintText(in.Kind, in.Target)
+	stmt, err := tunnel.MaintText(in.Kind, in.Target, in.Options)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	wait := maintNeedsApproval(weight, db)
+	wait := maintNeedsApproval(in.Kind, db)
 	if !wait && !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
 		return
@@ -134,7 +160,7 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 		state = "waiting"
 	}
 	run, err := a.store.CreateMaintRun(r.Context(), MaintRun{DatabaseID: db.ID, Kind: in.Kind, Target: in.Target,
-		Statement: stmt, Weight: weight, State: state, RequestedBy: email})
+		Statement: stmt, Weight: weight, State: state, RequestedBy: email, Options: in.Options})
 	if errors.Is(err, ErrMaintBusy) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
@@ -284,7 +310,7 @@ func (a *API) RunMaint(ctx context.Context, db Database, run MaintRun) {
 		last time.Time
 	)
 	g := tunnel.GrantBackup{Job: tunnel.BackupJobMaint, Reason: "maintenance " + run.Kind,
-		Maint: &tunnel.GrantMaint{RunID: run.ID, Kind: run.Kind, Target: run.Target}}
+		Maint: &tunnel.GrantMaint{RunID: run.ID, Kind: run.Kind, Target: run.Target, Options: run.Options}}
 	res, err := a.replicaJob(jctx, run.RequestedBy, db, g, func(p tunnel.BackupProgress, _ func(tunnel.BackupRequest) error) {
 		mu.Lock()
 		due := time.Since(last) >= maintProgressEvery
@@ -343,7 +369,7 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 // maintAgentError words a job that could not reach its agent, or that the
 // agent refused.
 func maintAgentError(db Database, err error) string {
-	if strings.Contains(err.Error(), `unknown backup job "maint"`) {
+	if strings.Contains(err.Error(), `unknown backup job "maint`) {
 		return "the agent on " + db.Hostname + " is older than this control plane and does not run maintenance yet; update it from the server's page"
 	}
 	return err.Error()

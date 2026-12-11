@@ -1090,6 +1090,22 @@ func _assertDbMaintRunShape(m m0.DbMaintRun) {
 		m.CleanupError,
 		m.StartedAt,
 		m.FinishedAt,
+		m.Options,
+		m.Undo,
+	}
+}
+
+// _assertDbMaintSurveyShape fails to compile if m0.DbMaintSurvey gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDbMaintSurveyShape(m m0.DbMaintSurvey) {
+	type shape m0.DbMaintSurvey
+	_ = shape{
+		m.Database,
+		m.ReadAt,
+		m.Facts,
+		m.Error,
+		m.TriedAt,
+		m.Alerted,
 	}
 }
 

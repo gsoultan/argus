@@ -180,6 +180,8 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgCDCOp(ctx, conn, req)
 	case "maint-size", "maint-run", "maint-progress", "maint-cancel", "maint-cleanup":
 		return pgMaintOp(ctx, conn, req)
+	case "maint-survey":
+		return pgMaintSurvey(ctx, conn)
 	case "cluster-probe", "cluster-promote", "cluster-follow", "cluster-slot":
 		return pgClusterOp(ctx, conn, req)
 	}

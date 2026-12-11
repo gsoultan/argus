@@ -327,6 +327,8 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.cdc(ctx)
 	case tunnel.BackupJobMaint:
 		return j.maint(ctx)
+	case tunnel.BackupJobMaintSurvey:
+		return j.maintSurvey(ctx)
 	}
 	return j.fail("start", errors.New("unknown job"))
 }
