@@ -1856,6 +1856,7 @@ func All() []any {
 		&TeamMember{},
 		&UsageHistory{},
 		&PoolerHistory{},
+		&DbMaintRun{},
 		&UsageHourly{},
 		&User{},
 	}
@@ -3968,4 +3969,48 @@ func (m *SecretReadRequest) Schema(t *storm.Table) {
 	t.CheckNamed("secret_read_requests_secret_name_check", "(length(secret_name) >= 1) AND (length(secret_name) <= 255)")
 	t.CheckNamed("secret_read_requests_state_check", "state = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'cancelled'::text])")
 	t.Index(storm.Lower(&m.RequesterEmail), &m.SecretName).Named("secret_read_requests_requester_idx")
+}
+
+// DbMaintRun is table db_maint_runs: one maintenance statement on one
+// database (VACUUM, ANALYZE, REINDEX CONCURRENTLY), with its progress, its
+// approval and how it ended (migration 135).
+type DbMaintRun struct {
+	storm.Model
+
+	Database     Database
+	Kind         string
+	Target       storm.JSON
+	Statement    string
+	Weight       string
+	State        string
+	Stage        string
+	Error        string
+	RequestedBy  string
+	RequestID    *[16]byte
+	DecidedBy    *string
+	CancelledBy  *string
+	Progress     *storm.JSON
+	BytesBefore  int64
+	BytesAfter   int64
+	CleanedUp    storm.JSON
+	CleanupError string
+	StartedAt    *time.Time
+	FinishedAt   *time.Time
+}
+
+func (m *DbMaintRun) Schema(t *storm.Table) {
+	t.Col(&m.Database).ConstraintName("db_maint_runs_database_id_fkey")
+	t.Col(&m.Database).OnDelete(storm.Cascade)
+	t.Col(&m.Target).Default("'{}'::jsonb")
+	t.Col(&m.Stage).Default("''::text")
+	t.Col(&m.Error).Default("''::text")
+	t.Col(&m.BytesBefore).Default("0")
+	t.Col(&m.BytesAfter).Default("0")
+	t.Col(&m.CleanedUp).Default("'[]'::jsonb")
+	t.Col(&m.CleanupError).Default("''::text")
+	t.CheckNamed("db_maint_runs_state_check", "state = ANY (ARRAY['waiting'::text, 'queued'::text, 'running'::text, 'cancelling'::text, 'done'::text, 'failed'::text, 'cancelled'::text, 'denied'::text, 'interrupted'::text])")
+	t.CheckNamed("db_maint_runs_weight_check", "weight = ANY (ARRAY['light'::text, 'heavy'::text, 'locks'::text, 'drops'::text])")
+	t.Index(&m.Database, storm.Desc(&m.CreatedAt)).Named("db_maint_runs_history")
+	t.Index(&m.Database).Unique().Where("state = ANY (ARRAY['queued'::text, 'running'::text, 'cancelling'::text])").Named("db_maint_runs_one_active")
+	t.Index(&m.RequestID).Where("request_id IS NOT NULL").Named("db_maint_runs_request")
 }

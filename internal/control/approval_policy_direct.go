@@ -59,6 +59,8 @@ func (a *API) requestDirect(ctx context.Context, req AccessRequest, dbLabel stri
 	switch {
 	case req.Principal == "db:restore" || req.Principal == replicaPrincipal:
 		return a.actsDirectly(ctx, KindDataRestore, envOfLabel(dbLabel), req.RequesterEmail)
+	case req.Principal == maintPrincipal:
+		return a.actsDirectly(ctx, KindDataChange, envOfLabel(dbLabel), req.RequesterEmail)
 	case strings.HasPrefix(req.Principal, "db:"):
 		return a.actsDirectly(ctx, KindDataSession, envOfLabel(dbLabel), req.RequesterEmail)
 	}
@@ -86,6 +88,8 @@ func (a *API) approveByPolicy(ctx context.Context, req AccessRequest, dbLabel, w
 		a.restoreApproved(ctx, out.ID, out.RequesterEmail)
 	case replicaPrincipal:
 		a.replicaDecided(ctx, out.ID, "approved", out.RequesterEmail, directNote)
+	case maintPrincipal:
+		a.maintDecided(ctx, out.ID, "approved", out.RequesterEmail, directNote)
 	}
 	return out, true
 }

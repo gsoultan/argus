@@ -272,6 +272,9 @@ func (a *API) postDecision(w http.ResponseWriter, r *http.Request) {
 	if out.Principal == replicaPrincipal {
 		a.replicaDecided(r.Context(), out.ID, in.Decision, sess.Email, in.Note)
 	}
+	if out.Principal == maintPrincipal {
+		a.maintDecided(r.Context(), out.ID, in.Decision, sess.Email, in.Note)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -329,6 +332,9 @@ func (a *API) postCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	if out.Principal == replicaPrincipal {
 		a.replicaDecided(r.Context(), out.ID, "cancelled", sess.Email, "")
+	}
+	if out.Principal == maintPrincipal {
+		a.maintDecided(r.Context(), out.ID, "cancelled", sess.Email, "")
 	}
 	if out.Principal == statementPrincipal {
 		if asks, err := a.store.StatementAsks(r.Context(), []string{out.ID}); err == nil {

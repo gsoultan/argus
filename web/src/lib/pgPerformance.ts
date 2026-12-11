@@ -33,6 +33,8 @@ export interface Finding {
   fix: string
   /** A statement that carries out (or starts) the fix, for the editor. */
   sql?: string
+  /** Maintenance Argus can run for it from the Maintenance page, instead of the statement. */
+  maint?: { kind: 'pg.vacuum' | 'pg.analyze'; target: { schema: string; table: string } }
   /** The table (and index) it is about, for the Indexes page. */
   target?: { table: string; index?: string }
 }
@@ -667,6 +669,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
           t.lastVacuum ? `Last vacuumed ${t.lastVacuum}.` : 'Never vacuumed since the statistics were reset.',
         ],
         fix: 'Vacuum it now, and make autovacuum visit it sooner: a lower scale factor for this table. If dead rows keep coming back, look for long or forgotten transactions, which stop VACUUM from removing them.',
+        maint: { kind: 'pg.vacuum', target: { schema: t.schema, table: t.name } },
         sql: `VACUUM (ANALYZE, VERBOSE) ${name};\nALTER TABLE ${name} SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.01);`,
       })
     }
@@ -679,6 +682,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
           ? `${count(t.modSinceAnalyze)} rows changed since it was last analyzed (${t.lastAnalyze}), on ${count(t.live)} rows.`
           : `Never analyzed since the statistics were reset; ${count(t.live)} rows.`],
         fix: 'Analyze it now; autovacuum normally does this, so if it keeps falling behind lower autovacuum_analyze_scale_factor for the table.',
+        maint: { kind: 'pg.analyze', target: { schema: t.schema, table: t.name } },
         sql: `ANALYZE ${name};`,
       })
     }

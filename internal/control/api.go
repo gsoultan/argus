@@ -490,6 +490,10 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/upgrade", a.withEngines("cluster", tunnel.LevelDBA, clusterEngines, a.postClusterUpgrade))
 	// Its read endpoint, kept to the replicas that are not behind; see
 	// db_read_endpoint.go.
+	mux.HandleFunc("GET /api/v1/databases/{id}/maintenance", a.withPostgres("maintenance", tunnel.LevelRead, a.getMaintenance))
+	mux.HandleFunc("POST /api/v1/databases/{id}/maintenance/runs", a.withPostgres("maintenance", tunnel.LevelDBA, a.postMaintRun))
+	mux.HandleFunc("GET /api/v1/databases/{id}/maintenance/runs/{run}", a.withPostgres("maintenance", tunnel.LevelRead, a.getMaintRun))
+	mux.HandleFunc("POST /api/v1/databases/{id}/maintenance/runs/{run}/cancel", a.withPostgres("maintenance", tunnel.LevelDBA, a.postMaintCancel))
 	mux.HandleFunc("GET /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelRead, a.getReadEndpoint))
 	mux.HandleFunc("PUT /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelDBA, a.putReadEndpoint))
 	mux.HandleFunc("DELETE /api/v1/databases/{id}/read-endpoint", a.withPostgres("read endpoints", tunnel.LevelDBA, a.deleteReadEndpoint))

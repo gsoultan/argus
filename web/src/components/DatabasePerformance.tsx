@@ -3,7 +3,7 @@ import { SummaryTiles } from '~/components/DatabaseShell'
 import {
   ActionIcon, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, SegmentedControl, Stack, Table, Text, Tooltip,
 } from '@mantine/core'
-import { IconCode, IconListTree, IconPlayerPlay, IconRefresh } from '@tabler/icons-react'
+import { IconCode, IconListTree, IconPlayerPlay, IconTool, IconRefresh } from '@tabler/icons-react'
 import { FS, INK } from '~/theme'
 import { PanelFrame, type Admin, type AdminPanelProps, type Collected } from '~/components/DatabaseAdmin'
 import { ApplySettingsButton } from '~/components/ApplySettings'
@@ -31,6 +31,8 @@ export interface PerformancePanelProps extends AdminPanelProps {
   database: string
   viaPooler: boolean
   onOpenSql: (sql: string, name: string) => void
+  /** At DBA: opens Maintenance with a finding's vacuum or analyze ready to run. */
+  onRunMaint?: (seed: NonNullable<Finding['maint']>) => void
 }
 
 type Loaded = { facts: PgPerfFacts; report: PerfReport; asOf: Date }
@@ -95,7 +97,7 @@ async function gather(p: PerformancePanelProps): Promise<{ facts?: PgPerfFacts; 
 }
 
 export function PerformancePanel(props: PerformancePanelProps) {
-  const { narrow, onBack, onOpenSql, level } = props
+  const { narrow, onBack, onOpenSql, level, onRunMaint } = props
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState<Collected['error'] | null>(null)
   const [busy, setBusy] = useState(false)
@@ -137,7 +139,7 @@ export function PerformancePanel(props: PerformancePanelProps) {
         <ScrollArea style={{ flex: 1 }} type="auto">
           <Stack gap="md" p="md" maw={1100}>
             <Summary loaded={loaded} level={level} />
-            <FindingsList findings={loaded.report.findings} narrow={narrow} onOpenSql={onOpenSql} countingS={loaded.report.countingS}
+            <FindingsList findings={loaded.report.findings} narrow={narrow} onOpenSql={onOpenSql} onRunMaint={onRunMaint} countingS={loaded.report.countingS}
               admin={level === 'dba' ? props.admin : undefined} onApplied={() => void refresh()}
               engine="Postgres" connLabel="Connections & PgBouncer" partial={loaded.facts.statements === null} onShowIndexes={props.onShowIndexes} />
             {loaded.facts.statements && loaded.facts.statements.length > 0 && (
@@ -152,7 +154,7 @@ export function PerformancePanel(props: PerformancePanelProps) {
 }
 
 /** The findings, filtered by area: shared by every engine's panel. */
-export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, connLabel, partial, openLabel = 'Open in editor', statement = 'statement', admin, onApplied, onShowIndexes }: {
+export function FindingsList({ findings, narrow, onOpenSql, onRunMaint, countingS, engine, connLabel, partial, openLabel = 'Open in editor', statement = 'statement', admin, onApplied, onShowIndexes }: {
   findings: Finding[]; narrow: boolean; onOpenSql: (sql: string, name: string) => void; countingS: number
   engine: string; connLabel: string; partial?: boolean
   /** At DBA on Postgres: a settings-only fix can be applied as the postgres account. */
@@ -161,6 +163,7 @@ export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, c
   openLabel?: string; statement?: string
   /** Opens the Indexes page at the table a finding is about. */
   onShowIndexes?: (target: { table: string; index?: string }) => void
+  onRunMaint?: (seed: NonNullable<Finding['maint']>) => void
 }) {
   const [filter, setFilter] = useState('all')
   const filters = FILTERS.map((f) => (f.value === 'conn' ? { ...f, label: connLabel } : f))
@@ -183,7 +186,8 @@ export function FindingsList({ findings, narrow, onOpenSql, countingS, engine, c
       ) : (
         <Stack gap="xs">
           {shown.map((f) => <FindingCard key={f.id} f={f} openLabel={openLabel} statement={statement} onOpen={() => onOpenSql(f.sql!, f.title.slice(0, 40))}
-            admin={admin} onApplied={onApplied} onShowIndexes={onShowIndexes} />)}
+            admin={admin} onApplied={onApplied} onShowIndexes={onShowIndexes}
+            onRun={f.maint && onRunMaint ? () => onRunMaint(f.maint!) : undefined} />)}
         </Stack>
       )}
     </Box>
@@ -235,9 +239,11 @@ function Summary({ loaded, level }: { loaded: Loaded; level: AdminPanelProps['le
   )
 }
 
-function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied, onShowIndexes }: {
+function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied, onShowIndexes, onRun }: {
   f: Finding; onOpen: () => void; openLabel: string; statement: string; admin?: Admin; onApplied?: () => void
   onShowIndexes?: (target: { table: string; index?: string }) => void
+  /** Runs its vacuum or analyze from Maintenance, with progress and a record. */
+  onRun?: () => void
 }) {
   const show = f.target && onShowIndexes ? () => onShowIndexes(f.target!) : null
   const [showSql, setShowSql] = useState(false)
@@ -267,7 +273,8 @@ function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied, onShow
             <Button size="compact-xs" variant="default" leftSection={<IconCode size={12} />} onClick={() => setShowSql((v) => !v)}>
               {showSql ? `Hide ${statement}` : `Show ${statement}`}
             </Button>
-            <Button size="compact-xs" variant="light" leftSection={<IconPlayerPlay size={12} />} onClick={onOpen}>{openLabel}</Button>
+            {onRun && <Button size="compact-xs" variant="light" leftSection={<IconTool size={12} />} onClick={onRun}>Run from Maintenance</Button>}
+            <Button size="compact-xs" variant={onRun ? 'default' : 'light'} leftSection={<IconPlayerPlay size={12} />} onClick={onOpen}>{openLabel}</Button>
             {admin && settings && <ApplySettingsButton admin={admin} changes={settings} onDone={onApplied} />}
           </Group>
           {showSql && <Code block mt={6} style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{f.sql}</Code>}

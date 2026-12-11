@@ -86,6 +86,10 @@ type PGAdminRequest struct {
 	Cluster *tunnel.GrantCluster `json:"cluster,omitempty"`
 	// CDC is what cdc-status and cdc-drop-slot act on; see pgcdc.go.
 	CDC *tunnel.GrantCDC `json:"cdc,omitempty"`
+	// Maint is the run the maint-* steps act on, and MaintKeep the invalid
+	// indexes maint-cleanup leaves alone; see maint.go.
+	Maint     *tunnel.GrantMaint `json:"maint,omitempty"`
+	MaintKeep []string           `json:"maintKeep,omitempty"`
 }
 
 // PGAdminResult is the answer.
@@ -174,6 +178,8 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgReplicaLocal(ctx, conn)
 	case "cdc-status", "cdc-drop-slot":
 		return pgCDCOp(ctx, conn, req)
+	case "maint-size", "maint-run", "maint-progress", "maint-cancel", "maint-cleanup":
+		return pgMaintOp(ctx, conn, req)
 	case "cluster-probe", "cluster-promote", "cluster-follow", "cluster-slot":
 		return pgClusterOp(ctx, conn, req)
 	}

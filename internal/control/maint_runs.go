@@ -1,0 +1,363 @@
+package control
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gsoultan/argus/internal/tunnel"
+)
+
+/*
+Running maintenance (maint.go has the record), and its API.
+
+A run goes to the database's agent as a maint job on the backup service:
+the grant names the run, its kind and its target, and the agent builds the
+same statement from them (tunnel.MaintText). This replica holds the job's
+stream for as long as it runs and writes its progress to the row every few
+seconds; Cancel cancels the job's context, which sends the agent a cancel,
+which cancels the statement in Postgres. If this replica goes away the
+stream drops, the agent cancels the statement, and the sweep marks the row
+interrupted.
+
+Who must approve: a light run never waits; a heavy one waits where the
+database's writes wait for approval (production, by default); one that
+locks a table or drops something always waits (none in this release). The
+approval is an access request with principal db:maint whose text is the
+statement, decided like any other.
+*/
+
+// maintProgressEvery is how often a running job's progress is written.
+const maintProgressEvery = 5 * time.Second
+
+// maintApprovalMin is how long an approval for a run is open.
+const maintApprovalMin = 120
+
+// maintNeedsApproval says whether a run of weight on db waits for someone
+// else to approve it.
+func maintNeedsApproval(weight string, db Database) bool {
+	switch weight {
+	case tunnel.MaintLocks, tunnel.MaintDrops:
+		return true
+	case tunnel.MaintHeavy:
+		return db.WritesNeedApproval()
+	}
+	return false
+}
+
+// maintView is the Maintenance panel's read.
+type maintView struct {
+	Runs []MaintRun `json:"runs"`
+	// Kinds are what may be run here, each with its weight and whether it
+	// would wait for approval on this database.
+	Kinds []maintKind `json:"kinds"`
+	// AgentConnected says a run could start now.
+	AgentConnected bool `json:"agentConnected"`
+}
+
+type maintKind struct {
+	Kind     string `json:"kind"`
+	Weight   string `json:"weight"`
+	Approval bool   `json:"approval"`
+}
+
+// GET /api/v1/databases/{id}/maintenance
+func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, db Database, _ string) {
+	var before *time.Time
+	if b := r.URL.Query().Get("before"); b != "" {
+		t, err := time.Parse(time.RFC3339Nano, b)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "before must be a time, as RFC 3339")
+			return
+		}
+		before = &t
+	}
+	runs, err := a.store.MaintRuns(r.Context(), db.ID, before, 50)
+	if err != nil {
+		a.dbErr(w, "maintenance", err)
+		return
+	}
+	v := maintView{Runs: runs, AgentConnected: db.TunnelConnected, Kinds: []maintKind{}}
+	for _, k := range tunnel.MaintKinds {
+		if tunnel.MaintEngine(k) == db.Engine {
+			wt := tunnel.MaintWeight(k)
+			v.Kinds = append(v.Kinds, maintKind{Kind: k, Weight: wt, Approval: maintNeedsApproval(wt, db)})
+		}
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// GET /api/v1/databases/{id}/maintenance/runs/{run}
+func (a *API) getMaintRun(w http.ResponseWriter, r *http.Request, _ string, db Database, _ string) {
+	run, err := a.store.MaintRun(r.Context(), r.PathValue("run"))
+	if err != nil || run.DatabaseID != db.ID {
+		writeErr(w, http.StatusNotFound, "no such maintenance run")
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+// POST /api/v1/databases/{id}/maintenance/runs: run one statement now, or
+// ask for approval of it.
+func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
+	var in struct {
+		Kind   string             `json:"kind"`
+		Target tunnel.MaintTarget `json:"target"`
+		// Reason is shown to approvers; asked for only when it waits.
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	weight := tunnel.MaintWeight(in.Kind)
+	if weight == "" || tunnel.MaintEngine(in.Kind) != db.Engine {
+		writeErr(w, http.StatusBadRequest, "not a maintenance kind for "+engineName(db.Engine)+": "+in.Kind)
+		return
+	}
+	stmt, err := tunnel.MaintText(in.Kind, in.Target)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	wait := maintNeedsApproval(weight, db)
+	if !wait && !db.TunnelConnected {
+		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
+		return
+	}
+	state := "queued"
+	if wait {
+		state = "waiting"
+	}
+	run, err := a.store.CreateMaintRun(r.Context(), MaintRun{DatabaseID: db.ID, Kind: in.Kind, Target: in.Target,
+		Statement: stmt, Weight: weight, State: state, RequestedBy: email})
+	if errors.Is(err, ErrMaintBusy) {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		a.fail(w, "maintenance run", err)
+		return
+	}
+	if !wait {
+		a.auditDB(r.Context(), "db.maint_started", "notice", email, db.Hostname,
+			fmt.Sprintf("Started maintenance on %s: %s (run %s).", db.Name, stmt, run.ID))
+		a.startMaint(r.Context(), db, run)
+		writeJSON(w, http.StatusAccepted, run)
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	just := "Maintenance on " + db.Name + ": " + stmt
+	if reason != "" {
+		just += " — " + clip(reason, 500)
+	}
+	req, err := a.store.CreateRequest(r.Context(), AccessRequest{RequesterEmail: email, AssetHostnames: []string{db.Hostname},
+		Principal: maintPrincipal, Justification: just, DurationMinutes: maintApprovalMin})
+	if err != nil {
+		_, _ = a.store.MoveMaintRun(r.Context(), run.ID, []string{"waiting"}, "failed", "approval", "could not file the approval request: "+err.Error())
+		a.fail(w, "maintenance request", err)
+		return
+	}
+	if err := a.store.LinkMaintRequest(r.Context(), run.ID, req.ID); err != nil {
+		a.fail(w, "maintenance request", err)
+		return
+	}
+	a.auditDB(r.Context(), "db.maint_requested", "notice", email, db.Hostname,
+		fmt.Sprintf("Asked to run maintenance on %s: %s. Waiting for an approver (request %s, run %s).", db.Name, stmt, req.ID, run.ID))
+	if _, ok := a.approveByPolicy(r.Context(), req, db.Label, "Maintenance on "+db.Name+": "+stmt); !ok {
+		a.alertRequestWaiting(r.Context(), req)
+	}
+	run, _ = a.store.MaintRun(r.Context(), run.ID)
+	writeJSON(w, http.StatusAccepted, run)
+}
+
+// POST /api/v1/databases/{id}/maintenance/runs/{run}/cancel
+func (a *API) postMaintCancel(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
+	run, err := a.store.MaintRun(r.Context(), r.PathValue("run"))
+	if err != nil || run.DatabaseID != db.ID {
+		writeErr(w, http.StatusNotFound, "no such maintenance run")
+		return
+	}
+	switch run.State {
+	case "waiting":
+		if run.RequestID == nil {
+			writeErr(w, http.StatusConflict, "this run is not waiting on a request")
+			return
+		}
+		out, err := a.store.CancelRequest(r.Context(), *run.RequestID, email, "the maintenance run was withdrawn")
+		switch {
+		case errors.Is(err, ErrNotYourRequest):
+			writeErr(w, http.StatusForbidden, "only "+run.RequestedBy+", who asked, can withdraw it; an approver who does not want it denies it")
+			return
+		case err != nil:
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+		a.closeRequestAlerts(r.Context(), out)
+		a.maintDecided(r.Context(), out.ID, "cancelled", email, "")
+	case "queued", "running":
+		if ok, err := a.store.CancellingMaintRun(r.Context(), run.ID, email); err != nil {
+			a.fail(w, "maintenance cancel", err)
+			return
+		} else if !ok {
+			writeErr(w, http.StatusConflict, "it has just ended")
+			return
+		}
+		a.auditDB(r.Context(), "db.maint_cancelled", "notice", email, db.Hostname,
+			fmt.Sprintf("Cancelled maintenance on %s: %s (run %s).", db.Name, run.Statement, run.ID))
+		// The replica running it sees the state on its next progress
+		// write if it is not this one.
+		a.jobs.cancel(run.ID)
+	case "cancelling":
+	default:
+		writeErr(w, http.StatusConflict, "it has already ended ("+run.State+")")
+		return
+	}
+	run, _ = a.store.MaintRun(r.Context(), run.ID)
+	writeJSON(w, http.StatusOK, run)
+}
+
+// maintDecided carries an approval request's outcome to the run it stands
+// for: approved starts it, denied and cancelled end it.
+func (a *API) maintDecided(ctx context.Context, requestID, decision, by, note string) {
+	run, err := a.store.MaintRunByRequest(ctx, requestID)
+	if err != nil || run.State != "waiting" {
+		return
+	}
+	db, err := a.store.Database(ctx, run.DatabaseID)
+	if err != nil {
+		return
+	}
+	switch decision {
+	case "approved":
+		_ = a.store.DecideMaintRun(ctx, run.ID, by)
+		moved, err := a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "queued", "", "")
+		if errors.Is(err, ErrMaintBusy) {
+			_, _ = a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "failed", "approval",
+				"another maintenance run was going on "+db.Name+" when this was approved; run it again from History")
+			return
+		}
+		if err != nil || !moved {
+			return
+		}
+		a.auditDB(ctx, "db.maint_approved", "notice", by, db.Hostname,
+			fmt.Sprintf("Approved maintenance on %s, asked by %s: %s (run %s).", db.Name, run.RequestedBy, run.Statement, run.ID))
+		run.State = "queued"
+		a.startMaint(ctx, db, run)
+	case "denied":
+		if ok, _ := a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "denied", "approval", "denied by "+by+": "+note); ok {
+			_ = a.store.DecideMaintRun(ctx, run.ID, by)
+			a.auditDB(ctx, "db.maint_denied", "notice", by, db.Hostname,
+				fmt.Sprintf("Denied maintenance on %s, asked by %s: %s (run %s). %s", db.Name, run.RequestedBy, run.Statement, run.ID, note))
+		}
+	default:
+		if ok, _ := a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "cancelled", "approval", "withdrawn by "+by+" before it was decided"); ok {
+			a.auditDB(ctx, "db.maint_cancelled", "info", by, db.Hostname,
+				fmt.Sprintf("Withdrew maintenance on %s before it was decided: %s (run %s).", db.Name, run.Statement, run.ID))
+		}
+	}
+}
+
+// startMaint runs a queued run in the background, past the request that
+// started it.
+func (a *API) startMaint(ctx context.Context, db Database, run MaintRun) {
+	go a.RunMaint(context.WithoutCancel(ctx), db, run)
+}
+
+// RunMaint runs a queued run on its database's agent and records how it
+// went. It returns when the run has ended.
+func (a *API) RunMaint(ctx context.Context, db Database, run MaintRun) {
+	if ok, err := a.store.MoveMaintRun(ctx, run.ID, []string{"queued"}, "running", "starting", ""); err != nil || !ok {
+		return
+	}
+	jctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.jobs.add(run.ID, cancel)
+	defer a.jobs.remove(run.ID)
+
+	var (
+		mu   sync.Mutex
+		last time.Time
+	)
+	g := tunnel.GrantBackup{Job: tunnel.BackupJobMaint, Reason: "maintenance " + run.Kind,
+		Maint: &tunnel.GrantMaint{RunID: run.ID, Kind: run.Kind, Target: run.Target}}
+	res, err := a.replicaJob(jctx, run.RequestedBy, db, g, func(p tunnel.BackupProgress, _ func(tunnel.BackupRequest) error) {
+		mu.Lock()
+		due := time.Since(last) >= maintProgressEvery
+		if due {
+			last = time.Now()
+		}
+		mu.Unlock()
+		if !due {
+			return
+		}
+		_ = a.store.MaintRunProgress(ctx, run.ID, p.Stage, p.Maint)
+		// A cancel asked on another replica shows up as the state.
+		if now, err := a.store.MaintRun(ctx, run.ID); err == nil && now.State == "cancelling" {
+			cancel()
+		}
+	})
+	a.finishMaint(ctx, db, run, res, err)
+}
+
+// finishMaint records and audits how a run ended.
+func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tunnel.BackupResult, err error) {
+	state, stage, why := "done", "", ""
+	switch {
+	case err != nil:
+		state, stage, why = "failed", "start", maintAgentError(db, err)
+	case res.Maint != nil && res.Maint.Cancelled:
+		state, stage = "cancelled", "cancelled"
+	case !res.OK:
+		state, stage, why = "failed", res.Stage, res.Error
+	}
+	if ferr := a.store.FinishMaintRun(ctx, run.ID, state, stage, why, res.Maint); ferr != nil {
+		a.log.Error("maintenance: could not record how a run ended", "run", run.ID, "error", ferr)
+	}
+	switch state {
+	case "done":
+		detail := fmt.Sprintf("Finished maintenance on %s: %s (run %s).", db.Name, run.Statement, run.ID)
+		if m := res.Maint; m != nil && m.BytesBefore > 0 {
+			detail += fmt.Sprintf(" Size %d bytes before, %d after.", m.BytesBefore, m.BytesAfter)
+		}
+		a.auditDB(ctx, "db.maint_done", "info", run.RequestedBy, db.Hostname, detail)
+	case "cancelled":
+		detail := fmt.Sprintf("Maintenance on %s stopped by its cancel: %s (run %s).", db.Name, run.Statement, run.ID)
+		if m := res.Maint; m != nil && len(m.CleanedUp) > 0 {
+			detail += " Dropped what it left: " + strings.Join(m.CleanedUp, ", ") + "."
+		}
+		if m := res.Maint; m != nil && m.CleanupError != "" {
+			detail += " Could not drop what it left: " + m.CleanupError
+		}
+		a.auditDB(ctx, "db.maint_stopped", "info", run.RequestedBy, db.Hostname, detail)
+	default:
+		a.auditDB(ctx, "db.maint_failed", "warning", run.RequestedBy, db.Hostname,
+			fmt.Sprintf("Maintenance on %s failed at %s: %s (run %s): %s", db.Name, stage, run.Statement, run.ID, why))
+	}
+}
+
+// maintAgentError words a job that could not reach its agent, or that the
+// agent refused.
+func maintAgentError(db Database, err error) string {
+	if strings.Contains(err.Error(), `unknown backup job "maint"`) {
+		return "the agent on " + db.Hostname + " is older than this control plane and does not run maintenance yet; update it from the server's page"
+	}
+	return err.Error()
+}
+
+// MaintSweep ends runs nothing reports on any more. It runs in the
+// per-organization sweep.
+func (a *API) MaintSweep(ctx context.Context) {
+	stale, err := a.store.InterruptStaleMaintRuns(ctx, maintStaleAfter)
+	if err != nil {
+		a.log.Error("maintenance: sweep failed", "error", err)
+		return
+	}
+	for _, r := range stale {
+		a.log.Warn("maintenance: a run stopped reporting", "run", r.ID, "database", r.DatabaseID)
+	}
+}

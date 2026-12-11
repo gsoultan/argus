@@ -138,6 +138,21 @@ Postgres's own local socket.
   holds another database, and never grants `ON *.*`. Granting the whole
   database, or the right to pass privileges or a role on, waits for approval
   on every database.
+- **Maintenance runs from the workspace (Postgres, DBA).** *Maintenance*
+  runs `ANALYZE`, `VACUUM (ANALYZE)`, `VACUUM (FREEZE, ANALYZE)` and
+  `REINDEX … CONCURRENTLY` on a table, an index or the whole database (never a
+  whole-database rebuild), one at a time per database. Argus builds the
+  statement from a kind and a target, so nothing typed reaches Postgres; the
+  agent runs it as `postgres` with `application_name = argus-maint:<run>`,
+  shows its phase and progress from Postgres's progress views, and says what
+  it waits for. *Cancel* cancels the statement in Postgres and drops the
+  `_ccnew` index a stopped rebuild leaves, keeping invalid indexes that were
+  there before. A rebuild refuses to start without room for the copy, and
+  nothing runs on a standby. Analyze never waits; vacuum, freeze and rebuild
+  wait for an approver where the database's changes do (production, by
+  default). Performance's vacuum and analyze findings open it filled in.
+  Every run is kept with its statement, sizes before and after, and who asked,
+  decided and cancelled, and is in the audit log as `db.maint_*`.
   They also have *Integrity*, which runs `CHECK TABLE` (optionally `QUICK`)
   on the tables picked and shows what the server answered for each, with no
   repair offered, and *Events*, which lists the database's scheduled events,
