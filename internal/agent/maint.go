@@ -1,0 +1,485 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gsoultan/argus/internal/tunnel"
+	"github.com/gsoultan/caduceus"
+)
+
+/*
+One maintenance run on a Postgres database (tunnel/maint.go): the job side,
+which the agent runs, and the helper side, which `argus-agent pg-admin` runs
+as the postgres account.
+
+The statement runs in one helper, tagged with the run's application_name,
+and blocks until Postgres is done with it. Beside it, every few seconds,
+another helper reads Postgres's progress view for the connection with that
+tag. A cancel asks Postgres to cancel that connection's statement
+(pg_cancel_backend) before anything else: killing the helper alone would
+leave the statement running, since a backend only notices its client has
+gone when it next writes to it, which VACUUM and REINDEX do not do until
+they finish.
+
+A concurrent rebuild that is cancelled or fails leaves an invalid copy of
+the index behind (named ..._ccnew, or ..._ccold when it failed after the
+swap). Every write keeps it up to date and nothing reads it, so the job
+drops the copies it made, and only those: an invalid index that was there
+before the run is listed before it starts and left alone.
+*/
+
+const (
+	// maintSample is how often the progress view is read.
+	maintSample = 5 * time.Second
+	// maintCancelWait is how long a cancelled statement has to stop before
+	// the helper running it is killed.
+	maintCancelWait = 60 * time.Second
+	// maintHelperWait bounds every helper call but the statement itself.
+	maintHelperWait = 30 * time.Second
+	// maintCleanupWait bounds dropping a cancelled rebuild's copy, which
+	// like the rebuild waits for older transactions to finish.
+	maintCleanupWait = 5 * time.Minute
+)
+
+// maintSize is the helper's answer to maint-size.
+type maintSize struct {
+	Bytes      int64  `json:"bytes"`
+	VersionNum int    `json:"versionNum"`
+	InRecovery bool   `json:"inRecovery"`
+	DataDir    string `json:"dataDir"`
+	// Invalid are the invalid indexes of the target table now, as
+	// schema.name; a rebuild's clean-up leaves these alone.
+	Invalid []string `json:"invalid,omitempty"`
+}
+
+// maint runs the grant's one statement and reports how it went.
+func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
+	g := *j.b.Maint
+	stmt, err := tunnel.MaintText(g.Kind, g.Target)
+	if err != nil {
+		return j.fail("start", err)
+	}
+	res := tunnel.MaintResult{Statement: stmt}
+	out := func(r tunnel.BackupResult) tunnel.BackupResult {
+		r.Maint = &res
+		return r
+	}
+	req := func(op string) PGAdminRequest {
+		return PGAdminRequest{Op: op, Database: j.b.Name, Socket: j.socket(), Port: j.b.Port,
+			AdminUser: j.b.AdminUser, Maint: &g}
+	}
+	helper := func(op string, keep []string, into any) error {
+		wait := maintHelperWait
+		if op == "maint-cleanup" {
+			wait = maintCleanupWait
+		}
+		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+		defer cancel()
+		r := req(op)
+		r.MaintKeep = keep
+		a := j.cfg.Admin(hctx, r)
+		if !a.OK {
+			return errors.New(a.Error)
+		}
+		if into != nil && len(a.Data) > 0 {
+			return json.Unmarshal(a.Data, into)
+		}
+		return nil
+	}
+
+	// 1. What it is now, and whether there is room for it.
+	j.progress("checking", "", -1)
+	var before maintSize
+	if err := helper("maint-size", nil, &before); err != nil {
+		return out(j.fail("checking", err))
+	}
+	res.BytesBefore = before.Bytes
+	if before.InRecovery {
+		return out(j.fail("checking", errors.New("this server is a standby; maintenance runs on the primary, and reaches the standbys through it")))
+	}
+	if g.Kind == tunnel.MaintPGReindex {
+		if before.VersionNum < 120000 {
+			return out(j.fail("checking", fmt.Errorf("rebuilding without blocking writes needs Postgres 12 or later; this server runs %s",
+				pgVersionWords(before.VersionNum))))
+		}
+		if why := maintRoom(before, g.MinFreeBytes); why != "" {
+			return out(j.fail("checking", errors.New(why)))
+		}
+	}
+
+	// 2. The statement, with the progress view read beside it.
+	j.progress("running", "", -1)
+	runCtx, stopRun := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRun()
+	done := make(chan PGAdminResult, 1)
+	go func() { done <- j.cfg.Admin(runCtx, req("maint-run")) }()
+
+	tick := time.NewTicker(maintSample)
+	defer tick.Stop()
+	var ran PGAdminResult
+	cancelled := false
+wait:
+	for {
+		select {
+		case ran = <-done:
+			break wait
+		case <-tick.C:
+			var p tunnel.MaintProgress
+			if helper("maint-progress", nil, &p) == nil {
+				j.maintProgress(p)
+			}
+		case <-ctx.Done():
+			cancelled = true
+			j.progress("cancelling", "", -1)
+			_ = helper("maint-cancel", nil, nil)
+			select {
+			case ran = <-done:
+			case <-time.After(maintCancelWait):
+				stopRun()
+				ran = <-done
+			}
+			break wait
+		}
+	}
+
+	// 3. A rebuild that did not finish leaves its copy behind.
+	if g.Kind == tunnel.MaintPGReindex && (!ran.OK || cancelled) {
+		var dropped []string
+		j.progress("cleaning up", "", -1)
+		if err := helper("maint-cleanup", before.Invalid, &dropped); err == nil {
+			res.CleanedUp = dropped
+		} else {
+			res.CleanupError = err.Error()
+			j.log.Warn("could not drop what a cancelled rebuild left", "run", g.RunID, "error", err)
+		}
+	}
+	if cancelled {
+		res.Cancelled = true
+		return out(tunnel.BackupResult{Stage: "cancelled", Error: "cancelled", ServerVersion: strconv.Itoa(before.VersionNum)})
+	}
+	if !ran.OK {
+		return out(j.fail("running", errors.New(maintError(ran.Error))))
+	}
+
+	// 4. What it is after.
+	j.progress("measuring", "", -1)
+	var after maintSize
+	if helper("maint-size", nil, &after) == nil {
+		res.BytesAfter = after.Bytes
+	}
+	return out(tunnel.BackupResult{OK: true, ServerVersion: strconv.Itoa(before.VersionNum)})
+}
+
+// maintProgress keeps the latest sample for the next progress frame.
+func (j *backupJob) maintProgress(p tunnel.MaintProgress) {
+	j.pmu.Lock()
+	j.maintP = &p
+	j.pmu.Unlock()
+}
+
+// maintRoom says why a rebuild may not start: it writes a second copy of
+// the index before it drops the first, so it needs that much free on the
+// data directory's disk on top of the reserve. Empty is room enough, or a
+// disk that could not be measured (Postgres then says so itself).
+func maintRoom(s maintSize, floor int64) string {
+	if s.DataDir == "" {
+		return ""
+	}
+	free, disk := diskSpace(s.DataDir)
+	if disk <= 0 {
+		return ""
+	}
+	if floor <= 0 {
+		floor = tunnel.DiskReserve(disk)
+	}
+	if need := s.Bytes + floor; free < need {
+		return fmt.Sprintf("rebuilding needs %s free for the new copy and %s to spare, %s in all; the disk under %s has %s",
+			humanBytes(s.Bytes), humanBytes(floor), humanBytes(need), s.DataDir, humanBytes(free))
+	}
+	return ""
+}
+
+// maintError words what Postgres said for the console.
+func maintError(e string) string {
+	switch {
+	case strings.Contains(e, "lock timeout"), strings.Contains(e, "canceling statement due to lock timeout"):
+		return "it waited longer than its lock limit for a lock another session holds, and gave up rather than make every query queue behind it: " + e
+	case strings.Contains(e, "could not create unique index"):
+		return "the rebuilt index found duplicate rows, so the table already breaks its unique rule; the old index is still in place: " + e
+	}
+	return e
+}
+
+func pgVersionWords(num int) string {
+	if num <= 0 {
+		return "an unknown version"
+	}
+	if num >= 100000 {
+		return strconv.Itoa(num / 10000)
+	}
+	return fmt.Sprintf("%d.%d", num/10000, num/100%100)
+}
+
+/* ── The helper's side, as postgres ─────────────────────────────────────── */
+
+// pgMaintOp is one step of a run, in the job's database.
+func pgMaintOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGAdminResult {
+	version := conn.Wire().ParameterStatus("server_version")
+	fail := func(err error) PGAdminResult { return PGAdminResult{Error: err.Error(), Version: version} }
+	if req.Maint == nil {
+		return fail(errors.New("the request names no maintenance run"))
+	}
+	g := *req.Maint
+	if err := g.Validate(tunnel.EnginePostgres); err != nil {
+		return fail(err)
+	}
+	var (
+		data any
+		err  error
+	)
+	switch req.Op {
+	case "maint-size":
+		data, err = maintSizeOf(ctx, conn, g)
+	case "maint-run":
+		err = maintRun(ctx, conn, g)
+	case "maint-progress":
+		data, err = maintProgressOf(ctx, conn, g)
+	case "maint-cancel":
+		_, err = row(ctx, conn, `SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity
+			WHERE application_name = $1 AND pid <> pg_backend_pid()`, tunnel.MaintRunTag(g.RunID))
+	case "maint-cleanup":
+		data, err = maintCleanup(ctx, conn, g, req.MaintKeep)
+	default:
+		err = errors.New("unknown operation " + req.Op)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	var b []byte
+	if data != nil {
+		b, _ = json.Marshal(data)
+	}
+	return PGAdminResult{OK: true, Version: version, Data: b}
+}
+
+// maintRun sends the statement on a connection tagged with the run, so the
+// progress reader and a cancel can find it. Each statement goes alone:
+// VACUUM and REINDEX CONCURRENTLY refuse to run inside a transaction, which
+// several statements in one simple query would be.
+func maintRun(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) error {
+	stmt, err := tunnel.MaintText(g.Kind, g.Target)
+	if err != nil {
+		return err
+	}
+	lock := 0
+	if tunnel.MaintBlocksWhileWaiting(g.Kind) {
+		lock = g.LockTimeoutMS
+		if lock == 0 {
+			lock = tunnel.MaintLockTimeoutMS
+		}
+	}
+	for _, s := range []string{
+		"SET application_name = " + tunnel.PGLiteral(tunnel.MaintRunTag(g.RunID)),
+		"SET lock_timeout = " + strconv.Itoa(lock),
+		"SET statement_timeout = 0",
+		stmt,
+	} {
+		if _, err := pgExec(ctx, conn, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// maintSizeOf measures the target: an index's size, the indexes of a table
+// being rebuilt, a table with its indexes and TOAST, or the database.
+func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) (maintSize, error) {
+	var s maintSize
+	v, err := row(ctx, conn, `SELECT current_setting('server_version_num')::int, pg_is_in_recovery(), current_setting('data_directory')`)
+	if err != nil {
+		return s, err
+	}
+	if v == nil {
+		return s, errors.New("the server did not answer")
+	}
+	s.VersionNum, _ = strconv.Atoi(string(v[0]))
+	s.InRecovery, s.DataDir = string(v[1]) == "t", string(v[2])
+
+	t := g.Target
+	var size [][]byte
+	switch {
+	case t.Index != "":
+		size, err = row(ctx, conn, `SELECT pg_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('i', 'I')`, t.Schema, t.Index)
+	case t.Table != "" && g.Kind == tunnel.MaintPGReindex:
+		size, err = row(ctx, conn, `SELECT pg_indexes_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'm', 'p')`, t.Schema, t.Table)
+	case t.Table != "":
+		size, err = row(ctx, conn, `SELECT pg_total_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'm', 'p')`, t.Schema, t.Table)
+	default:
+		size, err = row(ctx, conn, `SELECT pg_database_size(current_database())`)
+	}
+	if err != nil {
+		return s, err
+	}
+	if size == nil {
+		return s, fmt.Errorf("%s is not in this database (dropped or renamed since it was picked?)", t)
+	}
+	s.Bytes, _ = strconv.ParseInt(string(size[0]), 10, 64)
+	if g.Kind == tunnel.MaintPGReindex {
+		s.Invalid, err = maintInvalid(ctx, conn, t)
+	}
+	return s, err
+}
+
+// maintInvalidSQL lists the invalid indexes of the table a rebuild works
+// on: the table named, or the one the index named is on.
+const maintInvalidSQL = `SELECT quote_ident(n.nspname) || '.' || quote_ident(i.relname)
+	FROM pg_index x
+	JOIN pg_class i ON i.oid = x.indexrelid
+	JOIN pg_namespace n ON n.oid = i.relnamespace
+	WHERE NOT x.indisvalid
+	  AND x.indrelid = coalesce(
+	    (SELECT x2.indrelid FROM pg_index x2 JOIN pg_class c2 ON c2.oid = x2.indexrelid
+	       JOIN pg_namespace n2 ON n2.oid = c2.relnamespace WHERE n2.nspname = $1 AND c2.relname = $3),
+	    (SELECT c3.oid FROM pg_class c3 JOIN pg_namespace n3 ON n3.oid = c3.relnamespace
+	       WHERE n3.nspname = $1 AND c3.relname = $2 AND c3.relkind IN ('r', 'm', 'p')))
+	ORDER BY 1`
+
+func maintInvalid(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget) ([]string, error) {
+	res := pgRead(ctx, conn, maintInvalidSQL, [][]byte{[]byte(t.Schema), []byte(t.Table), []byte(t.Index)})
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	var out []string
+	for _, r := range res.Rows {
+		out = append(out, string(r[0]))
+	}
+	return out, nil
+}
+
+// maintCleanup drops the invalid copies a concurrent rebuild of the target
+// left: invalid, named as REINDEX CONCURRENTLY names its copies, and not
+// among those that were invalid before the run (keep).
+func maintCleanup(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint, keep []string) ([]string, error) {
+	now, err := maintInvalid(ctx, conn, g.Target)
+	if err != nil {
+		return nil, err
+	}
+	dropped := []string{}
+	for _, name := range now {
+		if slices.Contains(keep, name) || !isConcurrentCopy(name) {
+			continue
+		}
+		// Like the rebuild, a concurrent drop waits for older transactions
+		// and blocks nobody while it does; the helper's deadline bounds it.
+		if _, err := pgExec(ctx, conn, "SET lock_timeout = 0"); err != nil {
+			return dropped, err
+		}
+		// name is quote_ident's own output, read back from the catalog.
+		if _, err := pgExec(ctx, conn, "DROP INDEX CONCURRENTLY IF EXISTS "+name); err != nil {
+			return dropped, err
+		}
+		dropped = append(dropped, name)
+	}
+	return dropped, nil
+}
+
+// isConcurrentCopy is a name REINDEX CONCURRENTLY gives its copies:
+// <index>_ccnew or _ccold, with a number when that name was taken.
+func isConcurrentCopy(qualified string) bool {
+	n := strings.Trim(qualified[strings.LastIndexByte(qualified, '.')+1:], `"`)
+	n = strings.TrimRight(n, "0123456789")
+	return strings.HasSuffix(n, "_ccnew") || strings.HasSuffix(n, "_ccold")
+}
+
+// maintProgressOf reads where the run's statement is, from whichever of
+// Postgres's progress views has it. A view this version lacks reads as
+// nothing.
+func maintProgressOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) (tunnel.MaintProgress, error) {
+	var p tunnel.MaintProgress
+	v, err := row(ctx, conn, `SELECT current_setting('server_version_num')::int`)
+	if err != nil || v == nil {
+		return p, err
+	}
+	num, _ := strconv.Atoi(string(v[0]))
+	r, err := row(ctx, conn, maintProgressSQL(num), tunnel.MaintRunTag(g.RunID))
+	if err != nil || r == nil {
+		return p, err
+	}
+	return readMaintProgress(r), nil
+}
+
+// maintProgressSQL joins the run's connection to the vacuum (9.6+),
+// create-index (12+) and analyze (13+) progress views.
+func maintProgressSQL(num int) string {
+	ci := `NULL::text AS c_phase, 0::bigint AS c_bt, 0::bigint AS c_bd, 0::bigint AS c_tt, 0::bigint AS c_td, 0::bigint AS c_lt, 0::bigint AS c_ld`
+	ciJoin := ""
+	if num >= 120000 {
+		ci = `c.phase, c.blocks_total, c.blocks_done, c.tuples_total, c.tuples_done, c.lockers_total, c.lockers_done`
+		ciJoin = ` LEFT JOIN pg_stat_progress_create_index c ON c.pid = a.pid`
+	}
+	an := `NULL::text AS a_phase, 0::bigint AS a_bt, 0::bigint AS a_bs, ''::text AS a_rel`
+	anJoin := ""
+	if num >= 130000 {
+		an = `an.phase, an.sample_blks_total, an.sample_blks_scanned, coalesce(an.relid::regclass::text, '')`
+		anJoin = ` LEFT JOIN pg_stat_progress_analyze an ON an.pid = a.pid`
+	}
+	return `SELECT a.pid, coalesce(a.wait_event_type, ''), coalesce(a.wait_event, ''),
+		v.phase, v.heap_blks_total, v.heap_blks_scanned, v.heap_blks_vacuumed, coalesce(v.relid::regclass::text, ''),
+		` + ci + `, ` + an + `
+		FROM pg_stat_activity a
+		LEFT JOIN pg_stat_progress_vacuum v ON v.pid = a.pid` + ciJoin + anJoin + `
+		WHERE a.application_name = $1 AND a.state = 'active' AND a.pid <> pg_backend_pid()
+		LIMIT 1`
+}
+
+// readMaintProgress turns the joined row into the progress the console
+// shows: the create-index view when it has the statement, then vacuum, then
+// analyze.
+func readMaintProgress(r [][]byte) tunnel.MaintProgress {
+	s := func(i int) string { return string(r[i]) }
+	n := func(i int) int64 { x, _ := strconv.ParseInt(string(r[i]), 10, 64); return x }
+	pid, _ := strconv.Atoi(s(0))
+	p := tunnel.MaintProgress{PID: pid}
+	if s(1) == "Lock" {
+		p.Waiting = "a lock (" + s(2) + ")"
+	}
+	switch {
+	case r[8] != nil && s(8) != "": // create index
+		p.Phase = s(8)
+		switch {
+		case n(9) > 0:
+			p.Done, p.Total, p.Unit = n(10), n(9), "blocks"
+		case n(11) > 0:
+			p.Done, p.Total, p.Unit = n(12), n(11), "tuples"
+		}
+		if strings.HasPrefix(p.Phase, "waiting for") && n(13) > 0 {
+			p.Waiting = fmt.Sprintf("%d of %d older transactions still to finish", n(13)-n(14), n(13))
+		}
+	case r[3] != nil && s(3) != "": // vacuum
+		p.Phase, p.Table = s(3), s(7)
+		switch p.Phase {
+		case "scanning heap":
+			p.Done, p.Total, p.Unit = n(5), n(4), "blocks"
+		case "vacuuming heap":
+			p.Done, p.Total, p.Unit = n(6), n(4), "blocks"
+		}
+	case r[15] != nil && s(15) != "": // analyze
+		p.Phase, p.Table = "analyzing: "+s(15), s(18)
+		if n(16) > 0 {
+			p.Done, p.Total, p.Unit = n(17), n(16), "blocks"
+		}
+	default:
+		p.Phase = "running"
+	}
+	return p
+}

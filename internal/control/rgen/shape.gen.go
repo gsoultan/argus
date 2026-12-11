@@ -1065,6 +1065,34 @@ func _assertDatabaseStatementItemShape(m m0.DatabaseStatementItem) {
 	}
 }
 
+// _assertDbMaintRunShape fails to compile if m0.DbMaintRun gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDbMaintRunShape(m m0.DbMaintRun) {
+	type shape m0.DbMaintRun
+	_ = shape{
+		m.Model,
+		m.Database,
+		m.Kind,
+		m.Target,
+		m.Statement,
+		m.Weight,
+		m.State,
+		m.Stage,
+		m.Error,
+		m.RequestedBy,
+		m.RequestID,
+		m.DecidedBy,
+		m.CancelledBy,
+		m.Progress,
+		m.BytesBefore,
+		m.BytesAfter,
+		m.CleanedUp,
+		m.CleanupError,
+		m.StartedAt,
+		m.FinishedAt,
+	}
+}
+
 // _assertDirectLoginRequestShape fails to compile if m0.DirectLoginRequest gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertDirectLoginRequestShape(m m0.DirectLoginRequest) {

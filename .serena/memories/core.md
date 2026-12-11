@@ -39,6 +39,7 @@ enforces all of it and CI runs it by name.
 | [shutdown-and-evidence](shutdown-and-evidence.md) | Any long-running loop, restarts, drains, reporting goroutines |
 | [postgres-access](postgres-access.md) | Databases: levels to Postgres roles, the pg-admin helper, the statement recording, the query workspace |
 | [change-capture](change-capture.md) | Postgres replication slots, SQL Server change data capture, MySQL binlog and MongoDB change stream readers: the watch, its bell, the disk guard, autofix of stopped jobs, the Change capture panel |
+| [db-maintenance](db-maintenance.md) | Postgres VACUUM/ANALYZE/REINDEX runs: the run model, approvals, the agent runner, cancel and cleanup, the Maintenance panel |
 | [mysql-access](mysql-access.md) | MySQL/MariaDB entries: per-person users, admin sign-in, how they reuse the Postgres session frames |
 | [mssql-access](mssql-access.md) | SQL Server entries: per-person logins per database, the admin file, T-SQL batches and approvals |
 | [clickhouse-access](clickhouse-access.md) | ClickHouse entries: per-person users on db.* only, the admin file, native protocol via caduceus, Performance and BACKUP DATABASE backups |

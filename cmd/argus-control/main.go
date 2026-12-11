@@ -844,6 +844,7 @@ func serve(sig context.Context, loc configLocation) (retErr error) {
 		// Scheduled backups, retention, stale jobs and the copies a restore
 		// in place kept.
 		api.BackupSweep(ctx)
+		api.MaintSweep(ctx)
 		if n > 0 {
 			log.Warn("agents went silent",
 				"count", n,

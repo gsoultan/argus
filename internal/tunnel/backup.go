@@ -288,6 +288,8 @@ type GrantBackup struct {
 	Cluster *GrantCluster `json:"cluster,omitempty"`
 	// CDC is what a change capture job acts on (pgcdc.go).
 	CDC *GrantCDC `json:"cdc,omitempty"`
+	// Maint is the one statement a maintenance job runs (maint.go).
+	Maint *GrantMaint `json:"maint,omitempty"`
 	// Reason is why, shown in the agent's log and the archive header.
 	Reason string `json:"reason,omitempty"`
 	// Kind and Format are what a dump writes: empty is a logical full
@@ -410,6 +412,8 @@ type BackupProgress struct {
 	Bytes int64 `json:"bytes"`
 	// ElapsedMS is since the job started.
 	ElapsedMS int64 `json:"elapsedMs"`
+	// Maint is where a maintenance statement is (maint.go).
+	Maint *MaintProgress `json:"maint,omitempty"`
 }
 
 // BackupResult is how a job ended.
@@ -447,6 +451,8 @@ type BackupResult struct {
 	Cluster *PGClusterProbe `json:"cluster,omitempty"`
 	// CDC is a change capture job's answer (pgcdc.go).
 	CDC *PGCDCStatus `json:"cdc,omitempty"`
+	// Maint is a maintenance job's answer (maint.go).
+	Maint *MaintResult `json:"maint,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
@@ -523,7 +529,7 @@ func (b *GrantBackup) Validate() error {
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,
 		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster,
-		BackupJobCDC:
+		BackupJobCDC, BackupJobMaint:
 	default:
 		return fmt.Errorf("unknown backup job %q", b.Job)
 	}
@@ -611,6 +617,10 @@ func (b *GrantBackup) Validate() error {
 		}
 	case BackupJobCluster:
 		if err := b.Cluster.validate(b.Engine, time.Now()); err != nil {
+			return err
+		}
+	case BackupJobMaint:
+		if err := b.Maint.Validate(b.Engine); err != nil {
 			return err
 		}
 	case BackupJobCDC:

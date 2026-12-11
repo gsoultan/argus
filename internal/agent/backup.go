@@ -175,6 +175,8 @@ type backupJob struct {
 	stage string
 	det   string
 	bytes int64
+	// maintP is a maintenance run's latest progress sample (maint.go).
+	maintP *tunnel.MaintProgress
 }
 
 func (j *backupJob) send(typ byte, p []byte) error {
@@ -203,7 +205,7 @@ func (j *backupJob) progress(stage, detail string, n int64) {
 func (j *backupJob) flushProgress() {
 	j.pmu.Lock()
 	p := tunnel.BackupProgress{Stage: j.stage, Detail: j.det, Bytes: j.bytes,
-		ElapsedMS: time.Since(j.started).Milliseconds()}
+		ElapsedMS: time.Since(j.started).Milliseconds(), Maint: j.maintP}
 	j.pmu.Unlock()
 	_ = j.send(tunnel.FrameBackupProgress, tunnel.EncodeBackupMessage(p))
 }
@@ -323,6 +325,8 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.cluster(ctx)
 	case tunnel.BackupJobCDC:
 		return j.cdc(ctx)
+	case tunnel.BackupJobMaint:
+		return j.maint(ctx)
 	}
 	return j.fail("start", errors.New("unknown job"))
 }

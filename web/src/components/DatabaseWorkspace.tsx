@@ -10,7 +10,7 @@ import { useDisclosure, useMediaQuery } from '@mantine/hooks'
 import {
   IconChevronDown, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
-  IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory,
+  IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory, IconTool,
   IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconLayoutColumns, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
@@ -41,6 +41,7 @@ import { MySQLCDCPanel } from '~/components/DatabaseCDCLogs'
 import { cdcCount } from '~/lib/cdc'
 import { BackupsPanel } from '~/components/DatabaseBackups'
 import { PerformancePanel } from '~/components/DatabasePerformance'
+import { MaintenancePanel, type MaintSeed } from '~/components/DatabaseMaintenance'
 import { TuningPanel } from '~/components/DatabaseTuning'
 import { MySQLTuningPanel } from '~/components/DatabaseMySQLTuning'
 import { MSSQLTuningPanel } from '~/components/DatabaseMSSQLTuning'
@@ -174,7 +175,7 @@ interface PGAnswer {
 }
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'backups' | 'trash' | 'changes'
-  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'partitions' | 'integrity' | 'jobs' | 'dbsettings' | 'events'
+  | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'partitions' | 'integrity' | 'jobs' | 'dbsettings' | 'events' | 'maintenance'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -338,6 +339,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   const [ixFocus, setIxFocus] = useState<IxFocus | null>(null)
   // The slot Change capture opens on: the link's, or one picked on Replication.
   const [cdcSlot, setCdcSlot] = useState(initialSlot)
+  const [maintSeed, setMaintSeed] = useState<MaintSeed | null>(null)
   const showIndexes = useCallback((t: IxFocus) => { setIxFocus(t); setView('query'); setPanel('indexes') }, [])
 
   // Tabs: each its own editor text, row limit, result and plan. Text is
@@ -1698,7 +1700,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {view === 'query' && panel === 'activity' && dialect === 'mysql' && <MySQLActivityPanel {...adminProps} />}
         {view === 'query' && panel === 'performance' && dialect === 'postgres' && (
           <PerformancePanel {...adminProps} database={database.dbname} viaPooler={ready?.via === 'pgbouncer'}
-            onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
+            onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }}
+            onRunMaint={level === 'dba' ? (seed) => { setMaintSeed(seed); setPanel('maintenance') } : undefined} />
+        )}
+        {view === 'query' && panel === 'maintenance' && dialect === 'postgres' && (
+          <MaintenancePanel database={database} level={level || undefined} narrow={narrow} seed={maintSeed} onSeedUsed={() => setMaintSeed(null)} />
         )}
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
         {view === 'query' && panel === 'cluster' && (dialect === 'postgres' || dialect === 'mysql' || dialect === 'mssql') && <ClusterPanel {...adminProps} database={database} />}
@@ -2206,6 +2212,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Partitioned tables and their partitions, the tables worth partitioning and how, and splitting one', group: 'care' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, parts and merges, mutations, replicas, memory and disks', dba: true, group: 'care', only: 'clickhouse' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'CHECK TABLE on the tables you pick, and what the server found', dba: true, group: 'care', only: 'mysql' },
+  { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Vacuum, analyze and rebuild indexes, one at a time, with progress, cancel and history', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads the binary log, and how long one that went away has before it loses its place', group: 'care', only: 'mysql' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
