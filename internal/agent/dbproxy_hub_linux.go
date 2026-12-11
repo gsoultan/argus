@@ -254,10 +254,10 @@ func (h dbproxyHost) hubCreate(ctx context.Context, op tunnel.DBProxyOp, by stri
 	c := hubConfig{Kind: dbproxyHubKind, Port: op.Port, Listen: net.JoinHostPort("", strconv.Itoa(op.Port)),
 		MaxClients: op.MaxClients, ClientTLS: op.ClientTLS, Replication: op.Replication,
 		CreatedBy: by, CreatedAt: time.Now().UTC().Format(time.RFC3339), Routes: []hubRoute{}}
-	if err := os.MkdirAll(h.dir(), 0o755); err != nil {
+	if err := h.mkdir(h.dir()); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(h.unitPath(c.Port)), 0o755); err != nil {
+	if err := h.mkdir(filepath.Dir(h.unitPath(c.Port))); err != nil {
 		return err
 	}
 	files := []poolFile{{h.path(c.Port, ".secrets"), `{"passwords":{}}` + "\n", 0o600}}
@@ -271,7 +271,7 @@ func (h dbproxyHost) hubCreate(ctx context.Context, op tunnel.DBProxyOp, by stri
 	conf, _ := json.MarshalIndent(c, "", "  ")
 	files = append(files, poolFile{h.unitPath(c.Port), h.hubUnit(c), 0o644}, poolFile{h.path(c.Port, ".json"), string(conf) + "\n", 0o644})
 	for _, f := range files {
-		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
 			_ = h.hubDelete(context.WithoutCancel(ctx), c.Port)
 			return err
 		}
@@ -294,7 +294,7 @@ func (h dbproxyHost) hubDelete(ctx context.Context, port int) error {
 	paths := []string{h.unitPath(port), h.path(port, ".json"), h.path(port, ".secrets"), h.path(port, ".tls.crt"), h.path(port, ".tls.key")}
 	cas, _ := filepath.Glob(filepath.Join(h.dir(), strconv.Itoa(port)+"-*.ca.pem"))
 	for _, p := range append(paths, cas...) {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := h.remove1(p); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -339,7 +339,7 @@ func (h dbproxyHost) hubRoute(ctx context.Context, op tunnel.DBProxyOp, pw strin
 	conf, _ := json.MarshalIndent(next, "", "  ")
 	sec, _ := json.Marshal(nextSecrets)
 	for _, f := range []poolFile{{paths[1], string(sec) + "\n", 0o600}, {paths[0], string(conf) + "\n", 0o644}} {
-		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
 			_ = h.restore(saved)
 			return "", err
 		}
@@ -372,12 +372,12 @@ func (h dbproxyHost) restore(saved []savedFile) error {
 	var errs []error
 	for _, f := range saved {
 		if f.gone {
-			if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := h.remove1(f.path); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -389,11 +389,11 @@ func (h dbproxyHost) writeCA(op tunnel.DBProxyOp) error {
 	path := h.caPath(op.Port, op.Route.Name)
 	switch {
 	case op.Op == tunnel.DBProxyRouteRemove, op.Route.SSLMode == tunnel.SSLDisable:
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := h.remove1(path); err != nil {
 			return err
 		}
 	case op.Route.CACert != "":
-		return writeExact(path, []byte(strings.TrimSpace(op.Route.CACert)+"\n"), 0o644)
+		return h.write(path, strings.TrimSpace(op.Route.CACert)+"\n", 0o644)
 	}
 	return nil
 }

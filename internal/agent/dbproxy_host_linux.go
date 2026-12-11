@@ -54,6 +54,10 @@ type dbproxyHost struct {
 	// passwords and has it reload.
 	Prove func(ctx context.Context, r hubRoute, server, pw, ca string) error
 	Push  func(ctx context.Context, path string, s hubSecrets) error
+	// Files writes, removes and makes the pools' files. The agent's own
+	// sandbox has /etc read only, so on a server it is the dbproxy-file
+	// helper (dbproxy_files_linux.go); nil changes them here, for tests.
+	Files func(ctx context.Context, op dbproxyFileOp) error
 }
 
 // dbproxyConfig is <port>.json.
@@ -241,14 +245,14 @@ func (h dbproxyHost) setup(ctx context.Context, db tunnel.GrantDB, spec tunnel.P
 		return err
 	}
 	undo := func() { _ = h.remove(context.WithoutCancel(ctx), c.Port) }
-	if err := os.MkdirAll(h.dir(), 0o755); err != nil {
+	if err := h.mkdir(h.dir()); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(h.unitPath(c.Port)), 0o755); err != nil {
+	if err := h.mkdir(filepath.Dir(h.unitPath(c.Port))); err != nil {
 		return err
 	}
 	for _, f := range files {
-		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
 			undo()
 			return err
 		}
@@ -360,7 +364,7 @@ func (h dbproxyHost) edit(ctx context.Context, db tunnel.GrantDB, spec tunnel.PG
 // apply writes the new files and has the running pool take them.
 func (h dbproxyHost) apply(ctx context.Context, old, next dbproxyConfig, files []poolFile, password string) (string, error) {
 	for _, f := range files {
-		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
 			return "", err
 		}
 	}
@@ -449,12 +453,12 @@ func (h dbproxyHost) putBack(ctx context.Context, port int, saved []savedFile) e
 	var errs []error
 	for _, f := range saved {
 		if f.gone {
-			if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := h.remove1(f.path); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		if err := writeExact(f.path, []byte(f.body), f.mode); err != nil {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -478,7 +482,7 @@ func (h dbproxyHost) remove(ctx context.Context, port int) error {
 		}
 	}
 	for _, p := range []string{h.unitPath(port), h.path(port, ".json"), h.path(port, ".upstream"), h.path(port, ".userlist")} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := h.remove1(p); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -514,7 +518,7 @@ func writeExact(path string, body []byte, mode os.FileMode) error {
 // defaultDBProxyHost is the real server.
 func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree,
-		Prove: proveServer, Push: pushHubSecrets,
+		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()

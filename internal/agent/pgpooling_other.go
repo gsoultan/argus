@@ -44,3 +44,9 @@ func RunDBProxy(_ []string, stderr io.Writer) int {
 	fmt.Fprintln(stderr, "argus-dbproxy:", poolingNotHere)
 	return 1
 }
+
+// RunDBProxyFile is `argus-agent dbproxy-file`, which is Linux only.
+func RunDBProxyFile(_ io.Reader, stderr io.Writer) int {
+	fmt.Fprintln(stderr, "argus-dbproxy:", poolingNotHere)
+	return 1
+}
