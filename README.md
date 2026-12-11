@@ -138,6 +138,23 @@ Postgres's own local socket.
   holds another database, and never grants `ON *.*`. Granting the whole
   database, or the right to pass privileges or a role on, waits for approval
   on every database.
+  They also have *Integrity*, which runs `CHECK TABLE` (optionally `QUICK`)
+  on the tables picked and shows what the server answered for each, with no
+  repair offered, and *Events*, which lists the database's scheduled events,
+  warns when `event_scheduler` is off, and turns one on or off with `ALTER
+  EVENT … ENABLE|DISABLE`. A check and a change each wait for approval where
+  changes do; a table or event not in this database is refused.
+  MySQL, MariaDB and SQL Server also have the *Diagram* and *Build a
+  query*: the builder reads each engine's own catalogue as the person's role
+  and writes its SQL (backticks and `LIMIT`, or brackets and `TOP`), with
+  filter values sent as parameters. Its results are read only there.
+  A script of plain `TRUNCATE`s is looked at and confirmed once there too,
+  with one phrase. Nothing goes to Trash on those engines, so the review
+  says so and offers a backup first. MySQL runs a set that holds both ends
+  of a foreign key with its key checks off for the session, then puts them
+  back, and refuses a set that would leave rows pointing at an emptied
+  table; SQL Server refuses a table any key points at, and runs the rest in
+  one transaction, rolled back if one fails.
 - **Maintenance runs from the workspace (Postgres, DBA).** *Maintenance*
   runs `ANALYZE`, `VACUUM (ANALYZE)`, `VACUUM (FREEZE, ANALYZE)` and
   `REINDEX … CONCURRENTLY` on a table, an index or the whole database (never a
@@ -170,23 +187,20 @@ Postgres's own local socket.
   Wraparound past 1.2 billion (critical past 1.6) and a sequence 80% used
   ring an alert for administrators, closed when a later survey no longer
   finds it. `pg_repack` is not offered yet.
-  They also have *Integrity*, which runs `CHECK TABLE` (optionally `QUICK`)
-  on the tables picked and shows what the server answered for each, with no
-  repair offered, and *Events*, which lists the database's scheduled events,
-  warns when `event_scheduler` is off, and turns one on or off with `ALTER
-  EVENT … ENABLE|DISABLE`. A check and a change each wait for approval where
-  changes do; a table or event not in this database is refused.
-  MySQL, MariaDB and SQL Server also have the *Diagram* and *Build a
-  query*: the builder reads each engine's own catalogue as the person's role
-  and writes its SQL (backticks and `LIMIT`, or brackets and `TOP`), with
-  filter values sent as parameters. Its results are read only there.
-  A script of plain `TRUNCATE`s is looked at and confirmed once there too,
-  with one phrase. Nothing goes to Trash on those engines, so the review
-  says so and offers a backup first. MySQL runs a set that holds both ends
-  of a foreign key with its key checks off for the session, then puts them
-  back, and refuses a set that would leave rows pointing at an emptied
-  table; SQL Server refuses a table any key points at, and runs the rest in
-  one transaction, rolled back if one fails.
+- **Maintenance plans and windows (Postgres, DBA).** A plan names the Due
+  work it takes on (stale statistics, dead rows, freezing, bloated and
+  invalid indexes) and a window: days, a start and a length, on the database
+  server's clock (the organization's time zone, else the agent's). Inside the
+  window the control plane starts that work by itself, one run at a time,
+  only from a survey under 12 hours old and never twice in one window, and
+  cancels a run the window closes on. Nothing that locks a table runs from a
+  plan. Saving a plan is its approval; where changes need an approver, a new
+  plan or a change waits for one (turning a plan off never does), and the
+  version in force keeps running until it is decided. Any run can also be
+  sent to the database's next window instead of starting now; it waits as
+  *scheduled* and runs first in the window, or is *skipped* when no plan is
+  left on. A plan run names the plan and version that started it and who
+  approved that version.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges

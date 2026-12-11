@@ -62,3 +62,19 @@ recorded, so the console never sees a finished survey without its alerts;
 `alerted` dedupes them and a key change (warning to critical) rings again.
 pg_repack is deferred: cancelling it cleanly needs control of a child
 process that leaves triggers behind when killed.
+
+**Plans and windows.** Table `db_maint_plans` (migration 137): window days,
+start minute and length on the server's clock (`PackagePolicy.clockOffset`:
+org time zone, else the agent's reported offset), and a `work` list of Due
+rules (`maintPlanRules`). Versions: a change on a database whose writes need
+approval is stored as `pending` and filed as a `db:maint` request;
+`maintDecided` falls through to `maintPlanDecided` when no run matches. A new
+plan waiting for approval is version 0 and is deleted on deny; turning a plan
+off never waits. `RunMaintPlans` (1 min) does one `TickMaintPlans`: cancel
+queued/running runs past `window_end` (cancelled by "the maintenance window
+closing"), then per database start a `scheduled` run first, else plan work
+from a survey under 12 h old, skipping what already ran in this window, only
+when at least 10 minutes of the window are left. `planCovers` never lets a
+lock run from a plan; the only drop is an invalid-index `_ccnew`. Runs gain
+`plan_id`, `plan_version`, `window_start/end`, and states `scheduled` (an
+approved run sent to the next window) and `skipped` (no plan left on).

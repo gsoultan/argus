@@ -699,6 +699,7 @@ func serve(sig context.Context, loc configLocation) (retErr error) {
 	go api.RunReplicaWatch(ctx, control.ReplicaWatchInterval)
 	go api.RunCDCWatch(ctx, control.CDCWatchInterval)
 	go api.RunMaintSurveys(ctx, control.MaintSurveyInterval)
+	go api.RunMaintPlans(ctx, control.MaintPlanInterval)
 	go api.RunClusterWatch(ctx, control.ClusterWatchInterval)
 	// argus-secret servers: rules out, read logs in; see secrets_servers.go.
 	go api.RunSecretsSync(ctx, control.SecretsSyncInterval)
