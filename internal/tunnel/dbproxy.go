@@ -49,6 +49,13 @@ const (
 	DBProxyRouteEdit = "route.edit"
 	// DBProxyRouteRemove removes the route Route.Name names.
 	DBProxyRouteRemove = "route.remove"
+	// DBProxyLookupSet gives the proxy Lookup: the role it signs in as to
+	// check whoever connects against Postgres, as PgBouncer's auth_user
+	// does. Needs that role's password. An any-user route needs one.
+	DBProxyLookupSet = "lookup.set"
+	// DBProxyLookupClear takes the lookup away; refused while an any-user
+	// route still needs it.
+	DBProxyLookupClear = "lookup.clear"
 )
 
 // FrameDBProxyPassword carries a role's password, control plane to agent,
@@ -101,11 +108,34 @@ type DBProxyOp struct {
 	// through, each on a server connection of its own outside the pools.
 	// Zero refuses them; create only, as the listener fixes it.
 	Replication int `json:"replication,omitempty"`
+	// Socket also listens on a unix socket in Postgres's own socket
+	// directory, .s.PGSQL.<Port>, where libpq looks when an application
+	// gives a directory as its host, as PgBouncer's unix_socket_dir does;
+	// create only.
+	Socket bool `json:"socket,omitempty"`
 	// Route is the route to add, change or remove.
 	Route *DBProxyRoute `json:"route,omitempty"`
+	// Lookup is the lookup to set.
+	Lookup *DBProxyLookup `json:"lookup,omitempty"`
 	// NewPassword says a route edit brings the role's new password in a
 	// FrameDBProxyPassword. An add always brings one.
 	NewPassword bool `json:"newPassword,omitempty"`
+}
+
+// DBProxyLookup is how a proxy checks applications that sign in as
+// themselves (DBProxyRoute.AnyUser): it signs in to this server's own
+// Postgres as Role and asks argus_auth.pgbouncer_lookup (PoolerAuthSetupSQL)
+// for the connecting role's SCRAM verifier. The function answers only for
+// the roles Argus made for people and the application roles it was told
+// of, so the lookup role learns nobody else's secret; Role must be a member
+// of PoolerAuthRole.
+type DBProxyLookup struct {
+	Role string `json:"role"`
+	// Port is the local Postgres's; 5432 unless given.
+	Port int `json:"port,omitempty"`
+	// Database is the one the lookup function is installed in; postgres
+	// unless given. Any one serves: the verifiers are the server's.
+	Database string `json:"database,omitempty"`
 }
 
 // DBProxyRoute is one database behind a proxy.
@@ -136,6 +166,13 @@ type DBProxyRoute struct {
 	Database string `json:"database,omitempty"`
 	// Role is who applications connect as and the proxy signs in as.
 	Role string `json:"role,omitempty"`
+	// AnyUser has the route serve every role instead of Role: each
+	// application signs in as itself, checked against Postgres through the
+	// proxy's lookup, and the proxy signs in upstream as that same role,
+	// so its grants and audit are the application's own. No password is
+	// given or kept. Only for a Postgres on the proxy's own server, whose
+	// verifiers the lookup reads; add only, as it fixes the route's kind.
+	AnyUser bool `json:"anyUser,omitempty"`
 	// SSLMode is how the proxy encrypts to the upstream: require (the
 	// default), verify-ca, verify-full or disable.
 	SSLMode string `json:"sslmode,omitempty"`
@@ -171,6 +208,10 @@ type DBProxy struct {
 	Port       int  `json:"port"`
 	MaxClients int  `json:"maxClients"`
 	ClientTLS  bool `json:"clientTls,omitempty"`
+	// Socket is the unix socket it also listens on, if any.
+	Socket string `json:"socket,omitempty"`
+	// Lookup is how it checks any-user routes' applications, if set.
+	Lookup *DBProxyLookup `json:"lookup,omitempty"`
 	// Replication is how many replication connections it passes through.
 	Replication int    `json:"replication,omitempty"`
 	CreatedBy   string `json:"createdBy,omitempty"`
@@ -190,6 +231,7 @@ type DBProxyRouteAt struct {
 	Port     int       `json:"port"`
 	Database string    `json:"database"`
 	Role     string    `json:"role"`
+	AnyUser  bool      `json:"anyUser,omitempty"`
 	SSLMode  string    `json:"sslmode"`
 	HasCA    bool      `json:"hasCa,omitempty"`
 	MaxConns int       `json:"maxConns"`
@@ -202,8 +244,10 @@ type DBProxyRouteAt struct {
 	ReadMaxConns int               `json:"readMaxConns,omitempty"`
 	Read         *DBProxyPoolStat  `json:"read,omitempty"`
 	Servers      []DBProxyServerAt `json:"servers,omitempty"`
-	// Live counts of the database's own name; zero when the proxy is not
-	// running.
+	// Users is how many roles an any-user route has a pool for now.
+	Users int `json:"users,omitempty"`
+	// Live counts of the database's own name, every user's added
+	// together; zero when the proxy is not running.
 	DBProxyPoolStat
 }
 
@@ -245,9 +289,18 @@ var (
 )
 
 // NeedsPassword says the agent waits for a FrameDBProxyPassword: an add
-// always does; an edit when it says NewPassword.
+// does unless the route is any-user; an edit when it says NewPassword; a
+// lookup always.
 func (o DBProxyOp) NeedsPassword() bool {
-	return o.Op == DBProxyRouteAdd || (o.Op == DBProxyRouteEdit && o.NewPassword)
+	switch o.Op {
+	case DBProxyRouteAdd:
+		return o.Route == nil || !o.Route.AnyUser
+	case DBProxyRouteEdit:
+		return o.NewPassword
+	case DBProxyLookupSet:
+		return true
+	}
+	return false
 }
 
 // Validate checks an operation before anything runs and fills defaults.
@@ -269,8 +322,16 @@ func (o *DBProxyOp) Validate() error {
 			return err
 		}
 		return validateDBProxyPort(o.Port)
-	case DBProxyDelete:
+	case DBProxyDelete, DBProxyLookupClear:
 		return validateDBProxyPort(o.Port)
+	case DBProxyLookupSet:
+		if err := validateDBProxyPort(o.Port); err != nil {
+			return err
+		}
+		if o.Lookup == nil {
+			return errors.New("say which role the proxy looks applications up as")
+		}
+		return o.Lookup.validate()
 	case DBProxyRouteAdd, DBProxyRouteEdit, DBProxyRouteRemove:
 		if err := validateDBProxyPort(o.Port); err != nil {
 			return err
@@ -295,6 +356,35 @@ func (o *DBProxyOp) Validate() error {
 	return fmt.Errorf("unknown database proxy operation %q", o.Op)
 }
 
+func (l *DBProxyLookup) validate() error {
+	if l.Port == 0 {
+		l.Port = 5432
+	}
+	if l.Database == "" {
+		l.Database = "postgres"
+	}
+	if !poolRole.MatchString(l.Role) {
+		return errors.New("the lookup role must be a plain Postgres role name")
+	}
+	if l.Port < 1 || l.Port > 65535 {
+		return fmt.Errorf("Postgres's port must be between 1 and 65535, not %d", l.Port)
+	}
+	if !dbproxyDatabase.MatchString(l.Database) {
+		return errors.New("the database name must be letters, digits, _, $, . and -, up to 63")
+	}
+	return nil
+}
+
+// LoopbackHost says host is this server itself, the only place an
+// any-user route may send to.
+func LoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func validateDBProxyPort(port int) error {
 	if port < 1024 || port > 65535 {
 		return fmt.Errorf("the proxy's port must be between 1024 and 65535, not %d", port)
@@ -305,6 +395,11 @@ func validateDBProxyPort(port int) error {
 func (r *DBProxyRoute) validateAdd() error {
 	if r.SSLMode == "" {
 		r.SSLMode = SSLRequire
+		// Over loopback TLS protects nothing, and a local Postgres often
+		// has none to offer.
+		if LoopbackHost(r.Host) {
+			r.SSLMode = SSLDisable
+		}
 	}
 	if r.Port == 0 {
 		r.Port = 5432
@@ -318,7 +413,12 @@ func (r *DBProxyRoute) validateAdd() error {
 	if r.Database == "" {
 		return errors.New("say which database on that server")
 	}
-	if !poolRole.MatchString(r.Role) {
+	switch {
+	case r.AnyUser && r.Role != "":
+		return errors.New("an any-user route signs in as each application's own role; give no role")
+	case r.AnyUser && !LoopbackHost(r.Host):
+		return errors.New("only a database on this server can take any user: the proxy checks them against this server's Postgres")
+	case !r.AnyUser && !poolRole.MatchString(r.Role):
 		return errors.New("the role must be a plain Postgres role name")
 	}
 	if err := r.validateSet(); err != nil {
@@ -358,7 +458,7 @@ func (r DBProxyRoute) unchanged() bool {
 }
 
 func (r *DBProxyRoute) validateEdit() error {
-	if r.Role != "" {
+	if r.Role != "" || r.AnyUser {
 		return errors.New("a route's role cannot change; remove the route and add it again as the other role")
 	}
 	return r.validateSet()
@@ -491,6 +591,9 @@ func (o DBProxyOp) Text() string {
 		if o.Replication > 0 {
 			s += fmt.Sprintf(", and %d replication connections", o.Replication)
 		}
+		if o.Socket {
+			s += ", also on Postgres's unix socket directory"
+		}
 		return s
 	case DBProxyDelete:
 		return fmt.Sprintf("stop and remove the database proxy on port %d", o.Port)
@@ -498,8 +601,18 @@ func (o DBProxyOp) Text() string {
 		return fmt.Sprintf("remove %s from the database proxy on port %d", o.routeName(), o.Port)
 	case DBProxyRouteAdd:
 		r := o.Route
-		return fmt.Sprintf("send %s on the database proxy on port %d to %s on %s as %s (TLS %s), up to %d server connections",
-			r.Name, o.Port, r.Database, net.JoinHostPort(r.Host, fmt.Sprint(r.Port)), r.Role, r.SSLMode, r.MaxConns) + r.extraText()
+		as, per := r.Role, ""
+		if r.AnyUser {
+			as, per = "whichever role signs in", " for each role"
+		}
+		return fmt.Sprintf("send %s on the database proxy on port %d to %s on %s as %s (TLS %s), up to %d server connections%s",
+			r.Name, o.Port, r.Database, net.JoinHostPort(r.Host, fmt.Sprint(r.Port)), as, r.SSLMode, r.MaxConns, per) + r.extraText()
+	case DBProxyLookupSet:
+		l := o.Lookup
+		return fmt.Sprintf("have the database proxy on port %d check applications against Postgres on port %d, signing in to %s as %s",
+			o.Port, l.Port, l.Database, l.Role)
+	case DBProxyLookupClear:
+		return fmt.Sprintf("stop the database proxy on port %d checking applications against Postgres", o.Port)
 	case DBProxyRouteEdit:
 		text := o.Route.editText()
 		if o.NewPassword {

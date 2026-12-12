@@ -324,6 +324,18 @@ Postgres's own local socket.
   zone. For several proxies behind one address, put a TCP load balancer in
   front of them; Argus does not build one. Passwords go to the agent in a
   frame of their own, never in a grant, a log or Activity.
+  A proxy may also run on the database server itself, in front of its own
+  Postgres, as a server-wide pool in PgBouncer's place: a database there can
+  take **any user**, where each application signs in as its own role, checked
+  against Postgres through `argus_auth.pgbouncer_lookup` by a lookup role of
+  the admin's (a member of `argus_pgbouncer`, as PgBouncer's auth_user is),
+  and the proxy signs in to Postgres as that same role. No application
+  password is given to Argus or kept by it. The lookup answers only for the
+  roles Argus made for people and the application roles it was told of. Such
+  a proxy can also listen on Postgres's own socket directory
+  (`/run/postgresql/.s.PGSQL.<port>`), where libpq looks for a local server.
+  A per-database pool serves its own database's name only; a client asking
+  it for another database is refused rather than handed this one.
 - **How a pooler performs** is charted under both: the Pooling panel, one
   pool at a time, and each proxy on the Database proxy tab. It shows what the
   pooler carries (transactions and queries a second, the figures PgBouncer
