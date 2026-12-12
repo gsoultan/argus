@@ -23,8 +23,12 @@ type maintAgent struct {
 	mu   sync.Mutex
 	ran  []string // the statement each job would run
 	busy chan struct{}
-	// survey is what a maint-survey job answers, or its error when nil.
-	survey *tunnel.PGMaintSurvey
+	// survey is what a maint-survey job answers, or its error when nil;
+	// msSurvey answers for SQL Server.
+	survey   *tunnel.PGMaintSurvey
+	msSurvey *tunnel.MSMaintSurvey
+	// options are each run's options, as the grant carried them.
+	options []map[string]string
 }
 
 func (f *maintAgent) seen() []string {
@@ -53,9 +57,13 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	write := func(typ byte, v any) { _ = tunnel.WriteFrame(c, typ, tunnel.EncodeBackupMessage(v)) }
 	if b.Job == tunnel.BackupJobMaintSurvey {
 		f.mu.Lock()
-		sv := f.survey
+		sv, ms := f.survey, f.msSurvey
 		f.ran = append(f.ran, "survey")
 		f.mu.Unlock()
+		if b.Engine == tunnel.EngineMSSQL && ms != nil {
+			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MSMaintSurvey: ms})
+			return
+		}
 		if sv == nil {
 			write(tunnel.FrameBackupResult, tunnel.BackupResult{Stage: "survey", Error: "permission denied for table pg_class"})
 			return
@@ -71,6 +79,7 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	}
 	f.mu.Lock()
 	f.ran = append(f.ran, stmt)
+	f.options = append(f.options, m.Options)
 	hold := f.hold
 	f.mu.Unlock()
 	write(tunnel.FrameBackupProgress, tunnel.BackupProgress{Stage: "running",
@@ -101,8 +110,12 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 		}
 		var req tunnel.BackupRequest
 		if typ == tunnel.FrameBackupRequest && json.Unmarshal(p, &req) == nil && req.Op == "cancel" {
-			write(tunnel.FrameBackupResult, tunnel.BackupResult{Stage: "cancelled", Error: "cancelled",
-				Maint: &tunnel.MaintResult{Statement: stmt, Cancelled: true, CleanedUp: []string{"orders_pkey_ccnew"}}})
+			res := &tunnel.MaintResult{Statement: stmt, Cancelled: true, CleanedUp: []string{"orders_pkey_ccnew"}}
+			if tunnel.MaintResumable(m.Kind, m.Options) {
+				// As SQL Server does: a resumable rebuild pauses.
+				res.CleanedUp, res.Paused = nil, true
+			}
+			write(tunnel.FrameBackupResult, tunnel.BackupResult{Stage: "cancelled", Error: "cancelled", Maint: res})
 			return
 		}
 	}
@@ -212,7 +225,7 @@ func TestMaintenanceRuns(t *testing.T) {
 	w = do(t, h, http.MethodGet, base, "admin-token", ``)
 	var v maintView
 	_ = json.Unmarshal(w.Body.Bytes(), &v)
-	if w.Code != http.StatusOK || len(v.Runs) != 2 || v.Runs[0].ID != held.ID || !v.AgentConnected || len(v.Kinds) != len(tunnel.MaintKinds) {
+	if w.Code != http.StatusOK || len(v.Runs) != 2 || v.Runs[0].ID != held.ID || !v.AgentConnected || len(v.Kinds) != pgKinds() {
 		t.Fatalf("view: %d %+v", w.Code, v)
 	}
 	for _, k := range v.Kinds {
@@ -290,4 +303,15 @@ func TestMaintenanceRuns(t *testing.T) {
 	if got := wait(stale.ID, "interrupted"); got.FinishedAt == nil {
 		t.Fatalf("interrupted: %+v", got)
 	}
+}
+
+// pgKinds counts the kinds a Postgres database offers.
+func pgKinds() int {
+	n := 0
+	for _, k := range tunnel.MaintKinds {
+		if tunnel.MaintEngine(k) == tunnel.EnginePostgres {
+			n++
+		}
+	}
+	return n
 }

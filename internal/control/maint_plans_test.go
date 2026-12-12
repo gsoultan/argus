@@ -19,7 +19,7 @@ func TestMaintPlanSpec(t *testing.T) {
 			Work: []MaintPlanWork{{Rule: "dead-rows"}, {Rule: "stale-stats"}, {Rule: "dead-rows"}}}
 	}
 	p := good()
-	if err := p.validate(); err != nil || p.Name != "Nightly upkeep" || len(p.WindowDays) != 2 || len(p.Work) != 2 {
+	if err := p.validate(tunnel.EnginePostgres); err != nil || p.Name != "Nightly upkeep" || len(p.WindowDays) != 2 || len(p.Work) != 2 {
 		t.Fatalf("tidy: %+v %v", p, err)
 	}
 	if !strings.Contains(p.words(), "Sun, Wed 02:00 to 05:00 server time") {
@@ -38,7 +38,7 @@ func TestMaintPlanSpec(t *testing.T) {
 	} {
 		p := good()
 		edit(&p)
-		if err := p.validate(); err == nil {
+		if err := p.validate(tunnel.EnginePostgres); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

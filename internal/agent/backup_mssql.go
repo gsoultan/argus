@@ -105,6 +105,10 @@ func (j *backupJob) msRun(ctx context.Context, data <-chan []byte) tunnel.Backup
 		return j.msCDC(ctx)
 	case tunnel.BackupJobCluster:
 		return j.cluster(ctx)
+	case tunnel.BackupJobMaint:
+		return j.msMaint(ctx)
+	case tunnel.BackupJobMaintSurvey:
+		return j.msMaintSurvey(ctx)
 	}
 	return j.fail("start", fmt.Errorf("SQL Server has no %s job", j.b.Job))
 }

@@ -243,7 +243,7 @@ describe('SQL Server workspace', () => {
     const rail = () => screen.getByRole('navigation', { name: 'Database' })
     fireEvent.click(within(rail()).getByRole('button', { name: 'Activity & blocking' }))
     expect(within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)).toEqual([
-      'Query', 'Diagram', 'Activity & blocking', 'Performance', 'Indexes', 'Partitions', 'Integrity', 'Change capture', 'Backups',
+      'Query', 'Diagram', 'Activity & blocking', 'Performance', 'Indexes', 'Partitions', 'Integrity', 'Maintenance', 'Change capture', 'Backups',
       'Agent jobs', 'Replication', 'Cluster', 'Logins & access', 'Settings', 'Network', 'Tuning',
     ])
     expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(11)

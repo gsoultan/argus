@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"strconv"
 	"time"
 
 	"github.com/gsoultan/argus/internal/tunnel"
@@ -229,6 +231,17 @@ func planCovers(p MaintPlanSpec, d MaintDue) bool {
 	return true
 }
 
+// resumableUntil is opts with a time limit that pauses a resumable
+// rebuild five minutes before the window ends.
+func resumableUntil(opts map[string]string, end, now time.Time) map[string]string {
+	out := maps.Clone(opts)
+	if out == nil {
+		out = map[string]string{}
+	}
+	out["maxMinutes"] = strconv.Itoa(max(1, int(end.Sub(now).Minutes())-5))
+	return out
+}
+
 // maintKey names a run by what it does, to tell whether it ran already.
 func maintKey(kind string, t tunnel.MaintTarget) string {
 	b, _ := json.Marshal(t)
@@ -238,7 +251,7 @@ func maintKey(kind string, t tunnel.MaintTarget) string {
 // startPlanWork starts the next piece of plan work in the window open now.
 func (a *API) startPlanWork(ctx context.Context, db Database, plans []MaintPlan, open MaintPlan, start, end, now time.Time) {
 	sv, ok, err := a.store.MaintSurvey(ctx, db.ID)
-	if err != nil || !ok || sv.Facts == nil || sv.ReadAt == nil || now.Sub(*sv.ReadAt) > maintPlanSurveyAge {
+	if err != nil || !ok || !sv.has() || now.Sub(*sv.ReadAt) > maintPlanSurveyAge {
 		return
 	}
 	done, err := a.store.MaintWindowRuns(ctx, db.ID, start)
@@ -256,9 +269,14 @@ func (a *API) startPlanWork(ctx context.Context, db Database, plans []MaintPlan,
 	if len(inWindow) == 0 {
 		inWindow = []MaintPlan{open}
 	}
-	act, p, ok := planWork(maintDue(sv.Facts, *sv.ReadAt), inWindow, done)
+	act, p, ok := planWork(sv.due(), inWindow, done)
 	if !ok {
 		return
+	}
+	if tunnel.MaintResumable(act.Kind, act.Options) {
+		// A resumable rebuild pauses itself before the window closes,
+		// keeping what it built for the next one.
+		act.Options = resumableUntil(act.Options, end, now)
 	}
 	stmt, err := tunnel.MaintText(act.Kind, act.Target, act.Options)
 	if err != nil {

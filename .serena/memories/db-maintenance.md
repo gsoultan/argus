@@ -78,3 +78,21 @@ when at least 10 minutes of the window are left. `planCovers` never lets a
 lock run from a plan; the only drop is an invalid-index `_ccnew`. Runs gain
 `plan_id`, `plan_version`, `window_start/end`, and states `scheduled` (an
 approved run sent to the next window) and `skipped` (no plan left on).
+
+**SQL Server (PR 4).** Kinds `ms.stats|reorganize|rebuild|rebuild_offline|
+resume|abort|checkdb|history|errorlog` (`internal/tunnel/maint_mssql.go`);
+`MaintEngine` maps the `ms.` prefix. The agent (`internal/agent/maint_mssql.go`)
+opens a connection *directly in the database* and pins a `db.Conn` for the run:
+go-mssqldb resets a pooled session between statements, so `USE` and
+`SET LOCK_TIMEOUT` are lost otherwise. Cancel is `ALTER INDEX … PAUSE` for a
+resumable rebuild, else `KILL spid`; `ALTER INDEX ALL` cannot be RESUMABLE
+(11433), so resumable means one named index. A paused run is stage `paused`
+(state done at its MAX_DURATION, cancelled otherwise), set from
+`MaintResult.Paused`. Survey `MSMaintSurvey` reads datetimes in UTC via
+`DATEPART(TZOFFSET, SYSDATETIMEOFFSET())`; `sp_enumerrorlogs` Date is localized
+text (`msLogDate`); `DBCC DBINFO` `dbi_dbccLastKnownGood` is 1900 when never run.
+Due rules `internal/control/maint_due_mssql.go`; plan rules are per engine
+(`planRules(engine)`); the scheduler passes `maxMinutes` = minutes to window end
+minus 5 to a resumable rebuild (`resumableUntil`). Alerts `maint-checkdb:<db>`
+(14 days, warning) and `maint-suspect:<db>` (critical). The agent tests need a
+real SQL Server (`ARGUS_TEST_MSSQL_SA_PASSWORD`); CI does not run them.

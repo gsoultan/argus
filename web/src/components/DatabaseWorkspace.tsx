@@ -1703,7 +1703,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }}
             onRunMaint={level === 'dba' ? (seed) => { setMaintSeed(seed); setPanel('maintenance') } : undefined} />
         )}
-        {view === 'query' && panel === 'maintenance' && dialect === 'postgres' && (
+        {view === 'query' && panel === 'maintenance' && (dialect === 'postgres' || dialect === 'mssql') && (
           <MaintenancePanel database={database} level={level || undefined} narrow={narrow} seed={maintSeed} onSeedUsed={() => setMaintSeed(null)} />
         )}
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
@@ -2240,6 +2240,7 @@ const MSSQL_MANAGE: typeof MANAGE = [
   { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, table by table: size, fragmentation, use, rebuild and reorganize; statistics; the indexes SQL Server asked for', dba: true, group: 'care' },
   { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Partitioned tables, their functions, schemes and partitions, the tables worth partitioning and how, and splitting one', group: 'care' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'DBCC CHECKDB, and pages found damaged', dba: true, group: 'care' },
+  { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Statistics, index reorganize and resumable rebuilds, CHECKDB and msdb upkeep, with plans that run in a window', group: 'care' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Change data capture and who reads it: the capture and cleanup jobs, readers that stay away, columns not captured', group: 'care' },
   { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
   { key: 'jobs', label: 'Agent jobs', icon: IconClock, hint: 'SQL Server Agent jobs that work on this database', dba: true, group: 'dba' },

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -48,13 +49,30 @@ const (
 	maintWrapCritical = 1_600_000_000
 )
 
-// maintSurvey is the stored survey of one database.
+// maintSurvey is the stored survey of one database: Facts for Postgres,
+// MS for SQL Server.
 type maintSurvey struct {
 	ReadAt  *time.Time
 	Facts   *tunnel.PGMaintSurvey
+	MS      *tunnel.MSMaintSurvey
 	Error   string
 	TriedAt time.Time
 	Alerted []string
+}
+
+// has says the survey holds facts to work from.
+func (m maintSurvey) has() bool { return (m.Facts != nil || m.MS != nil) && m.ReadAt != nil }
+
+// due is the Due list of the stored facts.
+func (m maintSurvey) due() []MaintDue {
+	switch {
+	case m.ReadAt == nil:
+	case m.Facts != nil:
+		return maintDue(m.Facts, *m.ReadAt)
+	case m.MS != nil:
+		return msMaintDue(m.MS, *m.ReadAt)
+	}
+	return []MaintDue{}
 }
 
 // surveying says a survey was started and has not ended.
@@ -79,9 +97,21 @@ func (s *Store) MaintSurvey(ctx context.Context, dbID string) (maintSurvey, bool
 		return m, false, err
 	}
 	if len(facts) > 0 && string(facts) != "null" {
-		var f tunnel.PGMaintSurvey
-		if json.Unmarshal(facts, &f) == nil {
-			m.Facts = &f
+		// Postgres's facts carry versionNum, SQL Server's a version text.
+		var probe struct {
+			VersionNum *int `json:"versionNum"`
+		}
+		_ = json.Unmarshal(facts, &probe)
+		if probe.VersionNum != nil {
+			var f tunnel.PGMaintSurvey
+			if json.Unmarshal(facts, &f) == nil {
+				m.Facts = &f
+			}
+		} else {
+			var f tunnel.MSMaintSurvey
+			if json.Unmarshal(facts, &f) == nil {
+				m.MS = &f
+			}
 		}
 	}
 	return m, true, nil
@@ -102,11 +132,12 @@ func (s *Store) ClaimMaintSurvey(ctx context.Context, dbID string, gap, retry ti
 	return err == nil, err
 }
 
-// PutMaintSurvey records how a survey ended: its facts, or why there are
-// none, which keeps the last good facts.
-func (s *Store) PutMaintSurvey(ctx context.Context, dbID string, facts *tunnel.PGMaintSurvey, errText string) error {
+// PutMaintSurvey records how a survey ended: its facts (a
+// *tunnel.PGMaintSurvey or *tunnel.MSMaintSurvey), or why there are none,
+// which keeps the last good facts.
+func (s *Store) PutMaintSurvey(ctx context.Context, dbID string, facts any, errText string) error {
 	var f *string
-	if facts != nil {
+	if facts != nil && !reflect.ValueOf(facts).IsNil() {
 		b, err := json.Marshal(facts)
 		if err != nil {
 			return err
@@ -175,10 +206,18 @@ func (a *API) SurveyDueMaint(ctx context.Context) {
 	}
 }
 
-// maintSurveys says db is one the survey reads: Postgres, with its agent
-// connected.
+// maintSurveys says db is one the survey reads: Postgres or SQL Server,
+// with its agent connected.
 func maintSurveys(db Database) bool {
-	return (db.Engine == tunnel.EnginePostgres || db.Engine == "") && db.TunnelConnected
+	return maintEngine(db.Engine) && db.TunnelConnected
+}
+
+// maintEngines are the engines with a Maintenance panel.
+var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL}
+
+// maintEngine says engine has a Maintenance panel.
+func maintEngine(engine string) bool {
+	return engine == "" || slices.Contains(maintEngines, engine)
 }
 
 // SurveyMaint reads db's survey through its agent, stores it and rings or
@@ -190,7 +229,7 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 	if err == nil && !res.OK {
 		err = errors.New(res.Error)
 	}
-	if err == nil && res.MaintSurvey == nil {
+	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil {
 		err = errors.New("the agent sent no survey")
 	}
 	if err != nil {
@@ -201,8 +240,13 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 	}
 	// The alerts first: recording the survey is what tells the console it
 	// has ended, and by then its alerts should be in the bell.
-	a.maintSurveyAlerts(ctx, db, res.MaintSurvey)
-	if err := a.store.PutMaintSurvey(ctx, db.ID, res.MaintSurvey, ""); err != nil {
+	var facts any = res.MaintSurvey
+	wants := maintAlertsFor(db, res.MaintSurvey)
+	if res.MSMaintSurvey != nil {
+		facts, wants = res.MSMaintSurvey, msMaintAlertsFor(db, res.MSMaintSurvey, time.Now())
+	}
+	a.maintSurveyAlerts(ctx, db, wants)
+	if err := a.store.PutMaintSurvey(ctx, db.ID, facts, ""); err != nil {
 		a.log.Error("maintenance survey: could not record it", "database", db.ID, "error", err)
 	}
 }
@@ -248,13 +292,12 @@ func maintAlertsFor(db Database, s *tunnel.PGMaintSurvey) []maintAlertWant {
 
 // maintSurveyAlerts rings the alerts a new survey calls for that are not
 // open yet, and closes the open ones it no longer calls for.
-func (a *API) maintSurveyAlerts(ctx context.Context, db Database, s *tunnel.PGMaintSurvey) {
+func (a *API) maintSurveyAlerts(ctx context.Context, db Database, wants []maintAlertWant) {
 	m, _, err := a.store.MaintSurvey(ctx, db.ID)
 	if err != nil {
 		a.log.Error("maintenance survey: cannot read its alerts", "database", db.ID, "error", err)
 		return
 	}
-	wants := maintAlertsFor(db, s)
 	now := make([]string, 0, len(wants))
 	subjects := map[string]bool{}
 	for _, w := range wants {
@@ -288,6 +331,11 @@ func (a *API) maintSurveyAlerts(ctx context.Context, db Database, s *tunnel.PGMa
 func maintAlertSubject(dbID, key string) string {
 	if name, ok := strings.CutPrefix(key, "seq:"); ok {
 		return "maint-seq:" + dbID + ":" + name
+	}
+	for _, k := range []string{"checkdb", "suspect"} {
+		if strings.HasPrefix(key, k+":") {
+			return "maint-" + k + ":" + dbID
+		}
 	}
 	return "maint-wrap:" + dbID
 }
