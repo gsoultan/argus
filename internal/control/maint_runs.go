@@ -75,6 +75,18 @@ type maintView struct {
 	Plans       []MaintPlan `json:"plans"`
 	NextWindow  *time.Time  `json:"nextWindow,omitempty"`
 	ClockOffset int         `json:"clockOffset"`
+	// Server is what the latest survey says the server can do: for SQL
+	// Server, whether it rebuilds online and can pause a rebuild.
+	Server *maintServer `json:"server,omitempty"`
+	// PlanRules are the Due rules a plan here may take on.
+	PlanRules []string `json:"planRules"`
+}
+
+// maintServer is what a SQL Server's edition allows.
+type maintServer struct {
+	Edition   string `json:"edition"`
+	Online    bool   `json:"online"`
+	Resumable bool   `json:"resumable"`
 }
 
 type maintKind struct {
@@ -100,7 +112,7 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		return
 	}
 	v := maintView{Runs: runs, AgentConnected: db.TunnelConnected, Kinds: []maintKind{}, Due: []MaintDue{},
-		SurveyEvery: "6h"}
+		SurveyEvery: "6h", PlanRules: planRules(db.Engine)}
 	if err := a.maintPlansView(r.Context(), db, &v, time.Now()); err != nil {
 		a.dbErr(w, "maintenance", err)
 		return
@@ -112,8 +124,11 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		now := time.Now()
 		v.SurveyedAt, v.SurveyError, v.Surveying = sv.ReadAt, sv.Error, sv.surveying(now)
 		v.SurveyTried = &sv.TriedAt
-		if sv.Facts != nil && sv.ReadAt != nil {
-			v.Due = maintDue(sv.Facts, *sv.ReadAt)
+		if sv.has() {
+			v.Due = sv.due()
+		}
+		if sv.MS != nil {
+			v.Server = &maintServer{Edition: sv.MS.Edition, Online: sv.MS.Online, Resumable: sv.MS.Resumable}
 		}
 	}
 	for _, k := range tunnel.MaintKinds {
@@ -408,18 +423,28 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 	case !res.OK:
 		state, stage, why = "failed", res.Stage, res.Error
 	}
+	if res.Maint != nil && res.Maint.Paused {
+		// A resumable rebuild kept what it built: the console offers to
+		// resume it.
+		stage = "paused"
+	}
 	if ferr := a.store.FinishMaintRun(ctx, run.ID, state, stage, why, res.Maint); ferr != nil {
 		a.log.Error("maintenance: could not record how a run ended", "run", run.ID, "error", ferr)
 	}
 	switch state {
 	case "done":
 		detail := fmt.Sprintf("Finished maintenance on %s: %s (run %s).", db.Name, run.Statement, run.ID)
-		if m := res.Maint; m != nil && m.BytesBefore > 0 {
+		if m := res.Maint; m != nil && m.Paused {
+			detail = fmt.Sprintf("Maintenance on %s reached its time limit and paused: %s (run %s). What it built is kept; Due offers to resume it.", db.Name, run.Statement, run.ID)
+		} else if m != nil && m.BytesBefore > 0 {
 			detail += fmt.Sprintf(" Size %d bytes before, %d after.", m.BytesBefore, m.BytesAfter)
 		}
 		a.auditDB(ctx, "db.maint_done", "info", run.RequestedBy, db.Hostname, detail)
 	case "cancelled":
 		detail := fmt.Sprintf("Maintenance on %s stopped by its cancel: %s (run %s).", db.Name, run.Statement, run.ID)
+		if m := res.Maint; m != nil && m.Paused {
+			detail = fmt.Sprintf("Maintenance on %s paused by its cancel: %s (run %s). What it built is kept; Due offers to resume it.", db.Name, run.Statement, run.ID)
+		}
 		if m := res.Maint; m != nil && len(m.CleanedUp) > 0 {
 			detail += " Dropped what it left: " + strings.Join(m.CleanedUp, ", ") + "."
 		}

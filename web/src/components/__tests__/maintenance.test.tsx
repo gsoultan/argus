@@ -2,7 +2,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MaintenancePanel } from '~/components/DatabaseMaintenance'
 import {
-  autovacuumOptions, maintCalls, planRefusal, progressWords, runRefusal, savedWords, surveyRefusal, targetFor, windowWords,
+  autovacuumOptions, maintCalls, msOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
+  targetFor, windowWords,
   type MaintDue, type MaintPlan, type MaintRun, type MaintView,
 } from '~/lib/maintApi'
 import { renderWithProviders } from '~/test/render'
@@ -275,5 +276,78 @@ describe('MaintenancePanel', () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith('db1', {
       kind: 'pg.autovacuum', target: { schema: 'public', table: 'events' }, options: { autovacuum_vacuum_scale_factor: '' }, reason: 'Undo of run r6',
     }))
+  })
+
+  it('runs SQL Server maintenance: a resumable rebuild of one index, after a pause', async () => {
+    const fragmented: MaintDue = {
+      id: 'frag:dbo.orders.IX_orders_customer', rule: 'fragmented-index', severity: 'medium', title: 'dbo.orders IX_orders_customer is 48% fragmented',
+      why: 'Out-of-order pages make range scans read more.', evidence: ['12,000 pages.'],
+      action: { label: 'Rebuild online', kind: 'ms.rebuild', target: { schema: 'dbo', table: 'orders', index: 'IX_orders_customer' }, weight: 'heavy',
+        options: { resumable: 'on' } },
+    }
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([
+      run({ id: 'r9', kind: 'ms.rebuild', state: 'cancelled', stage: 'paused', target: { schema: 'dbo', table: 'orders', index: 'IX_orders_customer' },
+        statement: 'ALTER INDEX [IX_orders_customer] ON [dbo].[orders] REBUILD WITH (ONLINE = ON, RESUMABLE = ON)' }),
+    ], {
+      due: [fragmented], surveyedAt: new Date().toISOString(), server: { edition: 'Developer Edition (64-bit)', online: true, resumable: true },
+      kinds: [
+        { kind: 'ms.stats', weight: 'light', approval: false },
+        { kind: 'ms.reorganize', weight: 'heavy', approval: true },
+        { kind: 'ms.rebuild', weight: 'heavy', approval: true },
+        { kind: 'ms.rebuild_offline', weight: 'locks', approval: true },
+        { kind: 'ms.checkdb', weight: 'heavy', approval: true },
+      ],
+    }))
+    const start = vi.spyOn(maintCalls, 'run').mockResolvedValue(run({ id: 'r10', kind: 'ms.rebuild', state: 'waiting' }))
+    renderWithProviders(<MaintenancePanel database={{ ...db, engine: 'mssql' }} level="dba" narrow={false} />)
+    expect(await screen.findByText(/from SQL Server’s catalog/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /^Rebuild online/ }))
+    expect(await screen.findByLabelText('Index')).toHaveValue('IX_orders_customer')
+    expect(screen.getByLabelText('Table')).toHaveValue('orders')
+    expect(screen.getByLabelText(/Resumable/)).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to run' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('db1', expect.objectContaining({
+      kind: 'ms.rebuild', target: { schema: 'dbo', table: 'orders', index: 'IX_orders_customer' }, options: { resumable: 'on' },
+    })))
+    fireEvent.click(screen.getByRole('tab', { name: 'History' }))
+    expect(await screen.findByText(/paused; Due offers to resume it/)).toBeInTheDocument()
+  })
+
+  it('says an offline SQL Server rebuild locks the table', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: [{ kind: 'ms.rebuild_offline', weight: 'locks', approval: true }] }))
+    renderWithProviders(<MaintenancePanel database={{ ...db, engine: 'mssql' }} level="dba" narrow={false}
+      seed={{ kind: 'ms.rebuild_offline', target: { schema: 'dbo', table: 'orders' } }} />)
+    expect(await screen.findByText(/An offline rebuild locks dbo.orders/)).toBeInTheDocument()
+    const ask = screen.getByRole('button', { name: 'Ask to run' })
+    expect(ask).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('I understand dbo.orders is locked while it runs'))
+    expect(ask).toBeEnabled()
+  })
+})
+
+describe('SQL Server maintenance words', () => {
+  it('targets a table and an optional index, or nothing', () => {
+    expect(targetFor('ms.stats', 'dbo', 'orders', false).target).toEqual({ schema: 'dbo', table: 'orders' })
+    expect(targetFor('ms.reorganize', 'dbo', 'orders', false, 'IX_a').target).toEqual({ schema: 'dbo', table: 'orders', index: 'IX_a' })
+    expect(targetFor('ms.resume', 'dbo', 'orders', false).why).toMatch(/Name the index/)
+    expect(targetFor('ms.stats', 'dbo', '', false).why).toMatch(/Name the table/)
+    expect(targetFor('ms.checkdb', '', '', false).target).toEqual({})
+  })
+
+  it('sends only the options a kind takes', () => {
+    const o = { sample: 'default', resumable: false, physicalOnly: false, days: '90' }
+    expect(msOptions('ms.stats', o, '')).toEqual({})
+    expect(msOptions('ms.stats', { ...o, sample: 'fullscan' }, '')).toEqual({ options: { sample: 'fullscan' } })
+    expect(msOptions('ms.stats', { ...o, sample: '250' }, '').why).toMatch(/1 to 100/)
+    expect(msOptions('ms.rebuild', { ...o, resumable: true }, '').why).toMatch(/one index/)
+    expect(msOptions('ms.rebuild', { ...o, resumable: true }, 'IX_a')).toEqual({ options: { resumable: 'on' } })
+    expect(msOptions('ms.checkdb', { ...o, physicalOnly: true }, '')).toEqual({ options: { physicalOnly: 'on' } })
+  })
+
+  it('shows a percent as a percent, and SQL Server’s plan rules', () => {
+    expect(progressWords({ phase: 'rebuilding', done: 620, total: 1000, unit: 'percent' })).toBe('rebuilding · 62%')
+    expect(planRulesFor('mssql').map((r) => r.rule)).toContain('checkdb')
+    expect(planRulesFor('postgres').map((r) => r.rule)).not.toContain('checkdb')
+    expect(planRuleLabel('mssql', 'fragmented-index')).toMatch(/fragmented indexes/)
   })
 })

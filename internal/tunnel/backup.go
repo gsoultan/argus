@@ -455,6 +455,8 @@ type BackupResult struct {
 	Maint *MaintResult `json:"maint,omitempty"`
 	// MaintSurvey is a maintenance survey's answer (maint_survey.go).
 	MaintSurvey *PGMaintSurvey `json:"maintSurvey,omitempty"`
+	// MSMaintSurvey is a SQL Server maintenance survey's answer.
+	MSMaintSurvey *MSMaintSurvey `json:"msMaintSurvey,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
@@ -545,7 +547,8 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("SQL Server backups are not whole-server backups")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC, BackupJobCluster:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC, BackupJobCluster,
+			BackupJobMaint, BackupJobMaintSurvey:
 		default:
 			return fmt.Errorf("SQL Server has no %s job", b.Job)
 		}

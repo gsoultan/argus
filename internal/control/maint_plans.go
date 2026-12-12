@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gsoultan/argus/internal/tunnel"
 	"github.com/gsoultan/caduceus"
 )
 
@@ -36,17 +37,33 @@ type MaintPlanWork struct {
 	Rule string `json:"rule"`
 }
 
-// maintPlanRules are the Due rules a plan may take on, in the order the
-// console lists them.
-var maintPlanRules = []string{"stale-stats", "dead-rows", "wraparound", "index-bloat", "invalid-index"}
+// maintPlanRules are the Due rules a plan may take on, per engine, in the
+// order the console lists them.
+var maintPlanRules = map[string][]string{
+	tunnel.EnginePostgres: {"stale-stats", "dead-rows", "wraparound", "index-bloat", "invalid-index"},
+	tunnel.EngineMSSQL:    {"stale-stats", "fragmented-index", "resumable", "checkdb", "msdb-history", "errorlog"},
+}
+
+// planRules are the rules a plan on engine may take on.
+func planRules(engine string) []string {
+	if engine == "" {
+		engine = tunnel.EnginePostgres
+	}
+	return maintPlanRules[engine]
+}
 
 // maintPlanWords names a plan's work in the approval text and the audit.
 var maintPlanWords = map[string]string{
-	"stale-stats":   "analyze tables whose statistics are stale",
-	"dead-rows":     "vacuum tables with many dead rows",
-	"wraparound":    "freeze tables past their freeze age",
-	"index-bloat":   "rebuild bloated indexes concurrently",
-	"invalid-index": "drop the invalid copies cancelled rebuilds left",
+	"stale-stats":      "update statistics that are stale",
+	"dead-rows":        "vacuum tables with many dead rows",
+	"wraparound":       "freeze tables past their freeze age",
+	"index-bloat":      "rebuild bloated indexes concurrently",
+	"invalid-index":    "drop the invalid copies cancelled rebuilds left",
+	"fragmented-index": "reorganize or rebuild fragmented indexes online",
+	"resumable":        "resume paused rebuilds",
+	"checkdb":          "run CHECKDB when it is due",
+	"msdb-history":     "clear msdb's old backup and job history",
+	"errorlog":         "cycle the error log",
 }
 
 // MaintPlanSpec is what a person sets on a plan.
@@ -86,8 +103,8 @@ type maintPlanChange struct {
 // ErrMaintPlanNotFound is a plan that does not exist on this database.
 var ErrMaintPlanNotFound = errors.New("no such maintenance plan")
 
-// validate checks and tidies a spec.
-func (p *MaintPlanSpec) validate() error {
+// validate checks and tidies a spec for a database of engine.
+func (p *MaintPlanSpec) validate(engine string) error {
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" || len(p.Name) > 80 {
 		return errors.New("name the plan, in at most 80 characters")
@@ -111,8 +128,8 @@ func (p *MaintPlanSpec) validate() error {
 	seen := map[string]bool{}
 	work := p.Work[:0:0]
 	for _, w := range p.Work {
-		if !slices.Contains(maintPlanRules, w.Rule) {
-			return fmt.Errorf("a plan cannot take on %q; it takes %s", w.Rule, strings.Join(maintPlanRules, ", "))
+		if rules := planRules(engine); !slices.Contains(rules, w.Rule) {
+			return fmt.Errorf("a plan cannot take on %q; it takes %s", w.Rule, strings.Join(rules, ", "))
 		}
 		if !seen[w.Rule] {
 			seen[w.Rule] = true
@@ -476,7 +493,7 @@ func (a *API) postMaintPlan(w http.ResponseWriter, r *http.Request, email string
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := in.validate(); err != nil {
+	if err := in.validate(db.Engine); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -512,7 +529,7 @@ func (a *API) putMaintPlan(w http.ResponseWriter, r *http.Request, email string,
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := in.validate(); err != nil {
+	if err := in.validate(db.Engine); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

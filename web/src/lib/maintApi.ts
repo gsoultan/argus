@@ -12,17 +12,20 @@
  * (internal/control/maint_due.go), each item with the run that fixes it.
  * A plan (maint_plans.go) runs the fixes of the Due rules it takes on by
  * itself, inside a weekly window on the server's clock.
+ *
+ * Postgres and SQL Server have it (maint_due_mssql.go is SQL Server's Due).
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { get, isConfigured, post, send } from '~/lib/live'
 
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
+  | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
 export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
 export interface MaintTarget { schema?: string; table?: string; index?: string }
 
-/** What the agent last saw the statement doing, from Postgres's progress views. */
+/** What the agent last saw the statement doing, from the engine's progress views. */
 export interface MaintProgress {
   phase?: string
   done?: number
@@ -91,6 +94,7 @@ export interface MaintDue {
 
 /** A Due rule a plan may take on. */
 export type PlanRule = 'stale-stats' | 'dead-rows' | 'wraparound' | 'index-bloat' | 'invalid-index'
+  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog'
 
 /** What a person sets on a plan. */
 export interface MaintPlanSpec {
@@ -137,6 +141,10 @@ export interface MaintView {
   surveyTriedAt?: string
   surveying: boolean
   surveyEvery: string
+  /** What the server's edition allows, from the latest SQL Server survey. */
+  server?: { edition: string; online: boolean; resumable: boolean }
+  /** The Due rules a plan here may take on. */
+  planRules?: PlanRule[]
 }
 
 const maintPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}/maintenance`
@@ -196,9 +204,11 @@ export const useCancelMaint = () => useMaintMutation((v: { id: string; run: stri
 
 /**
  * What each kind runs on: a table or the whole database, an index or a
- * table's indexes, one table only, or one index only.
+ * table's indexes, one table only, or one index only; on SQL Server, a
+ * table (and maybe one of its statistics or indexes), an index on its
+ * table, or nothing named.
  */
-export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index'
+export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'none'
 
 export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; target: MaintTargetShape }> = {
   'pg.analyze': { label: 'Analyze', what: 'Refreshes the statistics the planner chooses plans from. Reads a sample; blocks nothing.', target: 'table' },
@@ -208,7 +218,19 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'pg.vacuum_full': { label: 'VACUUM FULL', what: 'Rewrites the table and its indexes into new files and gives the empty space back to the disk. Nobody can read or write the table while it runs, and it needs room for the copy.', target: 'one-table' },
   'pg.drop_invalid': { label: 'Drop invalid index', what: 'Drops an index Postgres marks invalid (DROP INDEX CONCURRENTLY): one a failed or cancelled build left, which costs every write and serves no read. Argus checks it is still invalid first.', target: 'index' },
   'pg.autovacuum': { label: 'Autovacuum settings', what: 'Sets how soon autovacuum visits one table (ALTER TABLE … SET). Takes a brief lock; the run keeps the old settings so it can be undone.', target: 'one-table' },
+  'ms.stats': { label: 'Update statistics', what: 'Refreshes the statistics SQL Server chooses plans from, for a table or one of its statistics. Reads a sample unless told to read every row; blocks nothing.', target: 'ms-table' },
+  'ms.reorganize': { label: 'Reorganize index', what: 'Puts an index’s pages back in order in place, a page at a time. Always online; stopping it keeps what it has done.', target: 'ms-index-or-table' },
+  'ms.rebuild': { label: 'Rebuild index online', what: 'Builds the index again while reads and writes go on, waiting at low priority for the brief locks it needs. Resumable, one index at a time, where the edition allows: a cancel pauses it. Needs room for the copy.', target: 'ms-index-or-table' },
+  'ms.rebuild_offline': { label: 'Rebuild index offline', what: 'Builds the index again with the table locked: all Standard and Express can do. Nobody can use the table while it runs.', target: 'ms-index-or-table' },
+  'ms.resume': { label: 'Resume a paused rebuild', what: 'Carries on a resumable rebuild from where it paused.', target: 'ms-index' },
+  'ms.abort': { label: 'Abandon a paused rebuild', what: 'Drops what a paused rebuild built; the index stays as it was before it.', target: 'ms-index' },
+  'ms.checkdb': { label: 'DBCC CHECKDB', what: 'Reads every page of the database and checks it is whole. Reads and writes go on; it is heavy on I/O. Pages only is much faster and finds damage on disk.', target: 'none' },
+  'ms.history': { label: 'Clear msdb history', what: 'Deletes backup and job history older than the days kept, on the whole server (sp_delete_backuphistory, sp_purge_jobhistory). Argus keeps its own backup record.', target: 'none' },
+  'ms.errorlog': { label: 'Cycle the error log', what: 'Starts a new SQL Server error log (sp_cycle_errorlog); the old ones are kept.', target: 'none' },
 }
+
+/** The engine a kind is for, as the control plane names it. */
+export const kindEngine = (k: MaintKindName) => (k.startsWith('ms.') ? 'mssql' : 'postgres')
 
 /** The per-table autovacuum settings Argus sets, as tunnel.MaintAutovacuumOptions allows them. */
 export const AUTOVACUUM_OPTIONS: { key: string; label: string; hint: string; whole: boolean; min: number; max: number }[] = [
@@ -279,6 +301,26 @@ export const PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
   { rule: 'invalid-index', label: 'Drop what cancelled rebuilds left', what: 'Only the invalid _ccnew copies REINDEX CONCURRENTLY leaves; never another index.' },
 ]
 
+/** SQL Server's plan rules. */
+export const MS_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
+  { rule: 'stale-stats', label: 'Update stale statistics', what: 'UPDATE STATISTICS where a fifth of the rows changed since. Keeps working.' },
+  { rule: 'fragmented-index', label: 'Reorganize or rebuild fragmented indexes', what: 'Reorganize from 5% fragmented, rebuild online past 30%; resumable where the edition allows, so the window’s end pauses it. Never offline.' },
+  { rule: 'resumable', label: 'Resume paused rebuilds', what: 'Carries on a rebuild an earlier window paused.' },
+  { rule: 'checkdb', label: 'Run CHECKDB when it is due', what: 'When no clean check is a week old; pages only on a database over 100 GB.' },
+  { rule: 'msdb-history', label: 'Clear msdb history', what: 'Keeps 90 days of backup and job history, server-wide.' },
+  { rule: 'errorlog', label: 'Cycle the error log', what: 'When it is over 100 MB or a month old.' },
+]
+
+/** The plan rules a database of engine offers, in order. */
+export function planRulesFor(engine: string | undefined): { rule: PlanRule; label: string; what: string }[] {
+  return engine === 'mssql' ? MS_PLAN_RULES : PLAN_RULES
+}
+
+/** A rule's label, whichever engine. */
+export function planRuleLabel(engine: string | undefined, rule: PlanRule): string {
+  return planRulesFor(engine).find((x) => x.rule === rule)?.label ?? rule
+}
+
 const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 const clock = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
@@ -298,7 +340,7 @@ export function planRefusal(spec: MaintPlanSpec): string | null {
   return null
 }
 
-/** Where it got to, as a fraction, when Postgres counts it. */
+/** Where it got to, as a fraction, when the engine counts it. */
 export function progressFraction(p?: MaintProgress): number | null {
   if (!p || !p.total || p.total <= 0 || p.done === undefined) return null
   return Math.min(1, Math.max(0, p.done / p.total))
@@ -309,7 +351,9 @@ export function progressWords(p?: MaintProgress): string {
   if (!p) return 'starting'
   const phase = p.phase || 'running'
   const frac = progressFraction(p)
-  const count = frac !== null ? ` · ${Math.round(frac * 100)}% of ${p.total!.toLocaleString()} ${p.unit ?? ''}`.trimEnd() : ''
+  const count = frac === null ? ''
+    : p.unit === 'percent' ? ` · ${Math.round(frac * 100)}%`
+      : ` · ${Math.round(frac * 100)}% of ${p.total!.toLocaleString()} ${p.unit ?? ''}`.trimEnd()
   return `${phase}${p.table ? ` on ${p.table}` : ''}${count}`
 }
 
@@ -321,18 +365,52 @@ export function savedWords(r: Pick<MaintRun, 'bytesBefore' | 'bytesAfter'>, byte
   return `${bytes(b)} → ${bytes(a)}, ${bytes(b - a)} smaller`
 }
 
-/** The target as the form takes it, or why it cannot be run. */
-export function targetFor(kind: MaintKindName, schema: string, name: string, isIndex: boolean): { target?: MaintTarget; why?: string } {
-  const s = schema.trim(), n = name.trim()
+/** The target as the form takes it, or why it cannot be run. On SQL Server, name is the table and index the index or statistics. */
+export function targetFor(kind: MaintKindName, schema: string, name: string, isIndex: boolean, index = ''): { target?: MaintTarget; why?: string } {
+  const s = schema.trim(), n = name.trim(), ix = index.trim()
   const shape = KIND_WORDS[kind].target
+  if (shape === 'none') return { target: {} }
+  if (shape.startsWith('ms-')) {
+    if (!n) return { why: 'Name the table' }
+    if (!s) return { why: 'Name the schema too' }
+    if (s.length > 128 || n.length > 128 || ix.length > 128) return { why: 'SQL Server names are at most 128 characters' }
+    if (shape === 'ms-index' && !ix) return { why: 'Name the index' }
+    return { target: ix ? { schema: s, table: n, index: ix } : { schema: s, table: n } }
+  }
   if (kind === 'pg.reindex' && !n) return { why: 'A rebuild needs an index or a table; Argus never rebuilds a whole database' }
   if (shape === 'one-table' && !n) return { why: `${KIND_WORDS[kind].label} runs on one table; name it` }
   if (shape === 'index' && !n) return { why: 'Name the index' }
   if (!n) return { target: {} }
   if (!s) return { why: 'Name the schema too' }
   if (n.length > 63 || s.length > 63) return { why: 'Postgres names are at most 63 characters' }
-  const index = shape === 'index' || (isIndex && kind === 'pg.reindex')
-  return { target: index ? { schema: s, index: n } : { schema: s, table: n } }
+  const index2 = shape === 'index' || (isIndex && kind === 'pg.reindex')
+  return { target: index2 ? { schema: s, index: n } : { schema: s, table: n } }
+}
+
+/** A SQL Server kind's options from the form, or why they cannot be sent. */
+export function msOptions(kind: MaintKindName, o: { sample: string; resumable: boolean; physicalOnly: boolean; days: string }, index: string):
+  { options?: Record<string, string>; why?: string } {
+  switch (kind) {
+    case 'ms.stats': {
+      if (!o.sample || o.sample === 'default') return {}
+      if (o.sample === 'fullscan') return { options: { sample: 'fullscan' } }
+      const n = Number(o.sample)
+      if (!Number.isInteger(n) || n < 1 || n > 100) return { why: 'The sample is 1 to 100 percent' }
+      return { options: { sample: String(n) } }
+    }
+    case 'ms.rebuild':
+      if (!o.resumable) return {}
+      if (!index.trim()) return { why: 'A resumable rebuild is of one index: name it' }
+      return { options: { resumable: 'on' } }
+    case 'ms.checkdb':
+      return o.physicalOnly ? { options: { physicalOnly: 'on' } } : {}
+    case 'ms.history': {
+      const n = Number(o.days)
+      if (!Number.isInteger(n) || n < 7 || n > 3650) return { why: 'Keep 7 to 3650 days' }
+      return { options: { days: String(n) } }
+    }
+  }
+  return {}
 }
 
 /** Why a survey cannot be asked for now, or null. */

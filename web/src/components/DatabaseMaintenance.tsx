@@ -11,8 +11,8 @@ import { absTime, bytes, relTime } from '~/components/primitives'
 import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  AUTOVACUUM_OPTIONS, KIND_WORDS, PLAN_RULES, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
-  maintenanceQuery, optionWords, planChangeRefusal, planRefusal, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
+  AUTOVACUUM_OPTIONS, KIND_WORDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
+  maintenanceQuery, msOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
   useCancelMaint, useDeletePlan, useRunMaint, useSavePlan, useSurveyMaint, windowWords,
   type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintPlan, type MaintPlanSpec, type MaintRun, type MaintTarget, type MaintView,
 } from '~/lib/maintApi'
@@ -27,9 +27,10 @@ export interface MaintSeed { kind: MaintKindName; target: MaintTarget; options?:
 type MaintTab = 'due' | 'running' | 'plans' | 'history'
 
 /*
-Maintenance on a Postgres database (internal/control/maint_runs.go): one
-statement at a time, built by Argus from a kind and a target and run by the
-agent on the server, with its progress read from Postgres. Everyone with
+Maintenance on a Postgres or SQL Server database
+(internal/control/maint_runs.go): one statement at a time, built by Argus
+from a kind and a target and run by the agent on the server, with its
+progress read from the engine. Everyone with
 access sees what ran; running one is DBA level, and a heavy one on a
 database whose writes wait for approval waits for someone else first.
 
@@ -60,9 +61,13 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
     <Box p="md" data-testid="maintenance">
       <Group justify="space-between" align="flex-start" mb="sm" wrap="nowrap" gap="md">
         <Text size={FS.meta} c="dimmed" maw={640}>
-          Vacuum, analyze, rebuild indexes and tune autovacuum on {database.dbname}, one run at a time, by the agent on {database.hostname}. Due is
-          what the latest survey of its statistics says it needs; progress comes from Postgres, and a cancel stops the statement and drops whatever a
-          stopped rebuild left.
+          {database.engine === 'mssql'
+            ? <>Update statistics, reorganize and rebuild indexes, run CHECKDB and keep msdb and the error log in hand on {database.dbname}, one run
+              at a time, by the agent on {database.hostname}. Due is what the latest survey of its indexes, statistics and checks says it needs;
+              progress comes from SQL Server, and a cancel stops the statement, or pauses a resumable rebuild so it can carry on later.</>
+            : <>Vacuum, analyze, rebuild indexes and tune autovacuum on {database.dbname}, one run at a time, by the agent on {database.hostname}. Due is
+              what the latest survey of its statistics says it needs; progress comes from Postgres, and a cancel stops the statement and drops whatever a
+              stopped rebuild left.</>}
         </Text>
         <Button size="xs" disabled={Boolean(refusal)} title={refusal ?? undefined} onClick={() => setAsking(true)} style={{ flexShrink: 0 }}>
           Run maintenance
@@ -97,7 +102,7 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
       )}
       {asked && data && (
         <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds} seed={formSeed} refusal={refusal}
-          nextWindow={data.nextWindow} onClose={close}
+          nextWindow={data.nextWindow} server={data.server} onClose={close}
           onStarted={started} />
       )}
       {open && (
@@ -130,7 +135,7 @@ function DueList({ database, view, level, refusal, onRun }: {
           {view.surveying
             ? <><Loader size={8} mr={6} />Reading the statistics of {database.dbname}…</>
             : view.surveyedAt
-              ? `Read ${relTime(view.surveyedAt)} from Postgres’s statistics, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
+              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
               : `Argus reads ${database.dbname}’s statistics every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}; the first read comes within minutes of its agent connecting.`}
         </Text>
         <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={12} />} disabled={Boolean(cannot)} title={cannot ?? undefined}
@@ -217,6 +222,8 @@ function RunState({ r }: { r: MaintRun }) {
 }
 
 function StateBadge({ r }: { r: MaintRun }) {
+  // A paused rebuild ended without finishing, whether its time limit or a cancel stopped it.
+  if (r.stage === 'paused' && !isOpen(r)) return <Badge size="sm" variant="light" radius="sm" color="violet">paused</Badge>
   return (
     <Badge size="sm" variant="light" radius="sm" color={STATE_COLOR[r.state]}
       leftSection={r.state === 'running' ? <Loader size={8} color="azure" /> : undefined}>{STATE_WORDS[r.state]}</Badge>
@@ -226,31 +233,36 @@ function StateBadge({ r }: { r: MaintRun }) {
 function rowWords(r: MaintRun): string {
   if (r.state === 'scheduled') return r.windowStart ? `starts in the window ${relTime(r.windowStart)}` : 'waits for the next window'
   if (r.state === 'running') return r.progress?.waiting ? `waiting for ${r.progress.waiting}` : progressWords(r.progress)
+  if (r.stage === 'paused') return r.state === 'done' ? 'paused at its time limit; Due offers to resume it' : 'paused; Due offers to resume it'
   if (r.state === 'done') return savedWords(r, bytes) ?? (r.finishedAt ? `finished ${relTime(r.finishedAt)}` : '')
   if (r.state === 'cancelled' && r.cleanedUp.length > 0) return `dropped what it left: ${r.cleanedUp.join(', ')}`
   return r.error ?? ''
 }
 
-function RunForm({ database, kinds, seed, refusal, nextWindow, onClose, onStarted }: {
-  database: Database; kinds: MaintKind[]; seed?: MaintSeed; refusal: string | null; nextWindow?: string; onClose: () => void
-  onStarted: (r: MaintRun) => void
+function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, onStarted }: {
+  database: Database; kinds: MaintKind[]; seed?: MaintSeed; refusal: string | null; nextWindow?: string; server?: MaintView['server']
+  onClose: () => void; onStarted: (r: MaintRun) => void
 }) {
+  const ms = database.engine === 'mssql'
   const [when, setWhen] = useState<'now' | 'window'>('now')
   const run = useRunMaint()
-  const [kind, setKind] = useState<MaintKindName>(seed?.kind ?? 'pg.analyze')
+  const [kind, setKind] = useState<MaintKindName>(seed?.kind ?? kinds[0]?.kind ?? 'pg.analyze')
   const [typed, setTyped] = useState<Record<string, string>>(seed?.options ?? {})
   const [sure, setSure] = useState(false)
-  const [schema, setSchema] = useState(seed?.target.schema ?? 'public')
-  const [name, setName] = useState(seed?.target.index ?? seed?.target.table ?? '')
+  const [schema, setSchema] = useState(seed?.target.schema ?? (ms ? 'dbo' : 'public'))
+  const [name, setName] = useState((ms ? seed?.target.table : seed?.target.index ?? seed?.target.table) ?? '')
+  const [index, setIndex] = useState(ms ? seed?.target.index ?? '' : '')
   const [of, setOf] = useState<'table' | 'index'>(seed?.target.index ? 'index' : 'table')
+  const [msOpts, setMsOpts] = useState({ sample: seed?.options?.sample ?? 'default', resumable: seed?.options?.resumable === 'on',
+    physicalOnly: seed?.options?.physicalOnly === 'on', days: seed?.options?.days ?? '90' })
   const [reason, setReason] = useState('')
   const k = kinds.find((x) => x.kind === kind)
   const words = KIND_WORDS[kind]
-  const { target, why } = targetFor(kind, schema, name, of === 'index')
-  const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : null
+  const { target, why } = targetFor(kind, schema, name, of === 'index', index)
+  const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : ms ? msOptions(kind, msOpts, index) : null
   // Locking a table and dropping an index are said out loud before they run.
-  const confirm = kind === 'pg.vacuum_full' || kind === 'pg.drop_invalid'
-  const named = `${schema.trim()}.${name.trim()}`
+  const confirm = kind === 'pg.vacuum_full' || kind === 'pg.drop_invalid' || kind === 'ms.rebuild_offline'
+  const named = ms ? `${schema.trim()}.${name.trim()}` : `${schema.trim()}.${name.trim()}`
   const ready = Boolean(target) && !settings?.why && (!confirm || sure)
   const submit = async () => {
     if (!target || !ready) return
@@ -272,17 +284,67 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, onClose, onStarte
         <Select label="What to run" value={kind} onChange={(v) => { if (v) { setKind(v as MaintKindName); setSure(false) } }} allowDeselect={false}
           data={kinds.map((x) => ({ value: x.kind, label: `${KIND_WORDS[x.kind].label} · ${WEIGHT_WORDS[x.weight].label}` }))}
           description={words.what} />
-        {words.target === 'index-or-table' && (
+        {ms && words.target !== 'none' && (
+          <Group grow align="flex-start">
+            <TextInput label="Schema" value={schema} onChange={(e) => setSchema(e.currentTarget.value)} styles={MONO} maxLength={128} />
+            <TextInput label="Table" value={name} styles={MONO} maxLength={128} onChange={(e) => { setName(e.currentTarget.value); setSure(false) }} />
+            <TextInput label={kind === 'ms.stats' ? 'Statistics' : 'Index'} value={index} styles={MONO} maxLength={128}
+              onChange={(e) => { setIndex(e.currentTarget.value); setSure(false) }}
+              placeholder={words.target === 'ms-index' ? undefined : kind === 'ms.stats' ? 'Empty: all of them' : 'Empty: every index'} />
+          </Group>
+        )}
+        {ms && words.target === 'none' && kind !== 'ms.checkdb' && <Text size={FS.micro} c="dimmed">This runs on the whole server, not only {database.dbname}.</Text>}
+        {kind === 'ms.stats' && (
+          <Group gap="xs" align="flex-end">
+            <SegmentedControl size="xs" value={['default', 'fullscan'].includes(msOpts.sample) ? msOpts.sample : 'percent'} aria-label="Sample"
+              onChange={(v) => setMsOpts((o) => ({ ...o, sample: v === 'percent' ? '10' : v }))}
+              data={[{ value: 'default', label: 'SQL Server’s sample' }, { value: 'percent', label: 'A percent' }, { value: 'fullscan', label: 'Every row' }]} />
+            {!['default', 'fullscan'].includes(msOpts.sample) && (
+              <TextInput size="xs" w={90} aria-label="Percent" value={msOpts.sample} rightSection="%" inputMode="numeric"
+                onChange={(e) => { const v = e.currentTarget.value; setMsOpts((o) => ({ ...o, sample: v })) }} />
+            )}
+          </Group>
+        )}
+        {kind === 'ms.rebuild' && (
+          <Checkbox size="xs" checked={msOpts.resumable} disabled={server ? !server.resumable : false}
+            onChange={(e) => { const v = e.currentTarget.checked; setMsOpts((o) => ({ ...o, resumable: v })) }}
+            label="Resumable: a cancel pauses it and keeps what it built"
+            description={server && !server.resumable ? `${server.edition} cannot pause a rebuild (SQL Server 2017 Enterprise or Developer can).` : 'One index at a time.'} />
+        )}
+        {kind === 'ms.rebuild' && server && !server.online && (
+          <Alert color="amber" variant="light" p="xs"><Text size={FS.meta}>{server.edition} rebuilds offline only, so this run would fail. Reorganize instead, or rebuild offline in a quiet hour.</Text></Alert>
+        )}
+        {kind === 'ms.checkdb' && (
+          <Checkbox size="xs" checked={msOpts.physicalOnly} label="Pages only (PHYSICAL_ONLY): much faster, finds damage on disk"
+            onChange={(e) => { const v = e.currentTarget.checked; setMsOpts((o) => ({ ...o, physicalOnly: v })) }} />
+        )}
+        {kind === 'ms.history' && (
+          <TextInput size="xs" w={200} label="Days of history to keep" value={msOpts.days} inputMode="numeric"
+            onChange={(e) => { const v = e.currentTarget.value; setMsOpts((o) => ({ ...o, days: v })) }} />
+        )}
+        {ms && settings?.why && <Text size={FS.micro} c={INK.denied}>{settings.why}.</Text>}
+        {ms && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
+        {kind === 'ms.rebuild_offline' && target && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              An offline rebuild locks {named}: nobody can read or write it until the rebuild ends, and a cancel rolls the whole rebuild back. Run it in a
+              quiet hour, or reorganize instead, which never locks the table.
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label={`I understand ${named} is locked while it runs`} />
+          </Alert>
+        )}
+        {!ms && words.target === 'index-or-table' && (
           <SegmentedControl size="xs" value={of} onChange={(v) => setOf(v as 'table' | 'index')} w="fit-content"
             data={[{ value: 'index', label: 'One index' }, { value: 'table', label: 'Every index of a table' }]} />
         )}
-        <Group grow align="flex-start">
+        {!ms && <Group grow align="flex-start">
           <TextInput label="Schema" value={schema} onChange={(e) => setSchema(e.currentTarget.value)} styles={MONO} maxLength={63} />
           <TextInput label={(kind === 'pg.reindex' && of === 'index') || words.target === 'index' ? 'Index' : 'Table'} value={name} styles={MONO}
             maxLength={63} onChange={(e) => { setName(e.currentTarget.value); setSure(false) }}
             placeholder={words.target === 'table' ? 'Leave empty for every table' : undefined} />
-        </Group>
-        {why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
+        </Group>}
+        {!ms && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
         {kind === 'pg.autovacuum' && (
           <Stack gap={4}>
             <Text size={FS.micro} c="dimmed">Leave a setting empty to leave it as it is. The run keeps what each was, and Undo in its record puts them back.</Text>
@@ -394,13 +456,13 @@ function PlansTab({ database, view, level, narrow }: { database: Database; view:
           </Group>
           <Text size={FS.meta} mt={4}>{windowWords(p)}{p.enabled && p.nextWindow && !p.inWindow ? ` · opens ${relTime(p.nextWindow)}` : ''}</Text>
           <Box component="ul" m={0} mt={4} pl={18} style={{ listStyle: 'disc' }}>
-            {p.work.map((w) => <Text key={w.rule} component="li" size={FS.meta} c="dimmed">{PLAN_RULES.find((x) => x.rule === w.rule)?.label ?? w.rule}</Text>)}
+            {p.work.map((w) => <Text key={w.rule} component="li" size={FS.meta} c="dimmed">{planRuleLabel(database.engine, w.rule)}</Text>)}
           </Box>
           {p.pending && p.version > 0 && (
             <Alert color="amber" variant="light" p="xs" mt={6} icon={<IconLock size={14} />}>
               <Text size={FS.meta}>
                 A change by {p.pending.by} waits for approval in <Anchor href="/approvals" size={FS.meta}>Approvals</Anchor>: {windowWords(p.pending)},
-                {' '}{p.pending.work.map((w) => PLAN_RULES.find((x) => x.rule === w.rule)?.label.toLowerCase()).join(', ')}
+                {' '}{p.pending.work.map((w) => planRuleLabel(database.engine, w.rule).toLowerCase()).join(', ')}
                 {p.pending.enabled ? '' : ', off'}. Version {p.version} goes on until it is decided.
               </Text>
             </Alert>
@@ -430,11 +492,15 @@ const specOf = (p: MaintPlanSpec): MaintPlanSpec =>
 const NEW_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowDays: [0], windowStart: 120, windowLen: 180,
   work: [{ rule: 'stale-stats' }, { rule: 'dead-rows' }, { rule: 'wraparound' }] }
 
+const NEW_MS_PLAN: MaintPlanSpec = { name: 'Weekly upkeep', enabled: true, windowDays: [0], windowStart: 60, windowLen: 300,
+  work: [{ rule: 'stale-stats' }, { rule: 'fragmented-index' }, { rule: 'resumable' }, { rule: 'checkdb' }] }
+
 function PlanForm({ database, plan, wait, narrow, onClose }: {
   database: Database; plan?: MaintPlan; wait: boolean; narrow: boolean; onClose: () => void
 }) {
   const save = useSavePlan()
-  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : NEW_PLAN)
+  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : database.engine === 'mssql' ? NEW_MS_PLAN : NEW_PLAN)
+  const ruleList = planRulesFor(database.engine)
   const [reason, setReason] = useState('')
   const set = (p: Partial<MaintPlanSpec>) => setSpec((s) => ({ ...s, ...p }))
   const refusal = planRefusal(spec)
@@ -461,12 +527,15 @@ function PlanForm({ database, plan, wait, narrow, onClose }: {
           <Select label="Starts (server time)" allowDeselect={false} data={START_TIMES} value={String(spec.windowStart - (spec.windowStart % 30))}
             onChange={(v) => v && set({ windowStart: Number(v) })} />
           <Select label="Lasts" allowDeselect={false} value={String(spec.windowLen)} onChange={(v) => v && set({ windowLen: Number(v) })}
-            data={[30, 60, 120, 180, 240, 360, 480, 720].map((m) => ({ value: String(m), label: m < 60 ? `${m} minutes` : `${m / 60} hour${m === 60 ? '' : 's'}` }))} />
+            data={[...new Set([30, 60, 120, 180, 240, 300, 360, 480, 720, spec.windowLen])].sort((a, b) => a - b).map((m) => ({ value: String(m), label: m < 60 ? `${m} minutes` : `${m / 60} hour${m === 60 ? '' : 's'}` }))} />
         </Group>
-        <Text size={FS.micro} c="dimmed">{windowWords(spec)}. A run still going when the window closes is cancelled, and a run starts only with 10 minutes of the window left.</Text>
-        <Checkbox.Group label="What it does" value={[...rules]} onChange={(v) => set({ work: PLAN_RULES.filter((r) => v.includes(r.rule)).map((r) => ({ rule: r.rule })) })}>
+        <Text size={FS.micro} c="dimmed">
+          {windowWords(spec)}. A run still going when the window closes is cancelled{database.engine === 'mssql' ? ' (a resumable rebuild is paused, and stops itself 5 minutes before the end)' : ''}, and
+          a run starts only with 10 minutes of the window left.
+        </Text>
+        <Checkbox.Group label="What it does" value={[...rules]} onChange={(v) => set({ work: ruleList.filter((r) => v.includes(r.rule)).map((r) => ({ rule: r.rule })) })}>
           <Stack gap={6} mt={4}>
-            {PLAN_RULES.map((r) => <Checkbox key={r.rule} value={r.rule} label={r.label} description={r.what} size="xs" />)}
+            {ruleList.map((r) => <Checkbox key={r.rule} value={r.rule} label={r.label} description={r.what} size="xs" />)}
           </Stack>
         </Checkbox.Group>
         <Switch label="On" description="Off keeps the plan but starts nothing." checked={spec.enabled} onChange={(e) => set({ enabled: e.currentTarget.checked })} size="sm" />
@@ -527,7 +596,9 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
       const before = r.state === 'waiting' || r.state === 'scheduled'
       notifyOk(before ? 'Withdrawn' : 'Stopping', before
         ? 'Taken back; nothing ran.'
-        : 'Postgres is told to cancel the statement; a stopped rebuild’s leftovers are dropped.')
+        : database.engine === 'mssql'
+          ? 'SQL Server is told to stop the statement; a resumable rebuild is paused instead, keeping what it built.'
+          : 'Postgres is told to cancel the statement; a stopped rebuild’s leftovers are dropped.')
     } catch (err) {
       notifyError('Not stopped', err)
     }
@@ -555,8 +626,11 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
                 <Text size={FS.meta}>Waiting for {r.progress.waiting}. It goes on by itself once they finish; nothing is blocked meanwhile.</Text>
               </Alert>
             )}
-            <TimeLeft startedAt={r.startedAt ?? null} fraction={frac} unknown="Postgres does not count this phase, so there is no estimate." />
-            {r.progress?.pid && <Text size={FS.micro} c="dimmed">Backend {r.progress.pid}, application_name argus-maint:{r.id.slice(0, 8)}…</Text>}
+            <TimeLeft startedAt={r.startedAt ?? null} fraction={frac}
+              unknown={database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
+            {r.progress?.pid && (database.engine === 'mssql'
+              ? <Text size={FS.micro} c="dimmed">Session {r.progress.pid}</Text>
+              : <Text size={FS.micro} c="dimmed">Backend {r.progress.pid}, application_name argus-maint:{r.id.slice(0, 8)}…</Text>)}
           </Box>
         )}
         {r.state === 'scheduled' && (
@@ -572,7 +646,15 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
             <Text size={FS.meta}>Waiting for someone else to approve it in <Anchor href="/approvals" size={FS.meta}>Approvals</Anchor>. Nothing runs until then.</Text>
           </Alert>
         )}
-        {r.state === 'done' && <Text size={FS.meta} c={INK.verified}>Finished {r.finishedAt ? relTime(r.finishedAt) : ''}{saved ? ` · ${saved}` : ''}.</Text>}
+        {r.stage === 'paused' && (
+          <Alert color="violet" variant="light" p="xs">
+            <Text size={FS.meta}>
+              {r.state === 'done' ? 'It reached its time limit and paused.' : 'The cancel paused it.'} SQL Server keeps what it built, and every write keeps
+              that copy up to date. Due offers to resume it, or to abandon it; a plan that resumes paused rebuilds carries on in its next window.
+            </Text>
+          </Alert>
+        )}
+        {r.state === 'done' && r.stage !== 'paused' && <Text size={FS.meta} c={INK.verified}>Finished {r.finishedAt ? relTime(r.finishedAt) : ''}{saved ? ` · ${saved}` : ''}.</Text>}
         {r.error && r.state !== 'done' && <Text size={FS.meta} c={r.state === 'failed' || r.state === 'denied' ? INK.denied : 'dimmed'}>{r.error}</Text>}
         {r.cleanedUp.length > 0 && (
           <Text size={FS.meta}>Dropped what the stopped rebuild left: <Text span ff="monospace" size={FS.meta}>{r.cleanedUp.join(', ')}</Text>.</Text>

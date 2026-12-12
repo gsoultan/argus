@@ -28,8 +28,8 @@ type GrantMaintSurvey struct{}
 // ValidateMaintSurvey checks that a survey is for an engine this build
 // surveys.
 func ValidateMaintSurvey(engine string) error {
-	if engine != EnginePostgres && engine != "" {
-		return errors.New("maintenance surveys are for Postgres only in this version")
+	if engine != EnginePostgres && engine != "" && engine != EngineMSSQL {
+		return errors.New("maintenance surveys are for Postgres and SQL Server in this version")
 	}
 	return nil
 }

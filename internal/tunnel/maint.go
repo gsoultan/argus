@@ -72,7 +72,9 @@ const (
 // MaintKinds are the kinds this build runs, in the order the console offers
 // them.
 var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGReindex,
-	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid}
+	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid,
+	MaintMSStats, MaintMSReorganize, MaintMSRebuild, MaintMSResume, MaintMSAbort, MaintMSCheckDB,
+	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline}
 
 // MaintWeight is a kind's weight; empty for a kind this build does not know.
 func MaintWeight(kind string) string {
@@ -91,7 +93,7 @@ func MaintWeight(kind string) string {
 	case MaintPGDropInvalid:
 		return MaintDrops
 	}
-	return ""
+	return msMaintWeight(kind)
 }
 
 // MaintIsChange says a kind changes the database's definition rather than
@@ -116,13 +118,16 @@ func MaintEngine(kind string) string {
 	switch {
 	case strings.HasPrefix(kind, "pg."):
 		return EnginePostgres
+	case strings.HasPrefix(kind, "ms."):
+		return EngineMSSQL
 	}
 	return ""
 }
 
 // MaintTarget is what a run works on. Postgres names a schema and table,
 // and for a reindex an index; an empty table is the whole database (for
-// analyze and vacuum only).
+// analyze and vacuum only). SQL Server names the table and, for an index
+// or statistics, its name on that table; an empty index is all of them.
 type MaintTarget struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table,omitempty"`
@@ -132,6 +137,8 @@ type MaintTarget struct {
 // String is the target as a person reads it.
 func (t MaintTarget) String() string {
 	switch {
+	case t.Index != "" && t.Table != "":
+		return t.Schema + "." + t.Table + " (" + t.Index + ")"
 	case t.Index != "":
 		return t.Schema + "." + t.Index
 	case t.Table != "":
@@ -156,7 +163,8 @@ type GrantMaint struct {
 	// on the data directory's disk, over and above the copy it makes.
 	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
 	// Options are a kind's settings: for pg.autovacuum, table storage
-	// parameters from MaintAutovacuumOptions, "" to reset one.
+	// parameters from MaintAutovacuumOptions, "" to reset one; for SQL
+	// Server, those in msMaintOptions.
 	Options map[string]string `json:"options,omitempty"`
 }
 
@@ -230,12 +238,14 @@ func validRunID(id string) bool {
 // MaintText is the statement a run sends: what is recorded, shown and
 // approved.
 func MaintText(kind string, t MaintTarget, opts map[string]string) (string, error) {
-	if len(opts) > 0 && kind != MaintPGAutovacuum {
-		return "", fmt.Errorf("%s takes no options", kind)
-	}
 	switch MaintEngine(kind) {
 	case EnginePostgres:
+		if len(opts) > 0 && kind != MaintPGAutovacuum {
+			return "", fmt.Errorf("%s takes no options", kind)
+		}
 		return pgMaintText(kind, t, opts)
+	case EngineMSSQL:
+		return msMaintText(kind, t, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
 }
@@ -403,4 +413,7 @@ type MaintResult struct {
 	// Before are, for pg.autovacuum, each setting as it was before the run
 	// ("" for one the table did not set): the settings that undo it.
 	Before map[string]string `json:"before,omitempty"`
+	// Paused says a resumable SQL Server rebuild was paused rather than
+	// stopped: what it built is kept, and ms.resume carries on from there.
+	Paused bool `json:"paused,omitempty"`
 }

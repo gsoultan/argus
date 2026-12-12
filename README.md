@@ -201,6 +201,20 @@ Postgres's own local socket.
   *scheduled* and runs first in the window, or is *skipped* when no plan is
   left on. A plan run names the plan and version that started it and who
   approved that version.
+- **SQL Server maintenance (DBA).** The same *Maintenance* panel, runs and
+  plans work on SQL Server: update statistics, reorganize an index, rebuild
+  one online (waiting at low priority for its locks) or offline, DBCC
+  CHECKDB (or pages only), clearing msdb backup and job history, and cycling
+  the error log. Where the edition allows (2017+ Enterprise or Developer) a
+  rebuild of one index is resumable: a cancel or the end of a window pauses
+  it, SQL Server keeps what it built, and Due offers to resume or abandon it.
+  A plan gives a resumable rebuild a time limit 5 minutes short of the
+  window's end. Due comes from a survey of fragmentation (indexes of at
+  least 1,000 pages), statistics modifications, paused rebuilds, the last
+  clean CHECKDB, suspect pages, msdb history and the error log; a CHECKDB
+  14 days overdue raises a warning, and suspect pages a critical alert.
+  Online rebuilds are refused on Standard and Express, every run is refused
+  on a readable secondary, and CHECKDB on a secondary is not offered yet.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
