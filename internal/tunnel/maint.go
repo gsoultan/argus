@@ -76,7 +76,8 @@ var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGR
 	MaintMSStats, MaintMSReorganize, MaintMSRebuild, MaintMSResume, MaintMSAbort, MaintMSCheckDB,
 	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline,
 	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline,
-	MaintMoValidate, MaintMoPlanCacheClear, MaintMoCompact, MaintMoCompactPrimary, MaintMoRebuildIndex}
+	MaintMoValidate, MaintMoPlanCacheClear, MaintMoCompact, MaintMoCompactPrimary, MaintMoRebuildIndex,
+	MaintCHOptimize, MaintCHMaterializeTTL, MaintCHOptimizeFinal, MaintCHKillMutation, MaintCHDropDetached}
 
 // MaintWeight is a kind's weight; empty for a kind this build does not know.
 func MaintWeight(kind string) string {
@@ -101,7 +102,10 @@ func MaintWeight(kind string) string {
 	if w := myMaintWeight(kind); w != "" {
 		return w
 	}
-	return moMaintWeight(kind)
+	if w := moMaintWeight(kind); w != "" {
+		return w
+	}
+	return chMaintWeight(kind)
 }
 
 // MaintIsChange says a kind changes the database's definition rather than
@@ -132,6 +136,8 @@ func MaintEngine(kind string) string {
 		return EngineMySQL
 	case strings.HasPrefix(kind, "mo."):
 		return EngineMongoDB
+	case strings.HasPrefix(kind, "ch."):
+		return EngineClickHouse
 	}
 	return ""
 }
@@ -142,7 +148,8 @@ func MaintEngine(kind string) string {
 // or statistics, its name on that table; an empty index is all of them.
 // MySQL names the database as the schema, and a table in it. MongoDB names
 // the database as the schema, a collection as the table, and for a rebuild
-// an index.
+// an index. ClickHouse names the database as the schema and a table in it;
+// a partition, mutation or detached part comes as an option.
 type MaintTarget struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table,omitempty"`
@@ -179,7 +186,8 @@ type GrantMaint struct {
 	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
 	// Options are a kind's settings: for pg.autovacuum, table storage
 	// parameters from MaintAutovacuumOptions, "" to reset one; for SQL
-	// Server, those in msMaintOptions; for MySQL, those in myMaintOptions.
+	// Server, those in msMaintOptions; for MySQL, those in myMaintOptions; for ClickHouse, those in
+	// chMaintOptions.
 	Options map[string]string `json:"options,omitempty"`
 }
 
@@ -265,6 +273,8 @@ func MaintText(kind string, t MaintTarget, opts map[string]string) (string, erro
 		return myMaintText(kind, t, opts)
 	case EngineMongoDB:
 		return moMaintText(kind, t, opts)
+	case EngineClickHouse:
+		return chMaintText(kind, t, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
 }

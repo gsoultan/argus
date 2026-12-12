@@ -143,6 +143,9 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		if sv.Mo != nil {
 			v.Server = &maintServer{Edition: sv.Mo.Version, Online: true, ReplicaSet: sv.Mo.ReplicaSet, Secondaries: sv.Mo.Secondaries}
 		}
+		if sv.Ch != nil {
+			v.Server = &maintServer{Edition: sv.Ch.Version, Online: true}
+		}
 	}
 	for _, k := range tunnel.MaintKinds {
 		if tunnel.MaintEngine(k) == db.Engine {

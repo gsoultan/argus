@@ -13,8 +13,9 @@
  * A plan (maint_plans.go) runs the fixes of the Due rules it takes on by
  * itself, inside a weekly window on the server's clock.
  *
- * Postgres, SQL Server, MySQL and MongoDB have it (maint_due_mssql.go,
- * maint_due_mysql.go and maint_due_mongo.go are theirs).
+ * Postgres, SQL Server, MySQL, MongoDB and ClickHouse have it
+ * (maint_due_mssql.go, maint_due_mysql.go, maint_due_mongo.go and
+ * maint_due_clickhouse.go are theirs).
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { get, isConfigured, post, send } from '~/lib/live'
@@ -23,6 +24,7 @@ export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reind
   | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
   | 'my.analyze' | 'my.histogram' | 'my.optimize' | 'my.rebuild_offline' | 'my.check'
   | 'mo.validate' | 'mo.plan_cache_clear' | 'mo.compact' | 'mo.compact_primary' | 'mo.rebuild_index'
+  | 'ch.optimize' | 'ch.optimize_final' | 'ch.materialize_ttl' | 'ch.kill_mutation' | 'ch.drop_detached'
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
 export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
@@ -97,7 +99,7 @@ export interface MaintDue {
 
 /** A Due rule a plan may take on. */
 export type PlanRule = 'stale-stats' | 'dead-rows' | 'wraparound' | 'index-bloat' | 'invalid-index'
-  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog' | 'data-free' | 'validate' | 'free-space'
+  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog' | 'data-free' | 'validate' | 'free-space' | 'parts'
 
 /** What a person sets on a plan. */
 export interface MaintPlanSpec {
@@ -213,10 +215,11 @@ export const useCancelMaint = () => useMaintMutation((v: { id: string; run: stri
  * What each kind runs on: a table or the whole database, an index or a
  * table's indexes, one table only, or one index only; on SQL Server, a
  * table (and maybe one of its statistics or indexes), an index on its
- * table, or nothing named; on MySQL a table, and on MongoDB a collection
- * or an index on one.
+ * table, or nothing named; on MySQL a table, on MongoDB a collection
+ * or an index on one, and on ClickHouse a table (what in it comes as an
+ * option: a partition, a mutation, detached parts).
  */
-export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'my-table' | 'mo-collection' | 'mo-index' | 'none'
+export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'my-table' | 'mo-collection' | 'mo-index' | 'ch-table' | 'none'
 
 export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; target: MaintTargetShape }> = {
   'pg.analyze': { label: 'Analyze', what: 'Refreshes the statistics the planner chooses plans from. Reads a sample; blocks nothing.', target: 'table' },
@@ -245,11 +248,16 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'mo.compact': { label: 'Compact the secondaries', what: 'Gives the space deleted documents left back to the disk, a secondary at a time, each caught up before the next; the primary keeps serving and is not touched. A standalone server is compacted in place.', target: 'mo-collection' },
   'mo.compact_primary': { label: 'Step down and compact the primary', what: 'The primary steps down, which stops writes for the seconds an election takes, and is compacted once it is a secondary. The last step after the secondaries.', target: 'mo-collection' },
   'mo.rebuild_index': { label: 'Rebuild an index', what: 'Drops the index and builds it again from its own definition, on every member at once. While it builds, queries that used it read the whole collection. Not for a unique index.', target: 'mo-index' },
+  'ch.optimize': { label: 'Merge a partition', what: 'OPTIMIZE TABLE … PARTITION: merges the partition’s parts now, as a background merge would. Reads and inserts go on; it needs room for the merged part.', target: 'ch-table' },
+  'ch.optimize_final': { label: 'Merge into one part (FINAL)', what: 'OPTIMIZE … FINAL: rewrites every part of the table, or of one partition, into one per partition. Nothing is locked, but on a large table it is hours of disk and CPU every query shares.', target: 'ch-table' },
+  'ch.materialize_ttl': { label: 'Apply the TTL', what: 'ALTER TABLE … MATERIALIZE TTL: applies a TTL set or changed since the parts were written, as a mutation that rewrites them. Reads and inserts go on.', target: 'ch-table' },
+  'ch.kill_mutation': { label: 'Kill a mutation', what: 'KILL MUTATION: stops a mutation that keeps failing, and the retries. The parts it rewrote stay rewritten; the rest stay as they were, and the mutations after it can run.', target: 'ch-table' },
+  'ch.drop_detached': { label: 'Drop detached parts', what: 'Deletes parts from the table’s detached folder: ones ClickHouse set aside as broken or unexpected, which nothing reads. They cannot be attached again.', target: 'ch-table' },
 }
 
 /** The engine a kind is for, as the control plane names it. */
 export const kindEngine = (k: MaintKindName) =>
-  (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : k.startsWith('mo.') ? 'mongodb' : 'postgres')
+  (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : k.startsWith('mo.') ? 'mongodb' : k.startsWith('ch.') ? 'clickhouse' : 'postgres')
 
 /** The per-table autovacuum settings Argus sets, as tunnel.MaintAutovacuumOptions allows them. */
 export const AUTOVACUUM_OPTIONS: { key: string; label: string; hint: string; whole: boolean; min: number; max: number }[] = [
@@ -342,9 +350,15 @@ export const MO_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = 
   { rule: 'free-space', label: 'Compact collections with much free space', what: 'Where a fifth, and at least 256 MB, is free: the secondaries one at a time. Never steps the primary down.' },
 ]
 
+/** ClickHouse's plan rules. */
+export const CH_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
+  { rule: 'parts', label: 'Merge partitions with too many parts', what: 'OPTIMIZE on a partition from 300 active parts, the fullest first. Never FINAL.' },
+]
+
 /** The plan rules a database of engine offers, in order. */
 export function planRulesFor(engine: string | undefined): { rule: PlanRule; label: string; what: string }[] {
-  return engine === 'mssql' ? MS_PLAN_RULES : engine === 'mysql' ? MY_PLAN_RULES : engine === 'mongodb' ? MO_PLAN_RULES : PLAN_RULES
+  return engine === 'mssql' ? MS_PLAN_RULES : engine === 'mysql' ? MY_PLAN_RULES : engine === 'mongodb' ? MO_PLAN_RULES
+    : engine === 'clickhouse' ? CH_PLAN_RULES : PLAN_RULES
 }
 
 /** A rule's label, whichever engine. */
@@ -405,6 +419,12 @@ export function targetFor(kind: MaintKindName, schema: string, name: string, isI
     if (!n) return { why: 'Name the table' }
     if (!s) return { why: 'Name the database' }
     if ([...s].length > 64 || [...n].length > 64) return { why: 'MySQL names are at most 64 characters' }
+    return { target: { schema: s, table: n } }
+  }
+  if (shape === 'ch-table') {
+    if (!n) return { why: 'Name the table' }
+    if (!s) return { why: 'Name the database' }
+    if (n !== name || [...n].some((c) => c < ' ' || c === '\u007f' || c === '/' || c === '\\')) return { why: `${n} is not a table name` }
     return { target: { schema: s, table: n } }
   }
   if (shape === 'mo-collection' || shape === 'mo-index') {
@@ -512,3 +532,40 @@ export function planChangeRefusal(level: string | undefined): string | null {
 
 /** Whether a change to this database waits for someone else, from what its kinds say. */
 export const changesWait = (view: MaintView | undefined) => Boolean(view?.kinds.some((k) => k.weight === 'heavy' && k.approval))
+
+/** The ClickHouse tokens an option carries: letters, digits and these. */
+const chToken = (v: string, extra: string, max: number) =>
+  v.length > 0 && v.length <= max && [...v].every((c) => /[A-Za-z0-9]/.test(c) || extra.includes(c))
+
+/** A ClickHouse kind's options from the form, or why they cannot be sent: what tunnel.chMaintOptions allows. */
+export function chOptions(kind: MaintKindName, o: { partition: string; mutation: string; parts: string }):
+  { options?: Record<string, string>; why?: string } {
+  const out: Record<string, string> = {}
+  const p = o.partition.trim()
+  switch (kind) {
+    case 'ch.optimize':
+    case 'ch.optimize_final':
+    case 'ch.materialize_ttl':
+      if (!p && kind === 'ch.optimize') return { why: 'Name the partition’s ID (all, for a table with no partition key)' }
+      if (p && !chToken(p, '_-', 128)) return { why: `${p} is not a partition ID` }
+      if (p) out.partition = p
+      break
+    case 'ch.kill_mutation': {
+      const m = o.mutation.trim()
+      if (!m) return { why: 'Name the mutation’s ID' }
+      if (!chToken(m, '_.-', 128)) return { why: `${m} is not a mutation ID` }
+      out.mutation = m
+      break
+    }
+    case 'ch.drop_detached': {
+      const parts = [...new Set(o.parts.split(/[\s,]+/).filter(Boolean))]
+      if (parts.length === 0) return { why: 'Name the detached parts to drop' }
+      if (parts.length > 100) return { why: 'One run drops at most 100 detached parts' }
+      const bad = parts.find((x) => !chToken(x, '_-', 255))
+      if (bad) return { why: `${bad} is not a detached part’s name` }
+      out.parts = parts.join(',')
+      break
+    }
+  }
+  return Object.keys(out).length ? { options: out } : {}
+}

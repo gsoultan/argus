@@ -135,3 +135,27 @@ decode as Mongo; `Store.MoValidated` reads the last mo.validate run per collecti
 `MongoMaintenance` modal in `MongoWorkspace`. Agent tests need `ARGUS_TEST_MONGODB_PORT` and
 `ARGUS_TEST_MONGODB_ADMIN`; a 3-member set on host ports runs the rolling and step-down paths
 (the image `mongodb/mongodb-community-server` pulls when docker.io's library is rate-limited).
+
+**ClickHouse (PR 7).** Kinds `ch.optimize` (heavy, needs option `partition`), `ch.materialize_ttl`
+(heavy, optional `partition`), `ch.optimize_final` (locks: it locks nothing, but rewrites the table,
+so plans never run it), `ch.kill_mutation` (drops, option `mutation`), `ch.drop_detached` (drops,
+option `parts`, comma list of up to 100, one `ALTER … DROP DETACHED PART … SETTINGS
+allow_drop_detached = 1` line each, split by MaintStatements), in `internal/tunnel/maint_clickhouse.go`.
+Partition, mutation and part names are allowlisted tokens and quoted with ClickHouseString. The
+agent (`internal/agent/maint_clickhouse.go`) runs as the clickhouse admin with query_id
+`MaintRunTag(id)`; OPTIMIZE gets `optimize_throw_if_noop=1` so "nothing merged" is an error that
+says why. KILL QUERY does not stop OPTIMIZE's merge (it waits for it): cancel = KILL QUERY +
+`SYSTEM STOP MERGES t` (aborts the merge, OPTIMIZE fails "Cancelled merging parts") then
+`SYSTEM START MERGES t`, always, retried. MATERIALIZE TTL runs with `mutations_sync=0` and is
+followed in system.mutations; a fail reason or a cancel kills it. Survey `ChMaintSurvey`
+(partsToDelay/partsToThrow from merge_tree_settings, MergeTree tables, top 50 partitions by
+active parts, unfinished mutations, detached_parts, system *_log tables with TTL or not). Stored
+facts with `partsToThrow` decode as ClickHouse. Due `maint_due_clickhouse.go`: parts (low ≥300,
+medium ≥ delay/2, high ≥ delay), mutation-failed, mutation-slow (>24 h), detached
+(`CHDetachedDroppable` reasons only; reason "" = detached by a person, never offered),
+system-log-ttl (≥1 GiB). Alert `chparts:warning|critical`, subject `maint-chparts:<db>`. Plan
+rule `parts`. `maintKey` includes the `partition` option, so a window merges each due partition
+of a table. Agent tests: `ARGUS_TEST_CLICKHOUSE_PORT`; the static binary from the GitHub
+release (`clickhouse-common-static-*.tgz`) runs without Docker; ReplicatedMergeTree needs
+`keeper_server` (with `enable_ipv6=false` where the container has no IPv6),
+`interserver_http_port` and the `{shard}`/`{replica}` macros.

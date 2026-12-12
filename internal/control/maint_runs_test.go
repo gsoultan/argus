@@ -29,6 +29,7 @@ type maintAgent struct {
 	msSurvey *tunnel.MSMaintSurvey
 	mySurvey *tunnel.MyMaintSurvey
 	moSurvey *tunnel.MoMaintSurvey
+	chSurvey *tunnel.ChMaintSurvey
 	// fail is the error every run ends with, when set.
 	fail string
 	// options are each run's options, as the grant carried them.
@@ -61,7 +62,7 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	write := func(typ byte, v any) { _ = tunnel.WriteFrame(c, typ, tunnel.EncodeBackupMessage(v)) }
 	if b.Job == tunnel.BackupJobMaintSurvey {
 		f.mu.Lock()
-		sv, ms, my, mo := f.survey, f.msSurvey, f.mySurvey, f.moSurvey
+		sv, ms, my, mo, ch := f.survey, f.msSurvey, f.mySurvey, f.moSurvey, f.chSurvey
 		f.ran = append(f.ran, "survey")
 		f.mu.Unlock()
 		if b.Engine == tunnel.EngineMSSQL && ms != nil {
@@ -74,6 +75,10 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 		}
 		if b.Engine == tunnel.EngineMongoDB && mo != nil {
 			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MoMaintSurvey: mo})
+			return
+		}
+		if b.Engine == tunnel.EngineClickHouse && ch != nil {
+			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", ChMaintSurvey: ch})
 			return
 		}
 		if sv == nil {

@@ -374,7 +374,7 @@ func (s *Store) MaintWindowRuns(ctx context.Context, dbID string, start time.Tim
 	}
 	out := map[string]bool{}
 	for _, r := range runs {
-		out[maintKey(r.Kind, r.Target)] = true
+		out[maintKey(r.Kind, r.Target, r.Options)] = true
 	}
 	return out, nil
 }

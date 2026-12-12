@@ -461,6 +461,8 @@ type BackupResult struct {
 	MyMaintSurvey *MyMaintSurvey `json:"myMaintSurvey,omitempty"`
 	// MoMaintSurvey is a MongoDB maintenance survey's answer.
 	MoMaintSurvey *MoMaintSurvey `json:"moMaintSurvey,omitempty"`
+	// ChMaintSurvey is a ClickHouse maintenance survey's answer.
+	ChMaintSurvey *ChMaintSurvey `json:"chMaintSurvey,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
@@ -582,7 +584,7 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("ClickHouse backups are full backups only, for now")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobMaint, BackupJobMaintSurvey:
 		default:
 			return fmt.Errorf("ClickHouse has no %s job", b.Job)
 		}

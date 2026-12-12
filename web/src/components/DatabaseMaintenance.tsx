@@ -13,7 +13,7 @@ import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
   AUTOVACUUM_OPTIONS, KIND_WORDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
-  maintenanceQuery, msOptions, myOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
+  maintenanceQuery, chOptions, msOptions, myOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
   useCancelMaint, useDeletePlan, useRunMaint, useSavePlan, useSurveyMaint, windowWords,
   type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintPlan, type MaintPlanSpec, type MaintRun, type MaintTarget, type MaintView,
 } from '~/lib/maintApi'
@@ -80,7 +80,12 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
     <Box p="md" data-testid="maintenance">
       <Group justify="space-between" align="flex-start" mb="sm" wrap="nowrap" gap="md">
         <Text size={FS.meta} c="dimmed" maw={640}>
-          {database.engine === 'mongodb'
+          {database.engine === 'clickhouse'
+            ? <>Merge partitions with too many parts, apply a changed TTL, kill a mutation that keeps failing and drop the detached parts ClickHouse
+              set aside on {database.dbname}, one run at a time, by the agent on {database.hostname}. Due is what the latest survey of its parts,
+              mutations and detached parts says it needs; progress comes from system.merges and system.mutations, and a cancel stops the merge or
+              kills the mutation.</>
+            : database.engine === 'mongodb'
             ? <>Validate collections, give back the space deleted documents left with compact, a member at a time, rebuild indexes and clear the
               plan cache on {database.dbname}, one run at a time, by the agent on {database.hostname}. Due is what the latest survey of its storage
               and TTL indexes says it needs; progress comes from MongoDB’s current operations, and a cancel stops the operation (killOp).</>
@@ -162,7 +167,7 @@ function DueList({ database, view, level, refusal, onRun }: {
           {view.surveying
             ? <><Loader size={8} mr={6} />Reading the statistics of {database.dbname}…</>
             : view.surveyedAt
-              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : database.engine === 'mysql' ? 'the server’s catalog' : database.engine === 'mongodb' ? 'MongoDB’s storage statistics' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
+              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : database.engine === 'mysql' ? 'the server’s catalog' : database.engine === 'mongodb' ? 'MongoDB’s storage statistics' : database.engine === 'clickhouse' ? 'ClickHouse’s system tables' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
               : `Argus reads ${database.dbname}’s statistics every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}; the first read comes within minutes of its agent connecting.`}
         </Text>
         <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={12} />} disabled={Boolean(cannot)} title={cannot ?? undefined}
@@ -273,13 +278,14 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
   const ms = database.engine === 'mssql'
   const my = database.engine === 'mysql'
   const mo = database.engine === 'mongodb'
-  const pg = !ms && !my && !mo
+  const ch = database.engine === 'clickhouse'
+  const pg = !ms && !my && !mo && !ch
   const [when, setWhen] = useState<'now' | 'window'>('now')
   const run = useRunMaint()
   const [kind, setKind] = useState<MaintKindName>(seed?.kind ?? kinds[0]?.kind ?? 'pg.analyze')
   const [typed, setTyped] = useState<Record<string, string>>(seed?.options ?? {})
   const [sure, setSure] = useState(false)
-  const [schema, setSchema] = useState(my || mo ? database.dbname : seed?.target.schema ?? (ms ? 'dbo' : 'public'))
+  const [schema, setSchema] = useState(my || mo || ch ? database.dbname : seed?.target.schema ?? (ms ? 'dbo' : 'public'))
   const [name, setName] = useState((pg ? seed?.target.index ?? seed?.target.table : seed?.target.table) ?? '')
   const [index, setIndex] = useState(ms || mo ? seed?.target.index ?? '' : '')
   const [of, setOf] = useState<'table' | 'index'>(seed?.target.index ? 'index' : 'table')
@@ -287,14 +293,16 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
     physicalOnly: seed?.options?.physicalOnly === 'on', days: seed?.options?.days ?? '90' })
   const [myOpts, setMyOpts] = useState({ local: seed?.options?.local === 'on', persistent: seed?.options?.persistent === 'on',
     columns: seed?.options?.columns ?? '', buckets: seed?.options?.buckets ?? '', mode: seed?.options?.mode ?? '' })
+  const [chOpts, setChOpts] = useState({ partition: seed?.options?.partition ?? '', mutation: seed?.options?.mutation ?? '',
+    parts: seed?.options?.parts ?? '' })
   const [reason, setReason] = useState('')
   const k = kinds.find((x) => x.kind === kind)
   const words = KIND_WORDS[kind]
   const { target, why } = targetFor(kind, schema, name, of === 'index', index)
-  const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : ms ? msOptions(kind, msOpts, index) : my ? myOptions(kind, myOpts) : null
+  const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : ms ? msOptions(kind, msOpts, index) : my ? myOptions(kind, myOpts) : ch ? chOptions(kind, chOpts) : null
   // Locking a table and dropping an index are said out loud before they run.
   const confirm = kind === 'pg.vacuum_full' || kind === 'pg.drop_invalid' || kind === 'ms.rebuild_offline' || kind === 'my.rebuild_offline' || kind === 'my.check'
-    || kind === 'mo.compact_primary' || kind === 'mo.rebuild_index'
+    || kind === 'mo.compact_primary' || kind === 'mo.rebuild_index' || kind === 'ch.optimize_final' || kind === 'ch.kill_mutation' || kind === 'ch.drop_detached'
   const named = `${schema.trim()}.${name.trim()}`
   const ready = Boolean(target) && !settings?.why && (!confirm || sure)
   const submit = async () => {
@@ -455,6 +463,59 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
             </Text>
             <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
               label={`Drop and rebuild ${index.trim()} on ${named}`} />
+          </Alert>
+        )}
+        {ch && (
+          <Group grow align="flex-start">
+            <TextInput label="Database" value={schema} styles={MONO} readOnly description="Maintenance runs in this database only" />
+            <TextInput label="Table" value={name} styles={MONO} onChange={(e) => { setName(e.currentTarget.value); setSure(false) }} />
+          </Group>
+        )}
+        {(kind === 'ch.optimize' || kind === 'ch.optimize_final' || kind === 'ch.materialize_ttl') && (
+          <TextInput label="Partition ID" value={chOpts.partition} styles={MONO} maw={260}
+            description={kind === 'ch.optimize' ? 'The partition_id in system.parts; all, for a table with no partition key' : 'Empty: the whole table'}
+            onChange={(e) => { const v = e.currentTarget.value; setChOpts((o) => ({ ...o, partition: v })); setSure(false) }} />
+        )}
+        {kind === 'ch.kill_mutation' && (
+          <TextInput label="Mutation ID" value={chOpts.mutation} styles={MONO} maw={260} description="The mutation_id in system.mutations"
+            onChange={(e) => { const v = e.currentTarget.value; setChOpts((o) => ({ ...o, mutation: v })); setSure(false) }} />
+        )}
+        {kind === 'ch.drop_detached' && (
+          <Textarea label="Detached parts" value={chOpts.parts} styles={MONO} autosize minRows={2} maxRows={6}
+            description="Names from system.detached_parts, separated by commas or lines; at most 100"
+            onChange={(e) => { const v = e.currentTarget.value; setChOpts((o) => ({ ...o, parts: v })); setSure(false) }} />
+        )}
+        {ch && settings?.why && <Text size={FS.micro} c={INK.denied}>{settings.why}.</Text>}
+        {ch && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
+        {kind === 'ch.optimize_final' && target && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              FINAL rewrites {chOpts.partition.trim() ? `partition ${chOpts.partition.trim()} of ${named}` : `all of ${named}`}, however few parts it has.
+              Nothing is locked, but on a large table the merge takes hours of disk and CPU, and it needs room for a second copy while it runs.
+              A cancel stops the table’s merges for a moment, which aborts it; the parts stay as they were.
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label={`Rewrite ${chOpts.partition.trim() ? `partition ${chOpts.partition.trim()}` : 'every partition'} of ${named}`} />
+          </Alert>
+        )}
+        {kind === 'ch.kill_mutation' && target && settings?.options && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              The mutation stops and is forgotten: the parts it already rewrote stay rewritten, the rest stay as they were. To finish the change it was
+              making, run the ALTER again once its cause is fixed.
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label={`Kill mutation ${chOpts.mutation.trim()} on ${named}`} />
+          </Alert>
+        )}
+        {kind === 'ch.drop_detached' && target && settings?.options && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              The parts are deleted from the disk and cannot be attached again. A part someone detached on purpose is theirs; drop only parts you are
+              sure nobody wants back.
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label={`Delete ${countWords((settings.options.parts ?? '').split(',').length, 'detached part')} of ${named}`} />
           </Alert>
         )}
         {pg && words.target === 'index-or-table' && (
@@ -621,6 +682,9 @@ const NEW_MY_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, wind
 const NEW_MO_PLAN: MaintPlanSpec = { name: 'Weekly upkeep', enabled: true, windowDays: [0], windowStart: 120, windowLen: 240,
   work: [{ rule: 'validate' }, { rule: 'free-space' }] }
 
+const NEW_CH_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowDays: [0, 1, 2, 3, 4, 5, 6], windowStart: 120, windowLen: 180,
+  work: [{ rule: 'parts' }] }
+
 const NEW_MS_PLAN: MaintPlanSpec = { name: 'Weekly upkeep', enabled: true, windowDays: [0], windowStart: 60, windowLen: 300,
   work: [{ rule: 'stale-stats' }, { rule: 'fragmented-index' }, { rule: 'resumable' }, { rule: 'checkdb' }] }
 
@@ -629,7 +693,7 @@ function PlanForm({ database, plan, wait, narrow, onClose }: {
 }) {
   const save = useSavePlan()
   const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : database.engine === 'mssql' ? NEW_MS_PLAN : database.engine === 'mysql' ? NEW_MY_PLAN
-    : database.engine === 'mongodb' ? NEW_MO_PLAN : NEW_PLAN)
+    : database.engine === 'mongodb' ? NEW_MO_PLAN : database.engine === 'clickhouse' ? NEW_CH_PLAN : NEW_PLAN)
   const ruleList = planRulesFor(database.engine)
   const [reason, setReason] = useState('')
   const set = (p: Partial<MaintPlanSpec>) => setSpec((s) => ({ ...s, ...p }))
@@ -692,9 +756,15 @@ function PlanForm({ database, plan, wait, narrow, onClose }: {
   )
 }
 
+/** n things, in words: "1 detached part", "3 detached parts". */
+const countWords = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
+
 /** Why a run waits for someone else, in words. */
 function approvalWhy(weight: MaintKind['weight'], kind: MaintKindName, dbname: string): string {
   if (kind === 'mo.compact_primary') return 'it steps the primary down, which always waits for someone else'
+  if (kind === 'ch.optimize_final') return 'it rewrites the whole table or partition, which always waits for someone else'
+  if (kind === 'ch.kill_mutation') return 'it kills a mutation, which always waits for someone else'
+  if (kind === 'ch.drop_detached') return 'it deletes detached parts, which always waits for someone else'
   if (weight === 'locks') return 'it locks a table, which always waits for someone else'
   if (weight === 'drops') return 'it drops an index, which always waits for someone else'
   if (kind === 'pg.autovacuum') return `${dbname} is a database whose changes wait for someone else, and this changes a table’s settings`
@@ -727,7 +797,9 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
       const before = r.state === 'waiting' || r.state === 'scheduled'
       notifyOk(before ? 'Withdrawn' : 'Stopping', before
         ? 'Taken back; nothing ran.'
-        : database.engine === 'mongodb'
+        : database.engine === 'clickhouse'
+          ? 'ClickHouse is told to stop: a merge is aborted and its parts stay as they were; a TTL’s mutation is killed, keeping the parts it rewrote.'
+          : database.engine === 'mongodb'
           ? 'MongoDB is told to stop the operation (killOp). A compact keeps what it did; a rebuild past its drop runs to the end.'
           : database.engine === 'mysql'
           ? 'The server is told to stop the statement (KILL QUERY); what it did so far is thrown away.'
@@ -762,7 +834,7 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
               </Alert>
             )}
             <TimeLeft startedAt={r.startedAt ?? null} fraction={frac}
-              unknown={database.engine === 'mongodb' ? 'MongoDB counts only an index build’s documents, so there is no estimate for this.' : database.engine === 'mysql' ? 'The server does not say how far this is (MySQL counts only with performance_schema’s stage events on), so there is no estimate.' : database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
+              unknown={database.engine === 'clickhouse' ? 'ClickHouse has no merge running for it yet, so there is no estimate.' : database.engine === 'mongodb' ? 'MongoDB counts only an index build’s documents, so there is no estimate for this.' : database.engine === 'mysql' ? 'The server does not say how far this is (MySQL counts only with performance_schema’s stage events on), so there is no estimate.' : database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
             {r.progress?.pid && (database.engine === 'mssql' || database.engine === 'mysql' || database.engine === 'mongodb'
               ? <Text size={FS.micro} c="dimmed">{database.engine === 'mongodb' ? 'Operation' : database.engine === 'mysql' ? 'Connection' : 'Session'} {r.progress.pid}</Text>
               : <Text size={FS.micro} c="dimmed">Backend {r.progress.pid}, application_name argus-maint:{r.id.slice(0, 8)}…</Text>)}

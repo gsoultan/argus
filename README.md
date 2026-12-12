@@ -244,6 +244,24 @@ Postgres's own local socket.
   TTL index, and collections Argus has not validated in a month; a validate
   that finds damage is high and points at Backups. Plans validate monthly
   and compact the secondaries; they never step a primary down.
+- **ClickHouse maintenance (DBA).** *Maintenance* opens from the ClickHouse
+  workspace's rail: merge a partition's parts (OPTIMIZE … PARTITION), merge
+  everything into one part per partition (FINAL, which always waits for an
+  approver), apply a changed TTL to the parts already written
+  (MATERIALIZE TTL, followed in system.mutations to the end), kill a
+  mutation that keeps failing, and drop the detached parts ClickHouse set
+  aside. KILL QUERY does not stop an OPTIMIZE's merge, so a cancel stops the
+  table's merges for a moment, which aborts it, and starts them again; the
+  parts stay as they were. A cancelled or failed MATERIALIZE TTL kills its
+  mutation, so ClickHouse does not retry it for ever. Due comes from the
+  system tables: partitions with too many active parts against
+  parts_to_delay_insert and parts_to_throw_insert, failing and day-old
+  mutations, detached parts (parts a person detached are listed, never
+  offered to drop), and the server's log tables without a TTL. A partition
+  past the delay threshold rings an alert, critical at four fifths of the way
+  to refusing inserts. Plans merge partitions with too many parts, never with
+  FINAL. On a replicated table the statements go to the replica the agent
+  reaches, which needs Keeper; a read-only replica is refused.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges

@@ -165,6 +165,13 @@ describe('Workspace layout', () => {
     expect(railFor('postgres').some((i) => i.key === 'integrity' || i.key === 'events')).toBe(false)
   })
 
+  it('gives ClickHouse one Maintenance, beside Performance', () => {
+    const keys = railFor('clickhouse').map((i) => i.key)
+    expect(keys.filter((k) => k === 'maintenance')).toHaveLength(1)
+    expect(keys.indexOf('maintenance')).toBe(keys.indexOf('performance') + 1)
+    expect(railFor('clickhouse').find((i) => i.key === 'maintenance')!.hint).toMatch(/detached parts/)
+  })
+
   it('opens on the panel a link names', async () => {
     await open('owner', db, 'backups')
     expect(within(rail()).getByRole('button', { name: /Backups/ })).toHaveAttribute('aria-current', 'page')

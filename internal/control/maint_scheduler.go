@@ -203,7 +203,7 @@ func (a *API) startScheduled(ctx context.Context, db Database, start, end time.T
 // first item one of plans covers that has not run in this window.
 func planWork(due []MaintDue, plans []MaintPlan, done map[string]bool) (MaintAction, MaintPlan, bool) {
 	for _, d := range due {
-		if d.Action == nil || done[maintKey(d.Action.Kind, d.Action.Target)] {
+		if d.Action == nil || done[maintKey(d.Action.Kind, d.Action.Target, d.Action.Options)] {
 			continue
 		}
 		for _, p := range plans {
@@ -243,9 +243,15 @@ func resumableUntil(opts map[string]string, end, now time.Time) map[string]strin
 }
 
 // maintKey names a run by what it does, to tell whether it ran already.
-func maintKey(kind string, t tunnel.MaintTarget) string {
+func maintKey(kind string, t tunnel.MaintTarget, opts map[string]string) string {
 	b, _ := json.Marshal(t)
-	return kind + " " + string(b)
+	k := kind + " " + string(b)
+	// A ClickHouse partition is a target of its own: a window merges each
+	// partition of a table that is due, not only the first.
+	if p := opts["partition"]; p != "" {
+		k += " partition " + p
+	}
+	return k
 }
 
 // startPlanWork starts the next piece of plan work in the window open now.

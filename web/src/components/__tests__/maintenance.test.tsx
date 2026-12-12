@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MaintenancePanel } from '~/components/DatabaseMaintenance'
 import {
-  autovacuumOptions, maintCalls, msOptions, myOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
+  autovacuumOptions, chOptions, maintCalls, msOptions, myOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
   targetFor, windowWords,
   type MaintDue, type MaintPlan, type MaintRun, type MaintView,
 } from '~/lib/maintApi'
@@ -472,5 +472,73 @@ describe('MongoDB maintenance', () => {
     expect(ask).toBeDisabled()
     fireEvent.click(screen.getByLabelText('Drop and rebuild status_1 on shop.orders'))
     expect(ask).toBeEnabled()
+  })
+})
+
+describe('ClickHouse maintenance', () => {
+  const chdb: Database = { ...db, engine: 'clickhouse', dbname: 'logs', port: 9000 }
+  const chKinds: MaintView['kinds'] = [
+    { kind: 'ch.optimize', weight: 'heavy', approval: false },
+    { kind: 'ch.materialize_ttl', weight: 'heavy', approval: false },
+    { kind: 'ch.optimize_final', weight: 'locks', approval: true },
+    { kind: 'ch.kill_mutation', weight: 'drops', approval: true },
+    { kind: 'ch.drop_detached', weight: 'drops', approval: true },
+  ]
+
+  it('targets a table in this database, with the partition, mutation or parts a kind takes', () => {
+    expect(targetFor('ch.optimize', 'logs', 'events', false).target).toEqual({ schema: 'logs', table: 'events' })
+    expect(targetFor('ch.optimize', 'logs', '', false).why).toMatch(/Name the table/)
+    expect(targetFor('ch.optimize', 'logs', 'a/b', false).why).toMatch(/not a table name/)
+    expect(chOptions('ch.optimize', { partition: '', mutation: '', parts: '' }).why).toMatch(/partition’s ID/)
+    expect(chOptions('ch.optimize', { partition: '202612', mutation: '', parts: '' }).options).toEqual({ partition: '202612' })
+    expect(chOptions('ch.optimize_final', { partition: '', mutation: '', parts: '' }).options).toBeUndefined()
+    expect(chOptions('ch.optimize_final', { partition: "x' OR 1", mutation: '', parts: '' }).why).toMatch(/not a partition ID/)
+    expect(chOptions('ch.kill_mutation', { partition: '', mutation: 'mutation_7.txt', parts: '' }).options).toEqual({ mutation: 'mutation_7.txt' })
+    expect(chOptions('ch.drop_detached', { partition: '', mutation: '', parts: 'ignored_all_1_1_0,\nbroken_all_2_2_0 ignored_all_1_1_0' }).options)
+      .toEqual({ parts: 'ignored_all_1_1_0,broken_all_2_2_0' })
+    expect(chOptions('ch.drop_detached', { partition: '', mutation: '', parts: '../x' }).why).toMatch(/not a detached part/)
+    expect(planRulesFor('clickhouse').map((r) => r.rule)).toEqual(['parts'])
+  })
+
+  it('merges a partition from Due, with its ID carried into the form', async () => {
+    const parts: MaintDue = {
+      id: 'parts:logs.events:202612', rule: 'parts', severity: 'high', title: 'Partition 202612 of logs.events has 1,200 parts',
+      why: 'Every insert writes a new part.', evidence: ['Partition 202612 holds 1,200 active parts.'],
+      action: { label: 'Merge the partition', kind: 'ch.optimize', target: { schema: 'logs', table: 'events' }, options: { partition: '202612' }, weight: 'heavy' },
+      also: [{ label: 'Merge it into one part (FINAL)…', kind: 'ch.optimize_final', target: { schema: 'logs', table: 'events' }, options: { partition: '202612' }, weight: 'locks' }],
+    }
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: chKinds, due: [parts], surveyedAt: new Date().toISOString(),
+      server: { edition: '24.8.14.39', online: true, resumable: false } }))
+    const start = vi.spyOn(maintCalls, 'run').mockResolvedValue(run({ id: 'r31', kind: 'ch.optimize', state: 'running' }))
+    renderWithProviders(<MaintenancePanel database={chdb} level="dba" narrow={false} />)
+    expect(await screen.findByText(/system.merges and system.mutations/)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Merge it into one part/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Merge the partition/ }))
+    expect(await screen.findByLabelText('Database')).toHaveValue('logs')
+    expect(screen.getByLabelText('Table')).toHaveValue('events')
+    expect(screen.getByLabelText('Partition ID')).toHaveValue('202612')
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('db1', expect.objectContaining({
+      kind: 'ch.optimize', target: { schema: 'logs', table: 'events' }, options: { partition: '202612' },
+    })))
+  })
+
+  it('says killing a mutation keeps what it rewrote, and asks only once that is ticked', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: chKinds }))
+    renderWithProviders(<MaintenancePanel database={chdb} level="dba" narrow={false}
+      seed={{ kind: 'ch.kill_mutation', target: { schema: 'logs', table: 'events' }, options: { mutation: 'mutation_7.txt' } }} />)
+    expect(await screen.findByText(/the parts it already rewrote stay rewritten/)).toBeInTheDocument()
+    const ask = screen.getByRole('button', { name: 'Ask to run' })
+    expect(ask).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Kill mutation mutation_7.txt on logs.events'))
+    expect(ask).toBeEnabled()
+  })
+
+  it('counts the detached parts it deletes', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: chKinds }))
+    renderWithProviders(<MaintenancePanel database={chdb} level="dba" narrow={false}
+      seed={{ kind: 'ch.drop_detached', target: { schema: 'logs', table: 'events' }, options: { parts: 'ignored_all_1_1_0,broken_all_2_2_0' } }} />)
+    expect(await screen.findByLabelText('Delete 2 detached parts of logs.events')).toBeInTheDocument()
+    expect(screen.getByText(/drop only parts you are sure nobody wants back/)).toBeInTheDocument()
   })
 })
