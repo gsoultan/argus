@@ -215,6 +215,19 @@ Postgres's own local socket.
   14 days overdue raises a warning, and suspect pages a critical alert.
   Online rebuilds are refused on Standard and Express, every run is refused
   on a readable secondary, and CHECKDB on a secondary is not offered yet.
+- **MySQL and MariaDB maintenance (DBA).** The *Maintenance* panel, runs and
+  plans work on MySQL and MariaDB too: ANALYZE TABLE, MySQL 8 histograms
+  (MariaDB's PERSISTENT FOR ALL), OPTIMIZE TABLE online on InnoDB, a rebuild
+  that copies the table with writes held (for FULLTEXT, MyISAM and Aria
+  tables), and CHECK TABLE. ANALYZE and OPTIMIZE can be kept off the binary
+  log, so replicas do not run them too. Every run waits at most a few seconds
+  for its metadata lock, and a cancel is KILL QUERY. Due comes from a survey
+  of the catalog: a table whose free space (DATA_FREE) is a fifth of it and
+  at least 256 MB, where each InnoDB table has its own file, and InnoDB
+  tables with a fifth of their rows changed since their statistics. Progress
+  is a percentage on MariaDB, and on MySQL only where performance_schema's
+  stage events are on; Argus does not turn them on. A read-only server (a
+  replica) is refused.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges

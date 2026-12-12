@@ -74,7 +74,8 @@ const (
 var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGReindex,
 	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid,
 	MaintMSStats, MaintMSReorganize, MaintMSRebuild, MaintMSResume, MaintMSAbort, MaintMSCheckDB,
-	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline}
+	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline,
+	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline}
 
 // MaintWeight is a kind's weight; empty for a kind this build does not know.
 func MaintWeight(kind string) string {
@@ -93,7 +94,10 @@ func MaintWeight(kind string) string {
 	case MaintPGDropInvalid:
 		return MaintDrops
 	}
-	return msMaintWeight(kind)
+	if w := msMaintWeight(kind); w != "" {
+		return w
+	}
+	return myMaintWeight(kind)
 }
 
 // MaintIsChange says a kind changes the database's definition rather than
@@ -120,6 +124,8 @@ func MaintEngine(kind string) string {
 		return EnginePostgres
 	case strings.HasPrefix(kind, "ms."):
 		return EngineMSSQL
+	case strings.HasPrefix(kind, "my."):
+		return EngineMySQL
 	}
 	return ""
 }
@@ -128,6 +134,7 @@ func MaintEngine(kind string) string {
 // and for a reindex an index; an empty table is the whole database (for
 // analyze and vacuum only). SQL Server names the table and, for an index
 // or statistics, its name on that table; an empty index is all of them.
+// MySQL names the database as the schema, and a table in it.
 type MaintTarget struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table,omitempty"`
@@ -164,7 +171,7 @@ type GrantMaint struct {
 	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
 	// Options are a kind's settings: for pg.autovacuum, table storage
 	// parameters from MaintAutovacuumOptions, "" to reset one; for SQL
-	// Server, those in msMaintOptions.
+	// Server, those in msMaintOptions; for MySQL, those in myMaintOptions.
 	Options map[string]string `json:"options,omitempty"`
 }
 
@@ -246,6 +253,8 @@ func MaintText(kind string, t MaintTarget, opts map[string]string) (string, erro
 		return pgMaintText(kind, t, opts)
 	case EngineMSSQL:
 		return msMaintText(kind, t, opts)
+	case EngineMySQL:
+		return myMaintText(kind, t, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
 }
