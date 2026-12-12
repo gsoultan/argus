@@ -193,8 +193,13 @@ const BUDGET_KB = {
    * About 0.1 kB more with the Database proxy tab: its name in the server
    * tab list, which the shell's search rule reads. The tab itself and its
    * label are in the asset route's chunk. All of these fit under 332.
+   * 332.004 kB (331.998 before) with removing applications from What runs
+   * here: 6 bytes, from the software query hooks taking a run's entries to
+   * remove, which a chunk the overview shares carries. The Remove button,
+   * the keep-or-delete-data choice and the dependents list are in the asset
+   * route's chunk.
    */
-  overview: 332,
+  overview: 332.1,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
