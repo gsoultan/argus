@@ -33,8 +33,16 @@ export async function guard(queryClient: QueryClient, audience: Audience): Promi
  * from an organization (the sidebar's Global entry, a bookmark) is switched
  * to Global first, and the page loads again there; anyone else lands on
  * Home, and the control plane answers 404 to their requests there anyway.
+ *
+ * A preload does nothing. The router preloads a link's route when the pointer
+ * merely rests on it, and switching there moved the whole session to Global:
+ * a super admin in an organization who brushed past the sidebar's Global
+ * entry on the way to About or Fold menu was thrown out of the organization
+ * without clicking anything. The switch waits for the navigation itself,
+ * whose beforeLoad runs again.
  */
-export async function guardGlobal(queryClient: QueryClient): Promise<void> {
+export async function guardGlobal(queryClient: QueryClient, preload = false): Promise<void> {
+  if (preload) return
   const me = await queryClient.ensureQueryData(meQuery()).catch(() => undefined)
   if (!me || me.org?.global === true) return
   if (!isConfigured()) {
