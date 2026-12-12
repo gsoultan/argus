@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	pathpkg "path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -181,9 +181,10 @@ func deleteDataDirs(ctx context.Context, run cmdRunner, m swManager, approved []
 		}
 	}
 	for _, d := range approved {
-		path := filepath.Clean(d.Path)
+		// Server paths, slash-separated whatever the agent was built for.
+		path := pathpkg.Clean(d.Path)
 		switch {
-		case path != d.Path || !filepath.IsAbs(path) || !hasString(dataDirsOf(d.Package), path):
+		case path != d.Path || !strings.HasPrefix(path, "/") || !hasString(dataDirsOf(d.Package), path):
 			fmt.Fprintf(log, "argus: kept %s: it is not a data folder Argus knows for %s\n", d.Path, d.Package)
 			kept = append(kept, d.Path)
 		case installed[d.Package] || keptBy[path]:
