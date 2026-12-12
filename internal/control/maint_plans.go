@@ -42,6 +42,7 @@ type MaintPlanWork struct {
 var maintPlanRules = map[string][]string{
 	tunnel.EnginePostgres: {"stale-stats", "dead-rows", "wraparound", "index-bloat", "invalid-index"},
 	tunnel.EngineMSSQL:    {"stale-stats", "fragmented-index", "resumable", "checkdb", "msdb-history", "errorlog"},
+	tunnel.EngineMySQL:    {"stale-stats", "data-free"},
 }
 
 // planRules are the rules a plan on engine may take on.
@@ -64,6 +65,7 @@ var maintPlanWords = map[string]string{
 	"checkdb":          "run CHECKDB when it is due",
 	"msdb-history":     "clear msdb's old backup and job history",
 	"errorlog":         "cycle the error log",
+	"data-free":        "optimize tables with much free space online",
 }
 
 // MaintPlanSpec is what a person sets on a plan.
