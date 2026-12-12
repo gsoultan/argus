@@ -2852,6 +2852,10 @@ export interface PackageRun {
   /** An install or a removal: what it was asked for, and how. */
   items?: { name: string; version?: string; label?: string }[]
   purge?: boolean
+  /** A removal that deleted (or deletes) the data it kept. */
+  deleteData?: boolean
+  /** Database entries the removal takes out of Argus when it finishes. */
+  retireDatabases?: { id: string; name: string }[]
   startServices?: boolean
   /** The services an install started. */
   started?: string[]

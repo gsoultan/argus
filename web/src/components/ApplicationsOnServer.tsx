@@ -4,9 +4,12 @@ import { ButtonLink } from '~/components/links'
 import { isBroker } from '~/lib/engines'
 import { useMediaQuery } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
-import { IconApps, IconDatabasePlus, IconStack2 } from '@tabler/icons-react'
+import { IconApps, IconDatabasePlus, IconStack2, IconTrash } from '@tabler/icons-react'
 import { AddDatabase } from '~/components/DatabasesOnServer'
-import { InstalledSoftware } from '~/components/server/InstalledSoftware'
+import { ConfirmPreview, InstalledSoftware } from '~/components/server/InstalledSoftware'
+import { run as notifyRun } from '~/lib/notify'
+import type { SoftwarePreview } from '~/lib/softwareApi'
+import { usePreviewSoftware } from '~/lib/softwareQueries'
 import { EmptyState, SectionCard } from '~/components/page'
 import { absTime, relTime } from '~/components/primitives'
 import { isConfigured } from '~/lib/live'
@@ -33,6 +36,18 @@ export function ApplicationsOnServer({ asset, canEdit }: { asset: Asset; canEdit
   const [adding, setAdding] = useState<{ engine: DBEngine; port?: number; poolerPort?: number; configPath?: string } | null>(null)
   const phone = useMediaQuery('(max-width: 48em)') ?? false
   const [tab, setTab] = useState<string | null>('apps')
+  // Removing an application is removing its package: the server simulates
+  // it first and the confirmation says what else goes, what happens to its
+  // data, and which databases in Argus stop working.
+  const askPreview = usePreviewSoftware(asset.id)
+  const [preview, setPreview] = useState<SoftwarePreview | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const remove = (a: ServerApp) => {
+    setRemoving(a.package)
+    void notifyRun(async () => {
+      setPreview(await askPreview.mutateAsync({ action: 'remove', items: [{ name: a.package, label: a.name }] }))
+    }, { failure: `Could not preview removing ${a.name}` }).finally(() => setRemoving(null))
+  }
 
   if (asset.protocol === 'rdp') {
     // A Windows server: the programs Windows lists, and installing from the
@@ -108,6 +123,7 @@ export function ApplicationsOnServer({ asset, canEdit }: { asset: Asset; canEdit
                         </Table.Td>
                         {!phone && <Table.Td><Listens listen={a.listen} /></Table.Td>}
                         <Table.Td ta="right">
+                          <Group gap={SP.tight} justify="flex-end" wrap="nowrap" align="flex-start">
                           {canEdit && isConfigured() && a.running && engineOfApp(a.kind) && (
                             <AddFound app={a} engine={engineOfApp(a.kind)!} added={addedOf(engineOfApp(a.kind)!)}
                               onAdd={(port) => setAdding({ engine: engineOfApp(a.kind)!, port,
@@ -118,6 +134,14 @@ export function ApplicationsOnServer({ asset, canEdit }: { asset: Asset; canEdit
                             <AddThroughPooler app={a} postgres={hostPostgres} dbs={dbs?.databases ?? []}
                               onAdd={(port, poolerPort) => setAdding({ engine: 'postgres', port, poolerPort })} />
                           )}
+                          {canEdit && isConfigured() && a.package && !a.container && (
+                            <Button size="compact-xs" variant="subtle" color="rose" leftSection={<IconTrash size={12} />}
+                              loading={removing === a.package} disabled={removing !== null && removing !== a.package}
+                              aria-label={`Remove ${a.name}`} onClick={() => remove(a)}>
+                              Remove…
+                            </Button>
+                          )}
+                          </Group>
                         </Table.Td>
                       </Table.Tr>
                     ))}
@@ -181,6 +205,7 @@ export function ApplicationsOnServer({ asset, canEdit }: { asset: Asset; canEdit
           </Tabs.Panel>
         </Tabs>
       )}
+      {preview && <ConfirmPreview asset={asset} preview={preview} apps={apps} onClose={() => setPreview(null)} />}
       {adding && (
         <AddDatabase asset={asset} opened onClose={() => setAdding(null)} initialEngine={adding.engine}
           initialPort={adding.port} initialPoolerPort={adding.poolerPort} initialConfigPath={adding.configPath} />

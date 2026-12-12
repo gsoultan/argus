@@ -70,7 +70,11 @@ export interface SoftwarePreview {
   action: 'install' | 'remove'
   items: SoftwareItem[]
   purge: boolean
+  /** A removal that deletes the data folders listed in result.data_dirs. */
+  deleteData?: boolean
   startServices: boolean
+  /** Argus database entries that use what a removal takes away. */
+  dependents?: RemovalDependent[]
   result: {
     action: string
     changes: SoftwareChange[]
@@ -80,6 +84,10 @@ export interface SoftwarePreview {
     warnings?: string[]
     services?: string[]
     purge_allowed: boolean
+    /** A server removed keeps data: ask whether to keep it or delete it. */
+    keeps_data?: boolean
+    delete_data?: boolean
+    data_dirs?: DataDir[]
     hash: string
   }
   blocked?: string
@@ -88,6 +96,24 @@ export interface SoftwarePreview {
   createdBy: string
   createdAt: string
   expiresAt: string
+}
+
+/** A folder a database or broker server keeps its data in. */
+export interface DataDir {
+  path: string
+  package: string
+  /** -1 when it could not be measured in time. */
+  size_kb: number
+}
+
+/** A database entry in Argus that uses what a removal takes away. */
+export interface RemovalDependent {
+  id: string
+  name: string
+  engine: string
+  port: number
+  why: string
+  backups: number
 }
 
 const base = (assetId: string) => `/api/v1/assets/${encodeURIComponent(assetId)}/software`
@@ -104,13 +130,14 @@ export async function previewSoftware(assetId: string, body: {
   action: 'install' | 'remove'
   items: SoftwareItem[]
   purge?: boolean
+  deleteData?: boolean
   startServices?: boolean
 }): Promise<SoftwarePreview> {
   return send('POST', `${base(assetId)}/preview`, body)
 }
 
-export async function startSoftwareRun(assetId: string, previewId: string): Promise<PackageRun> {
-  return send('POST', `${base(assetId)}/runs`, { previewId })
+export async function startSoftwareRun(assetId: string, previewId: string, retireDatabases?: string[]): Promise<PackageRun> {
+  return send('POST', `${base(assetId)}/runs`, retireDatabases?.length ? { previewId, retireDatabases } : { previewId })
 }
 
 export async function softwareRuns(assetId: string): Promise<{ runs: PackageRun[]; needsApproval: boolean }> {
@@ -155,7 +182,8 @@ export function softwareRunText(r: PackageRun): string {
   const what = items.length <= 3 ? items.join(', ') : `${items.length} packages`
   const verb = r.mode === 'remove' ? (r.state === 'done' ? 'removed' : 'remove') : (r.state === 'done' ? 'installed' : 'install')
   const deps = r.state === 'done' ? r.upgraded.filter((u) => !items.includes(u.name)).length : 0
-  return `${verb} ${what}${r.mode === 'remove' && r.purge ? ' and its settings' : ''}${deps > 0 ? ` and ${deps} other${deps === 1 ? '' : 's'}` : ''}`
+  const extra = r.mode !== 'remove' ? '' : r.deleteData ? ' and its data' : r.purge ? ' and its settings' : ''
+  return `${verb} ${what}${extra}${deps > 0 ? ` and ${deps} other${deps === 1 ? '' : 's'}` : ''}`
 }
 
 /* ── Install scripts ─────────────────────────────────────────────────────── */

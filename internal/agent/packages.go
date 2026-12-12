@@ -196,6 +196,9 @@ type PackageRunRequest struct {
 	Purge         bool                  `json:"purge,omitempty"`
 	StartServices bool                  `json:"start_services,omitempty"`
 	Expect        string                `json:"expect,omitempty"`
+	// DeleteData is a removal deleting the data folders of the database
+	// and broker servers it removes, as its preview listed them.
+	DeleteData bool `json:"delete_data,omitempty"`
 	// Script is a reviewed script to run, for mode script.
 	Script *ScriptOrder `json:"script,omitempty"`
 	// App is an app to change on an Android device, for the app_* modes
@@ -564,6 +567,10 @@ func (p *Packages) startLocked(ctx context.Context, req PackageRunRequest) {
 			}
 		}
 	case PackagesInstall, PackagesRemove:
+		if err := tunnel.ValidateDeleteData(req.Mode, req.DeleteData); err != nil {
+			fail(err.Error())
+			return
+		}
 		if err := tunnel.ValidateSoftwareChange(req.Mode, req.Items, req.Purge); err != nil {
 			fail(err.Error())
 			return

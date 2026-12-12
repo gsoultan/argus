@@ -69,7 +69,7 @@ export function followSoftwareRun(qc: QueryClient, assetId: string, run: Package
 
 export function usePreviewSoftware(assetId: string) {
   return useMutation({
-    mutationFn: (body: { action: 'install' | 'remove'; items: SoftwareItem[]; purge?: boolean; startServices?: boolean }) =>
+    mutationFn: (body: { action: 'install' | 'remove'; items: SoftwareItem[]; purge?: boolean; deleteData?: boolean; startServices?: boolean }) =>
       previewSoftware(assetId, body),
   })
 }
@@ -81,7 +81,8 @@ export function useUndoSoftwareRun() {
 export function useStartSoftwareRun(assetId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (previewId: string) => startSoftwareRun(assetId, previewId),
+    mutationFn: (arg: string | { previewId: string; retireDatabases?: string[] }) =>
+      typeof arg === 'string' ? startSoftwareRun(assetId, arg) : startSoftwareRun(assetId, arg.previewId, arg.retireDatabases),
     onSuccess: (run) => followSoftwareRun(qc, assetId, run),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['software'] })

@@ -186,6 +186,7 @@ func (a *API) packageRunEnded(ctx context.Context, r PackageRun) {
 		changed = "installed or changed"
 	case PackagesRemove:
 		changed = "removed"
+		a.retireAfterRemoval(ctx, r)
 	case PackagesScript:
 		changed = "changed"
 		a.scriptRunEnded(ctx, r)

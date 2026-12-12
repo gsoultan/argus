@@ -156,3 +156,30 @@ in PR1.
 - TanStack Query v5 passes a second argument to `mutationFn`; wrap API calls
   so tests can assert the exact arguments.
 - Test helpers `contains` and `hasString` already exist in the agent package.
+
+## Removing an application (migration 138)
+
+- What runs here › Applications: each row with a package (not a container)
+  has Remove…, which previews removing that package (label = app name) and
+  opens the same ConfirmPreview as the Software tab.
+- Keep or delete data: `KeepsData` on the preview result asks the question.
+  `delete_data` on the grant/preview/run; the agent (`software_data.go`)
+  lists `DataDirs` from a fixed table per package (postgresql-N →
+  /var/lib/postgresql/N + /etc/postgresql/N, redis, valkey, mysql/mariadb,
+  mongodb, rabbitmq, clickhouse, etcd, influxdb, elastic/opensearch), only
+  ones that exist as plain dirs and no staying package also maps to, sized
+  by `du` (20 s). Deleting data implies purge on apt. The dirs are in the
+  preview hash. After a successful removal the agent re-checks each dir
+  (table, still not installed, not a symlink) and RemoveAll's it.
+- A removal stops the packages' services first (`systemctl stop`, 2 min each).
+- Dependents (`software_remove.go`): database entries on the asset whose
+  engine matches a removed app's kind on a port it listens on, or whose
+  pooler port is a removed PgBouncer's. Shown with backup counts; the person
+  may tick "remove them from Argus when the removal finishes"
+  (`package_runs.retire_databases`, re-checked against dependents at run
+  creation). Removed in packageRunEnded only when the run ends done.
+  Default unticked when any has backups (the backup list cascades).
+- Deleting data on a production-tagged server always needs approval
+  (`removalNeedsApproval`), else the update rule decides.
+- A filter on the Installed list fetches with libraries included: server
+  packages pulled in by a meta package are not "manual".

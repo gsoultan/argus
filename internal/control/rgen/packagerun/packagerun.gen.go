@@ -64,9 +64,11 @@ type Row struct {
 	ScriptReport    runtime.Null[runtime.JSON]
 	SoftwareFileID  runtime.Null[[16]byte]
 	Detail          runtime.Null[runtime.JSON]
+	DeleteData      bool
+	RetireDatabases runtime.JSON
 }
 
-const nCols = 42
+const nCols = 44
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -203,6 +205,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.byts[:], &q.nby, r.ScriptSecrets)
 	case 40:
 		ok = runtime.Stash(q.raws[:], &q.nr, r.SoftwareFileID.V)
+	case 42:
+		ok = runtime.Stash(q.bools[:], &q.nbo, r.DeleteData)
 	}
 	q.over = q.over || !ok
 }
@@ -403,6 +407,8 @@ var (
 	ScriptReport    = NullJSONCol{39}
 	SoftwareFileID  = NullUUIDCol{40}
 	Detail          = NullJSONCol{41}
+	DeleteData      = BoolCol{42}
+	RetireDatabases = JSONCol{43}
 )
 
 // UUIDCol addresses a uuid column.
@@ -829,7 +835,7 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 25, 32, 33, 35, 40:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 17, 18, 20, 21, 24, 28, 31, 34, 36, 37, 39, 41:
+		case 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 17, 18, 20, 21, 24, 28, 31, 34, 36, 37, 39, 41, 43:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 19, 26:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
@@ -844,9 +850,9 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 19, 26:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 20, 28, 37, 39, 41:
+		case 20, 28, 37, 39, 41, 43:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
-		case 22, 23, 29, 30:
+		case 22, 23, 29, 30, 42:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		case 38:
 			ok = runtime.Stash(q.byts[:], &q.nby, p.byt)
@@ -1219,8 +1225,26 @@ func (q Query) DetailTextLikeAny(v ...string) Query     { return q.Where(Detail.
 func (q Query) DetailIsNull() Query                     { return q.Where(Detail.IsNull()) }
 func (q Query) DetailIsNotNull() Query                  { return q.Where(Detail.IsNotNull()) }
 func (q Query) DetailIsEmpty() Query                    { return q.Where(Detail.IsEmpty()) }
+func (q Query) DeleteDataEq(v bool) Query               { return q.Where(DeleteData.Eq(v)) }
+func (q Query) DeleteDataNotEq(v bool) Query            { return q.Where(DeleteData.NotEq(v)) }
+func (q Query) RetireDatabasesContains(v runtime.JSON) Query {
+	return q.Where(RetireDatabases.Contains(v))
+}
+func (q Query) RetireDatabasesContainedBy(v runtime.JSON) Query {
+	return q.Where(RetireDatabases.ContainedBy(v))
+}
+func (q Query) RetireDatabasesHasAnyKey(v ...string) Query {
+	return q.Where(RetireDatabases.HasAnyKey(v...))
+}
+func (q Query) RetireDatabasesHasAllKeys(v ...string) Query {
+	return q.Where(RetireDatabases.HasAllKeys(v...))
+}
+func (q Query) RetireDatabasesTextLikeAny(v ...string) Query {
+	return q.Where(RetireDatabases.TextLikeAny(v...))
+}
+func (q Query) RetireDatabasesIsEmpty() Query { return q.Where(RetireDatabases.IsEmpty()) }
 
-const selectPrefix = `SELECT "id", "hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail" FROM "package_runs"`
+const selectPrefix = `SELECT "id", "hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail", "delete_data", "retire_databases" FROM "package_runs"`
 const countPrefix = `SELECT count(*) FROM "package_runs"`
 const existsPrefix = `SELECT 1 FROM "package_runs"`
 const existsSuffix = ` LIMIT 1`
@@ -1297,6 +1321,8 @@ var orderTable = [nCols][4]string{
 	{"\"script_report\"", "\"script_report\" DESC", "\"script_report\" ASC NULLS FIRST", "\"script_report\" DESC NULLS LAST"},
 	{"\"software_file_id\"", "\"software_file_id\" DESC", "\"software_file_id\" ASC NULLS FIRST", "\"software_file_id\" DESC NULLS LAST"},
 	{"\"detail\"", "\"detail\" DESC", "\"detail\" ASC NULLS FIRST", "\"detail\" DESC NULLS LAST"},
+	{"\"delete_data\"", "\"delete_data\" DESC", "\"delete_data\" ASC NULLS FIRST", "\"delete_data\" DESC NULLS LAST"},
+	{"\"retire_databases\"", "\"retire_databases\" DESC", "\"retire_databases\" ASC NULLS FIRST", "\"retire_databases\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1344,6 +1370,8 @@ var identTable = [nCols]string{
 	"\"script_report\"",
 	"\"software_file_id\"",
 	"\"detail\"",
+	"\"delete_data\"",
+	"\"retire_databases\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1366,7 +1394,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [42][34]runtime.Frag{
+var fragTable = [44][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1798,6 +1826,18 @@ var fragTable = [42][34]runtime.Frag{
 		runtime.OpIsNotNull:       {A: "\"detail\" IS NOT NULL"},
 		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"detail\"::text, '') IN ('', 'null', '[]', '{}')"},
 	},
+	{ // delete_data
+		runtime.OpEq:    {A: "\"delete_data\" = $"},
+		runtime.OpNotEq: {A: "\"delete_data\" <> $"},
+	},
+	{ // retire_databases
+		runtime.OpJSONContains:    {A: "\"retire_databases\" @> $"},
+		runtime.OpJSONContainedBy: {A: "\"retire_databases\" <@ $"},
+		runtime.OpHasAnyKey:       {A: "\"retire_databases\" ?| $"},
+		runtime.OpHasAllKeys:      {A: "\"retire_databases\" ?& $"},
+		runtime.OpJSONTextLikeAny: {A: "COALESCE(\"retire_databases\"::text, '') LIKE ANY($", B: ")"},
+		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"retire_databases\"::text, '') IN ('', 'null', '[]', '{}')"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1879,7 +1919,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"hostname\", \"asset_hostname\", \"mode\", \"packages\", \"holds\", \"reboot\", \"trigger\", \"state\", \"requested_by\", \"requested_at\", \"decided_by\", \"decided_at\", \"sent_at\", \"started_at\", \"finished_at\", \"updated_at\", \"step\", \"message\", \"planned\", \"upgraded\", \"restarted\", \"reboot_required\", \"rebooted\", \"log\", \"batch_id\", \"batch_position\", \"window_start\", \"items\", \"purge\", \"start_services\", \"expect\", \"preview_id\", \"undo_of\", \"started\", \"script_version_id\", \"script_action\", \"script_params\", \"script_secrets\", \"script_report\", \"software_file_id\", \"detail\" FROM \"package_runs\""
+	distinctTail = ") \"id\", \"hostname\", \"asset_hostname\", \"mode\", \"packages\", \"holds\", \"reboot\", \"trigger\", \"state\", \"requested_by\", \"requested_at\", \"decided_by\", \"decided_at\", \"sent_at\", \"started_at\", \"finished_at\", \"updated_at\", \"step\", \"message\", \"planned\", \"upgraded\", \"restarted\", \"reboot_required\", \"rebooted\", \"log\", \"batch_id\", \"batch_position\", \"window_start\", \"items\", \"purge\", \"start_services\", \"expect\", \"preview_id\", \"undo_of\", \"started\", \"script_version_id\", \"script_action\", \"script_params\", \"script_secrets\", \"script_report\", \"software_file_id\", \"detail\", \"delete_data\", \"retire_databases\" FROM \"package_runs\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -2148,6 +2188,11 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	}
 	r.SoftwareFileID = runtime.Nullable(rv[40], runtime.UUID)
 	r.Detail = runtime.NullJSON(rv[41], sl)
+	if len(rv[42]) != 1 {
+		return runtime.ShapeErr("delete_data", "bool", 1, rv[42])
+	}
+	r.DeleteData = runtime.Bool(rv[42])
+	r.RetireDatabases = runtime.JSON(runtime.JSONB(rv[43], sl))
 	return decErr
 }
 
@@ -2204,7 +2249,7 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0, 25, 32, 33, 35, 40:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 17, 18, 20, 21, 24, 28, 31, 34, 36, 37, 39, 41:
+			case 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 17, 18, 20, 21, 24, 28, 31, 34, 36, 37, 39, 41, 43:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 19, 26:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
@@ -2220,9 +2265,9 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 19, 26:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 20, 28, 37, 39, 41:
+		case 20, 28, 37, 39, 41, 43:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
-		case 22, 23, 29, 30:
+		case 22, 23, 29, 30, 42:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		case 38:
 			v = runtime.Bind(v, b.byts[:], q.byts[:], &nby)
@@ -2433,7 +2478,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "package_runs" ("id", "hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42) RETURNING "id", "hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail"`
+const insertSQL = `INSERT INTO "package_runs" ("id", "hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail", "delete_data", "retire_databases") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44) RETURNING "id", "hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail", "delete_data", "retire_databases"`
 
 const updatePrefix = `UPDATE "package_runs" SET `
 const deletePrefix = `DELETE FROM "package_runs"`
@@ -2482,9 +2527,11 @@ const (
 	dScriptReport    uint64 = 1 << 38
 	dSoftwareFileID  uint64 = 1 << 39
 	dDetail          uint64 = 1 << 40
+	dDeleteData      uint64 = 1 << 41
+	dRetireDatabases uint64 = 1 << 42
 )
 
-const nUpdatable = 41
+const nUpdatable = 43
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2529,6 +2576,8 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"script_report\" = $", B: ""},     // script_report
 	{A: "\"software_file_id\" = $", B: ""},  // software_file_id
 	{A: "\"detail\" = $", B: ""},            // detail
+	{A: "\"delete_data\" = $", B: ""},       // delete_data
+	{A: "\"retire_databases\" = $", B: ""},  // retire_databases
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2576,6 +2625,8 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                                        // script_report has no server-side form
 	{},                                                        // software_file_id has no server-side form
 	{},                                                        // detail has no server-side form
+	{},                                                        // delete_data has no server-side form
+	{},                                                        // retire_databases has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2625,6 +2676,8 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // script_report cannot be added to
 	{}, // software_file_id cannot be added to
 	{}, // detail cannot be added to
+	{}, // delete_data cannot be added to
+	{}, // retire_databases cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2678,9 +2731,11 @@ const (
 	iScriptReport    uint64 = 1 << 39
 	iSoftwareFileID  uint64 = 1 << 40
 	iDetail          uint64 = 1 << 41
+	iDeleteData      uint64 = 1 << 42
+	iRetireDatabases uint64 = 1 << 43
 )
 
-const nInsertable = 42
+const nInsertable = 44
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2726,6 +2781,8 @@ var insCols = [nInsertable]string{
 	"\"script_report\"",
 	"\"software_file_id\"",
 	"\"detail\"",
+	"\"delete_data\"",
+	"\"retire_databases\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2734,7 +2791,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"package_runs\""
-const insReturning = " RETURNING \"id\", \"hostname\", \"asset_hostname\", \"mode\", \"packages\", \"holds\", \"reboot\", \"trigger\", \"state\", \"requested_by\", \"requested_at\", \"decided_by\", \"decided_at\", \"sent_at\", \"started_at\", \"finished_at\", \"updated_at\", \"step\", \"message\", \"planned\", \"upgraded\", \"restarted\", \"reboot_required\", \"rebooted\", \"log\", \"batch_id\", \"batch_position\", \"window_start\", \"items\", \"purge\", \"start_services\", \"expect\", \"preview_id\", \"undo_of\", \"started\", \"script_version_id\", \"script_action\", \"script_params\", \"script_secrets\", \"script_report\", \"software_file_id\", \"detail\""
+const insReturning = " RETURNING \"id\", \"hostname\", \"asset_hostname\", \"mode\", \"packages\", \"holds\", \"reboot\", \"trigger\", \"state\", \"requested_by\", \"requested_at\", \"decided_by\", \"decided_at\", \"sent_at\", \"started_at\", \"finished_at\", \"updated_at\", \"step\", \"message\", \"planned\", \"upgraded\", \"restarted\", \"reboot_required\", \"rebooted\", \"log\", \"batch_id\", \"batch_position\", \"window_start\", \"items\", \"purge\", \"start_services\", \"expect\", \"preview_id\", \"undo_of\", \"started\", \"script_version_id\", \"script_action\", \"script_params\", \"script_secrets\", \"script_report\", \"software_file_id\", \"detail\", \"delete_data\", \"retire_databases\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2753,7 +2810,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"hostname\", \"asset_hostname\", \"mode\", \"packages\", \"holds\", \"reboot\", \"trigger\", \"state\", \"requested_by\", \"requested_at\", \"decided_by\", \"decided_at\", \"sent_at\", \"started_at\", \"finished_at\", \"updated_at\", \"step\", \"message\", \"planned\", \"upgraded\", \"restarted\", \"reboot_required\", \"rebooted\", \"log\", \"batch_id\", \"batch_position\", \"window_start\", \"items\", \"purge\", \"start_services\", \"expect\", \"preview_id\", \"undo_of\", \"started\", \"script_version_id\", \"script_action\", \"script_params\", \"script_secrets\", \"script_report\", \"software_file_id\", \"detail\""
+const updReturning = " RETURNING \"id\", \"hostname\", \"asset_hostname\", \"mode\", \"packages\", \"holds\", \"reboot\", \"trigger\", \"state\", \"requested_by\", \"requested_at\", \"decided_by\", \"decided_at\", \"sent_at\", \"started_at\", \"finished_at\", \"updated_at\", \"step\", \"message\", \"planned\", \"upgraded\", \"restarted\", \"reboot_required\", \"rebooted\", \"log\", \"batch_id\", \"batch_position\", \"window_start\", \"items\", \"purge\", \"start_services\", \"expect\", \"preview_id\", \"undo_of\", \"started\", \"script_version_id\", \"script_action\", \"script_params\", \"script_secrets\", \"script_report\", \"software_file_id\", \"detail\", \"delete_data\", \"retire_databases\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -3229,6 +3286,18 @@ func (m *Mut) SetDetailNull() {
 	m.expr &^= dDetail
 }
 
+func (m *Mut) SetDeleteData(v bool) {
+	m.row.DeleteData = v
+	m.dirty |= dDeleteData
+	m.expr &^= dDeleteData
+}
+
+func (m *Mut) SetRetireDatabases(v runtime.JSON) {
+	m.row.RetireDatabases = v
+	m.dirty |= dRetireDatabases
+	m.expr &^= dRetireDatabases
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -3344,6 +3413,10 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.SoftwareFileID.Arg())
 		case 41:
 			args = append(args, n.row.Detail.Arg())
+		case 42:
+			args = append(args, n.row.DeleteData)
+		case 43:
+			args = append(args, n.row.RetireDatabases.OrNull())
 		}
 	}
 	return args
@@ -3667,6 +3740,16 @@ func (n *Ins) SetDetailNull() {
 	n.set |= iDetail
 }
 
+func (n *Ins) SetDeleteData(v bool) {
+	n.row.DeleteData = v
+	n.set |= iDeleteData
+}
+
+func (n *Ins) SetRetireDatabases(v runtime.JSON) {
+	n.row.RetireDatabases = v
+	n.set |= iRetireDatabases
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -3704,7 +3787,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 41)
+	set := make([]string, 0, 43)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -3717,15 +3800,15 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [3][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41},
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41},
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43},
 }
 
 var assignNames = [3][]string{
-	{"hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail"},
-	{"hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail"},
-	{"hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail"},
+	{"hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail", "delete_data", "retire_databases"},
+	{"hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "window_start", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail", "delete_data", "retire_databases"},
+	{"hostname", "asset_hostname", "mode", "packages", "holds", "reboot", "trigger", "state", "requested_by", "requested_at", "decided_by", "decided_at", "sent_at", "started_at", "finished_at", "updated_at", "step", "message", "planned", "upgraded", "restarted", "reboot_required", "rebooted", "log", "batch_id", "batch_position", "items", "purge", "start_services", "expect", "preview_id", "undo_of", "started", "script_version_id", "script_action", "script_params", "script_secrets", "script_report", "software_file_id", "detail", "delete_data", "retire_databases"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -3832,6 +3915,8 @@ var assignFor = map[string]string{
 	"script_report":     "\"script_report\" = EXCLUDED.\"script_report\"",
 	"software_file_id":  "\"software_file_id\" = EXCLUDED.\"software_file_id\"",
 	"detail":            "\"detail\" = EXCLUDED.\"detail\"",
+	"delete_data":       "\"delete_data\" = EXCLUDED.\"delete_data\"",
+	"retire_databases":  "\"retire_databases\" = EXCLUDED.\"retire_databases\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3919,7 +4004,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3ffffffffff}
+		n := Ins{row: *r, set: 0xfffffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3932,7 +4017,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 42)
+	args := make([]any, 0, 44)
 	args = append(args, r.ID)
 	args = append(args, r.Hostname)
 	args = append(args, r.AssetHostname)
@@ -3975,6 +4060,8 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.ScriptReport.Arg())
 	args = append(args, r.SoftwareFileID.Arg())
 	args = append(args, r.Detail.Arg())
+	args = append(args, r.DeleteData)
+	args = append(args, r.RetireDatabases.OrNull())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -4043,13 +4130,15 @@ var copyCols = []string{
 	"script_report",
 	"software_file_id",
 	"detail",
+	"delete_data",
+	"retire_databases",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [42]any
+	buf  [44]any
 }
 
 func (s *rowSource) Next() bool {
@@ -4103,6 +4192,8 @@ func (s *rowSource) Values() []any {
 	s.buf[39] = r.ScriptReport.Ptr()
 	s.buf[40] = r.SoftwareFileID.Ptr()
 	s.buf[41] = r.Detail.Ptr()
+	s.buf[42] = &r.DeleteData
+	s.buf[43] = &r.RetireDatabases
 	return s.buf[:]
 }
 
@@ -4123,7 +4214,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 42)
+	args := make([]any, 0, 44)
 	args = append(args, r.ID)
 	args = append(args, r.Hostname)
 	args = append(args, r.AssetHostname)
@@ -4166,6 +4257,8 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.ScriptReport.Arg())
 	args = append(args, r.SoftwareFileID.Arg())
 	args = append(args, r.Detail.Arg())
+	args = append(args, r.DeleteData)
+	args = append(args, r.RetireDatabases.OrNull())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -4487,6 +4580,10 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.SoftwareFileID.Arg())
 		case 40:
 			args = append(args, m.row.Detail.Arg())
+		case 41:
+			args = append(args, m.row.DeleteData)
+		case 42:
+			args = append(args, m.row.RetireDatabases.OrNull())
 		}
 	}
 	return args

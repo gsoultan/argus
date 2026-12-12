@@ -685,7 +685,11 @@ type PackageRun struct {
 	Started       []string              `json:"started"`
 	PreviewID     *string               `json:"previewId"`
 	UndoOf        *string               `json:"undoOf"`
-	expect        string
+	// DeleteData is a removal deleting the data folders its preview
+	// listed; RetireDatabases the Argus entries removed when it finishes.
+	DeleteData      bool           `json:"deleteData,omitempty"`
+	RetireDatabases []RetiredEntry `json:"retireDatabases,omitempty"`
+	expect          string
 	// A script run: the version, install or uninstall, the parameter
 	// values that are not secret, and what changed on the server.
 	ScriptVersionID *string              `json:"scriptVersionId,omitempty"`
@@ -711,7 +715,8 @@ const packageRunCols = `id::text, hostname, asset_hostname, mode, packages, hold
 	script_version_id::text, script_action, script_params, script_report,
 	(SELECT s.name || ' v' || v.version FROM software_script_versions v JOIN software_scripts s ON s.id = v.script_id
 	  WHERE v.id = package_runs.script_version_id),
-	software_file_id::text, (SELECT f.name FROM software_files f WHERE f.id = package_runs.software_file_id), detail`
+	software_file_id::text, (SELECT f.name FROM software_files f WHERE f.id = package_runs.software_file_id), detail,
+	delete_data, retire_databases`
 
 func scanPackageRun(row rowScanner, withLog bool) (PackageRun, error) {
 	var (
@@ -724,13 +729,15 @@ func scanPackageRun(row rowScanner, withLog bool) (PackageRun, error) {
 		fileName *string
 		pos      *int32
 		detail   []byte
+		retire   []byte
 	)
 	err := row.Scan(&r.ID, &r.Hostname, &r.AssetHostname, &r.Mode, &r.Packages, &r.Holds, &r.Reboot,
 		&r.Trigger, &r.State, &r.RequestedBy, &r.RequestedAt, &r.DecidedBy, &r.DecidedAt, &r.SentAt,
 		&r.StartedAt, &r.FinishedAt, &r.UpdatedAt, &r.Step, &r.Message, &r.Planned, &upgraded,
 		&r.Restarted, &r.RebootRequired, &r.Rebooted, &r.Log, &r.BatchID, &pos,
 		&items, &r.Purge, &r.StartServices, &r.Started, &r.PreviewID, &r.UndoOf, &r.expect,
-		&r.ScriptVersionID, &r.ScriptAction, &params, &report, &label, &r.SoftwareFileID, &fileName, &detail)
+		&r.ScriptVersionID, &r.ScriptAction, &params, &report, &label, &r.SoftwareFileID, &fileName, &detail,
+		&r.DeleteData, &retire)
 	if err != nil {
 		return r, err
 	}
@@ -746,6 +753,7 @@ func scanPackageRun(row rowScanner, withLog bool) (PackageRun, error) {
 		}
 	}
 	_ = json.Unmarshal(items, &r.Items)
+	_ = json.Unmarshal(retire, &r.RetireDatabases)
 	_ = json.Unmarshal(params, &r.ScriptParams)
 	if len(report) > 0 {
 		r.ScriptReport = &tunnel.ScriptReport{}
@@ -1269,6 +1277,7 @@ type PackageRunOrder struct {
 	Purge         bool                  `json:"purge,omitempty"`
 	StartServices bool                  `json:"start_services,omitempty"`
 	Expect        string                `json:"expect,omitempty"`
+	DeleteData    bool                  `json:"delete_data,omitempty"`
 	// Script is a reviewed script to run, for mode script.
 	Script *ScriptRunOrder `json:"script,omitempty"`
 	// App is what a device needs for an app_* run: the file to fetch for an
@@ -1290,8 +1299,9 @@ func (s *Store) packageRunToSend(ctx context.Context, host string) (*PackageRunO
 		 WHERE id = (SELECT id FROM package_runs
 		              WHERE lower(hostname) = lower($1) AND state IN ('queued','running','rebooting')
 		              ORDER BY requested_at LIMIT 1)
-		RETURNING id::text, mode, packages, holds, reboot, items, purge, start_services, expect`, host).Scan(&o.ID,
-		&o.Mode, &o.Packages, &o.Holds, &o.Reboot, &items, &o.Purge, &o.StartServices, &o.Expect)
+		RETURNING id::text, mode, packages, holds, reboot, items, purge, start_services, expect, delete_data`,
+		host).Scan(&o.ID, &o.Mode, &o.Packages, &o.Holds, &o.Reboot, &items, &o.Purge, &o.StartServices, &o.Expect,
+		&o.DeleteData)
 	if errors.Is(err, caduceus.ErrNoRows) {
 		return nil, nil
 	}
@@ -1370,6 +1380,8 @@ type newRun struct {
 	Purge, StartServices bool
 	Expect               string
 	PreviewID, UndoOf    *string
+	DeleteData           bool
+	RetireDatabases      []RetiredEntry
 	// An app run on a device.
 	SoftwareFileID *string
 }
@@ -1414,17 +1426,26 @@ func (s *Store) insertRun(ctx context.Context, q pgxQuerier, n newRun) (PackageR
 	if err != nil {
 		return PackageRun{}, err
 	}
+	if n.RetireDatabases == nil {
+		n.RetireDatabases = []RetiredEntry{}
+	}
+	retire, err := json.Marshal(n.RetireDatabases)
+	if err != nil {
+		return PackageRun{}, err
+	}
 	row := q.QueryRow(ctx, `
 		INSERT INTO package_runs (hostname, asset_hostname, mode, packages, holds, reboot, trigger, state,
 		                          requested_by, batch_id, batch_position, window_start,
 		                          items, purge, start_services, expect, preview_id, undo_of,
-		                          script_version_id, script_action, script_params, script_secrets, software_file_id)
+		                          script_version_id, script_action, script_params, script_secrets, software_file_id,
+		                          delete_data, retire_databases)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid,$11,$12,$13::jsonb,$14,$15,$16,$17::uuid,$18::uuid,
-		        $19::uuid,$20,$21::jsonb,$22,$23::uuid)
+		        $19::uuid,$20,$21::jsonb,$22,$23::uuid,$24,$25::jsonb)
 		RETURNING `+packageRunCols,
 		n.Hostname, n.AssetHostname, n.Mode, n.Packages, n.Holds, n.Reboot, n.Trigger, n.State,
 		n.RequestedBy, n.BatchID, pos, n.WindowStart, items, n.Purge, n.StartServices, n.Expect,
-		n.PreviewID, n.UndoOf, n.ScriptVersionID, n.ScriptAction, params, n.ScriptSecrets, n.SoftwareFileID)
+		n.PreviewID, n.UndoOf, n.ScriptVersionID, n.ScriptAction, params, n.ScriptSecrets, n.SoftwareFileID,
+		n.DeleteData, retire)
 	r, err := scanPackageRun(row, false)
 	if err != nil && isUniqueViolation(err) {
 		return r, ErrRunActive

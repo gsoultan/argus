@@ -77,14 +77,18 @@ type SoftwarePreview struct {
 	Action        string                       `json:"action"`
 	Items         []tunnel.SoftwareItem        `json:"items"`
 	Purge         bool                         `json:"purge"`
+	DeleteData    bool                         `json:"deleteData"`
 	StartServices bool                         `json:"startServices"`
 	Result        tunnel.SoftwarePreviewResult `json:"result"`
-	Blocked       string                       `json:"blocked,omitempty"`
-	NeedsApproval bool                         `json:"needsApproval"`
-	UndoOf        *string                      `json:"undoOf,omitempty"`
-	CreatedBy     string                       `json:"createdBy"`
-	CreatedAt     time.Time                    `json:"createdAt"`
-	ExpiresAt     time.Time                    `json:"expiresAt"`
+	// Dependents are the Argus database entries that use what a removal
+	// takes away (software_remove.go).
+	Dependents    []RemovalDependent `json:"dependents"`
+	Blocked       string             `json:"blocked,omitempty"`
+	NeedsApproval bool               `json:"needsApproval"`
+	UndoOf        *string            `json:"undoOf,omitempty"`
+	CreatedBy     string             `json:"createdBy"`
+	CreatedAt     time.Time          `json:"createdAt"`
+	ExpiresAt     time.Time          `json:"expiresAt"`
 	hostname      string
 	assetHostname string
 	hash          string
@@ -210,6 +214,7 @@ type previewRequest struct {
 	Action        string                `json:"action"`
 	Items         []tunnel.SoftwareItem `json:"items"`
 	Purge         bool                  `json:"purge"`
+	DeleteData    bool                  `json:"deleteData"`
 	StartServices *bool                 `json:"startServices"`
 }
 
@@ -236,6 +241,10 @@ func (a *API) postSoftwarePreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := tunnel.ValidateDeleteData(in.Action, in.DeleteData); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// Services start unless asked not to: installing a web server is
 	// usually wanting it to serve.
 	start := in.Action == PackagesInstall && (in.StartServices == nil || *in.StartServices)
@@ -243,7 +252,7 @@ func (a *API) postSoftwarePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pv, ok := a.previewSoftware(w, r, sess.Email, t, in.Action, in.Items, in.Purge, start, nil)
+	pv, ok := a.previewSoftware(w, r, sess.Email, t, in.Action, in.Items, in.Purge, in.DeleteData, start, nil)
 	if !ok {
 		return
 	}
@@ -253,8 +262,9 @@ func (a *API) postSoftwarePreview(w http.ResponseWriter, r *http.Request) {
 // previewSoftware asks the agent and keeps its answer, answering the request
 // itself when it cannot.
 func (a *API) previewSoftware(w http.ResponseWriter, r *http.Request, by string, t packageTarget, action string,
-	items []tunnel.SoftwareItem, purge, start bool, undoOf *string) (SoftwarePreview, bool) {
-	q := tunnel.GrantSoftware{Op: tunnel.SoftwarePreview, Action: action, Items: items, Purge: purge}
+	items []tunnel.SoftwareItem, purge, deleteData, start bool, undoOf *string) (SoftwarePreview, bool) {
+	q := tunnel.GrantSoftware{Op: tunnel.SoftwarePreview, Action: action, Items: items, Purge: purge,
+		DeleteData: deleteData}
 	res, state, msg := a.askSoftware(r.Context(), by, t.agent, q)
 	switch state {
 	case "ok":
@@ -273,10 +283,22 @@ func (a *API) previewSoftware(w http.ResponseWriter, r *http.Request, by string,
 	if p.Changes == nil {
 		p.Changes = []tunnel.SoftwareChange{}
 	}
+	// An old agent knows nothing of deleting data: it would remove and
+	// keep the data while the person was told it goes.
+	if deleteData && !p.DeleteData {
+		writeErr(w, http.StatusConflict, "the agent on "+t.agent+" is too old to delete data when it removes "+
+			"software; update it from the server's Settings tab, or remove it and keep the data")
+		return SoftwarePreview{}, false
+	}
 	pv := SoftwarePreview{
-		AssetID: t.asset.ID, Action: action, Items: items, Purge: purge, StartServices: start,
-		Result: p, Blocked: p.Blocked, NeedsApproval: t.view.Rule.NeedsApproval, UndoOf: undoOf,
-		CreatedBy: by, hostname: t.agent, assetHostname: t.asset.Hostname, hash: p.Hash,
+		AssetID: t.asset.ID, Action: action, Items: items, Purge: p.Purge, DeleteData: p.DeleteData,
+		StartServices: start, Result: p, Blocked: p.Blocked,
+		NeedsApproval: removalNeedsApproval(t.view.Rule.NeedsApproval, p.DeleteData, t.asset.Tags),
+		UndoOf:        undoOf, CreatedBy: by, hostname: t.agent, assetHostname: t.asset.Hostname, hash: p.Hash,
+		Dependents: []RemovalDependent{},
+	}
+	if action == PackagesRemove && p.Blocked == "" {
+		pv.Dependents = a.removalDependents(r.Context(), t.asset.ID, p.Changes)
 	}
 	if err := a.store.insertSoftwarePreview(r.Context(), &pv); err != nil {
 		a.fail(w, "software preview", err)
@@ -297,6 +319,9 @@ func (a *API) postSoftwareRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		PreviewID string `json:"previewId"`
+		// RetireDatabases are entries the preview listed as depending on
+		// what it removes, to remove from Argus when it finishes.
+		RetireDatabases []string `json:"retireDatabases"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -330,14 +355,29 @@ func (a *API) postSoftwareRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "that preview is more than fifteen minutes old; preview it again")
 		return
 	}
+	var retire []RetiredEntry
+	if len(in.RetireDatabases) > 0 {
+		if pv.Action != PackagesRemove {
+			writeErr(w, http.StatusBadRequest, "only a removal can take database entries out of Argus")
+			return
+		}
+		// Read again rather than trusting the preview: an entry added since
+		// is not removed on an old list, one removed since is not an error.
+		retire, err = retirePicked(in.RetireDatabases, a.removalDependents(r.Context(), t.asset.ID, pv.Result.Changes))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	n := newRun{
 		Hostname: t.agent, AssetHostname: t.asset.Hostname, Mode: pv.Action, Packages: []string{},
 		Holds: []string{}, Reboot: "never", Trigger: "manual", State: RunQueued, RequestedBy: sess.Email,
 		Items: pv.Items, Purge: pv.Purge, StartServices: pv.StartServices, Expect: pv.hash,
-		PreviewID: &pv.ID, UndoOf: pv.UndoOf,
+		PreviewID: &pv.ID, UndoOf: pv.UndoOf, DeleteData: pv.DeleteData, RetireDatabases: retire,
 	}
 	dr := directRuns{}
-	if a.runWaits(r.Context(), t.view.Rule.NeedsApproval, KindServerRuns, t.asset.Tags, sess.Email, t.asset.Hostname, dr) {
+	needs := removalNeedsApproval(t.view.Rule.NeedsApproval, pv.DeleteData, t.asset.Tags)
+	if a.runWaits(r.Context(), needs, KindServerRuns, t.asset.Tags, sess.Email, t.asset.Hostname, dr) {
 		n.State = RunAwaitingApproval
 	}
 	runs, err := a.store.CreatePackageRuns(r.Context(), []newRun{n})
@@ -380,6 +420,27 @@ func (a *API) softwareRunAsked(r *http.Request, by string, run PackageRun, pv So
 	}
 	if run.UndoOf != nil {
 		extra = append(extra, "undoing an earlier run")
+	}
+	if run.Mode == PackagesRemove && pv.Result.KeepsData {
+		dirs := make([]string, 0, len(pv.Result.DataDirs))
+		for _, d := range pv.Result.DataDirs {
+			dirs = append(dirs, d.Path)
+		}
+		switch {
+		case run.DeleteData && len(dirs) > 0:
+			extra = append(extra, "deleting its data in "+strings.Join(dirs, ", "))
+		case run.DeleteData:
+			extra = append(extra, "deleting its data (no data folder was found)")
+		case len(dirs) > 0:
+			extra = append(extra, "keeping its data in "+strings.Join(dirs, ", "))
+		}
+	}
+	if len(run.RetireDatabases) > 0 {
+		names := make([]string, 0, len(run.RetireDatabases))
+		for _, e := range run.RetireDatabases {
+			names = append(names, e.Name)
+		}
+		extra = append(extra, "removing database "+strings.Join(names, ", ")+" from Argus when it finishes")
 	}
 	if run.State == RunAwaitingApproval {
 		extra = append(extra, "it waits for another admin to approve it")
@@ -477,7 +538,7 @@ func (a *API) postSoftwareUndo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pv, ok := a.previewSoftware(w, r, sess.Email, t, action, items, false, run.StartServices, &run.ID)
+	pv, ok := a.previewSoftware(w, r, sess.Email, t, action, items, false, false, run.StartServices, &run.ID)
 	if !ok {
 		return
 	}
@@ -522,6 +583,13 @@ func undoOf(run PackageRun) (string, []tunnel.SoftwareItem, error) {
 		action = PackagesInstall
 	}
 	return action, items, tunnel.ValidateSoftwareChange(action, items, false)
+}
+
+// removalNeedsApproval is the update rule's answer, except that deleting
+// data on a production server always waits for another admin: it is the
+// one part of a removal no reinstall puts back.
+func removalNeedsApproval(rule, deleteData bool, tags []string) bool {
+	return rule || (deleteData && (isProduction(tags) || envOfTags(tags) == EnvProduction))
 }
 
 // describeSoftware names what an install or a removal is about.
@@ -618,11 +686,11 @@ func (s *Store) insertSoftwarePreview(ctx context.Context, pv *SoftwarePreview) 
 	_, _ = s.db(ctx).Exec(ctx, `DELETE FROM software_previews WHERE created_at < now() - interval '1 day'`)
 	err = s.db(ctx).QueryRow(ctx, `
 		INSERT INTO software_previews (hostname, asset_hostname, action, items, purge, start_services,
-		                               result, hash, blocked, undo_of, created_by)
-		VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8,$9,$10::uuid,$11)
+		                               result, hash, blocked, undo_of, created_by, delete_data)
+		VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8,$9,$10::uuid,$11,$12)
 		RETURNING id::text, created_at`,
 		pv.hostname, pv.assetHostname, pv.Action, items, pv.Purge, pv.StartServices, result, pv.hash,
-		pv.Blocked, pv.UndoOf, pv.CreatedBy).Scan(&pv.ID, &pv.CreatedAt)
+		pv.Blocked, pv.UndoOf, pv.CreatedBy, pv.DeleteData).Scan(&pv.ID, &pv.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -637,10 +705,10 @@ func (s *Store) softwarePreview(ctx context.Context, id string) (SoftwarePreview
 	)
 	err := s.db(ctx).QueryRow(ctx, `
 		SELECT id::text, hostname, asset_hostname, action, items, purge, start_services, result, hash,
-		       blocked, undo_of::text, created_by, created_at
+		       blocked, undo_of::text, created_by, created_at, delete_data
 		  FROM software_previews WHERE id = $1::uuid`, id).Scan(&pv.ID, &pv.hostname, &pv.assetHostname,
 		&pv.Action, &items, &pv.Purge, &pv.StartServices, &result, &pv.hash, &pv.Blocked, &pv.UndoOf,
-		&pv.CreatedBy, &pv.CreatedAt)
+		&pv.CreatedBy, &pv.CreatedAt, &pv.DeleteData)
 	if err != nil {
 		return pv, err
 	}
