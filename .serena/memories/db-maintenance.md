@@ -113,3 +113,25 @@ needs PROCESS). Stored facts with neither versionNum nor edition decode as MySQL
 `internal/control/maint_due_mysql.go`: data-free (skipped in a shared tablespace),
 stale-stats; no alerts. Agent tests run on a Docker MySQL or MariaDB via its socket
 (`ARGUS_TEST_MYSQL_SOCKET`, port 3306 is the server's own port, not the published one).
+
+**MongoDB (PR 6).** Kinds `mo.validate|plan_cache_clear` (light), `mo.compact` (heavy),
+`mo.compact_primary` (locks), `mo.rebuild_index` (drops), in `internal/tunnel/maint_mongo.go`;
+the text is mongosh (`db.getSiblingDB(..).runCommand(..)`, names via `MongoJS`). Schema is the
+database, Table the collection, Index for a rebuild. The agent (`internal/agent/maint_mongo.go`)
+signs in with the admin file on the entry's member, reads hello/replSetGetStatus, and works on
+the primary by name (validate, plan cache, rebuild) or on each healthy secondary directly
+(`moMaintAccess.member`, same credentials, client with no CSOT timeout). Every command carries
+`comment: MaintRunTag(id)`; `$currentOp` on `command.comment` gives progress (index build
+`progress.done/total`) and the opids to killOp. Rolling compact waits for each member to be a
+healthy secondary within 60 s of the primary; compact on a primary needs force in 7.0, so Argus
+never does it in place: a one-member set is refused. `mo.compact_primary` = replSetStepDown 60,
+wait for a new primary, compact the old one. fsync before measuring, or WiredTiger's sizes miss
+the writes since the last checkpoint. Rebuild refuses unique indexes and ignores a cancel after
+the drop. Survey `MoMaintSurvey` (storage/free/index free from collStats block-manager, TTL
+expired counted through the index with a hint, up to 10,000). Stored facts with `ttlMonitor`
+decode as Mongo; `Store.MoValidated` reads the last mo.validate run per collection for the
+`validate` (monthly, 25 at a time) and `validate-failed` Due rules (damage = error starting
+"validate found", the agent's own words). Plan rules `validate`, `free-space`. Console:
+`MongoMaintenance` modal in `MongoWorkspace`. Agent tests need `ARGUS_TEST_MONGODB_PORT` and
+`ARGUS_TEST_MONGODB_ADMIN`; a 3-member set on host ports runs the rolling and step-down paths
+(the image `mongodb/mongodb-community-server` pulls when docker.io's library is rate-limited).

@@ -298,6 +298,12 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	case tunnel.EngineClickHouse:
 		return j.chRun(ctx, data)
 	case tunnel.EngineMongoDB:
+		switch j.b.Job {
+		case tunnel.BackupJobMaint:
+			return j.moMaint(ctx)
+		case tunnel.BackupJobMaintSurvey:
+			return j.moMaintSurvey(ctx)
+		}
 		return j.mongoCDC(ctx)
 	}
 	switch j.b.Job {

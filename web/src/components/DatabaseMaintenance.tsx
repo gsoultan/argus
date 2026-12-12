@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import {
-  Alert, Anchor, Badge, Box, Button, Checkbox, Code, Drawer, Group, Loader, Modal, Paper, Progress, SegmentedControl, Select, SimpleGrid, Stack, Switch, Table,
+  Alert, Anchor, Badge, Box, Button, Checkbox, Code, Drawer, Group, Loader, Modal, Paper, Progress, ScrollArea, SegmentedControl, Select, SimpleGrid, Stack, Switch, Table,
   Tabs, Text, Textarea, TextInput,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import { IconArrowBackUp, IconCalendarTime, IconLock, IconPlus, IconRefresh, IconTool } from '@tabler/icons-react'
 import { AloneOr } from '~/components/ApproveOwn'
+import { PanelFrame } from '~/components/DatabaseAdmin'
 import { DayPicker, START_TIMES } from '~/components/PackageUpdateSettings'
 import { absTime, bytes, relTime } from '~/components/primitives'
 import { TimeLeft } from '~/components/TimeLeft'
@@ -37,6 +38,24 @@ database whose writes wait for approval waits for someone else first.
 Due is what the latest survey of the database's statistics says it needs
 (internal/control/maint_due.go), each with the run that fixes it.
 */
+/** MongoDB's Maintenance, which opens over the collections as its other panels do. */
+export function MongoMaintenance({ database, level, opened, onClose, narrow }: {
+  database: Database; level: DBLevel | ''; opened: boolean; onClose: () => void; narrow: boolean
+}) {
+  return (
+    <Modal opened={opened} onClose={onClose} size="xl" fullScreen={narrow} withCloseButton={false} padding={0}>
+      <Box style={{ display: 'flex', flexDirection: 'column', height: narrow ? '100dvh' : '85dvh' }}>
+        <PanelFrame title="Maintenance" narrow={narrow} onBack={onClose}
+          blurb="Validate, compact a member at a time, rebuild indexes and clear the plan cache, with plans that run in a window.">
+          <ScrollArea style={{ flex: 1 }} type="auto">
+            <MaintenancePanel database={database} level={level || undefined} narrow={narrow} />
+          </ScrollArea>
+        </PanelFrame>
+      </Box>
+    </Modal>
+  )
+}
+
 export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: {
   database: Database; level?: DBLevel; narrow?: boolean; seed?: MaintSeed | null; onSeedUsed?: () => void
 }) {
@@ -61,7 +80,11 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
     <Box p="md" data-testid="maintenance">
       <Group justify="space-between" align="flex-start" mb="sm" wrap="nowrap" gap="md">
         <Text size={FS.meta} c="dimmed" maw={640}>
-          {database.engine === 'mysql'
+          {database.engine === 'mongodb'
+            ? <>Validate collections, give back the space deleted documents left with compact, a member at a time, rebuild indexes and clear the
+              plan cache on {database.dbname}, one run at a time, by the agent on {database.hostname}. Due is what the latest survey of its storage
+              and TTL indexes says it needs; progress comes from MongoDB’s current operations, and a cancel stops the operation (killOp).</>
+            : database.engine === 'mysql'
             ? <>Update statistics and histograms, give back the space deleted rows left with OPTIMIZE, and check tables on {database.dbname}, one run
               at a time, by the agent on {database.hostname}. Due is what the latest survey of its tables says they need; progress comes from the
               server where it keeps it, and a cancel stops the statement (KILL QUERY), which throws away what it did.</>
@@ -139,7 +162,7 @@ function DueList({ database, view, level, refusal, onRun }: {
           {view.surveying
             ? <><Loader size={8} mr={6} />Reading the statistics of {database.dbname}…</>
             : view.surveyedAt
-              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : database.engine === 'mysql' ? 'the server’s catalog' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
+              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : database.engine === 'mysql' ? 'the server’s catalog' : database.engine === 'mongodb' ? 'MongoDB’s storage statistics' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
               : `Argus reads ${database.dbname}’s statistics every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}; the first read comes within minutes of its agent connecting.`}
         </Text>
         <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={12} />} disabled={Boolean(cannot)} title={cannot ?? undefined}
@@ -249,15 +272,16 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
 }) {
   const ms = database.engine === 'mssql'
   const my = database.engine === 'mysql'
-  const pg = !ms && !my
+  const mo = database.engine === 'mongodb'
+  const pg = !ms && !my && !mo
   const [when, setWhen] = useState<'now' | 'window'>('now')
   const run = useRunMaint()
   const [kind, setKind] = useState<MaintKindName>(seed?.kind ?? kinds[0]?.kind ?? 'pg.analyze')
   const [typed, setTyped] = useState<Record<string, string>>(seed?.options ?? {})
   const [sure, setSure] = useState(false)
-  const [schema, setSchema] = useState(my ? database.dbname : seed?.target.schema ?? (ms ? 'dbo' : 'public'))
+  const [schema, setSchema] = useState(my || mo ? database.dbname : seed?.target.schema ?? (ms ? 'dbo' : 'public'))
   const [name, setName] = useState((pg ? seed?.target.index ?? seed?.target.table : seed?.target.table) ?? '')
-  const [index, setIndex] = useState(ms ? seed?.target.index ?? '' : '')
+  const [index, setIndex] = useState(ms || mo ? seed?.target.index ?? '' : '')
   const [of, setOf] = useState<'table' | 'index'>(seed?.target.index ? 'index' : 'table')
   const [msOpts, setMsOpts] = useState({ sample: seed?.options?.sample ?? 'default', resumable: seed?.options?.resumable === 'on',
     physicalOnly: seed?.options?.physicalOnly === 'on', days: seed?.options?.days ?? '90' })
@@ -270,6 +294,7 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
   const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : ms ? msOptions(kind, msOpts, index) : my ? myOptions(kind, myOpts) : null
   // Locking a table and dropping an index are said out loud before they run.
   const confirm = kind === 'pg.vacuum_full' || kind === 'pg.drop_invalid' || kind === 'ms.rebuild_offline' || kind === 'my.rebuild_offline' || kind === 'my.check'
+    || kind === 'mo.compact_primary' || kind === 'mo.rebuild_index'
   const named = `${schema.trim()}.${name.trim()}`
   const ready = Boolean(target) && !settings?.why && (!confirm || sure)
   const submit = async () => {
@@ -387,6 +412,49 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
             </Text>
             <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
               label={`I understand writes to ${named} wait while it runs`} />
+          </Alert>
+        )}
+        {mo && (
+          <Group grow align="flex-start">
+            <TextInput label="Database" value={schema} styles={MONO} readOnly description="Maintenance runs in this database only" />
+            <TextInput label="Collection" value={name} styles={MONO} onChange={(e) => { setName(e.currentTarget.value); setSure(false) }} />
+            {words.target === 'mo-index' && (
+              <TextInput label="Index" value={index} styles={MONO} onChange={(e) => { setIndex(e.currentTarget.value); setSure(false) }} />
+            )}
+          </Group>
+        )}
+        {mo && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
+        {kind === 'mo.compact' && server?.replicaSet && !server.secondaries && (
+          <Alert color="amber" variant="light" p="xs">
+            <Text size={FS.meta}>
+              The replica set {server.replicaSet} has no healthy secondary to compact, and Argus does not compact a primary in place, which slows every
+              operation on it. This run would be refused.
+            </Text>
+          </Alert>
+        )}
+        {kind === 'mo.compact_primary' && server && !server.replicaSet && (
+          <Alert color="amber" variant="light" p="xs">
+            <Text size={FS.meta}>This is a standalone server: there is no primary to step down. Compact covers it, and this run would be refused.</Text>
+          </Alert>
+        )}
+        {kind === 'mo.compact_primary' && target && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              The primary steps down for {60} seconds: writes stop for the moment an election takes, and drivers retry them on the new primary. It is
+              then compacted as a secondary. Compact the secondaries first, so the member that takes over is compacted already.
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label="I understand the primary steps down" />
+          </Alert>
+        )}
+        {kind === 'mo.rebuild_index' && target && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              {index.trim()} is dropped and built again on every member at once. Until it is built, queries that used it read the whole collection.
+              A cancel is honoured only before the drop: after it, the build runs to the end, so the collection is not left without the index.
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label={`Drop and rebuild ${index.trim()} on ${named}`} />
           </Alert>
         )}
         {pg && words.target === 'index-or-table' && (
@@ -550,6 +618,9 @@ const NEW_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowD
 const NEW_MY_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowDays: [0, 1, 2, 3, 4, 5, 6], windowStart: 120, windowLen: 180,
   work: [{ rule: 'stale-stats' }, { rule: 'data-free' }] }
 
+const NEW_MO_PLAN: MaintPlanSpec = { name: 'Weekly upkeep', enabled: true, windowDays: [0], windowStart: 120, windowLen: 240,
+  work: [{ rule: 'validate' }, { rule: 'free-space' }] }
+
 const NEW_MS_PLAN: MaintPlanSpec = { name: 'Weekly upkeep', enabled: true, windowDays: [0], windowStart: 60, windowLen: 300,
   work: [{ rule: 'stale-stats' }, { rule: 'fragmented-index' }, { rule: 'resumable' }, { rule: 'checkdb' }] }
 
@@ -557,7 +628,8 @@ function PlanForm({ database, plan, wait, narrow, onClose }: {
   database: Database; plan?: MaintPlan; wait: boolean; narrow: boolean; onClose: () => void
 }) {
   const save = useSavePlan()
-  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : database.engine === 'mssql' ? NEW_MS_PLAN : database.engine === 'mysql' ? NEW_MY_PLAN : NEW_PLAN)
+  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : database.engine === 'mssql' ? NEW_MS_PLAN : database.engine === 'mysql' ? NEW_MY_PLAN
+    : database.engine === 'mongodb' ? NEW_MO_PLAN : NEW_PLAN)
   const ruleList = planRulesFor(database.engine)
   const [reason, setReason] = useState('')
   const set = (p: Partial<MaintPlanSpec>) => setSpec((s) => ({ ...s, ...p }))
@@ -622,6 +694,7 @@ function PlanForm({ database, plan, wait, narrow, onClose }: {
 
 /** Why a run waits for someone else, in words. */
 function approvalWhy(weight: MaintKind['weight'], kind: MaintKindName, dbname: string): string {
+  if (kind === 'mo.compact_primary') return 'it steps the primary down, which always waits for someone else'
   if (weight === 'locks') return 'it locks a table, which always waits for someone else'
   if (weight === 'drops') return 'it drops an index, which always waits for someone else'
   if (kind === 'pg.autovacuum') return `${dbname} is a database whose changes wait for someone else, and this changes a table’s settings`
@@ -654,7 +727,9 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
       const before = r.state === 'waiting' || r.state === 'scheduled'
       notifyOk(before ? 'Withdrawn' : 'Stopping', before
         ? 'Taken back; nothing ran.'
-        : database.engine === 'mysql'
+        : database.engine === 'mongodb'
+          ? 'MongoDB is told to stop the operation (killOp). A compact keeps what it did; a rebuild past its drop runs to the end.'
+          : database.engine === 'mysql'
           ? 'The server is told to stop the statement (KILL QUERY); what it did so far is thrown away.'
           : database.engine === 'mssql'
           ? 'SQL Server is told to stop the statement; a resumable rebuild is paused instead, keeping what it built.'
@@ -687,9 +762,9 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
               </Alert>
             )}
             <TimeLeft startedAt={r.startedAt ?? null} fraction={frac}
-              unknown={database.engine === 'mysql' ? 'The server does not say how far this is (MySQL counts only with performance_schema’s stage events on), so there is no estimate.' : database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
-            {r.progress?.pid && (database.engine === 'mssql' || database.engine === 'mysql'
-              ? <Text size={FS.micro} c="dimmed">{database.engine === 'mysql' ? 'Connection' : 'Session'} {r.progress.pid}</Text>
+              unknown={database.engine === 'mongodb' ? 'MongoDB counts only an index build’s documents, so there is no estimate for this.' : database.engine === 'mysql' ? 'The server does not say how far this is (MySQL counts only with performance_schema’s stage events on), so there is no estimate.' : database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
+            {r.progress?.pid && (database.engine === 'mssql' || database.engine === 'mysql' || database.engine === 'mongodb'
+              ? <Text size={FS.micro} c="dimmed">{database.engine === 'mongodb' ? 'Operation' : database.engine === 'mysql' ? 'Connection' : 'Session'} {r.progress.pid}</Text>
               : <Text size={FS.micro} c="dimmed">Backend {r.progress.pid}, application_name argus-maint:{r.id.slice(0, 8)}…</Text>)}
           </Box>
         )}

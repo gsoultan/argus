@@ -90,6 +90,10 @@ type maintServer struct {
 	// MariaDB and Histograms are MySQL's: which statistics it keeps.
 	MariaDB    bool `json:"mariadb,omitempty"`
 	Histograms bool `json:"histograms,omitempty"`
+	// ReplicaSet and Secondaries are MongoDB's: what a compact works
+	// through, and whether there is a primary to step down.
+	ReplicaSet  string `json:"replicaSet,omitempty"`
+	Secondaries int    `json:"secondaries,omitempty"`
 }
 
 type maintKind struct {
@@ -135,6 +139,9 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		}
 		if sv.My != nil {
 			v.Server = &maintServer{Edition: sv.My.Version, Online: true, MariaDB: sv.My.MariaDB, Histograms: sv.My.Histograms}
+		}
+		if sv.Mo != nil {
+			v.Server = &maintServer{Edition: sv.Mo.Version, Online: true, ReplicaSet: sv.Mo.ReplicaSet, Secondaries: sv.Mo.Secondaries}
 		}
 	}
 	for _, k := range tunnel.MaintKinds {

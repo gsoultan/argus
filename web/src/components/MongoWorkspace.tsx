@@ -3,7 +3,7 @@ import {
   ActionIcon, Badge, Box, Button, Drawer, Group, Loader, ScrollArea, Stack, Text, TextInput, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
-import { IconDatabaseShare, IconGauge, IconLayoutColumns, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch } from '@tabler/icons-react'
+import { IconDatabaseShare, IconGauge, IconLayoutColumns, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconTool } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
 import { JsonView } from '~/components/JsonView'
@@ -34,6 +34,7 @@ const MongoNetwork = lazy(() => import('~/components/mongo/MongoNetwork').then((
 const MongoPerformance = lazy(() => import('~/components/mongo/MongoPerformance').then((m) => ({ default: m.MongoPerformance })))
 const MongoPartitions = lazy(() => import('~/components/partitions/MongoPartitions').then((m) => ({ default: m.MongoPartitions })))
 const MongoIndexes = lazy(() => import('~/components/indexes/MongoIndexes').then((m) => ({ default: m.MongoIndexes })))
+const MongoMaintenance = lazy(() => import('~/components/DatabaseMaintenance').then((m) => ({ default: m.MongoMaintenance })))
 const MongoCDC = lazy(() => import('~/components/DatabaseCDCLogs').then((m) => ({ default: m.MongoCDC })))
 
 export interface MongoWorkspaceProps {
@@ -112,6 +113,7 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
   const [indexes, setIndexes] = useState<IxFocus | null | false>(initialPanel === 'indexes' ? null : false)
   const [cdc, setCDC] = useState(initialPanel === 'cdc')
   const [parts, setParts] = useState(initialPanel === 'partitions')
+  const [maint, setMaint] = useState(initialPanel === 'maintenance')
   const { data: cdcView } = useQuery({ ...databaseCDCQuery(database.id), refetchInterval: 300_000 })
 
   // Collections.
@@ -246,12 +248,14 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
     { key: 'indexes', label: 'Indexes', icon: IconListTree, hint: 'Every index, collection by collection: keys, size, use, and what to change', group: 'care' },
     { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Time series collections and sharding, the ways MongoDB splits a collection, and the collections worth splitting', group: 'care' },
     { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads change streams, and how long one that went away has before the oplog moves past it', group: 'care', count: cdcCount(cdcView) },
+    { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Validate, compact a member at a time, rebuild indexes and clear the plan cache, with plans that run in a window', group: 'care' },
     ...(canNetwork ? [{ key: 'network', label: 'Network', icon: IconNetwork, hint: 'Where it listens and which machines can connect', group: 'dba' as const }] : []),
   ]
   // Performance and Network open over the collections, as before.
-  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : parts ? 'partitions' : cdc ? 'cdc' : network && canNetwork ? 'network' : 'collections'
+  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : parts ? 'partitions' : cdc ? 'cdc' : maint ? 'maintenance' : network && canNetwork ? 'network' : 'collections'
   const pick = (key: string) => {
     setCDC(key === 'cdc')
+    setMaint(key === 'maintenance')
     setParts(key === 'partitions')
     setPerf(key === 'performance')
     setNetwork(key === 'network')
@@ -343,6 +347,11 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
       {cdc && (
         <Suspense fallback={null}>
           <MongoCDC database={database} level={level} opened onClose={() => setCDC(false)} narrow={narrow} />
+        </Suspense>
+      )}
+      {maint && (
+        <Suspense fallback={null}>
+          <MongoMaintenance database={database} level={level} opened onClose={() => setMaint(false)} narrow={narrow} />
         </Suspense>
       )}
       {network && canNetwork && (

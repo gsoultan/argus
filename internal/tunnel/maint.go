@@ -75,7 +75,8 @@ var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGR
 	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid,
 	MaintMSStats, MaintMSReorganize, MaintMSRebuild, MaintMSResume, MaintMSAbort, MaintMSCheckDB,
 	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline,
-	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline}
+	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline,
+	MaintMoValidate, MaintMoPlanCacheClear, MaintMoCompact, MaintMoCompactPrimary, MaintMoRebuildIndex}
 
 // MaintWeight is a kind's weight; empty for a kind this build does not know.
 func MaintWeight(kind string) string {
@@ -97,7 +98,10 @@ func MaintWeight(kind string) string {
 	if w := msMaintWeight(kind); w != "" {
 		return w
 	}
-	return myMaintWeight(kind)
+	if w := myMaintWeight(kind); w != "" {
+		return w
+	}
+	return moMaintWeight(kind)
 }
 
 // MaintIsChange says a kind changes the database's definition rather than
@@ -126,6 +130,8 @@ func MaintEngine(kind string) string {
 		return EngineMSSQL
 	case strings.HasPrefix(kind, "my."):
 		return EngineMySQL
+	case strings.HasPrefix(kind, "mo."):
+		return EngineMongoDB
 	}
 	return ""
 }
@@ -134,7 +140,9 @@ func MaintEngine(kind string) string {
 // and for a reindex an index; an empty table is the whole database (for
 // analyze and vacuum only). SQL Server names the table and, for an index
 // or statistics, its name on that table; an empty index is all of them.
-// MySQL names the database as the schema, and a table in it.
+// MySQL names the database as the schema, and a table in it. MongoDB names
+// the database as the schema, a collection as the table, and for a rebuild
+// an index.
 type MaintTarget struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table,omitempty"`
@@ -255,6 +263,8 @@ func MaintText(kind string, t MaintTarget, opts map[string]string) (string, erro
 		return msMaintText(kind, t, opts)
 	case EngineMySQL:
 		return myMaintText(kind, t, opts)
+	case EngineMongoDB:
+		return moMaintText(kind, t, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
 }
