@@ -459,6 +459,8 @@ type BackupResult struct {
 	MSMaintSurvey *MSMaintSurvey `json:"msMaintSurvey,omitempty"`
 	// MyMaintSurvey is a MySQL or MariaDB maintenance survey's answer.
 	MyMaintSurvey *MyMaintSurvey `json:"myMaintSurvey,omitempty"`
+	// MoMaintSurvey is a MongoDB maintenance survey's answer.
+	MoMaintSurvey *MoMaintSurvey `json:"moMaintSurvey,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
@@ -591,13 +593,15 @@ func (b *GrantBackup) Validate() error {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
 		}
 	case EngineMongoDB:
-		// Only the change capture watch's reading: MongoDB backups are not
-		// in Argus.
-		if b.Job != BackupJobCDC {
+		// The change capture watch's reading and maintenance: MongoDB
+		// backups are not in Argus.
+		switch b.Job {
+		case BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey:
+		default:
 			return fmt.Errorf("MongoDB has no %s job", b.Job)
 		}
 		if b.Kind != "" || b.Format != "" || len(b.Parts) > 0 || b.Restore != nil {
-			return errors.New("a MongoDB change capture reading is not a backup")
+			return errors.New("MongoDB backups are not in Argus")
 		}
 		if b.ConfigPath != "" && !ValidMongoAdminFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)

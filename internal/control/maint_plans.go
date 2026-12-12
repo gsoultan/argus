@@ -43,6 +43,7 @@ var maintPlanRules = map[string][]string{
 	tunnel.EnginePostgres: {"stale-stats", "dead-rows", "wraparound", "index-bloat", "invalid-index"},
 	tunnel.EngineMSSQL:    {"stale-stats", "fragmented-index", "resumable", "checkdb", "msdb-history", "errorlog"},
 	tunnel.EngineMySQL:    {"stale-stats", "data-free"},
+	tunnel.EngineMongoDB:  {"validate", "free-space"},
 }
 
 // planRules are the rules a plan on engine may take on.
@@ -66,6 +67,8 @@ var maintPlanWords = map[string]string{
 	"msdb-history":     "clear msdb's old backup and job history",
 	"errorlog":         "cycle the error log",
 	"data-free":        "optimize tables with much free space online",
+	"validate":         "validate each collection once a month",
+	"free-space":       "compact collections with much free space, a secondary at a time",
 }
 
 // MaintPlanSpec is what a person sets on a plan.

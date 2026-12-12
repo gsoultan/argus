@@ -28,6 +28,9 @@ type maintAgent struct {
 	survey   *tunnel.PGMaintSurvey
 	msSurvey *tunnel.MSMaintSurvey
 	mySurvey *tunnel.MyMaintSurvey
+	moSurvey *tunnel.MoMaintSurvey
+	// fail is the error every run ends with, when set.
+	fail string
 	// options are each run's options, as the grant carried them.
 	options []map[string]string
 }
@@ -58,7 +61,7 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	write := func(typ byte, v any) { _ = tunnel.WriteFrame(c, typ, tunnel.EncodeBackupMessage(v)) }
 	if b.Job == tunnel.BackupJobMaintSurvey {
 		f.mu.Lock()
-		sv, ms, my := f.survey, f.msSurvey, f.mySurvey
+		sv, ms, my, mo := f.survey, f.msSurvey, f.mySurvey, f.moSurvey
 		f.ran = append(f.ran, "survey")
 		f.mu.Unlock()
 		if b.Engine == tunnel.EngineMSSQL && ms != nil {
@@ -67,6 +70,10 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 		}
 		if b.Engine == tunnel.EngineMySQL && my != nil {
 			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MyMaintSurvey: my})
+			return
+		}
+		if b.Engine == tunnel.EngineMongoDB && mo != nil {
+			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MoMaintSurvey: mo})
 			return
 		}
 		if sv == nil {
@@ -85,10 +92,14 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	f.mu.Lock()
 	f.ran = append(f.ran, stmt)
 	f.options = append(f.options, m.Options)
-	hold := f.hold
+	hold, fail := f.hold, f.fail
 	f.mu.Unlock()
 	write(tunnel.FrameBackupProgress, tunnel.BackupProgress{Stage: "running",
 		Maint: &tunnel.MaintProgress{Phase: "scanning heap", Done: 10, Total: 100, Unit: "blocks", PID: 4242}})
+	if fail != "" {
+		write(tunnel.FrameBackupResult, tunnel.BackupResult{Stage: "running", Error: fail, Maint: &tunnel.MaintResult{Statement: stmt}})
+		return
+	}
 	if !hold {
 		res := &tunnel.MaintResult{Statement: stmt, BytesBefore: 8 << 20, BytesAfter: 6 << 20}
 		if m.Kind == tunnel.MaintPGAutovacuum {

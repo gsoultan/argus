@@ -13,7 +13,8 @@
  * A plan (maint_plans.go) runs the fixes of the Due rules it takes on by
  * itself, inside a weekly window on the server's clock.
  *
- * Postgres and SQL Server have it (maint_due_mssql.go is SQL Server's Due).
+ * Postgres, SQL Server, MySQL and MongoDB have it (maint_due_mssql.go,
+ * maint_due_mysql.go and maint_due_mongo.go are theirs).
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { get, isConfigured, post, send } from '~/lib/live'
@@ -21,6 +22,7 @@ import { get, isConfigured, post, send } from '~/lib/live'
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
   | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
   | 'my.analyze' | 'my.histogram' | 'my.optimize' | 'my.rebuild_offline' | 'my.check'
+  | 'mo.validate' | 'mo.plan_cache_clear' | 'mo.compact' | 'mo.compact_primary' | 'mo.rebuild_index'
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
 export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
@@ -95,7 +97,7 @@ export interface MaintDue {
 
 /** A Due rule a plan may take on. */
 export type PlanRule = 'stale-stats' | 'dead-rows' | 'wraparound' | 'index-bloat' | 'invalid-index'
-  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog' | 'data-free'
+  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog' | 'data-free' | 'validate' | 'free-space'
 
 /** What a person sets on a plan. */
 export interface MaintPlanSpec {
@@ -143,7 +145,11 @@ export interface MaintView {
   surveying: boolean
   surveyEvery: string
   /** What the server's edition allows, from the latest SQL Server survey. */
-  server?: { edition: string; online: boolean; resumable: boolean; mariadb?: boolean; histograms?: boolean }
+  server?: {
+    edition: string; online: boolean; resumable: boolean; mariadb?: boolean; histograms?: boolean
+    /** MongoDB's replica set, empty on a standalone server, and its healthy secondaries. */
+    replicaSet?: string; secondaries?: number
+  }
   /** The Due rules a plan here may take on. */
   planRules?: PlanRule[]
 }
@@ -207,9 +213,10 @@ export const useCancelMaint = () => useMaintMutation((v: { id: string; run: stri
  * What each kind runs on: a table or the whole database, an index or a
  * table's indexes, one table only, or one index only; on SQL Server, a
  * table (and maybe one of its statistics or indexes), an index on its
- * table, or nothing named.
+ * table, or nothing named; on MySQL a table, and on MongoDB a collection
+ * or an index on one.
  */
-export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'my-table' | 'none'
+export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'my-table' | 'mo-collection' | 'mo-index' | 'none'
 
 export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; target: MaintTargetShape }> = {
   'pg.analyze': { label: 'Analyze', what: 'Refreshes the statistics the planner chooses plans from. Reads a sample; blocks nothing.', target: 'table' },
@@ -233,10 +240,16 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'my.optimize': { label: 'Optimize online', what: 'OPTIMIZE TABLE on InnoDB: writes the table out again without the gaps deleted rows left, and gives the space back. Reads and writes go on, but for a moment at the start and end. Needs room for the copy.', target: 'my-table' },
   'my.rebuild_offline': { label: 'Rebuild, holding writes', what: 'ALTER TABLE … FORCE, ALGORITHM = COPY: rebuilds any table, including one with a FULLTEXT index or on MyISAM. Reads go on; writes wait until it ends.', target: 'my-table' },
   'my.check': { label: 'CHECK TABLE', what: 'Reads the table and its indexes and checks they are whole. On InnoDB, writes wait while it reads.', target: 'my-table' },
+  'mo.validate': { label: 'Validate', what: 'Reads the collection and its indexes and checks they agree, in the background from the last checkpoint: reads and writes go on.', target: 'mo-collection' },
+  'mo.plan_cache_clear': { label: 'Clear the plan cache', what: 'Forgets the query plans the primary cached for this collection, so its queries choose again. Useful after an index change or when one query turned slow.', target: 'mo-collection' },
+  'mo.compact': { label: 'Compact the secondaries', what: 'Gives the space deleted documents left back to the disk, a secondary at a time, each caught up before the next; the primary keeps serving and is not touched. A standalone server is compacted in place.', target: 'mo-collection' },
+  'mo.compact_primary': { label: 'Step down and compact the primary', what: 'The primary steps down, which stops writes for the seconds an election takes, and is compacted once it is a secondary. The last step after the secondaries.', target: 'mo-collection' },
+  'mo.rebuild_index': { label: 'Rebuild an index', what: 'Drops the index and builds it again from its own definition, on every member at once. While it builds, queries that used it read the whole collection. Not for a unique index.', target: 'mo-index' },
 }
 
 /** The engine a kind is for, as the control plane names it. */
-export const kindEngine = (k: MaintKindName) => (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : 'postgres')
+export const kindEngine = (k: MaintKindName) =>
+  (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : k.startsWith('mo.') ? 'mongodb' : 'postgres')
 
 /** The per-table autovacuum settings Argus sets, as tunnel.MaintAutovacuumOptions allows them. */
 export const AUTOVACUUM_OPTIONS: { key: string; label: string; hint: string; whole: boolean; min: number; max: number }[] = [
@@ -323,9 +336,15 @@ export const MY_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = 
   { rule: 'data-free', label: 'Optimize tables with much free space', what: 'OPTIMIZE online where a fifth of a table, and at least 256 MB, is free space. Never the rebuild that holds writes.' },
 ]
 
+/** MongoDB's plan rules. */
+export const MO_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
+  { rule: 'validate', label: 'Validate each collection monthly', what: 'Validate in the background, the largest collections first. Reads and writes go on.' },
+  { rule: 'free-space', label: 'Compact collections with much free space', what: 'Where a fifth, and at least 256 MB, is free: the secondaries one at a time. Never steps the primary down.' },
+]
+
 /** The plan rules a database of engine offers, in order. */
 export function planRulesFor(engine: string | undefined): { rule: PlanRule; label: string; what: string }[] {
-  return engine === 'mssql' ? MS_PLAN_RULES : engine === 'mysql' ? MY_PLAN_RULES : PLAN_RULES
+  return engine === 'mssql' ? MS_PLAN_RULES : engine === 'mysql' ? MY_PLAN_RULES : engine === 'mongodb' ? MO_PLAN_RULES : PLAN_RULES
 }
 
 /** A rule's label, whichever engine. */
@@ -387,6 +406,16 @@ export function targetFor(kind: MaintKindName, schema: string, name: string, isI
     if (!s) return { why: 'Name the database' }
     if ([...s].length > 64 || [...n].length > 64) return { why: 'MySQL names are at most 64 characters' }
     return { target: { schema: s, table: n } }
+  }
+  if (shape === 'mo-collection' || shape === 'mo-index') {
+    if (!n) return { why: 'Name the collection' }
+    if (!s) return { why: 'Name the database' }
+    if (n.includes('$') || n.startsWith('system.')) return { why: `${n} is not a collection Argus maintains` }
+    if (new TextEncoder().encode(n).length > 255) return { why: 'A collection name is at most 255 bytes' }
+    if (shape === 'mo-collection') return { target: { schema: s, table: n } }
+    if (!ix) return { why: 'Name the index' }
+    if (ix === '_id_') return { why: 'The _id index cannot be dropped; compact the collection instead' }
+    return { target: { schema: s, table: n, index: ix } }
   }
   if (shape.startsWith('ms-')) {
     if (!n) return { why: 'Name the table' }

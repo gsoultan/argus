@@ -408,3 +408,69 @@ describe('MySQL maintenance', () => {
     expect(ask).toBeEnabled()
   })
 })
+
+describe('MongoDB maintenance', () => {
+  const modb: Database = { ...db, engine: 'mongodb', dbname: 'shop', port: 27017 }
+  const moKinds: MaintView['kinds'] = [
+    { kind: 'mo.validate', weight: 'light', approval: false },
+    { kind: 'mo.plan_cache_clear', weight: 'light', approval: false },
+    { kind: 'mo.compact', weight: 'heavy', approval: false },
+    { kind: 'mo.compact_primary', weight: 'locks', approval: true },
+    { kind: 'mo.rebuild_index', weight: 'drops', approval: true },
+  ]
+  const replicaSet = { edition: '7.0.14', online: true, resumable: false, replicaSet: 'rs0', secondaries: 2 }
+
+  it('targets a collection, or an index on one, in this database', () => {
+    expect(targetFor('mo.compact', 'shop', 'orders', false).target).toEqual({ schema: 'shop', table: 'orders' })
+    expect(targetFor('mo.validate', 'shop', '', false).why).toMatch(/Name the collection/)
+    expect(targetFor('mo.validate', 'shop', 'system.views', false).why).toMatch(/not a collection Argus maintains/)
+    expect(targetFor('mo.rebuild_index', 'shop', 'orders', false, '').why).toMatch(/Name the index/)
+    expect(targetFor('mo.rebuild_index', 'shop', 'orders', false, '_id_').why).toMatch(/cannot be dropped/)
+    expect(targetFor('mo.rebuild_index', 'shop', 'orders', false, 'status_1').target).toEqual({ schema: 'shop', table: 'orders', index: 'status_1' })
+    expect(planRulesFor('mongodb').map((r) => r.rule)).toEqual(['validate', 'free-space'])
+  })
+
+  it('compacts the secondaries from Due, and offers the primary’s step down beside it', async () => {
+    const free: MaintDue = {
+      id: 'free:shop.orders', rule: 'free-space', severity: 'medium', title: 'shop.orders is 48% free space',
+      why: 'Deleted documents leave their space in the collection’s files.', evidence: ['1.5 GiB of its 3.1 GiB on disk is free.'],
+      action: { label: 'Compact the secondaries', kind: 'mo.compact', target: { schema: 'shop', table: 'orders' }, weight: 'heavy' },
+      also: [{ label: 'Step down and compact the primary…', kind: 'mo.compact_primary', target: { schema: 'shop', table: 'orders' }, weight: 'locks' }],
+    }
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: moKinds, due: [free], surveyedAt: new Date().toISOString(), server: replicaSet }))
+    const start = vi.spyOn(maintCalls, 'run').mockResolvedValue(run({ id: 'r21', kind: 'mo.compact', state: 'running' }))
+    renderWithProviders(<MaintenancePanel database={modb} level="dba" narrow={false} />)
+    expect(await screen.findByText(/a member at a time/)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Step down and compact the primary/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Compact the secondaries/ }))
+    expect(await screen.findByLabelText('Database')).toHaveValue('shop')
+    expect(screen.getByLabelText('Collection')).toHaveValue('orders')
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('db1', expect.objectContaining({
+      kind: 'mo.compact', target: { schema: 'shop', table: 'orders' },
+    })))
+  })
+
+  it('says the primary steps down, and asks only once that is ticked', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: moKinds, server: replicaSet }))
+    renderWithProviders(<MaintenancePanel database={modb} level="dba" narrow={false}
+      seed={{ kind: 'mo.compact_primary', target: { schema: 'shop', table: 'orders' } }} />)
+    expect(await screen.findByText(/writes stop for the moment an election takes/)).toBeInTheDocument()
+    const ask = screen.getByRole('button', { name: 'Ask to run' })
+    expect(ask).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('I understand the primary steps down'))
+    expect(ask).toBeEnabled()
+  })
+
+  it('names the index a rebuild drops, and says a cancel after the drop does not stop it', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: moKinds, server: replicaSet }))
+    renderWithProviders(<MaintenancePanel database={modb} level="dba" narrow={false}
+      seed={{ kind: 'mo.rebuild_index', target: { schema: 'shop', table: 'orders', index: 'status_1' } }} />)
+    expect(await screen.findByLabelText('Index')).toHaveValue('status_1')
+    expect(screen.getByText(/A cancel is honoured only before the drop/)).toBeInTheDocument()
+    const ask = screen.getByRole('button', { name: 'Ask to run' })
+    expect(ask).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Drop and rebuild status_1 on shop.orders'))
+    expect(ask).toBeEnabled()
+  })
+})

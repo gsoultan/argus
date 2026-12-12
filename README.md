@@ -228,6 +228,22 @@ Postgres's own local socket.
   is a percentage on MariaDB, and on MySQL only where performance_schema's
   stage events are on; Argus does not turn them on. A read-only server (a
   replica) is refused.
+- **MongoDB maintenance (DBA).** *Maintenance* opens from the MongoDB
+  workspace's rail: validate in the background, clear a collection's plan
+  cache, compact, and rebuild an index. On a replica set compact works a
+  member at a time: each secondary in turn, waiting for it to catch up
+  before the next, while the primary keeps serving; compacting the primary
+  is a step of its own that steps it down first, and always waits for an
+  approver. A standalone server is compacted in place. An index is rebuilt by
+  dropping it and building it again from its own definition (unique indexes
+  are refused); once it is dropped a cancel no longer stops it. Every command
+  carries the run's tag as its comment, which is how progress (an index
+  build's count) and a cancel (killOp) find it. Due comes from the storage
+  statistics: collections whose free space is a fifth of them and at least
+  256 MB, the TTL monitor turned off or expired documents piling up behind a
+  TTL index, and collections Argus has not validated in a month; a validate
+  that finds damage is high and points at Backups. Plans validate monthly
+  and compact the secondaries; they never step a primary down.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
