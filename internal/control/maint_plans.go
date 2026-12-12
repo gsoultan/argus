@@ -40,10 +40,11 @@ type MaintPlanWork struct {
 // maintPlanRules are the Due rules a plan may take on, per engine, in the
 // order the console lists them.
 var maintPlanRules = map[string][]string{
-	tunnel.EnginePostgres: {"stale-stats", "dead-rows", "wraparound", "index-bloat", "invalid-index"},
-	tunnel.EngineMSSQL:    {"stale-stats", "fragmented-index", "resumable", "checkdb", "msdb-history", "errorlog"},
-	tunnel.EngineMySQL:    {"stale-stats", "data-free"},
-	tunnel.EngineMongoDB:  {"validate", "free-space"},
+	tunnel.EnginePostgres:   {"stale-stats", "dead-rows", "wraparound", "index-bloat", "invalid-index"},
+	tunnel.EngineMSSQL:      {"stale-stats", "fragmented-index", "resumable", "checkdb", "msdb-history", "errorlog"},
+	tunnel.EngineMySQL:      {"stale-stats", "data-free"},
+	tunnel.EngineMongoDB:    {"validate", "free-space"},
+	tunnel.EngineClickHouse: {"parts"},
 }
 
 // planRules are the rules a plan on engine may take on.
@@ -69,6 +70,7 @@ var maintPlanWords = map[string]string{
 	"data-free":        "optimize tables with much free space online",
 	"validate":         "validate each collection once a month",
 	"free-space":       "compact collections with much free space, a secondary at a time",
+	"parts":            "merge partitions with too many parts",
 }
 
 // MaintPlanSpec is what a person sets on a plan.

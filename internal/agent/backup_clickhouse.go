@@ -66,6 +66,10 @@ func (j *backupJob) chRun(ctx context.Context, data <-chan []byte) tunnel.Backup
 		return j.chDump(ctx)
 	case tunnel.BackupJobRestore:
 		return j.chRestore(ctx, data)
+	case tunnel.BackupJobMaint:
+		return j.chMaint(ctx)
+	case tunnel.BackupJobMaintSurvey:
+		return j.chMaintSurvey(ctx)
 	}
 	return j.fail("start", fmt.Errorf("ClickHouse has no %s job", j.b.Job))
 }

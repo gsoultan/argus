@@ -51,13 +51,14 @@ const (
 
 // maintSurvey is the stored survey of one database: Facts for Postgres,
 // MS for SQL Server, My for MySQL and MariaDB, Mo for MongoDB with the
-// validate runs Argus made on it.
+// validate runs Argus made on it, Ch for ClickHouse.
 type maintSurvey struct {
 	ReadAt *time.Time
 	Facts  *tunnel.PGMaintSurvey
 	MS     *tunnel.MSMaintSurvey
 	My     *tunnel.MyMaintSurvey
 	Mo     *tunnel.MoMaintSurvey
+	Ch     *tunnel.ChMaintSurvey
 	// MoValidated is MongoDB's last validate run on each collection.
 	MoValidated map[string]moValidated
 	Error       string
@@ -67,7 +68,7 @@ type maintSurvey struct {
 
 // has says the survey holds facts to work from.
 func (m maintSurvey) has() bool {
-	return (m.Facts != nil || m.MS != nil || m.My != nil || m.Mo != nil) && m.ReadAt != nil
+	return (m.Facts != nil || m.MS != nil || m.My != nil || m.Mo != nil || m.Ch != nil) && m.ReadAt != nil
 }
 
 // due is the Due list of the stored facts.
@@ -82,6 +83,8 @@ func (m maintSurvey) due() []MaintDue {
 		return myMaintDue(m.My, *m.ReadAt)
 	case m.Mo != nil:
 		return moMaintDue(m.Mo, m.MoValidated, time.Now())
+	case m.Ch != nil:
+		return chMaintDue(m.Ch, *m.ReadAt)
 	}
 	return []MaintDue{}
 }
@@ -109,11 +112,13 @@ func (s *Store) MaintSurvey(ctx context.Context, dbID string) (maintSurvey, bool
 	}
 	if len(facts) > 0 && string(facts) != "null" {
 		// Postgres's facts carry versionNum, SQL Server's an edition,
-		// MongoDB's ttlMonitor, and MySQL's none of them.
+		// MongoDB's ttlMonitor, ClickHouse's partsToThrow, and MySQL's
+		// none of them.
 		var probe struct {
-			VersionNum *int    `json:"versionNum"`
-			Edition    *string `json:"edition"`
-			TTLMonitor *bool   `json:"ttlMonitor"`
+			VersionNum   *int    `json:"versionNum"`
+			Edition      *string `json:"edition"`
+			TTLMonitor   *bool   `json:"ttlMonitor"`
+			PartsToThrow *int64  `json:"partsToThrow"`
 		}
 		_ = json.Unmarshal(facts, &probe)
 		switch {
@@ -129,6 +134,11 @@ func (s *Store) MaintSurvey(ctx context.Context, dbID string) (maintSurvey, bool
 				if m.MoValidated, err = s.MoValidated(ctx, dbID); err != nil {
 					return m, false, err
 				}
+			}
+		case probe.PartsToThrow != nil:
+			var f tunnel.ChMaintSurvey
+			if json.Unmarshal(facts, &f) == nil {
+				m.Ch = &f
 			}
 		case probe.Edition == nil:
 			var f tunnel.MyMaintSurvey
@@ -161,8 +171,8 @@ func (s *Store) ClaimMaintSurvey(ctx context.Context, dbID string, gap, retry ti
 }
 
 // PutMaintSurvey records how a survey ended: its facts (a
-// *tunnel.PGMaintSurvey, *tunnel.MSMaintSurvey, *tunnel.MyMaintSurvey or
-// *tunnel.MoMaintSurvey), or why there are none,
+// *tunnel.PGMaintSurvey, *tunnel.MSMaintSurvey, *tunnel.MyMaintSurvey,
+// *tunnel.MoMaintSurvey or *tunnel.ChMaintSurvey), or why there are none,
 // which keeps the last good facts.
 func (s *Store) PutMaintSurvey(ctx context.Context, dbID string, facts any, errText string) error {
 	var f *string
@@ -242,7 +252,7 @@ func maintSurveys(db Database) bool {
 }
 
 // maintEngines are the engines with a Maintenance panel.
-var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineMongoDB}
+var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineMongoDB, tunnel.EngineClickHouse}
 
 // maintEngine says engine has a Maintenance panel.
 func maintEngine(engine string) bool {
@@ -258,7 +268,7 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 	if err == nil && !res.OK {
 		err = errors.New(res.Error)
 	}
-	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil && res.MyMaintSurvey == nil && res.MoMaintSurvey == nil {
+	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil && res.MyMaintSurvey == nil && res.MoMaintSurvey == nil && res.ChMaintSurvey == nil {
 		err = errors.New("the agent sent no survey")
 	}
 	if err != nil {
@@ -282,6 +292,8 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 		// Nor MongoDB's: a validate that finds damage fails its run,
 		// which is where that is told.
 		facts, wants = res.MoMaintSurvey, nil
+	case res.ChMaintSurvey != nil:
+		facts, wants = res.ChMaintSurvey, chMaintAlertsFor(db, res.ChMaintSurvey)
 	}
 	a.maintSurveyAlerts(ctx, db, wants)
 	if err := a.store.PutMaintSurvey(ctx, db.ID, facts, ""); err != nil {
@@ -370,7 +382,7 @@ func maintAlertSubject(dbID, key string) string {
 	if name, ok := strings.CutPrefix(key, "seq:"); ok {
 		return "maint-seq:" + dbID + ":" + name
 	}
-	for _, k := range []string{"checkdb", "suspect"} {
+	for _, k := range []string{"checkdb", "suspect", "chparts"} {
 		if strings.HasPrefix(key, k+":") {
 			return "maint-" + k + ":" + dbID
 		}
