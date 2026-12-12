@@ -45,6 +45,7 @@ var maintPlanRules = map[string][]string{
 	tunnel.EngineMySQL:      {"stale-stats", "data-free"},
 	tunnel.EngineMongoDB:    {"validate", "free-space"},
 	tunnel.EngineClickHouse: {"parts"},
+	tunnel.EngineRedis:      {"aof", "fragmentation"},
 }
 
 // planRules are the rules a plan on engine may take on.
@@ -71,6 +72,8 @@ var maintPlanWords = map[string]string{
 	"validate":         "validate each collection once a month",
 	"free-space":       "compact collections with much free space, a secondary at a time",
 	"parts":            "merge partitions with too many parts",
+	"aof":              "rewrite the append-only file when it has grown",
+	"fragmentation":    "defragment memory, or give empty pages back, when it is fragmented",
 }
 
 // MaintPlanSpec is what a person sets on a plan.

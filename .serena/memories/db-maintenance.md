@@ -159,3 +159,26 @@ of a table. Agent tests: `ARGUS_TEST_CLICKHOUSE_PORT`; the static binary from th
 release (`clickhouse-common-static-*.tgz`) runs without Docker; ReplicatedMergeTree needs
 `keeper_server` (with `enable_ipv6=false` where the container has no IPv6),
 `interserver_http_port` and the `{shard}`/`{replica}` macros.
+
+**Redis and Valkey (PR 8).** Kinds `rd.memory_purge` (light), `rd.aof_rewrite`, `rd.defrag`
+(heavy, option `maxMinutes` 1–240, default 30), in `internal/tunnel/maint_redis.go`; every kind
+takes an empty target (the whole server's) and refuses any other. Maint and maint-survey are
+the only backup jobs for engine redis; the grant's Name is the db number (ValidRedisDB) and its
+ConfigPath the redis.conf whose requirepass the agent signs in with (`redisSession.adminConn`,
+which falls back to the conf's unixsocket). Agent `internal/agent/maint_redis.go`: one admin
+connection; INFO sections read one at a time and CONFIG GET one name at a time (older servers).
+BGREWRITEAOF is followed by `aof_rewrite_in_progress`/`aof_rewrite_scheduled`, progress
+`current_fork_perc`; a cancel after it is sent only changes the phase (cannot be stopped).
+Defrag: CONFIG SET activedefrag yes, follow `active_defrag_running` until 3 idle samples (or 6
+with none moving) or the limit, then set it back to what it was, deferred, retried; a cancel
+turns it off at once. Refusals: loading; AOF off/running/scheduled/disk; not jemalloc;
+activedefrag on; allocator_frag_bytes/ratio under active-defrag-ignore-bytes/-threshold-lower.
+Ubuntu's redis-server is jemalloc but refuses activedefrag, so the defrag loop is tested against
+a fake RESP server (`TestRedisDefragFollow`). Survey `RdMaintSurvey`; stored facts with
+`autoRewritePct` decode as Redis. Due `maint_due_redis.go`: swapping (ratio < 0.9, high, no
+action), fragmentation (ratio ≥ 1.5 and ≥ 100 MiB over; high ≥ 2.0 and ≥ 1 GiB; defrag when the
+allocator's holes pass Redis's thresholds, else MEMORY PURGE; nothing on libc), aof (≥ 2× base
+and ≥ 64 MiB, medium ≥ 4×; a failed rewrite is high), aof-write (high, no action), doctor (low,
+the text as evidence). No alerts. Plan rules `aof`, `fragmentation`; the scheduler caps a plan's
+defrag `maxMinutes` at the window's end less 5 minutes. Console: `rdOptions`, `RD_PLAN_RULES`,
+server facts `jemalloc`/`aof`/`activeDefrag`, and a Maintenance tab in RedisWorkspace's rail.

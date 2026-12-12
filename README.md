@@ -262,6 +262,21 @@ Postgres's own local socket.
   to refusing inserts. Plans merge partitions with too many parts, never with
   FINAL. On a replicated table the statements go to the replica the agent
   reaches, which needs Keeper; a read-only replica is refused.
+- **Redis and Valkey maintenance (DBA).** *Maintenance* opens from the
+  Redis workspace's rail. Everything on it is the whole server's, whichever
+  db number the entry is for: rewrite the append-only file (BGREWRITEAOF,
+  followed in INFO persistence to its end; once started it cannot be
+  stopped, so a cancel lets it finish), defragment memory (activedefrag on
+  until the server finds nothing more to move or the time limit, 30 minutes
+  by default, then back off; a cancel turns it off at once), and give the
+  allocator's empty pages back (MEMORY PURGE). Defragmenting and purging need
+  jemalloc, and defragmenting needs Redis's own build of it: a distribution's
+  redis-server often refuses activedefrag, and the run says so. Due comes
+  from INFO and MEMORY DOCTOR: memory fragmentation (the run it offers is
+  defragmenting where the holes are inside the allocator's pages, MEMORY
+  PURGE where they are empty pages), swapping, an append-only file grown to
+  twice its rewritten size, a failed rewrite or write, and what MEMORY DOCTOR
+  reports. Plans rewrite the file and defragment, within the window.
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges

@@ -13,9 +13,9 @@
  * A plan (maint_plans.go) runs the fixes of the Due rules it takes on by
  * itself, inside a weekly window on the server's clock.
  *
- * Postgres, SQL Server, MySQL, MongoDB and ClickHouse have it
- * (maint_due_mssql.go, maint_due_mysql.go, maint_due_mongo.go and
- * maint_due_clickhouse.go are theirs).
+ * Postgres, SQL Server, MySQL, MongoDB, ClickHouse, Redis and Valkey have
+ * it (maint_due_mssql.go, maint_due_mysql.go, maint_due_mongo.go,
+ * maint_due_clickhouse.go and maint_due_redis.go are theirs).
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { get, isConfigured, post, send } from '~/lib/live'
@@ -25,6 +25,7 @@ export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reind
   | 'my.analyze' | 'my.histogram' | 'my.optimize' | 'my.rebuild_offline' | 'my.check'
   | 'mo.validate' | 'mo.plan_cache_clear' | 'mo.compact' | 'mo.compact_primary' | 'mo.rebuild_index'
   | 'ch.optimize' | 'ch.optimize_final' | 'ch.materialize_ttl' | 'ch.kill_mutation' | 'ch.drop_detached'
+  | 'rd.aof_rewrite' | 'rd.defrag' | 'rd.memory_purge'
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
 export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
@@ -100,6 +101,7 @@ export interface MaintDue {
 /** A Due rule a plan may take on. */
 export type PlanRule = 'stale-stats' | 'dead-rows' | 'wraparound' | 'index-bloat' | 'invalid-index'
   | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog' | 'data-free' | 'validate' | 'free-space' | 'parts'
+  | 'aof' | 'fragmentation'
 
 /** What a person sets on a plan. */
 export interface MaintPlanSpec {
@@ -151,6 +153,8 @@ export interface MaintView {
     edition: string; online: boolean; resumable: boolean; mariadb?: boolean; histograms?: boolean
     /** MongoDB's replica set, empty on a standalone server, and its healthy secondaries. */
     replicaSet?: string; secondaries?: number
+    /** Redis's: whether it can defragment and purge, has an append-only file, and defragments on its own already. */
+    jemalloc?: boolean; aof?: boolean; activeDefrag?: boolean
   }
   /** The Due rules a plan here may take on. */
   planRules?: PlanRule[]
@@ -217,7 +221,8 @@ export const useCancelMaint = () => useMaintMutation((v: { id: string; run: stri
  * table (and maybe one of its statistics or indexes), an index on its
  * table, or nothing named; on MySQL a table, on MongoDB a collection
  * or an index on one, and on ClickHouse a table (what in it comes as an
- * option: a partition, a mutation, detached parts).
+ * option: a partition, a mutation, detached parts). Redis's is the whole
+ * server, so it names nothing.
  */
 export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'my-table' | 'mo-collection' | 'mo-index' | 'ch-table' | 'none'
 
@@ -253,11 +258,14 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'ch.materialize_ttl': { label: 'Apply the TTL', what: 'ALTER TABLE … MATERIALIZE TTL: applies a TTL set or changed since the parts were written, as a mutation that rewrites them. Reads and inserts go on.', target: 'ch-table' },
   'ch.kill_mutation': { label: 'Kill a mutation', what: 'KILL MUTATION: stops a mutation that keeps failing, and the retries. The parts it rewrote stay rewritten; the rest stay as they were, and the mutations after it can run.', target: 'ch-table' },
   'ch.drop_detached': { label: 'Drop detached parts', what: 'Deletes parts from the table’s detached folder: ones ClickHouse set aside as broken or unexpected, which nothing reads. They cannot be attached again.', target: 'ch-table' },
+  'rd.memory_purge': { label: 'Give empty pages back', what: 'MEMORY PURGE: asks jemalloc to return the pages it holds empty to the system. Brief; nothing waits.', target: 'none' },
+  'rd.aof_rewrite': { label: 'Rewrite the append-only file', what: 'BGREWRITEAOF: writes the file again from what is in memory, in a child process, while the server goes on serving. Needs room for the new file; once started it cannot be stopped.', target: 'none' },
+  'rd.defrag': { label: 'Defragment memory', what: 'Turns activedefrag on until the server finds nothing more to move, or the time limit, then off again. Values are moved in the main thread, within its CPU limits; a cancel turns it off at once.', target: 'none' },
 }
 
 /** The engine a kind is for, as the control plane names it. */
 export const kindEngine = (k: MaintKindName) =>
-  (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : k.startsWith('mo.') ? 'mongodb' : k.startsWith('ch.') ? 'clickhouse' : 'postgres')
+  (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : k.startsWith('mo.') ? 'mongodb' : k.startsWith('ch.') ? 'clickhouse' : k.startsWith('rd.') ? 'redis' : 'postgres')
 
 /** The per-table autovacuum settings Argus sets, as tunnel.MaintAutovacuumOptions allows them. */
 export const AUTOVACUUM_OPTIONS: { key: string; label: string; hint: string; whole: boolean; min: number; max: number }[] = [
@@ -355,10 +363,16 @@ export const CH_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = 
   { rule: 'parts', label: 'Merge partitions with too many parts', what: 'OPTIMIZE on a partition from 300 active parts, the fullest first. Never FINAL.' },
 ]
 
+/** Redis's and Valkey's plan rules. */
+export const RD_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
+  { rule: 'aof', label: 'Rewrite the append-only file when it has grown', what: 'BGREWRITEAOF once the file is twice the size its last rewrite left, and at least 64 MB, or after a rewrite failed.' },
+  { rule: 'fragmentation', label: 'Defragment memory when it is fragmented', what: 'From a fragmentation ratio of 1.5 and 100 MB over: defragments for up to 30 minutes inside the window, or gives empty pages back where that is what it is.' },
+]
+
 /** The plan rules a database of engine offers, in order. */
 export function planRulesFor(engine: string | undefined): { rule: PlanRule; label: string; what: string }[] {
   return engine === 'mssql' ? MS_PLAN_RULES : engine === 'mysql' ? MY_PLAN_RULES : engine === 'mongodb' ? MO_PLAN_RULES
-    : engine === 'clickhouse' ? CH_PLAN_RULES : PLAN_RULES
+    : engine === 'clickhouse' ? CH_PLAN_RULES : engine === 'redis' ? RD_PLAN_RULES : PLAN_RULES
 }
 
 /** A rule's label, whichever engine. */
@@ -568,4 +582,13 @@ export function chOptions(kind: MaintKindName, o: { partition: string; mutation:
     }
   }
   return Object.keys(out).length ? { options: out } : {}
+}
+
+/** A Redis kind's options from the form, or why they cannot be sent: rd.defrag's time limit, empty for its default of 30 minutes. */
+export function rdOptions(kind: MaintKindName, minutes: string): { options?: Record<string, string>; why?: string } {
+  const m = minutes.trim()
+  if (kind !== 'rd.defrag' || !m) return {}
+  const n = Number(m)
+  if (!/^\d+$/.test(m) || n < 1 || n > 240) return { why: 'The time limit is 1 to 240 minutes' }
+  return { options: { maxMinutes: String(n) } }
 }

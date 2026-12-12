@@ -118,4 +118,13 @@ describe('formatRedis', () => {
     expect(formatRedis({ t: 'a', a: [{ t: 'b', v: 'a' }, { t: 'b', v: 'b' }] })).toBe('1) "a"\n2) "b"')
     expect(formatRedis({ t: 'a', a: [{ t: 'b', v: 'a' }], cut: true, n: 5 })).toContain('4 more not shown')
   })
+
+  it('has Maintenance in its rail, which opens the panel', async () => {
+    renderWithProviders(
+      <RedisWorkspace database={db} access={{ level: 'dba' }} endpoint="/api/v1/postgres" initialPanel="maintenance"
+        getTicket={async () => ({ ticket: 't', role: 'ana', level: 'dba' })} />,
+    )
+    expect(await screen.findByTestId('maintenance')).toBeInTheDocument()
+    expect(screen.getAllByText('Maintenance').length).toBeGreaterThan(0)
+  })
 })

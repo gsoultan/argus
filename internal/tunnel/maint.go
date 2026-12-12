@@ -77,7 +77,8 @@ var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGR
 	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline,
 	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline,
 	MaintMoValidate, MaintMoPlanCacheClear, MaintMoCompact, MaintMoCompactPrimary, MaintMoRebuildIndex,
-	MaintCHOptimize, MaintCHMaterializeTTL, MaintCHOptimizeFinal, MaintCHKillMutation, MaintCHDropDetached}
+	MaintCHOptimize, MaintCHMaterializeTTL, MaintCHOptimizeFinal, MaintCHKillMutation, MaintCHDropDetached,
+	MaintRDMemoryPurge, MaintRDAOFRewrite, MaintRDDefrag}
 
 // MaintWeight is a kind's weight; empty for a kind this build does not know.
 func MaintWeight(kind string) string {
@@ -103,6 +104,9 @@ func MaintWeight(kind string) string {
 		return w
 	}
 	if w := moMaintWeight(kind); w != "" {
+		return w
+	}
+	if w := rdMaintWeight(kind); w != "" {
 		return w
 	}
 	return chMaintWeight(kind)
@@ -138,6 +142,8 @@ func MaintEngine(kind string) string {
 		return EngineMongoDB
 	case strings.HasPrefix(kind, "ch."):
 		return EngineClickHouse
+	case strings.HasPrefix(kind, "rd."):
+		return EngineRedis
 	}
 	return ""
 }
@@ -149,7 +155,8 @@ func MaintEngine(kind string) string {
 // MySQL names the database as the schema, and a table in it. MongoDB names
 // the database as the schema, a collection as the table, and for a rebuild
 // an index. ClickHouse names the database as the schema and a table in it;
-// a partition, mutation or detached part comes as an option.
+// a partition, mutation or detached part comes as an option. Redis and
+// Valkey name nothing: their maintenance is the whole server's.
 type MaintTarget struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table,omitempty"`
@@ -187,7 +194,7 @@ type GrantMaint struct {
 	// Options are a kind's settings: for pg.autovacuum, table storage
 	// parameters from MaintAutovacuumOptions, "" to reset one; for SQL
 	// Server, those in msMaintOptions; for MySQL, those in myMaintOptions; for ClickHouse, those in
-	// chMaintOptions.
+	// chMaintOptions; for Redis, those in rdMaintOptions.
 	Options map[string]string `json:"options,omitempty"`
 }
 
@@ -275,6 +282,8 @@ func MaintText(kind string, t MaintTarget, opts map[string]string) (string, erro
 		return moMaintText(kind, t, opts)
 	case EngineClickHouse:
 		return chMaintText(kind, t, opts)
+	case EngineRedis:
+		return rdMaintText(kind, t, opts)
 	}
 	return "", fmt.Errorf("unknown maintenance kind %q", kind)
 }
