@@ -18,6 +18,8 @@ import {
 import type { Admin, Collected } from '~/components/DatabaseAdmin'
 import { ApplySettingsButton } from '~/components/ApplySettings'
 import { systemSettings } from '~/lib/pgSettings'
+import { isAlterRole, roleAlter } from '~/lib/pgRoleAlter'
+import { ApplyRoleButton } from '~/components/ApplyRoleChange'
 import {
   deleteStmt, duplicateValues, editable, editableGroups, editorKind, groupUpdateStmt, insertStmt, jsonKeyHints, updateStmt,
   type EditGroup, type Stmt, type TableColumn,
@@ -727,7 +729,7 @@ export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRow
             {result.error.hint && <Text size={FS.meta} mt={4}>{result.error.hint}</Text>}
             {result.error.code === '42501' && (() => {
               const settings = admin ? systemSettings(result.sql) : null
-              return admin && settings ? (
+              if (admin && settings) return (
                 <>
                   <Text size={FS.meta} mt={4}>
                     Nothing was changed. ALTER SYSTEM needs a superuser, which your DBA role is not. Argus can make this change as the
@@ -735,7 +737,26 @@ export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRow
                   </Text>
                   <Group gap="xs" mt={6}><ApplySettingsButton admin={admin} changes={settings} label="Apply as postgres" /></Group>
                 </>
-              ) : <Text size={FS.meta} mt={4}>{refusedNote(level, canAsk)}</Text>
+              )
+              const role = admin ? roleAlter(result.sql) : null
+              if (admin && role) return (
+                <>
+                  <Text size={FS.meta} mt={4}>
+                    Nothing was changed. Your DBA role can only change roles it was given admin rights on, and {role.name} was made by
+                    someone else. Argus can make this change as the server’s own postgres account instead; it is recorded in this session
+                    like anything you run, with any password stored only as a hash.
+                  </Text>
+                  <Group gap="xs" mt={6}><ApplyRoleButton admin={admin} role={role} /></Group>
+                </>
+              )
+              if (admin && isAlterRole(result.sql)) return (
+                <Text size={FS.meta} mt={4}>
+                  Nothing was changed. Your DBA role can only change roles it was given admin rights on, and this one was made by someone
+                  else. Roles &amp; access changes a role’s login, attributes, password, connection limit, expiry and name as the server’s
+                  postgres account; anything else, such as ALTER ROLE … SET, has to be run by whoever runs this Postgres.
+                </Text>
+              )
+              return <Text size={FS.meta} mt={4}>{refusedNote(level, canAsk)}</Text>
             })()}
           </Box>
         </Box>

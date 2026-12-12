@@ -223,6 +223,14 @@ left-bar entries, *Extensions* and *Replication*, in
   (`ApplySettings`) on the Tuning panel, Performance fixes, and a 42501 in
   the editor, only when `lib/pgSettings.systemSettings` reads the script as
   nothing but such settings; `web/src/lib/pgSettings.ts` mirrors the list.
+- **ALTER ROLE refused in the editor.** The DBA level role has CREATEROLE,
+  but since PG16 that only reaches roles it holds ADMIN OPTION on (the ones
+  it made), so ALTER ROLE on an application's role is 42501 "permission
+  denied to alter role". The refusal offers `role.alter` (`ApplyRoleChange`)
+  only when `lib/pgRoleAlter.roleAlter` reads the script as one ALTER
+  ROLE/USER of attributes, password, CONNECTION LIMIT, VALID UNTIL or
+  RENAME; never SET / IN DATABASE / ALL / CURRENT_USER, an E'' literal, or a
+  password already hashed (it would be hashed again).
 - Dropping a subscription whose publisher is gone needs
   `SET (slot_name = NONE)` first or `DROP` fails trying to reach it;
   `PublisherGone` does that and the form says the slot is then theirs.

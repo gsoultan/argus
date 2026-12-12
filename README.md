@@ -268,6 +268,12 @@ Postgres's own local socket.
   server's postgres account (and reloads; a restart is still yours to do),
   recorded and, on production, approved first. The Performance panel's
   settings fixes, and a refused `ALTER SYSTEM` in the editor, offer the same.
+  `ALTER ROLE` typed in the editor is refused the same way for a role the
+  DBA role did not create (since Postgres 16, `CREATEROLE` covers only roles
+  held with `ADMIN OPTION`), so the refusal offers *Change as postgres*, the
+  change *Roles & access* makes: login, attributes, password (stored only as
+  a SCRAM verifier), connection limit, expiry and name. `ALTER ROLE … SET`
+  is not offered.
   Only memory, WAL, planner, parallel, autovacuum, statistics and timeout
   settings: never one that runs a program, loads code or names a file.
   MySQL and MariaDB have their own Tuning: the InnoDB buffer pool, redo log
