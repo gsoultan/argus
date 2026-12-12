@@ -84,6 +84,33 @@ describe('Replacing PgBouncer', () => {
   })
 })
 
+describe('PgBouncer on the port the pool wants', () => {
+  beforeEach(() => { sent.length = 0 })
+
+  // A PgBouncer with only "*" used to show "add each one by name" and no
+  // Rehearse button, so its port could not be taken over at all.
+  it('rehearses a PgBouncer that only has *, carrying every database here', async () => {
+    current = ok([], [{ ...bouncer, databases: [{ name: '*', host: 'localhost', port: 5432, carry: 'each-database', why: 'every database on this Postgres' }] }])
+    ui(<DBProxyTab asset={asset} />)
+    expect(await screen.findByText('every database here, any user')).toBeInTheDocument()
+    expect(screen.getByTestId('rehearse-form')).toBeInTheDocument()
+  })
+
+  // Setting up a pool on PgBouncer's port used to end in "port 6432 is in
+  // use on this server"; it now leads to the replacement, which keeps a way back.
+  it('sends a pool on PgBouncer’s port to Replace PgBouncer instead of refusing', async () => {
+    current = ok([], [bouncer])
+    ui(<DBProxyTab asset={asset} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up pooling' }))
+    expect(screen.getByLabelText('Port')).toHaveValue('6432')
+    expect(screen.getByTestId('dbproxy-port-pgbouncer')).toHaveTextContent('Cut over then lets PgBouncer finish its transactions')
+    expect(screen.getByRole('button', { name: 'Set up' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Replace PgBouncer' }))
+    expect(screen.queryByTestId('dbproxy-port-pgbouncer')).not.toBeInTheDocument()
+    expect(sent).toHaveLength(0)
+  })
+})
+
 describe('Pool limits', () => {
   beforeEach(() => { sent.length = 0 })
 

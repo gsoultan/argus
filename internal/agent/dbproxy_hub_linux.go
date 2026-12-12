@@ -292,6 +292,9 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 		}
 		hubMu.Unlock()
 	}
+	if pb := (*portBusyError)(nil); errors.As(err, &pb) && pb.holder.Process != "" {
+		res.PortHolder = &pb.holder
+	}
 	if err != nil {
 		res.Error = err.Error()
 	} else {
@@ -311,7 +314,7 @@ func (h dbproxyHost) hubCreate(ctx context.Context, op tunnel.DBProxyOp, by stri
 		return fmt.Errorf("port %d already has a pool or a proxy of Argus's", op.Port)
 	}
 	if !h.Free(op.Port) {
-		return fmt.Errorf("port %d is in use on this server", op.Port)
+		return h.portBusy(op.Port)
 	}
 	c := hubConfig{Kind: dbproxyHubKind, Port: op.Port, Listen: net.JoinHostPort("", strconv.Itoa(op.Port)),
 		MaxClients: op.MaxClients, ClientTLS: op.ClientTLS, Replication: op.Replication,
@@ -912,6 +915,35 @@ func proveLookup(ctx context.Context, l tunnel.DBProxyLookup, pw string) error {
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	res := pgRead(cctx, c, tunnel.PoolerAuthQuery, [][]byte{[]byte(l.Role)})
 	return lookupWhy(res.Err, l)
+}
+
+// lookupDatabases lists the databases applications can connect to on the
+// Postgres at port, as the lookup role: pg_database is readable by any role.
+func lookupDatabases(ctx context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error) {
+	cfg, err := wire.ParseConfig(fmt.Sprintf("host=127.0.0.1 port=%d dbname=%s user=%s sslmode=disable connect_timeout=5 application_name=argus-dbproxy-lookup",
+		port, l.Database, l.Role))
+	if err != nil {
+		return nil, errors.New("the lookup's settings cannot be read")
+	}
+	cfg.Password = pw
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	c, err := pgConnectConfig(cctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("port %d refused %s: %s", port, l.Role, pgSignInWhy(err))
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	res := pgRead(cctx, c, "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname", nil)
+	if res.Err != nil {
+		return nil, fmt.Errorf("reading pg_database: %s", pgSignInWhy(res.Err))
+	}
+	var out []string
+	for _, row := range res.Rows {
+		if len(row) > 0 && row[0] != nil {
+			out = append(out, string(row[0]))
+		}
+	}
+	return out, nil
 }
 
 // lookupWhy says what an admin does about a failed lookup, by SQLSTATE.

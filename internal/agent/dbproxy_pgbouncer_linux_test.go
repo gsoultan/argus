@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -35,6 +36,12 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 	h.Prove = func(context.Context, hubRoute, string, string, string) error { return nil }
 	h.Push = func(context.Context, string, hubSecrets) error { return nil }
 	h.ProveLookup = func(context.Context, tunnel.DBProxyLookup, string) error { return nil }
+	h.Databases = func(_ context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error) {
+		if l.Role != "pgbouncer_auth" || pw != "auth-pw" || port != 5432 {
+			return nil, errors.New("refused")
+		}
+		return []string{"crm", "postgres", "shop", "bad name"}, nil
+	}
 	h.SocketDir = func(dirs []string) (string, string, error) { return dirs[0], "postgres", nil }
 	h.SocketAnswers = func(string) bool { return true }
 	h.UnitOf = func(string) string { return "pgbouncer.service" }
@@ -146,7 +153,7 @@ func TestBouncerFoundSaysWhatCarriesOver(t *testing.T) {
 	for _, d := range f.Databases {
 		carry[d.Name] = d.Carry
 	}
-	want := map[string]string{"crm": "any-user", "tickets": "any-user", "reports": "skip", "*": "skip"}
+	want := map[string]string{"crm": "any-user", "tickets": "any-user", "reports": "skip", "*": tunnel.CarryEachDatabase}
 	for k, v := range want {
 		if carry[k] != v {
 			t.Errorf("%s carried as %q, want %q", k, carry[k], v)
@@ -171,7 +178,13 @@ func TestBouncerRehearseLeavesPgBouncerServing(t *testing.T) {
 	for _, r := range c.Routes {
 		got[r.Name] = r
 	}
-	if len(got) != 2 || !got["crm"].AnyUser || got["crm"].MaxConns != 11 || got["tickets"].MaxConns != 25 || got["tickets"].Database != "tickets" {
+	// PgBouncer's * reaches every database on this Postgres: each it does not
+	// name is carried by its own name; crm keeps its own line's settings,
+	// and a name no route can carry stays with PgBouncer.
+	if len(got) != 4 || !got["shop"].AnyUser || got["shop"].Database != "shop" || got["postgres"].MaxConns != 25 || got["crm"].Database != "crm" {
+		t.Errorf("routes = %+v", c.Routes)
+	}
+	if len(got) != 4 || !got["crm"].AnyUser || got["crm"].MaxConns != 11 || got["tickets"].MaxConns != 25 || got["tickets"].Database != "tickets" {
 		t.Errorf("routes = %+v", c.Routes)
 	}
 	if p := got["crm"].pinning(); len(p.Always) != 1 || p.MaxPinned != 10 {
@@ -198,7 +211,7 @@ func TestBouncerCutoverTakesItsPortAndSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Socket != "/var/run/postgresql/.s.PGSQL.6432" || len(c.Routes) != 2 {
+	if c.Socket != "/var/run/postgresql/.s.PGSQL.6432" || len(c.Routes) != 4 {
 		t.Errorf("pool on 6432: %+v", c)
 	}
 	if _, err := os.Stat(b.h.path(tunnel.DBProxyRehearsePort, ".json")); err == nil {
@@ -354,5 +367,42 @@ func TestHubSettingsRestartsWithTheNewLimit(t *testing.T) {
 	c, _ := readHubConfig(b.h.path(tunnel.DBProxyRehearsePort, ".json"))
 	if c.MaxClients != 2500 {
 		t.Errorf("maxClients = %d", c.MaxClients)
+	}
+}
+
+// PgBouncer serving only "*" used to leave the pool nothing to carry, so the
+// console offered no rehearsal at all and the port stayed PgBouncer's.
+func TestBouncerRehearseCarriesTheStarAsEachDatabase(t *testing.T) {
+	b := newBouncerHost(t)
+	bs := b.h.Bouncers()
+	bs[0].Targets = []tunnel.PoolerTarget{{Name: "*", Host: "localhost", Port: 5432}}
+	b.h.Bouncers = func() []pgBouncerSeen { return bs }
+	rehearse(t, b)
+	c, err := readHubConfig(b.h.path(tunnel.DBProxyRehearsePort, ".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range c.Routes {
+		names = append(names, r.Name)
+	}
+	if strings.Join(names, ",") != "crm,postgres,shop" {
+		t.Errorf("routes = %v", names)
+	}
+}
+
+// A port that is taken names what listens on it, so the console can say
+// what to do; before, it said only that the port was in use.
+func TestHubCreateNamesWhatHoldsThePort(t *testing.T) {
+	b := newBouncerHost(t)
+	b.h.Holder = func(port int) (tunnel.PortHolder, bool) {
+		return tunnel.PortHolder{Port: port, Process: "pgbouncer", Unit: "pgbouncer.service", Pid: 42}, true
+	}
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.DBProxyCreate, Port: 6432, MaxClients: 100}, "")
+	if res.OK || res.PortHolder == nil || res.PortHolder.Process != "pgbouncer" {
+		t.Fatalf("result = %+v", res)
+	}
+	if want := "port 6432 is in use on this server: pgbouncer (pgbouncer.service, pid 42) listens on it"; res.Error != want {
+		t.Errorf("error = %q, want %q", res.Error, want)
 	}
 }

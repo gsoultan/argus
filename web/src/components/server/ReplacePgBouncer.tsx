@@ -29,7 +29,7 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
       onError: (e) => setErr(e.message),
     })
   }
-  const carried = b.databases.filter((d) => d.carry === 'any-user')
+  const carried = b.databases.filter((d) => d.carry !== 'skip')
   const rehearsal = proxies.find((p) => p.port === DBPROXY_REHEARSE_PORT && !b.replaced)
   const step = b.replaced ? (b.enabled ? 'replaced' : 'retired') : rehearsal ? 'rehearsed' : 'found'
 
@@ -44,7 +44,7 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
               : `Argus’s pool serves port ${b.port}, and PgBouncer’s service is disabled. Nothing was uninstalled.`
       }
     >
-      <Stack gap="sm" data-testid="replace-pgbouncer">
+      <Stack gap="sm" data-testid="replace-pgbouncer" id={pgBouncerAnchor(b.port)}>
         <Text size={FS.meta} c="dimmed">
           {b.config} · {b.unit ? `${b.unit}, ${b.running ? 'running' : 'stopped'}${b.enabled ? ', starts at boot' : ''}` : 'not run by systemd'}
           {b.poolMode ? ` · ${b.poolMode} mode` : ''}{b.socket ? ` · socket in ${b.socket}` : ''}
@@ -64,7 +64,14 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
                     <Table.Td>
                       {d.carry === 'any-user'
                         ? <Badge size="xs" variant="light" color="teal">carried, any user</Badge>
-                        : <Text size={FS.micro} c="amber">{d.why}</Text>}
+                        : d.carry === 'each-database'
+                          ? (
+                            <Stack gap={SP.hair}>
+                              <Badge size="xs" variant="light" color="teal">every database here, any user</Badge>
+                              <Text size={FS.micro} c="dimmed">{d.why}</Text>
+                            </Stack>
+                          )
+                          : <Text size={FS.micro} c="amber">{d.why}</Text>}
                     </Table.Td>
                   </Table.Tr>
                 ))}
@@ -148,6 +155,11 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
   )
 }
 
+/** The id of a PgBouncer's card, for the pool form to send the admin to it. */
+export function pgBouncerAnchor(port: number): string {
+  return `pgbouncer-${port}`
+}
+
 function StepBadge({ step }: { step: string }) {
   const [color, label] = step === 'found' ? ['slate', 'found']
     : step === 'rehearsed' ? ['azure', 'rehearsing']
@@ -157,7 +169,7 @@ function StepBadge({ step }: { step: string }) {
 
 /** The rehearsal: the lookup role, PgBouncer's auth_user by default. */
 function Rehearse({ bouncer: b, busy, run }: { bouncer: PgBouncerFound; busy: boolean; run: (r: DBProxyRequest) => void }) {
-  const local = b.databases.find((d) => d.carry === 'any-user')
+  const local = b.databases.find((d) => d.carry !== 'skip')
   const [role, setRole] = useState(b.authUser && SAFE.test(b.authUser) ? b.authUser : '')
   const [password, setPassword] = useState('')
   const [database, setDatabase] = useState('postgres')

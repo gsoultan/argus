@@ -379,9 +379,13 @@ Postgres's own local socket.
 - **Replacing PgBouncer** (the Pooling tab, when the server runs one) goes
   one step at a time, and nothing is uninstalled or deleted. Argus shows each
   of PgBouncer's databases and whether the pool carries it (this server's
-  databases, by name, each taking any user; a database on another server or
-  the `*` fallback is left for an admin), with what to know first: SCRAM
-  only, which roles the lookup answers for, session mode. A **rehearsal**
+  databases, by name, each taking any user; a `*` to this server's Postgres
+  becomes every database it has, each by name, read as the lookup role when
+  you rehearse; a database on another server is left for an admin), with
+  what to know first: SCRAM
+  only, which roles the lookup answers for, session mode. Setting up a pool
+  on PgBouncer's own port leads here instead of being refused, and a port
+  that is taken names the process listening on it. A **rehearsal**
   runs beside PgBouncer on port 16432 with PgBouncer's pool sizes, its
   auth_user as the lookup role by default. **Cut over**, after a second
   click, asks PgBouncer to finish its transactions and stop (its safe

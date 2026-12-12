@@ -248,6 +248,17 @@ type DBProxyResult struct {
 	Applied string `json:"applied,omitempty"`
 	// PgBouncers are the PgBouncers on this server, for every list.
 	PgBouncers []PgBouncerFound `json:"pgbouncers,omitempty"`
+	// PortHolder is what listens on the port a pool was refused, when the
+	// agent could tell.
+	PortHolder *PortHolder `json:"portHolder,omitempty"`
+}
+
+// PortHolder is the process listening on a port.
+type PortHolder struct {
+	Port    int    `json:"port"`
+	Process string `json:"process"`
+	Unit    string `json:"unit,omitempty"`
+	Pid     int    `json:"pid,omitempty"`
 }
 
 // PgBouncerFound is a PgBouncer on this server and what replacing it with
@@ -275,11 +286,16 @@ type PgBouncerFound struct {
 	WatchUntil string `json:"watchUntil,omitempty"`
 }
 
+// CarryEachDatabase is a PgBouncer "*" line a pool carries as every
+// database its Postgres has, each by name.
+const CarryEachDatabase = "each-database"
+
 // PgBouncerDatabase is one [databases] line and how a pool carries it.
 type PgBouncerDatabase struct {
 	PoolerTarget
-	// Carry is "any-user" (this server's Postgres, every role), or "skip"
-	// with Why: a database on another server, or the "*" fallback.
+	// Carry is "any-user" (this server's Postgres, every role),
+	// CarryEachDatabase for a "*" to this server's Postgres, or "skip" with
+	// Why: a database on another server, or a "*" to one.
 	Carry string `json:"carry"`
 	Why   string `json:"why,omitempty"`
 }

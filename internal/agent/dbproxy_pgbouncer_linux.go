@@ -148,8 +148,10 @@ func (h dbproxyHost) bouncersFound(ctx context.Context) []tunnel.PgBouncerFound 
 func carryOf(t tunnel.PoolerTarget) tunnel.PgBouncerDatabase {
 	d := tunnel.PgBouncerDatabase{PoolerTarget: t, Carry: "any-user"}
 	switch {
+	case t.Name == "*" && t.Local() && t.Port > 0:
+		d.Carry, d.Why = tunnel.CarryEachDatabase, "every database on this Postgres, each by its own name, listed when you rehearse; one made later is added to the pool by hand"
 	case t.Name == "*":
-		d.Carry, d.Why = "skip", "the * fallback sends any name to Postgres; the pool serves the databases it names, so add each one by name"
+		d.Carry, d.Why = "skip", "the * fallback sends any name to another server; add each database there to the pool by name"
 	case !t.Local():
 		d.Carry, d.Why = "skip", "on another server: add it to the pool by hand with its role and password, or keep PgBouncer for it"
 	case t.Port < 1:
@@ -180,7 +182,7 @@ func bouncerNotes(b pgBouncerSeen, unit string) []string {
 // bouncerPoolSize is the pool size b gives database name: its own
 // pool_size, else default_pool_size, else 20.
 func bouncerPoolSize(b pgBouncerSeen, name string) int {
-	n := atoiOr(b.DatabasePools[name]["pool_size"], atoiOr(b.Settings["default_pool_size"], tunnel.PoolMaxConnsDefault))
+	n := atoiOr(cmpOr(b.DatabasePools[name]["pool_size"], b.DatabasePools["*"]["pool_size"]), atoiOr(b.Settings["default_pool_size"], tunnel.PoolMaxConnsDefault))
 	return min(max(n, 1), tunnel.PoolMaxConnsLimit)
 }
 
@@ -194,11 +196,9 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 	if op.Port == b.Port {
 		return fmt.Errorf("port %d is PgBouncer's own; rehearse on a spare one", op.Port)
 	}
-	var carry []tunnel.PgBouncerDatabase
-	for _, t := range b.Targets {
-		if d := carryOf(t); d.Carry == "any-user" {
-			carry = append(carry, d)
-		}
+	carry, err := h.bouncerCarry(ctx, b, op.Lookup, pw)
+	if err != nil {
+		return err
 	}
 	if len(carry) == 0 {
 		return errors.New("PgBouncer sends no database to this server's Postgres by name, so the pool would have nothing to serve")
@@ -239,6 +239,46 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 		}
 	}
 	return nil
+}
+
+// bouncerCarry is each database a pool takes over from b: its local
+// [databases] lines, and for a local "*" every database its Postgres has
+// that no line names, read as the lookup role.
+func (h dbproxyHost) bouncerCarry(ctx context.Context, b pgBouncerSeen, l *tunnel.DBProxyLookup, pw string) ([]tunnel.PgBouncerDatabase, error) {
+	var carry, each []tunnel.PgBouncerDatabase
+	named := map[string]bool{}
+	for _, t := range b.Targets {
+		switch d := carryOf(t); d.Carry {
+		case "any-user":
+			carry = append(carry, d)
+			named[d.Name] = true
+		case tunnel.CarryEachDatabase:
+			each = append(each, d)
+		}
+	}
+	if len(each) == 0 || l == nil || h.Databases == nil {
+		return carry, nil
+	}
+	star := each[0]
+	names, err := h.Databases(ctx, *l, pw, star.Port)
+	if err != nil {
+		return nil, fmt.Errorf("listing the databases PgBouncer's * reaches on port %d: %w", star.Port, err)
+	}
+	for _, n := range names {
+		if named[n] {
+			continue
+		}
+		named[n] = true
+		d := star
+		d.Name, d.DBName, d.Carry = n, n, "any-user"
+		check := tunnel.DBProxyOp{Op: tunnel.DBProxyRouteAdd, Port: tunnel.DBProxyRehearsePort, Route: &tunnel.DBProxyRoute{
+			Name: n, Host: "127.0.0.1", Port: d.Port, Database: n, AnyUser: true}}
+		if check.Validate() != nil {
+			continue // a name the pool cannot serve; PgBouncer keeps it until cutover
+		}
+		carry = append(carry, d)
+	}
+	return carry, nil
 }
 
 func cmpOr(a, b string) string {

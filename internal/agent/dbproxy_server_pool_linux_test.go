@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -341,5 +342,29 @@ func TestHubAnyUserSignsInAsTheApplication(t *testing.T) {
 	}
 	if res := do(tunnel.DBProxyOp{Op: tunnel.DBProxyLookupClear, Port: proxyPort}, ""); res.OK {
 		t.Error("the lookup was cleared under an any-user database")
+	}
+}
+
+// The databases a PgBouncer "*" reaches are read as the lookup role, which
+// needs no grant for pg_database; templates and closed databases are left out.
+func TestLookupDatabasesListsWhatApplicationsCanReach(t *testing.T) {
+	dsn := os.Getenv("ARGUS_TEST_PG_SUPER_DSN")
+	if dsn == "" {
+		t.Skip("ARGUS_TEST_PG_SUPER_DSN not set")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw, _ := u.User.Password()
+	names, err := lookupDatabases(t.Context(), tunnel.DBProxyLookup{Role: u.User.Username(), Port: mustPort(u.Host), Database: "postgres"}, pw, mustPort(u.Host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names, "postgres") || slices.Contains(names, "template0") || slices.Contains(names, "template1") {
+		t.Errorf("databases = %v", names)
+	}
+	if _, err := lookupDatabases(t.Context(), tunnel.DBProxyLookup{Role: u.User.Username(), Port: mustPort(u.Host), Database: "postgres"}, "wrong", mustPort(u.Host)); err == nil {
+		t.Error("a wrong password listed the databases")
 	}
 }
