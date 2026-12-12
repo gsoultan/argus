@@ -525,6 +525,19 @@ server.
 - Tests: `TestHubRunsAPrimaryAndItsReplica` (needs ARGUS_TEST_PG_SUPER_DSN and
   ARGUS_TEST_PG_REPLICA_ADDR), `TestDatabaseProxyThroughTheAgent` (control),
   `dbProxyTab.test.tsx`.
+- Server pool (2026-12): a hub on the database server itself. A route with
+  `AnyUser` (loopback hosts only, no Role, no password) is a pgproxy
+  `ClientLogin` route with no user in its upstream; it needs the hub's
+  `Lookup` (ops lookup.set/lookup.clear; role must be in argus_pgbouncer;
+  password in `<port>.secrets` "lookup"), which becomes AuthLookup over
+  127.0.0.1 with `tunnel.PoolerAuthQuery`. An all-any-user hub runs with no
+  userlist (pgproxy refuses an empty one). `Socket` (create only) is
+  ListenUnix in /run/postgresql; the unit gets ReadWritePaths, the dir's
+  group as SupplementaryGroups, and UMask=0000. Route changes must carry
+  `hubSecrets.Lookup` forward. Test: `TestHubAnyUserSignsInAsTheApplication`
+  (ARGUS_TEST_PG_SUPER_DSN).
+- A per-database pool is a pgproxy Route for its own database name, not
+  `Upstream` (which was AnyDatabase: any name reached this database).
 
 ## Pooler metrics (2026-12)
 

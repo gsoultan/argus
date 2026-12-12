@@ -56,6 +56,8 @@ type hubStats struct {
 
 // hubPoolStat is one pgproxy route: a database's name or its read name.
 type hubPoolStat struct {
+	// User is the role an any-user route's pool signs in as.
+	User     string `json:"user,omitempty"`
 	Database string `json:"database"`
 	tunnel.DBProxyPoolStat
 	Hosts []tunnel.DBProxyServerAt `json:"hosts,omitempty"`
@@ -125,6 +127,7 @@ func hubProxyConfig(cfg hubConfig, s hubSecrets, configPath, creds, userlist str
 	dir := filepath.Dir(configPath)
 	pc := pgproxy.Config{
 		Listen:                cfg.Listen,
+		ListenUnix:            cfg.Socket,
 		Userlist:              userlist,
 		MaxClients:            cfg.MaxClients,
 		MaxReplicationClients: cfg.Replication,
@@ -135,7 +138,17 @@ func hubProxyConfig(cfg hubConfig, s hubSecrets, configPath, creds, userlist str
 	}
 	verifiers := map[string]string{}
 	var lines strings.Builder
+	if cfg.anyUser() {
+		if cfg.Lookup == nil || s.Lookup == "" {
+			return pc, errors.New("an any-user database needs the proxy's lookup, which is not set")
+		}
+		pc.AuthLookup, pc.AuthQuery = hubLookupURL(*cfg.Lookup, s.Lookup), tunnel.PoolerAuthQuery
+	}
 	for _, r := range cfg.Routes {
+		if r.AnyUser {
+			pc.Routes = append(pc.Routes, hubRoutes(r, hubUpstream(r, "", ""))...)
+			continue
+		}
 		pw, ok := s.Passwords[r.Name]
 		if !ok {
 			return pc, fmt.Errorf("no password for %s", r.Name)
@@ -157,6 +170,11 @@ func hubProxyConfig(cfg hubConfig, s hubSecrets, configPath, creds, userlist str
 	if err := writeExact(userlist, []byte(lines.String()), 0o600); err != nil {
 		return pc, fmt.Errorf("the userlist: %w", err)
 	}
+	if lines.Len() == 0 && pc.AuthLookup != "" {
+		// Every route takes any user: the lookup is the only check, and
+		// pgproxy refuses a userlist that names nobody.
+		pc.Userlist = ""
+	}
 	return pc, nil
 }
 
@@ -170,17 +188,31 @@ func hubRoutes(r hubRoute, upstream string) []pgproxy.Route {
 			MaxConnLifetime: 30 * time.Minute, MaxConnIdleTime: 10 * time.Minute}
 	}
 	pin := dbproxyPinning(r.pinning())
-	out := []pgproxy.Route{{Database: r.Name, User: r.Role, Upstream: upstream, Hosts: r.Replicas,
+	// An any-user route matches every user, signing in upstream as each.
+	out := []pgproxy.Route{{Database: r.Name, User: r.Role, ClientLogin: r.AnyUser, Upstream: upstream, Hosts: r.Replicas,
 		Target: pgproxy.TargetPrimary, Pool: pool(r.MaxConns), Pinning: &pin}}
 	if r.ReadName != "" && len(r.Replicas) > 0 {
-		out = append(out, pgproxy.Route{Database: r.ReadName, User: r.Role, Upstream: upstream, Hosts: r.Replicas,
+		out = append(out, pgproxy.Route{Database: r.ReadName, User: r.Role, ClientLogin: r.AnyUser, Upstream: upstream, Hosts: r.Replicas,
 			Target: pgproxy.TargetStandby, Pool: pool(r.ReadMaxConns), Pinning: &pin})
 	}
 	return out
 }
 
+// hubLookupURL is how the proxy signs in to check applications: over
+// loopback, as the lookup role.
+func hubLookupURL(l tunnel.DBProxyLookup, pw string) string {
+	q := url.Values{}
+	q.Set("sslmode", "disable")
+	q.Set("application_name", "argus-dbproxy-lookup")
+	q.Set("connect_timeout", "5")
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(l.Role, pw),
+		Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(l.Port)), Path: "/" + l.Database, RawQuery: q.Encode()}
+	return u.String()
+}
+
 // hubUpstream is a route's connection string: the role's password, the
-// first server, TLS as chosen.
+// first server, TLS as chosen. An any-user route's has no user: each
+// connection signs in as the application's own role.
 func hubUpstream(r hubRoute, pw, ca string) string {
 	q := url.Values{}
 	q.Set("sslmode", r.SSLMode)
@@ -189,8 +221,10 @@ func hubUpstream(r hubRoute, pw, ca string) string {
 	}
 	q.Set("application_name", "argus-dbproxy")
 	q.Set("connect_timeout", "5")
-	u := url.URL{Scheme: "postgres", User: url.UserPassword(r.Role, pw),
-		Host: net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), Path: "/" + r.Database, RawQuery: q.Encode()}
+	u := url.URL{Scheme: "postgres", Host: net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), Path: "/" + r.Database, RawQuery: q.Encode()}
+	if !r.AnyUser {
+		u.User = url.UserPassword(r.Role, pw)
+	}
 	return u.String()
 }
 
@@ -244,7 +278,7 @@ func serveHubStats(ln net.Listener, p *pgproxy.Proxy, started time.Time) {
 			Transactions: traffic.Transactions, Queries: traffic.Queries, Process: &self}
 		for _, r := range p.RouteStats() {
 			s := r.Stat
-			ps := hubPoolStat{Database: r.Database, DBProxyPoolStat: tunnel.DBProxyPoolStat{
+			ps := hubPoolStat{Database: r.Database, User: r.User, DBProxyPoolStat: tunnel.DBProxyPoolStat{
 				Total: int(s.TotalConnections()), Idle: int(s.IdleConnections()), InUse: int(s.ActiveConnections()),
 				Waiting: r.Waiting, Acquires: s.AcquireCount(), WaitedMS: s.AcquireDuration().Milliseconds(),
 				Timeouts: s.CanceledAcquireCount(), Pinned: r.Pinned, MaxPinned: r.MaxPinned, PinsRefused: r.PinsRefused,

@@ -67,6 +67,7 @@ describe('Database proxy tab', () => {
     ui(<DBProxyTab asset={asset} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Add a database' }))
     const form = screen.getByTestId('dbproxy-route-form')
+    fireEvent.click(within(form).getByText('Another server'))
     const type = (label: string | RegExp, value: string) =>
       fireEvent.change(within(form).getByLabelText(label), { target: { value } })
     type('Name applications use', 'orders')
@@ -83,6 +84,48 @@ describe('Database proxy tab', () => {
       route: { name: 'orders', host: 'db1.internal', port: 5432, database: 'orders', role: 'orders_app', sslmode: 'require', maxConns: 20,
         replicas: ['10.0.0.6:5432', '10.0.0.7'] },
     })
+  })
+
+  it('adds a database on this server that any user signs in to, with no role or password', async () => {
+    current = ok([{ ...proxy, routes: [], lookup: { role: 'pool_lookup', port: 5432, database: 'postgres' } }])
+    ui(<DBProxyTab asset={asset} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a database' }))
+    const form = screen.getByTestId('dbproxy-route-form')
+    expect(within(form).queryByLabelText('Role')).toBeNull()
+    expect(within(form).queryByLabelText('Its password')).toBeNull()
+    fireEvent.change(within(form).getByLabelText('Name applications use'), { target: { value: 'crm' } })
+    fireEvent.change(within(form).getByLabelText('Database on it'), { target: { value: 'crm' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toEqual({
+      op: 'route.add', port: 6432,
+      route: { name: 'crm', host: '127.0.0.1', port: 5432, database: 'crm', sslmode: 'disable', maxConns: 20, anyUser: true },
+    })
+  })
+
+  it('sets the lookup role with its password, and will not clear it under an any-user database', async () => {
+    current = ok([proxy])
+    ui(<DBProxyTab asset={asset} />)
+    const panel = await screen.findByTestId('dbproxy-lookup')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Set a lookup role' }))
+    fireEvent.change(within(panel).getByLabelText('Lookup role'), { target: { value: 'pool_lookup' } })
+    fireEvent.change(within(panel).getByLabelText('Lookup role’s password'), { target: { value: 'look-pw' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Check and save' }))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toEqual({ op: 'lookup.set', port: 6432, lookup: { role: 'pool_lookup', port: 5432, database: 'postgres' }, password: 'look-pw' })
+  })
+
+  it('shows an any-user database with a role placeholder in its address', async () => {
+    const crm: DBProxyRoute = { ...stat, name: 'crm', host: '127.0.0.1', port: 5432, database: 'crm', role: '', anyUser: true, users: 3,
+      sslmode: 'disable', maxConns: 10, pinning: {} }
+    current = ok([{ ...proxy, routes: [crm], lookup: { role: 'pool_lookup', port: 5432 } }])
+    ui(<DBProxyTab asset={asset} />)
+    const row = await screen.findByTestId('dbproxy-route-crm')
+    expect(within(row).getByText(`postgres://<role>@${asset.hostname}:6432/crm`)).toBeInTheDocument()
+    expect(within(row).getByText('any user')).toBeInTheDocument()
+    expect(within(row).getByText('3 roles connected so far')).toBeInTheDocument()
+    expect(within(row).getByText('this server, port 5432')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
   })
 
   it('changes only what changed, and keeps the password unless one is typed', async () => {

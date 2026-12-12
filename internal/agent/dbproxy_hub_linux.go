@@ -18,11 +18,13 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gsoultan/caduceus/wire"
@@ -63,15 +65,23 @@ var hubMu sync.Mutex
 
 // hubConfig is <port>.json for a proxy of its own.
 type hubConfig struct {
-	Kind        string     `json:"kind"`
-	Port        int        `json:"port"`
-	Listen      string     `json:"listen"`
-	MaxClients  int        `json:"maxClients"`
-	ClientTLS   bool       `json:"clientTls,omitempty"`
-	Replication int        `json:"replication,omitempty"`
-	CreatedBy   string     `json:"createdBy,omitempty"`
-	CreatedAt   string     `json:"createdAt,omitempty"`
-	Routes      []hubRoute `json:"routes"`
+	Kind        string `json:"kind"`
+	Port        int    `json:"port"`
+	Listen      string `json:"listen"`
+	MaxClients  int    `json:"maxClients"`
+	ClientTLS   bool   `json:"clientTls,omitempty"`
+	Replication int    `json:"replication,omitempty"`
+	// Socket is the unix socket the proxy also listens on, if any.
+	Socket string `json:"socket,omitempty"`
+	// SocketGroup is the group that may write Socket's directory, which
+	// the service joins to make its socket there.
+	SocketGroup string `json:"socketGroup,omitempty"`
+	// Lookup is how any-user routes' applications are checked; its role's
+	// password is in the secrets.
+	Lookup    *tunnel.DBProxyLookup `json:"lookup,omitempty"`
+	CreatedBy string                `json:"createdBy,omitempty"`
+	CreatedAt string                `json:"createdAt,omitempty"`
+	Routes    []hubRoute            `json:"routes"`
 }
 
 // hubRoute is one database behind the proxy.
@@ -81,6 +91,7 @@ type hubRoute struct {
 	Port         int               `json:"port"`
 	Database     string            `json:"database"`
 	Role         string            `json:"role"`
+	AnyUser      bool              `json:"anyUser,omitempty"`
 	SSLMode      string            `json:"sslmode"`
 	HasCA        bool              `json:"hasCa,omitempty"`
 	MaxConns     int               `json:"maxConns"`
@@ -92,8 +103,17 @@ type hubRoute struct {
 
 // hubSecrets is <port>.secrets, and what a reload hands the proxy.
 type hubSecrets struct {
-	// Passwords is each route's role's password, by route name.
+	// Passwords is each route's role's password, by route name. An
+	// any-user route has none.
 	Passwords map[string]string `json:"passwords"`
+	// Lookup is the lookup role's password.
+	Lookup string `json:"lookup,omitempty"`
+}
+
+// anyUser says some route of the proxy serves every role, and so needs
+// the lookup.
+func (c hubConfig) anyUser() bool {
+	return slices.ContainsFunc(c.Routes, func(r hubRoute) bool { return r.AnyUser })
 }
 
 func (r hubRoute) pinning() tunnel.PGPinning {
@@ -177,8 +197,9 @@ func (h dbproxyHost) hubList(ctx context.Context) []tunnel.DBProxy {
 	out := []tunnel.DBProxy{}
 	for _, c := range h.hubs() {
 		p := tunnel.DBProxy{Port: c.Port, MaxClients: c.MaxClients, ClientTLS: c.ClientTLS, Replication: c.Replication,
-			CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt, Routes: []tunnel.DBProxyRouteAt{}}
+			Socket: c.Socket, Lookup: c.Lookup, CreatedBy: c.CreatedBy, CreatedAt: c.CreatedAt, Routes: []tunnel.DBProxyRouteAt{}}
 		var live map[string]hubPoolStat
+		users := map[string]int{}
 		if len(c.Routes) > 0 {
 			st, err := readHubStats(ctx, h.statsPath(c.Port))
 			if err != nil {
@@ -187,13 +208,16 @@ func (h dbproxyHost) hubList(ctx context.Context) []tunnel.DBProxy {
 				p.Running, p.Clients, p.StartedAt = true, st.Clients, st.StartedAt
 				live = make(map[string]hubPoolStat, len(st.Routes))
 				for _, r := range st.Routes {
-					live[r.Database] = r
+					live[r.Database] = addPoolStat(live[r.Database], r)
+					if r.User != "" {
+						users[r.Database]++
+					}
 				}
 			}
 		}
 		for _, r := range c.Routes {
 			at := tunnel.DBProxyRouteAt{Name: r.Name, Host: r.Host, Port: r.Port, Database: r.Database, Role: r.Role,
-				SSLMode: r.SSLMode, HasCA: r.HasCA, MaxConns: r.MaxConns, Pinning: r.pinning(),
+				AnyUser: r.AnyUser, Users: users[r.Name], SSLMode: r.SSLMode, HasCA: r.HasCA, MaxConns: r.MaxConns, Pinning: r.pinning(),
 				Replicas: r.Replicas, ReadName: r.ReadName, ReadMaxConns: r.ReadMaxConns}
 			if w, ok := live[r.Name]; ok {
 				at.DBProxyPoolStat = w.DBProxyPoolStat
@@ -213,6 +237,29 @@ func (h dbproxyHost) hubList(ctx context.Context) []tunnel.DBProxy {
 	return out
 }
 
+// addPoolStat adds one pgproxy pool's counts to a database's: an any-user
+// route has one pool per role, and the console shows the database's whole.
+func addPoolStat(sum, p hubPoolStat) hubPoolStat {
+	a, b := &sum.DBProxyPoolStat, p.DBProxyPoolStat
+	a.Total += b.Total
+	a.Idle += b.Idle
+	a.InUse += b.InUse
+	a.Waiting += b.Waiting
+	a.Acquires += b.Acquires
+	a.WaitedMS += b.WaitedMS
+	a.Timeouts += b.Timeouts
+	a.Pinned += b.Pinned
+	a.MaxPinned += b.MaxPinned
+	a.PinsRefused += b.PinsRefused
+	a.Transactions += b.Transactions
+	a.Queries += b.Queries
+	sum.Database = p.Database
+	if len(sum.Hosts) == 0 {
+		sum.Hosts = p.Hosts
+	}
+	return sum
+}
+
 // hubDo runs one operation and answers with the proxies after it.
 func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw string) tunnel.DBProxyResult {
 	res := tunnel.DBProxyResult{Supported: true}
@@ -226,6 +273,8 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 			err = h.hubDelete(ctx, op.Port)
 		case tunnel.DBProxyRouteAdd, tunnel.DBProxyRouteEdit, tunnel.DBProxyRouteRemove:
 			res.Applied, err = h.hubRoute(ctx, op, pw)
+		case tunnel.DBProxyLookupSet, tunnel.DBProxyLookupClear:
+			res.Applied, err = h.hubLookup(ctx, op, pw)
 		default:
 			err = fmt.Errorf("unknown database proxy operation %q", op.Op)
 		}
@@ -254,6 +303,16 @@ func (h dbproxyHost) hubCreate(ctx context.Context, op tunnel.DBProxyOp, by stri
 	c := hubConfig{Kind: dbproxyHubKind, Port: op.Port, Listen: net.JoinHostPort("", strconv.Itoa(op.Port)),
 		MaxClients: op.MaxClients, ClientTLS: op.ClientTLS, Replication: op.Replication,
 		CreatedBy: by, CreatedAt: time.Now().UTC().Format(time.RFC3339), Routes: []hubRoute{}}
+	if op.Socket {
+		dir, group, err := h.socketDir()
+		if err != nil {
+			return err
+		}
+		c.Socket, c.SocketGroup = filepath.Join(dir, ".s.PGSQL."+strconv.Itoa(op.Port)), group
+		if _, err := os.Lstat(c.Socket); err == nil && h.SocketAnswers != nil && h.SocketAnswers(c.Socket) {
+			return fmt.Errorf("%s is in use on this server", c.Socket)
+		}
+	}
 	if err := h.mkdir(h.dir()); err != nil {
 		return err
 	}
@@ -322,17 +381,62 @@ func (h dbproxyHost) hubRoute(ctx context.Context, op tunnel.DBProxyOp, pw strin
 	if err != nil {
 		return "", err
 	}
+	ca := h.caPath(op.Port, op.Route.Name)
+	return h.hubCommit(ctx, old, next, secrets, nextSecrets, []string{ca},
+		// The CA file is written first: proving the route reads it.
+		func() error { return h.writeCA(op) },
+		func() error { return h.proveUpstream(ctx, next, nextSecrets, prove) },
+		func() error { return h.proveThrough(ctx, next, nextSecrets, prove) })
+}
 
-	paths := []string{h.path(op.Port, ".json"), h.path(op.Port, ".secrets"), h.caPath(op.Port, op.Route.Name)}
+// hubLookup sets or clears the proxy's lookup, proving a new one first.
+func (h dbproxyHost) hubLookup(ctx context.Context, op tunnel.DBProxyOp, pw string) (string, error) {
+	old, err := readHubConfig(h.path(op.Port, ".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("no database proxy listens on port %d", op.Port)
+	}
+	if err != nil {
+		return "", err
+	}
+	secrets, err := readHubSecrets(h.path(op.Port, ".secrets"))
+	if err != nil {
+		return "", err
+	}
+	next, ns := old, secrets
+	prove := func() error { return nil }
+	if op.Op == tunnel.DBProxyLookupClear {
+		if old.anyUser() {
+			return "", errors.New("a database on this proxy takes any user and is checked through the lookup; change or remove it first")
+		}
+		next.Lookup, ns.Lookup = nil, ""
+	} else {
+		if err := passwordProblem(pw); err != nil {
+			return "", err
+		}
+		l := *op.Lookup
+		next.Lookup, ns.Lookup = &l, pw
+		prove = func() error { return h.ProveLookup(ctx, l, pw) }
+	}
+	return h.hubCommit(ctx, old, next, secrets, ns, nil, nil, prove, nil)
+}
+
+// hubCommit proves next, writes it, and has the proxy take it; anything
+// that fails puts the files back and the proxy as it was. before runs
+// after the files are saved, proveFirst before anything else is written,
+// and proveAfter once the proxy has taken next.
+func (h dbproxyHost) hubCommit(ctx context.Context, old, next hubConfig, secrets, nextSecrets hubSecrets, extra []string,
+	before, proveFirst, proveAfter func() error) (string, error) {
+	paths := append([]string{h.path(next.Port, ".json"), h.path(next.Port, ".secrets")}, extra...)
 	saved, err := snapshot(pathsOnly(paths))
 	if err != nil {
 		return "", err
 	}
-	// The CA file is written first: proving the route reads it.
-	if err := h.writeCA(op); err != nil {
-		return "", err
+	if before != nil {
+		if err := before(); err != nil {
+			return "", err
+		}
 	}
-	if err := h.proveUpstream(ctx, next, nextSecrets, prove); err != nil {
+	if err := proveFirst(); err != nil {
 		_ = h.restore(saved)
 		return "", err
 	}
@@ -345,8 +449,8 @@ func (h dbproxyHost) hubRoute(ctx context.Context, op tunnel.DBProxyOp, pw strin
 		}
 	}
 	applied, err := h.hubApply(ctx, old, next, nextSecrets)
-	if err == nil {
-		err = h.proveThrough(ctx, next, nextSecrets, prove)
+	if err == nil && proveAfter != nil {
+		err = proveAfter()
 	}
 	if err == nil {
 		return applied, nil
@@ -403,7 +507,8 @@ func (h dbproxyHost) writeCA(op tunnel.DBProxyOp) error {
 func planHubRoute(old hubConfig, secrets hubSecrets, op tunnel.DBProxyOp, pw string) (hubConfig, hubSecrets, []string, error) {
 	next := old
 	next.Routes = slices.Clone(old.Routes)
-	ns := hubSecrets{Passwords: make(map[string]string, len(secrets.Passwords)+1)}
+	// The lookup's password is carried over: a route change keeps it.
+	ns := hubSecrets{Passwords: make(map[string]string, len(secrets.Passwords)+1), Lookup: secrets.Lookup}
 	for k, v := range secrets.Passwords {
 		ns.Passwords[k] = v
 	}
@@ -425,11 +530,20 @@ func planHubRoute(old hubConfig, secrets hubSecrets, op tunnel.DBProxyOp, pw str
 		if len(next.Routes) >= tunnel.DBProxyMaxRoutes {
 			return next, ns, nil, fmt.Errorf("a proxy holds at most %d databases; start another on another port", tunnel.DBProxyMaxRoutes)
 		}
-		r := hubRoute{Name: in.Name, Host: in.Host, Port: in.Port, Database: in.Database, Role: in.Role, SSLMode: in.SSLMode,
-			HasCA: in.CACert != "", MaxConns: in.MaxConns, Pinning: in.Pinning, Replicas: in.Replicas,
+		r := hubRoute{Name: in.Name, Host: in.Host, Port: in.Port, Database: in.Database, Role: in.Role, AnyUser: in.AnyUser,
+			SSLMode: in.SSLMode, HasCA: in.CACert != "", MaxConns: in.MaxConns, Pinning: in.Pinning, Replicas: in.Replicas,
 			ReadName: in.ReadName, ReadMaxConns: in.ReadMaxConns}
 		if err := usableNames(next, r, -1); err != nil {
 			return next, ns, nil, err
+		}
+		if r.AnyUser {
+			if old.Lookup == nil {
+				return next, ns, nil, errors.New("a database that takes any user needs the proxy's lookup first: the role it checks applications against Postgres with")
+			}
+			// Nothing to prove without an application's password: each
+			// one's own sign-in is checked by Postgres as it connects.
+			next.Routes = append(next.Routes, r)
+			return next, ns, nil, nil
 		}
 		if err := passwordProblem(pw); err != nil {
 			return next, ns, nil, err
@@ -446,6 +560,9 @@ func planHubRoute(old hubConfig, secrets hubSecrets, op tunnel.DBProxyOp, pw str
 			return next, ns, nil, fmt.Errorf("the proxy on port %d has no database %s", op.Port, in.Name)
 		}
 		r, moved := mergeHubRoute(next.Routes[i], in)
+		if r.AnyUser && !tunnel.LoopbackHost(r.Host) {
+			return next, ns, nil, errors.New("a database that takes any user stays on this server: the proxy checks its applications against this server's Postgres")
+		}
 		if err := r.pinning().Validate(r.MaxConns); err != nil {
 			return next, ns, nil, err
 		}
@@ -454,10 +571,13 @@ func planHubRoute(old hubConfig, secrets hubSecrets, op tunnel.DBProxyOp, pw str
 		}
 		next.Routes[i] = r
 		prove := []string{}
-		if moved {
+		if moved && !r.AnyUser {
 			prove = append(prove, r.Name)
 		}
 		if op.NewPassword {
+			if r.AnyUser {
+				return next, ns, nil, fmt.Errorf("%s takes any user and keeps no password", r.Name)
+			}
 			if err := passwordProblem(pw); err != nil {
 				return next, ns, nil, err
 			}
@@ -680,6 +800,15 @@ func (h dbproxyHost) hubUnit(c hubConfig) string {
 	if c.ClientTLS {
 		lines = append(lines, fmt.Sprintf("LoadCredential=tlskey:%s.tls.key", base))
 	}
+	if c.Socket != "" {
+		// Postgres's socket directory is the postgres group's to write;
+		// the socket itself is open to every local user, as Postgres's is,
+		// and pg_hba-style checks are the proxy's sign-in.
+		lines = append(lines,
+			"ReadWritePaths="+filepath.Dir(c.Socket),
+			"SupplementaryGroups="+c.SocketGroup,
+			"UMask=0000")
+	}
 	return strings.Join(append(lines,
 		fmt.Sprintf("RuntimeDirectory=argus-dbproxy-%d", c.Port),
 		"RuntimeDirectoryMode=0700",
@@ -699,6 +828,91 @@ func (h dbproxyHost) hubUnit(c hubConfig) string {
 		"WantedBy=multi-user.target",
 		"",
 	), "\n")
+}
+
+// pgSocketDirs are where libpq looks for a server's socket by default,
+// Debian's and Red Hat's first. /tmp is left out: the service's is private.
+var pgSocketDirs = []string{"/run/postgresql", "/var/run/postgresql"}
+
+// socketDir is the directory a proxy's socket goes in, and the group that
+// may write it.
+func (h dbproxyHost) socketDir() (string, string, error) {
+	if h.SocketDir != nil {
+		return h.SocketDir()
+	}
+	return findSocketDir(pgSocketDirs)
+}
+
+// findSocketDir is the first of dirs that exists and that its group may
+// write, resolved, with the group's name.
+func findSocketDir(dirs []string) (string, string, error) {
+	for _, d := range dirs {
+		real, err := filepath.EvalSymlinks(d)
+		if err != nil {
+			continue
+		}
+		fi, err := os.Stat(real)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || fi.Mode().Perm()&0o020 == 0 || st.Gid == 0 {
+			return "", "", fmt.Errorf("%s is not writable by its group, so the proxy cannot put its socket beside Postgres's; leave the socket off, or make the directory group-writable", real)
+		}
+		g, err := user.LookupGroupId(strconv.FormatUint(uint64(st.Gid), 10))
+		if err != nil {
+			return "", "", fmt.Errorf("%s belongs to a group with no name", real)
+		}
+		return real, g.Name, nil
+	}
+	return "", "", errors.New("this server has no Postgres socket directory (/run/postgresql); leave the socket off")
+}
+
+// socketAnswers says something accepts connections on a unix socket.
+func socketAnswers(path string) bool {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// proveLookup signs in as the lookup role and asks the lookup function for
+// the role's own verifier, as the proxy will for each application.
+func proveLookup(ctx context.Context, l tunnel.DBProxyLookup, pw string) error {
+	cfg, err := wire.ParseConfig(fmt.Sprintf("host=127.0.0.1 port=%d dbname=%s user=%s sslmode=disable connect_timeout=5 application_name=argus-dbproxy-lookup",
+		l.Port, l.Database, l.Role))
+	if err != nil {
+		return errors.New("the lookup's settings cannot be read")
+	}
+	cfg.Password = pw
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	c, err := pgConnectConfig(cctx, cfg)
+	if err != nil {
+		return fmt.Errorf("%s on port %d refused %s: %s", l.Database, l.Port, l.Role, pgSignInWhy(err))
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	res := pgRead(cctx, c, tunnel.PoolerAuthQuery, [][]byte{[]byte(l.Role)})
+	return lookupWhy(res.Err, l)
+}
+
+// lookupWhy says what an admin does about a failed lookup, by SQLSTATE.
+func lookupWhy(err error, l tunnel.DBProxyLookup) error {
+	if err == nil {
+		return nil
+	}
+	var pe *wire.Error
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "3F000", "42883":
+			return fmt.Errorf("database %s has no argus_auth.pgbouncer_lookup; set up PgBouncer sign-in on it first (Database › Pooling), or choose the database that has it", l.Database)
+		case "42501":
+			return fmt.Errorf("%s may not run the lookup: GRANT %s TO %s", l.Role, tunnel.PoolerAuthRole, l.Role)
+		}
+	}
+	return fmt.Errorf("the lookup failed: %s", pgSignInWhy(err))
 }
 
 // pushHubSecrets hands a running proxy its passwords and has it reload its

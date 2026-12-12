@@ -178,7 +178,7 @@ export const POOLING_FIX: Record<PoolingReason, { fix: string; server: boolean }
   no_systemd: { fix: 'argus-dbproxy runs as a systemd service. A server without systemd, such as a container, cannot run it.', server: false },
   not_root: { fix: 'Run the agent as root, as its packaged service does, then read again.', server: true },
   no_program: { fix: 'Update or reinstall the agent from the server’s page, then read again.', server: true },
-  elsewhere: { fix: 'A pool here runs on the database’s own server. Add that server’s Postgres to Argus and set the pool up there, or pool it from another server through that server’s Database proxy tab.', server: false },
+  elsewhere: { fix: 'A pool here runs on the database’s own server. Add that server’s Postgres to Argus and set the pool up there, or pool it from another server through that server’s Pooling tab.', server: false },
 }
 
 export interface PoolingPanelProps extends AdminPanelProps {
@@ -327,6 +327,12 @@ export function PoolingPanel(props: PoolingPanelProps) {
               {data.pools.length === 0 && !adding && (
                 <Text size={FS.body} c="dimmed">No pool runs in front of {database} yet.</Text>
               )}
+              <Text size={FS.meta} c="dimmed" data-testid="pooling-server-wide">
+                To pool every database on this server with one pool, in PgBouncer’s place, use{' '}
+                {assetId
+                  ? <AnchorLink to="/assets/$assetId" params={{ assetId }} search={{ tab: 'dbproxy' }} size={FS.meta}>the server’s Pooling tab</AnchorLink>
+                  : 'the server’s Pooling tab'}.
+              </Text>
               {data.pools.length > 0 && (
                 <PoolTable pools={data.pools} hostname={hostname} narrow={narrow} busy={busy} onRemove={remove}
                   onEdit={level === 'dba' ? (port) => { setEditing(port); setAdding(false) } : undefined} />

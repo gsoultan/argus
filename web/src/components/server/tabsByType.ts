@@ -29,8 +29,9 @@ export function tabLabel(tab: ServerTab, kind?: AssetKind): string {
     case 'updates': return 'Updates'
     case 'disks': return 'Disks'
     case 'firewall': return 'Firewall'
-    // argus-dbproxy here, in front of databases on other servers.
-    case 'dbproxy': return 'Database proxy'
+    // argus-dbproxy here: a server-wide pool in front of this server's own
+    // Postgres, databases on other servers, or both.
+    case 'dbproxy': return 'Pooling'
     case 'logs': return 'Logs'
     case 'agent': return type === 'device' ? 'App on device' : 'Agent'
     case 'settings': return 'Settings'
