@@ -10,13 +10,15 @@
  *
  * The Due list is what the latest survey of the database says it needs
  * (internal/control/maint_due.go), each item with the run that fixes it.
+ * A plan (maint_plans.go) runs the fixes of the Due rules it takes on by
+ * itself, inside a weekly window on the server's clock.
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
-import { get, isConfigured, post } from '~/lib/live'
+import { get, isConfigured, post, send } from '~/lib/live'
 
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
-export type MaintState = 'waiting' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted'
+export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
 export interface MaintTarget { schema?: string; table?: string; index?: string }
 
@@ -55,6 +57,11 @@ export interface MaintRun {
   /** A setting run's settings ("" resets one), and the settings that put the table back. */
   options?: Record<string, string>
   undo?: Record<string, string>
+  /** The plan that started it, and the window it ran in or waits for. */
+  planId?: string
+  planVersion?: number
+  windowStart?: string
+  windowEnd?: string
   createdAt: string
   startedAt?: string
   finishedAt?: string
@@ -82,8 +89,45 @@ export interface MaintDue {
   also?: MaintAction[]
 }
 
+/** A Due rule a plan may take on. */
+export type PlanRule = 'stale-stats' | 'dead-rows' | 'wraparound' | 'index-bloat' | 'invalid-index'
+
+/** What a person sets on a plan. */
+export interface MaintPlanSpec {
+  name: string
+  enabled: boolean
+  /** 0 = Sunday. */
+  windowDays: number[]
+  /** Minutes after midnight, server time. */
+  windowStart: number
+  /** Minutes, 30 to 720. */
+  windowLen: number
+  work: { rule: PlanRule }[]
+}
+
+export interface MaintPlan extends MaintPlanSpec {
+  id: string
+  databaseId: string
+  /** Goes up with each change in force; 0 for a new plan waiting for approval. */
+  version: number
+  /** A change waiting for approval, and who asked. */
+  pending?: MaintPlanSpec & { by: string }
+  requestId?: string
+  changedBy: string
+  approvedBy?: string
+  createdAt: string
+  updatedAt: string
+  nextWindow?: string
+  inWindow?: boolean
+}
+
 export interface MaintView {
   runs: MaintRun[]
+  plans: MaintPlan[]
+  /** The soonest window of a plan turned on. */
+  nextWindow?: string
+  /** Minutes from UTC of the server clock windows run on. */
+  clockOffset: number
   kinds: MaintKind[]
   agentConnected: boolean
   due: MaintDue[]
@@ -100,8 +144,12 @@ const maintPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}/m
 /** The calls; an object so tests can stub one. */
 export const maintCalls = {
   read: (id: string): Promise<MaintView> => get(maintPath(id)),
-  run: (id: string, input: { kind: MaintKindName; target: MaintTarget; options?: Record<string, string>; reason?: string }): Promise<MaintRun> =>
+  run: (id: string, input: { kind: MaintKindName; target: MaintTarget; options?: Record<string, string>; reason?: string; when?: 'window' }): Promise<MaintRun> =>
     post<MaintRun>(`${maintPath(id)}/runs`, input),
+  createPlan: (id: string, spec: MaintPlanSpec & { reason?: string }): Promise<MaintPlan> => post<MaintPlan>(`${maintPath(id)}/plans`, spec),
+  updatePlan: (id: string, plan: string, spec: MaintPlanSpec & { reason?: string }): Promise<MaintPlan> =>
+    send<MaintPlan>('PUT', `${maintPath(id)}/plans/${encodeURIComponent(plan)}`, spec),
+  deletePlan: (id: string, plan: string): Promise<unknown> => send('DELETE', `${maintPath(id)}/plans/${encodeURIComponent(plan)}`),
   survey: (id: string): Promise<{ surveying: boolean }> => post(`${maintPath(id)}/survey`, {}),
   cancel: (id: string, run: string): Promise<MaintRun> =>
     post<MaintRun>(`${maintPath(id)}/runs/${encodeURIComponent(run)}/cancel`, {}),
@@ -133,8 +181,14 @@ function useMaintMutation<V extends { id: string }, R>(fn: (v: V) => Promise<R>)
 }
 
 export const useRunMaint = () =>
-  useMaintMutation((v: { id: string; kind: MaintKindName; target: MaintTarget; options?: Record<string, string>; reason?: string }) =>
-    maintCalls.run(v.id, { kind: v.kind, target: v.target, ...(v.options ? { options: v.options } : {}), reason: v.reason }))
+  useMaintMutation((v: { id: string; kind: MaintKindName; target: MaintTarget; options?: Record<string, string>; reason?: string; when?: 'window' }) =>
+    maintCalls.run(v.id, { kind: v.kind, target: v.target, ...(v.options ? { options: v.options } : {}), reason: v.reason, ...(v.when ? { when: v.when } : {}) }))
+export const useSavePlan = () =>
+  useMaintMutation((v: { id: string; plan?: string; spec: MaintPlanSpec; reason?: string }) => {
+    const body = { ...v.spec, ...(v.reason ? { reason: v.reason } : {}) }
+    return v.plan ? maintCalls.updatePlan(v.id, v.plan, body) : maintCalls.createPlan(v.id, body)
+  })
+export const useDeletePlan = () => useMaintMutation((v: { id: string; plan: string }) => maintCalls.deletePlan(v.id, v.plan))
 export const useSurveyMaint = () => useMaintMutation((v: { id: string }) => maintCalls.survey(v.id))
 export const useCancelMaint = () => useMaintMutation((v: { id: string; run: string }) => maintCalls.cancel(v.id, v.run))
 
@@ -204,13 +258,44 @@ export const WEIGHT_WORDS: Record<MaintWeight, { label: string; color: string }>
 }
 
 export const STATE_COLOR: Record<MaintState, string> = {
-  waiting: 'amber', queued: 'azure', running: 'azure', cancelling: 'amber',
-  done: 'teal', failed: 'rose', cancelled: 'slate', denied: 'rose', interrupted: 'amber',
+  waiting: 'amber', scheduled: 'violet', queued: 'azure', running: 'azure', cancelling: 'amber',
+  done: 'teal', failed: 'rose', cancelled: 'slate', denied: 'rose', interrupted: 'amber', skipped: 'slate',
 }
 
 export const STATE_WORDS: Record<MaintState, string> = {
-  waiting: 'waiting for approval', queued: 'starting', running: 'running', cancelling: 'stopping',
-  done: 'done', failed: 'failed', cancelled: 'cancelled', denied: 'denied', interrupted: 'interrupted',
+  waiting: 'waiting for approval', scheduled: 'waiting for its window', queued: 'starting', running: 'running', cancelling: 'stopping',
+  done: 'done', failed: 'failed', cancelled: 'cancelled', denied: 'denied', interrupted: 'interrupted', skipped: 'skipped',
+}
+
+/** Waits, or runs, rather than ended: the Running tab. */
+export const isOpen = (r: MaintRun) => isActive(r) || r.state === 'waiting' || r.state === 'scheduled'
+
+/** The rules a plan may take on, in order, and what each does. */
+export const PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
+  { rule: 'stale-stats', label: 'Analyze stale statistics', what: 'ANALYZE where half the rows changed since, or never analyzed. Keeps working.' },
+  { rule: 'dead-rows', label: 'Vacuum dead rows', what: 'VACUUM (ANALYZE) where dead rows are a fifth of the live ones. Reads and writes go on.' },
+  { rule: 'wraparound', label: 'Freeze old tables', what: 'VACUUM (FREEZE) past autovacuum_freeze_max_age, before Postgres has to. Reads and writes go on.' },
+  { rule: 'index-bloat', label: 'Rebuild bloated indexes', what: 'REINDEX CONCURRENTLY where an index is a third empty space. Needs room for the copy.' },
+  { rule: 'invalid-index', label: 'Drop what cancelled rebuilds left', what: 'Only the invalid _ccnew copies REINDEX CONCURRENTLY leaves; never another index.' },
+]
+
+const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+const clock = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+
+/** A plan's window in words: "Sun, Wed 02:00 to 05:00 server time"; "Every day …". */
+export function windowWords(p: Pick<MaintPlanSpec, 'windowDays' | 'windowStart' | 'windowLen'>): string {
+  const days = p.windowDays.length === 7 ? 'Every day' : p.windowDays.map((d) => DAY_SHORT[d]).join(', ')
+  return `${days} ${clock(p.windowStart)} to ${clock((p.windowStart + p.windowLen) % 1440)} server time`
+}
+
+/** Why a plan cannot be saved as it stands, or null. */
+export function planRefusal(spec: MaintPlanSpec): string | null {
+  if (!spec.name.trim()) return 'Name the plan'
+  if (spec.windowDays.length === 0) return 'Pick at least one day'
+  if (spec.windowLen < 30 || spec.windowLen > 720) return 'A window is 30 minutes to 12 hours'
+  if (spec.work.length === 0) return 'Pick something for it to do'
+  return null
 }
 
 /** Where it got to, as a fraction, when Postgres counts it. */
@@ -265,3 +350,11 @@ export function runRefusal(level: string | undefined, view: MaintView | undefine
   if (view?.runs.some(isActive)) return 'One run at a time: wait for the one going now, or cancel it'
   return null
 }
+
+/** Why this person cannot change plans, or null. */
+export function planChangeRefusal(level: string | undefined): string | null {
+  return level === 'dba' ? null : 'Changing maintenance plans needs DBA access to this database'
+}
+
+/** Whether a change to this database waits for someone else, from what its kinds say. */
+export const changesWait = (view: MaintView | undefined) => Boolean(view?.kinds.some((k) => k.weight === 'heavy' && k.approval))

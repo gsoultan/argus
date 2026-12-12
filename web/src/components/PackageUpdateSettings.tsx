@@ -53,7 +53,7 @@ const startsLabel = (tz: string) => `Starts (${tz || 'server time'})`
 // Wide enough for the zone in its label, so the label never wraps and the row stays level.
 const startsWidth = (tz: string) => (tz ? Math.max(170, 80 + tz.length * 8) : 170)
 
-const START_TIMES = Array.from({ length: 48 }, (_, i) => ({ value: String(i * 30), label: hhmm(i * 30) }))
+export const START_TIMES = Array.from({ length: 48 }, (_, i) => ({ value: String(i * 30), label: hhmm(i * 30) }))
 
 /**
  * Settings › Updates: what Argus does about operating system updates, per
@@ -239,7 +239,7 @@ function RuleEditor({ rule: r, tz, canEdit, onChange }: {
   )
 }
 
-function DayPicker({ days, label, canEdit, onChange }: {
+export function DayPicker({ days, label, canEdit, onChange }: {
   days: number[]
   label: string
   canEdit: boolean

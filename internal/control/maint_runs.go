@@ -69,6 +69,12 @@ type maintView struct {
 	SurveyTried *time.Time `json:"surveyTriedAt,omitempty"`
 	Surveying   bool       `json:"surveying"`
 	SurveyEvery string     `json:"surveyEvery"`
+	// Plans are the database's maintenance plans; NextWindow the soonest
+	// window of those turned on, and ClockOffset the minutes from UTC of
+	// the server clock they run on.
+	Plans       []MaintPlan `json:"plans"`
+	NextWindow  *time.Time  `json:"nextWindow,omitempty"`
+	ClockOffset int         `json:"clockOffset"`
 }
 
 type maintKind struct {
@@ -95,6 +101,10 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 	}
 	v := maintView{Runs: runs, AgentConnected: db.TunnelConnected, Kinds: []maintKind{}, Due: []MaintDue{},
 		SurveyEvery: "6h"}
+	if err := a.maintPlansView(r.Context(), db, &v, time.Now()); err != nil {
+		a.dbErr(w, "maintenance", err)
+		return
+	}
 	if sv, ok, err := a.store.MaintSurvey(r.Context(), db.ID); err != nil {
 		a.dbErr(w, "maintenance", err)
 		return
@@ -135,6 +145,9 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 		Options map[string]string `json:"options"`
 		// Reason is shown to approvers; asked for only when it waits.
 		Reason string `json:"reason"`
+		// When is "now" (the default) or "window": the database's next
+		// maintenance window.
+		When string `json:"when"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -151,22 +164,50 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 		return
 	}
 	wait := maintNeedsApproval(in.Kind, db)
-	if !wait && !db.TunnelConnected {
-		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
+	var windowStart, windowEnd *time.Time
+	switch in.When {
+	case "", "now":
+		if !wait && !db.TunnelConnected {
+			writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
+			return
+		}
+	case "window":
+		start, end, err := a.nextMaintWindow(r.Context(), db, time.Now())
+		if err != nil {
+			a.fail(w, "maintenance window", err)
+			return
+		}
+		if start == nil {
+			writeErr(w, http.StatusConflict, db.Name+" has no maintenance window: add a plan with one, or run it now")
+			return
+		}
+		windowStart, windowEnd = start, end
+	default:
+		writeErr(w, http.StatusBadRequest, `when is "now" or "window"`)
 		return
 	}
 	state := "queued"
-	if wait {
+	switch {
+	case wait:
 		state = "waiting"
+	case windowStart != nil:
+		state = "scheduled"
 	}
 	run, err := a.store.CreateMaintRun(r.Context(), MaintRun{DatabaseID: db.ID, Kind: in.Kind, Target: in.Target,
-		Statement: stmt, Weight: weight, State: state, RequestedBy: email, Options: in.Options})
+		Statement: stmt, Weight: weight, State: state, RequestedBy: email, Options: in.Options,
+		WindowStart: windowStart, WindowEnd: windowEnd})
 	if errors.Is(err, ErrMaintBusy) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
 	if err != nil {
 		a.fail(w, "maintenance run", err)
+		return
+	}
+	if state == "scheduled" {
+		a.auditDB(r.Context(), "db.maint_scheduled", "notice", email, db.Hostname,
+			fmt.Sprintf("Sent maintenance on %s to its next window, %s: %s (run %s).", db.Name, windowStart.UTC().Format(time.RFC3339), stmt, run.ID))
+		writeJSON(w, http.StatusAccepted, run)
 		return
 	}
 	if !wait {
@@ -178,6 +219,9 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 	}
 	reason := strings.TrimSpace(in.Reason)
 	just := "Maintenance on " + db.Name + ": " + stmt
+	if windowStart != nil {
+		just = "Maintenance on " + db.Name + " in its next window: " + stmt
+	}
 	if reason != "" {
 		just += " — " + clip(reason, 500)
 	}
@@ -225,6 +269,16 @@ func (a *API) postMaintCancel(w http.ResponseWriter, r *http.Request, email stri
 		}
 		a.closeRequestAlerts(r.Context(), out)
 		a.maintDecided(r.Context(), out.ID, "cancelled", email, "")
+	case "scheduled":
+		if ok, err := a.store.MoveMaintRun(r.Context(), run.ID, []string{"scheduled"}, "cancelled", "window", "withdrawn by "+email+" before its window"); err != nil {
+			a.fail(w, "maintenance cancel", err)
+			return
+		} else if !ok {
+			writeErr(w, http.StatusConflict, "it has just started; cancel it again to stop it")
+			return
+		}
+		a.auditDB(r.Context(), "db.maint_cancelled", "info", email, db.Hostname,
+			fmt.Sprintf("Withdrew maintenance on %s before its window: %s (run %s).", db.Name, run.Statement, run.ID))
 	case "queued", "running":
 		if ok, err := a.store.CancellingMaintRun(r.Context(), run.ID, email); err != nil {
 			a.fail(w, "maintenance cancel", err)
@@ -251,7 +305,12 @@ func (a *API) postMaintCancel(w http.ResponseWriter, r *http.Request, email stri
 // for: approved starts it, denied and cancelled end it.
 func (a *API) maintDecided(ctx context.Context, requestID, decision, by, note string) {
 	run, err := a.store.MaintRunByRequest(ctx, requestID)
-	if err != nil || run.State != "waiting" {
+	if err != nil {
+		// Not a run: a plan's change waits on it.
+		a.maintPlanDecided(ctx, requestID, decision, by, note)
+		return
+	}
+	if run.State != "waiting" {
 		return
 	}
 	db, err := a.store.Database(ctx, run.DatabaseID)
@@ -261,6 +320,14 @@ func (a *API) maintDecided(ctx context.Context, requestID, decision, by, note st
 	switch decision {
 	case "approved":
 		_ = a.store.DecideMaintRun(ctx, run.ID, by)
+		if run.WindowStart != nil {
+			// Sent to the next window: it waits for it, approved.
+			if ok, _ := a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "scheduled", "", ""); ok {
+				a.auditDB(ctx, "db.maint_approved", "notice", by, db.Hostname,
+					fmt.Sprintf("Approved maintenance on %s in its next window, asked by %s: %s (run %s).", db.Name, run.RequestedBy, run.Statement, run.ID))
+			}
+			return
+		}
 		moved, err := a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "queued", "", "")
 		if errors.Is(err, ErrMaintBusy) {
 			_, _ = a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "failed", "approval",

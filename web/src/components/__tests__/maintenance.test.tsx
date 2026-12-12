@@ -2,7 +2,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MaintenancePanel } from '~/components/DatabaseMaintenance'
 import {
-  autovacuumOptions, maintCalls, progressWords, runRefusal, savedWords, surveyRefusal, targetFor, type MaintDue, type MaintRun, type MaintView,
+  autovacuumOptions, maintCalls, planRefusal, progressWords, runRefusal, savedWords, surveyRefusal, targetFor, windowWords,
+  type MaintDue, type MaintPlan, type MaintRun, type MaintView,
 } from '~/lib/maintApi'
 import { renderWithProviders } from '~/test/render'
 import type { Database } from '~/types/domain'
@@ -33,7 +34,7 @@ const run = (over: Partial<MaintRun>): MaintRun => ({
 })
 
 const view = (runs: MaintRun[], over: Partial<MaintView> = {}): MaintView => ({
-  runs, agentConnected: true, due: [], surveying: false, surveyEvery: '6h',
+  runs, agentConnected: true, due: [], surveying: false, surveyEvery: '6h', plans: [], clockOffset: 0,
   kinds: [
     { kind: 'pg.analyze', weight: 'light', approval: false },
     { kind: 'pg.vacuum', weight: 'heavy', approval: true },
@@ -58,6 +59,12 @@ const bloat: MaintDue = {
   why: 'VACUUM FULL rewrites the table.', evidence: ['About 7.0 GiB of its 10.0 GiB heap is empty space.'],
   action: { label: 'VACUUM FULL…', kind: 'pg.vacuum_full', target: { schema: 'public', table: 'audit' }, weight: 'locks' },
 }
+
+const plan = (over: Partial<MaintPlan> = {}): MaintPlan => ({
+  id: 'p1', databaseId: 'db1', name: 'Nightly upkeep', enabled: true, windowDays: [0, 3], windowStart: 120, windowLen: 180,
+  work: [{ rule: 'dead-rows' }, { rule: 'stale-stats' }], version: 2, changedBy: 'ann@example.com', approvedBy: 'lee@example.com',
+  createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', nextWindow: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over,
+})
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -98,6 +105,16 @@ describe('maintenance words', () => {
     expect(runRefusal('dba', view([run({ state: 'waiting' })]))).toBeNull()
     expect(surveyRefusal('read', view([]))).toMatch(/DBA/)
     expect(surveyRefusal('dba', view([], { surveying: true }))).toMatch(/reading/)
+    // A run waiting for its window holds no slot.
+    expect(runRefusal('dba', view([run({ state: 'scheduled' })]))).toBeNull()
+  })
+
+  it('says a window on the server clock, and what a plan still lacks', () => {
+    expect(windowWords({ windowDays: [0, 3], windowStart: 120, windowLen: 180 })).toBe('Sun, Wed 02:00 to 05:00 server time')
+    expect(windowWords({ windowDays: [0, 1, 2, 3, 4, 5, 6], windowStart: 1380, windowLen: 180 })).toBe('Every day 23:00 to 02:00 server time')
+    expect(planRefusal({ ...plan(), work: [] })).toMatch(/something for it to do/)
+    expect(planRefusal({ ...plan(), windowDays: [] })).toMatch(/one day/)
+    expect(planRefusal(plan())).toBeNull()
   })
 })
 
@@ -197,6 +214,50 @@ describe('MaintenancePanel', () => {
     expect(screen.getByText(/from the one before/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Survey now' }))
     await waitFor(() => expect(survey).toHaveBeenCalledWith('db1'))
+  })
+
+  it('lists plans with their window and approver, and a change that waits', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], {
+      plans: [plan(), plan({ id: 'p2', name: 'Weekend rebuilds', pending: { ...plan(), name: 'Weekend rebuilds', work: [{ rule: 'index-bloat' }], by: 'ann@example.com' }, requestId: 'q9' })],
+      nextWindow: plan().nextWindow,
+    }))
+    renderWithProviders(<MaintenancePanel database={db} level="dba" narrow={false} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Plans (2)' }))
+    const plans = await screen.findAllByTestId('maint-plan')
+    expect(within(plans[0]!).getByText(/Sun, Wed 02:00 to 05:00 server time · opens 3d from now/)).toBeInTheDocument()
+    expect(within(plans[0]!).getByText('version 2, approved by lee@example.com')).toBeInTheDocument()
+    expect(within(plans[1]!).getByText(/waits for approval/)).toBeInTheDocument()
+    expect(within(plans[1]!).getByRole('button', { name: 'Edit' })).toBeDisabled()
+  })
+
+  it('adds a plan, asking for approval where changes wait', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([]))
+    const create = vi.spyOn(maintCalls, 'createPlan').mockResolvedValue(plan({ version: 0, enabled: false, pending: { ...plan(), by: 'ann@example.com' } }))
+    renderWithProviders(<MaintenancePanel database={db} level="dba" narrow={false} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Plans' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'New plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Wed' }))
+    fireEvent.click(screen.getByLabelText('Freeze old tables'))
+    fireEvent.click(screen.getByLabelText('Rebuild bloated indexes'))
+    expect(screen.getByText(/Needs an approver/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to save' }))
+    await waitFor(() => expect(create).toHaveBeenCalledWith('db1', {
+      name: 'Nightly upkeep', enabled: true, windowDays: [0, 3], windowStart: 120, windowLen: 180,
+      work: [{ rule: 'stale-stats' }, { rule: 'dead-rows' }, { rule: 'index-bloat' }],
+    }))
+  })
+
+  it('sends a run to the next window', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { plans: [plan()], nextWindow: plan().nextWindow }))
+    const start = vi.spyOn(maintCalls, 'run').mockResolvedValue(run({ id: 'r8', state: 'waiting' }))
+    renderWithProviders(<MaintenancePanel database={db} level="dba" narrow={false}
+      seed={{ kind: 'pg.vacuum', target: { schema: 'public', table: 'orders' } }} />)
+    fireEvent.click(await screen.findByText('In the next window'))
+    expect(screen.getByText(/The next window opens 3d from now/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to run' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('db1', {
+      kind: 'pg.vacuum', target: { schema: 'public', table: 'orders' }, reason: undefined, when: 'window',
+    }))
   })
 
   it('undoes a settings run by setting back what it kept', async () => {

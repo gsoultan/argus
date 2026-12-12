@@ -46,9 +46,13 @@ type Row struct {
 	FinishedAt   runtime.Null[time.Time]
 	Options      runtime.JSON
 	Undo         runtime.Null[runtime.JSON]
+	PlanID       runtime.Null[[16]byte]
+	PlanVersion  runtime.Null[int32]
+	WindowStart  runtime.Null[time.Time]
+	WindowEnd    runtime.Null[time.Time]
 }
 
-const nCols = 24
+const nCols = 28
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -65,10 +69,11 @@ type Query struct {
 	jsns                 [2]runtime.JSON
 	ns, nn, nr, ntm, njs uint8
 
-	anyRaw          [3][][16]byte
-	anyStr          [3][]string
-	anyI64          [3][]int64
-	nar, nas, nai64 uint8
+	anyRaw                 [3][][16]byte
+	anyStr                 [3][]string
+	anyI32                 [3][]int32
+	anyI64                 [3][]int64
+	nar, nas, nai32, nai64 uint8
 
 	// Order terms, appended to the stream after the predicate tree.
 	otoks [4]runtime.Tok
@@ -155,6 +160,14 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.StartedAt.V)
 	case 21:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.FinishedAt.V)
+	case 24:
+		ok = runtime.Stash(q.raws[:], &q.nr, r.PlanID.V)
+	case 25:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.PlanVersion.V))
+	case 26:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.WindowStart.V)
+	case 27:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.WindowEnd.V)
 	}
 	q.over = q.over || !ok
 }
@@ -294,6 +307,7 @@ type Pred struct {
 	jsn    runtime.JSON
 	anyRaw [][16]byte
 	anyStr []string
+	anyI32 []int32
 	anyI64 []int64
 }
 
@@ -327,6 +341,10 @@ var (
 	FinishedAt   = NullTimeCol{21}
 	Options      = JSONCol{22}
 	Undo         = NullJSONCol{23}
+	PlanID       = NullUUIDCol{24}
+	PlanVersion  = NullInt32Col{25}
+	WindowStart  = NullTimeCol{26}
+	WindowEnd    = NullTimeCol{27}
 )
 
 // UUIDCol addresses a uuid column.
@@ -559,6 +577,31 @@ func (h NullTimeCol) Lte(v time.Time) Pred   { return Pred{col: h.c, op: runtime
 func (h NullTimeCol) IsNull() Pred           { return Pred{col: h.c, op: runtime.OpIsNull} }
 func (h NullTimeCol) IsNotNull() Pred        { return Pred{col: h.c, op: runtime.OpIsNotNull} }
 
+// NullInt32Col addresses a int4 column.
+type NullInt32Col struct{ c uint8 }
+
+func (h NullInt32Col) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h NullInt32Col) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h NullInt32Col) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h NullInt32Col) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h NullInt32Col) Eq(v int32) Pred    { return Pred{col: h.c, op: runtime.OpEq, num: int64(v)} }
+func (h NullInt32Col) NotEq(v int32) Pred { return Pred{col: h.c, op: runtime.OpNotEq, num: int64(v)} }
+func (h NullInt32Col) Gt(v int32) Pred    { return Pred{col: h.c, op: runtime.OpGt, num: int64(v)} }
+func (h NullInt32Col) Gte(v int32) Pred   { return Pred{col: h.c, op: runtime.OpGte, num: int64(v)} }
+func (h NullInt32Col) Lt(v int32) Pred    { return Pred{col: h.c, op: runtime.OpLt, num: int64(v)} }
+func (h NullInt32Col) Lte(v int32) Pred   { return Pred{col: h.c, op: runtime.OpLte, num: int64(v)} }
+func (h NullInt32Col) In(v ...int32) Pred {
+	return Pred{col: h.c, op: runtime.OpIn, anyI32: runtime.List(v)}
+}
+
+// NotIn is `<> ALL($1)`: a NULL in v matches no row, as NOT IN does.
+func (h NullInt32Col) NotIn(v ...int32) Pred {
+	return Pred{col: h.c, op: runtime.OpNotIn, anyI32: runtime.List(v)}
+}
+func (h NullInt32Col) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
+func (h NullInt32Col) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -677,24 +720,26 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 0, 3, 12:
+		case 0, 3, 12, 24:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
 		case 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 18, 19, 22, 23:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 16, 17:
 			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
+		case 25:
+			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		}
 	default:
 		switch p.col {
-		case 0, 3, 12:
+		case 0, 3, 12, 24:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 1, 2, 20, 21:
+		case 1, 2, 20, 21, 26, 27:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 4, 6, 7, 8, 9, 10, 11, 13, 14, 19:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 5, 15, 18, 22, 23:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
-		case 16, 17:
+		case 16, 17, 25:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
 		}
 	}
@@ -944,8 +989,40 @@ func (q Query) UndoTextLikeAny(v ...string) Query         { return q.Where(Undo.
 func (q Query) UndoIsNull() Query                         { return q.Where(Undo.IsNull()) }
 func (q Query) UndoIsNotNull() Query                      { return q.Where(Undo.IsNotNull()) }
 func (q Query) UndoIsEmpty() Query                        { return q.Where(Undo.IsEmpty()) }
+func (q Query) PlanIDEq(v [16]byte) Query                 { return q.Where(PlanID.Eq(v)) }
+func (q Query) PlanIDNotEq(v [16]byte) Query              { return q.Where(PlanID.NotEq(v)) }
+func (q Query) PlanIDIn(v ...[16]byte) Query              { return q.Where(PlanID.In(v...)) }
+func (q Query) PlanIDNotIn(v ...[16]byte) Query           { return q.Where(PlanID.NotIn(v...)) }
+func (q Query) PlanIDIsNull() Query                       { return q.Where(PlanID.IsNull()) }
+func (q Query) PlanIDIsNotNull() Query                    { return q.Where(PlanID.IsNotNull()) }
+func (q Query) PlanVersionEq(v int32) Query               { return q.Where(PlanVersion.Eq(v)) }
+func (q Query) PlanVersionNotEq(v int32) Query            { return q.Where(PlanVersion.NotEq(v)) }
+func (q Query) PlanVersionGt(v int32) Query               { return q.Where(PlanVersion.Gt(v)) }
+func (q Query) PlanVersionGte(v int32) Query              { return q.Where(PlanVersion.Gte(v)) }
+func (q Query) PlanVersionLt(v int32) Query               { return q.Where(PlanVersion.Lt(v)) }
+func (q Query) PlanVersionLte(v int32) Query              { return q.Where(PlanVersion.Lte(v)) }
+func (q Query) PlanVersionIn(v ...int32) Query            { return q.Where(PlanVersion.In(v...)) }
+func (q Query) PlanVersionNotIn(v ...int32) Query         { return q.Where(PlanVersion.NotIn(v...)) }
+func (q Query) PlanVersionIsNull() Query                  { return q.Where(PlanVersion.IsNull()) }
+func (q Query) PlanVersionIsNotNull() Query               { return q.Where(PlanVersion.IsNotNull()) }
+func (q Query) WindowStartEq(v time.Time) Query           { return q.Where(WindowStart.Eq(v)) }
+func (q Query) WindowStartNotEq(v time.Time) Query        { return q.Where(WindowStart.NotEq(v)) }
+func (q Query) WindowStartGt(v time.Time) Query           { return q.Where(WindowStart.Gt(v)) }
+func (q Query) WindowStartGte(v time.Time) Query          { return q.Where(WindowStart.Gte(v)) }
+func (q Query) WindowStartLt(v time.Time) Query           { return q.Where(WindowStart.Lt(v)) }
+func (q Query) WindowStartLte(v time.Time) Query          { return q.Where(WindowStart.Lte(v)) }
+func (q Query) WindowStartIsNull() Query                  { return q.Where(WindowStart.IsNull()) }
+func (q Query) WindowStartIsNotNull() Query               { return q.Where(WindowStart.IsNotNull()) }
+func (q Query) WindowEndEq(v time.Time) Query             { return q.Where(WindowEnd.Eq(v)) }
+func (q Query) WindowEndNotEq(v time.Time) Query          { return q.Where(WindowEnd.NotEq(v)) }
+func (q Query) WindowEndGt(v time.Time) Query             { return q.Where(WindowEnd.Gt(v)) }
+func (q Query) WindowEndGte(v time.Time) Query            { return q.Where(WindowEnd.Gte(v)) }
+func (q Query) WindowEndLt(v time.Time) Query             { return q.Where(WindowEnd.Lt(v)) }
+func (q Query) WindowEndLte(v time.Time) Query            { return q.Where(WindowEnd.Lte(v)) }
+func (q Query) WindowEndIsNull() Query                    { return q.Where(WindowEnd.IsNull()) }
+func (q Query) WindowEndIsNotNull() Query                 { return q.Where(WindowEnd.IsNotNull()) }
 
-const selectPrefix = `SELECT "id", "created_at", "updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo" FROM "db_maint_runs"`
+const selectPrefix = `SELECT "id", "created_at", "updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo", "plan_id", "plan_version", "window_start", "window_end" FROM "db_maint_runs"`
 const countPrefix = `SELECT count(*) FROM "db_maint_runs"`
 const existsPrefix = `SELECT 1 FROM "db_maint_runs"`
 const existsSuffix = ` LIMIT 1`
@@ -1004,6 +1081,10 @@ var orderTable = [nCols][4]string{
 	{"\"finished_at\"", "\"finished_at\" DESC", "\"finished_at\" ASC NULLS FIRST", "\"finished_at\" DESC NULLS LAST"},
 	{"\"options\"", "\"options\" DESC", "\"options\" ASC NULLS FIRST", "\"options\" DESC NULLS LAST"},
 	{"\"undo\"", "\"undo\" DESC", "\"undo\" ASC NULLS FIRST", "\"undo\" DESC NULLS LAST"},
+	{"\"plan_id\"", "\"plan_id\" DESC", "\"plan_id\" ASC NULLS FIRST", "\"plan_id\" DESC NULLS LAST"},
+	{"\"plan_version\"", "\"plan_version\" DESC", "\"plan_version\" ASC NULLS FIRST", "\"plan_version\" DESC NULLS LAST"},
+	{"\"window_start\"", "\"window_start\" DESC", "\"window_start\" ASC NULLS FIRST", "\"window_start\" DESC NULLS LAST"},
+	{"\"window_end\"", "\"window_end\" DESC", "\"window_end\" ASC NULLS FIRST", "\"window_end\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1033,6 +1114,10 @@ var identTable = [nCols]string{
 	"\"finished_at\"",
 	"\"options\"",
 	"\"undo\"",
+	"\"plan_id\"",
+	"\"plan_version\"",
+	"\"window_start\"",
+	"\"window_end\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1055,7 +1140,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [24][34]runtime.Frag{
+var fragTable = [28][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1342,6 +1427,46 @@ var fragTable = [24][34]runtime.Frag{
 		runtime.OpIsNotNull:       {A: "\"undo\" IS NOT NULL"},
 		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"undo\"::text, '') IN ('', 'null', '[]', '{}')"},
 	},
+	{ // plan_id
+		runtime.OpEq:        {A: "\"plan_id\" = $"},
+		runtime.OpNotEq:     {A: "\"plan_id\" <> $"},
+		runtime.OpIn:        {A: "\"plan_id\" = ANY($", B: ")"},
+		runtime.OpNotIn:     {A: "\"plan_id\" <> ALL($", B: ")"},
+		runtime.OpIsNull:    {A: "\"plan_id\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"plan_id\" IS NOT NULL"},
+	},
+	{ // plan_version
+		runtime.OpEq:        {A: "\"plan_version\" = $"},
+		runtime.OpNotEq:     {A: "\"plan_version\" <> $"},
+		runtime.OpGt:        {A: "\"plan_version\" > $"},
+		runtime.OpGte:       {A: "\"plan_version\" >= $"},
+		runtime.OpLt:        {A: "\"plan_version\" < $"},
+		runtime.OpLte:       {A: "\"plan_version\" <= $"},
+		runtime.OpIn:        {A: "\"plan_version\" = ANY($", B: ")"},
+		runtime.OpNotIn:     {A: "\"plan_version\" <> ALL($", B: ")"},
+		runtime.OpIsNull:    {A: "\"plan_version\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"plan_version\" IS NOT NULL"},
+	},
+	{ // window_start
+		runtime.OpEq:        {A: "\"window_start\" = $"},
+		runtime.OpNotEq:     {A: "\"window_start\" <> $"},
+		runtime.OpGt:        {A: "\"window_start\" > $"},
+		runtime.OpGte:       {A: "\"window_start\" >= $"},
+		runtime.OpLt:        {A: "\"window_start\" < $"},
+		runtime.OpLte:       {A: "\"window_start\" <= $"},
+		runtime.OpIsNull:    {A: "\"window_start\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"window_start\" IS NOT NULL"},
+	},
+	{ // window_end
+		runtime.OpEq:        {A: "\"window_end\" = $"},
+		runtime.OpNotEq:     {A: "\"window_end\" <> $"},
+		runtime.OpGt:        {A: "\"window_end\" > $"},
+		runtime.OpGte:       {A: "\"window_end\" >= $"},
+		runtime.OpLt:        {A: "\"window_end\" < $"},
+		runtime.OpLte:       {A: "\"window_end\" <= $"},
+		runtime.OpIsNull:    {A: "\"window_end\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"window_end\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1423,7 +1548,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"created_at\", \"updated_at\", \"database_id\", \"kind\", \"target\", \"statement\", \"weight\", \"state\", \"stage\", \"error\", \"requested_by\", \"request_id\", \"decided_by\", \"cancelled_by\", \"progress\", \"bytes_before\", \"bytes_after\", \"cleaned_up\", \"cleanup_error\", \"started_at\", \"finished_at\", \"options\", \"undo\" FROM \"db_maint_runs\""
+	distinctTail = ") \"id\", \"created_at\", \"updated_at\", \"database_id\", \"kind\", \"target\", \"statement\", \"weight\", \"state\", \"stage\", \"error\", \"requested_by\", \"request_id\", \"decided_by\", \"cancelled_by\", \"progress\", \"bytes_before\", \"bytes_after\", \"cleaned_up\", \"cleanup_error\", \"started_at\", \"finished_at\", \"options\", \"undo\", \"plan_id\", \"plan_version\", \"window_start\", \"window_end\" FROM \"db_maint_runs\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1631,6 +1756,22 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	r.FinishedAt = runtime.Nullable(rv[21], runtime.Timestamptz)
 	r.Options = runtime.JSON(runtime.JSONB(rv[22], sl))
 	r.Undo = runtime.NullJSON(rv[23], sl)
+	if b := rv[24]; b != nil && len(b) != 16 {
+		return runtime.ShapeErr("plan_id", "uuid", 16, b)
+	}
+	r.PlanID = runtime.Nullable(rv[24], runtime.UUID)
+	if b := rv[25]; b != nil && len(b) != 4 {
+		return runtime.ShapeErr("plan_version", "int4", 4, b)
+	}
+	r.PlanVersion = runtime.Nullable(rv[25], runtime.Int4)
+	if b := rv[26]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("window_start", "timestamptz", 8, b)
+	}
+	r.WindowStart = runtime.Nullable(rv[26], runtime.Timestamptz)
+	if b := rv[27]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("window_end", "timestamptz", 8, b)
+	}
+	r.WindowEnd = runtime.Nullable(rv[27], runtime.Timestamptz)
 	return nil
 }
 
@@ -1643,6 +1784,7 @@ type binder struct {
 	jsns   [2]runtime.JSON
 	anyRaw [3][][16]byte
 	anyStr [3][]string
+	anyI32 [3][]int32
 	anyI64 [3][]int64
 	limit  int64
 	offset int64
@@ -1663,6 +1805,7 @@ func putBinder(b *binder) {
 	clear(b.strs[:])
 	clear(b.anyRaw[:])
 	clear(b.anyStr[:])
+	clear(b.anyI32[:])
 	clear(b.anyI64[:])
 	binders.Put(b)
 }
@@ -1671,7 +1814,7 @@ func putBinder(b *binder) {
 // own copies. Count and Exists stop here: they have no LIMIT or OFFSET.
 func (q Query) bindPreds(b *binder) []any {
 	v := b.vals[:0]
-	var ns, nn, nr, ntm, njs, nar, nas, nai64 uint8
+	var ns, nn, nr, ntm, njs, nar, nas, nai32, nai64 uint8
 	for i := uint8(0); i < q.nt; i++ {
 		t := q.toks[i]
 		// A predicate's value or a keyset cursor's: both use the arenas.
@@ -1683,25 +1826,27 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 0, 3, 12:
+			case 0, 3, 12, 24:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
 			case 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 18, 19, 22, 23:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 16, 17:
 				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
+			case 25:
+				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
 			}
 			continue
 		}
 		switch t.Col() {
-		case 0, 3, 12:
+		case 0, 3, 12, 24:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 1, 2, 20, 21:
+		case 1, 2, 20, 21, 26, 27:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 4, 6, 7, 8, 9, 10, 11, 13, 14, 19:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 5, 15, 18, 22, 23:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
-		case 16, 17:
+		case 16, 17, 25:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
 		}
 	}
@@ -1910,7 +2055,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "db_maint_runs" ("id", "created_at", "updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING "id", "created_at", "updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo"`
+const insertSQL = `INSERT INTO "db_maint_runs" ("id", "created_at", "updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo", "plan_id", "plan_version", "window_start", "window_end") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) RETURNING "id", "created_at", "updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo", "plan_id", "plan_version", "window_start", "window_end"`
 
 const updatePrefix = `UPDATE "db_maint_runs" SET `
 const deletePrefix = `DELETE FROM "db_maint_runs"`
@@ -1940,9 +2085,13 @@ const (
 	dFinishedAt   uint64 = 1 << 19
 	dOptions      uint64 = 1 << 20
 	dUndo         uint64 = 1 << 21
+	dPlanID       uint64 = 1 << 22
+	dPlanVersion  uint64 = 1 << 23
+	dWindowStart  uint64 = 1 << 24
+	dWindowEnd    uint64 = 1 << 25
 )
 
-const nUpdatable = 22
+const nUpdatable = 26
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1968,6 +2117,10 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"finished_at\" = $", B: ""},   // finished_at
 	{A: "\"options\" = $", B: ""},       // options
 	{A: "\"undo\" = $", B: ""},          // undo
+	{A: "\"plan_id\" = $", B: ""},       // plan_id
+	{A: "\"plan_version\" = $", B: ""},  // plan_version
+	{A: "\"window_start\" = $", B: ""},  // window_start
+	{A: "\"window_end\" = $", B: ""},    // window_end
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1996,6 +2149,10 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"finished_at\" = now()", B: ""}, // finished_at = the database's clock
 	{},                                    // options has no server-side form
 	{},                                    // undo has no server-side form
+	{},                                    // plan_id has no server-side form
+	{A: "\"plan_version\" = \"plan_version\" + 1", B: ""}, // plan_version = its own value plus one
+	{A: "\"window_start\" = now()", B: ""},                // window_start = the database's clock
+	{A: "\"window_end\" = now()", B: ""},                  // window_end = the database's clock
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2026,6 +2183,10 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // finished_at cannot be added to
 	{}, // options cannot be added to
 	{}, // undo cannot be added to
+	{}, // plan_id cannot be added to
+	{}, // plan_version cannot be added to
+	{}, // window_start cannot be added to
+	{}, // window_end cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2061,9 +2222,13 @@ const (
 	iFinishedAt   uint64 = 1 << 21
 	iOptions      uint64 = 1 << 22
 	iUndo         uint64 = 1 << 23
+	iPlanID       uint64 = 1 << 24
+	iPlanVersion  uint64 = 1 << 25
+	iWindowStart  uint64 = 1 << 26
+	iWindowEnd    uint64 = 1 << 27
 )
 
-const nInsertable = 24
+const nInsertable = 28
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2091,6 +2256,10 @@ var insCols = [nInsertable]string{
 	"\"finished_at\"",
 	"\"options\"",
 	"\"undo\"",
+	"\"plan_id\"",
+	"\"plan_version\"",
+	"\"window_start\"",
+	"\"window_end\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2099,7 +2268,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"db_maint_runs\""
-const insReturning = " RETURNING \"id\", \"created_at\", \"updated_at\", \"database_id\", \"kind\", \"target\", \"statement\", \"weight\", \"state\", \"stage\", \"error\", \"requested_by\", \"request_id\", \"decided_by\", \"cancelled_by\", \"progress\", \"bytes_before\", \"bytes_after\", \"cleaned_up\", \"cleanup_error\", \"started_at\", \"finished_at\", \"options\", \"undo\""
+const insReturning = " RETURNING \"id\", \"created_at\", \"updated_at\", \"database_id\", \"kind\", \"target\", \"statement\", \"weight\", \"state\", \"stage\", \"error\", \"requested_by\", \"request_id\", \"decided_by\", \"cancelled_by\", \"progress\", \"bytes_before\", \"bytes_after\", \"cleaned_up\", \"cleanup_error\", \"started_at\", \"finished_at\", \"options\", \"undo\", \"plan_id\", \"plan_version\", \"window_start\", \"window_end\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2118,7 +2287,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"created_at\", \"updated_at\", \"database_id\", \"kind\", \"target\", \"statement\", \"weight\", \"state\", \"stage\", \"error\", \"requested_by\", \"request_id\", \"decided_by\", \"cancelled_by\", \"progress\", \"bytes_before\", \"bytes_after\", \"cleaned_up\", \"cleanup_error\", \"started_at\", \"finished_at\", \"options\", \"undo\""
+const updReturning = " RETURNING \"id\", \"created_at\", \"updated_at\", \"database_id\", \"kind\", \"target\", \"statement\", \"weight\", \"state\", \"stage\", \"error\", \"requested_by\", \"request_id\", \"decided_by\", \"cancelled_by\", \"progress\", \"bytes_before\", \"bytes_after\", \"cleaned_up\", \"cleanup_error\", \"started_at\", \"finished_at\", \"options\", \"undo\", \"plan_id\", \"plan_version\", \"window_start\", \"window_end\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2411,6 +2580,80 @@ func (m *Mut) SetUndoNull() {
 	m.expr &^= dUndo
 }
 
+func (m *Mut) SetPlanID(v [16]byte) {
+	m.row.PlanID = runtime.Null[[16]byte]{V: v, Valid: true}
+	m.dirty |= dPlanID
+	m.expr &^= dPlanID
+}
+
+// SetPlanIDNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetPlanIDNull() {
+	m.row.PlanID = runtime.Null[[16]byte]{}
+	m.dirty |= dPlanID
+	m.expr &^= dPlanID
+}
+
+func (m *Mut) SetPlanVersion(v int32) {
+	m.row.PlanVersion = runtime.Null[int32]{V: v, Valid: true}
+	m.dirty |= dPlanVersion
+	m.expr &^= dPlanVersion
+}
+
+// IncPlanVersion adds one to the column's own value, in the database.
+func (m *Mut) IncPlanVersion() {
+	m.expr |= dPlanVersion
+	m.dirty &^= dPlanVersion
+}
+
+// SetPlanVersionNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetPlanVersionNull() {
+	m.row.PlanVersion = runtime.Null[int32]{}
+	m.dirty |= dPlanVersion
+	m.expr &^= dPlanVersion
+}
+
+func (m *Mut) SetWindowStart(v time.Time) {
+	m.row.WindowStart = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dWindowStart
+	m.expr &^= dWindowStart
+}
+
+// SetWindowStartNow assigns the database's clock, not this process's.
+func (m *Mut) SetWindowStartNow() {
+	m.expr |= dWindowStart
+	m.dirty &^= dWindowStart
+}
+
+// SetWindowStartNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetWindowStartNull() {
+	m.row.WindowStart = runtime.Null[time.Time]{}
+	m.dirty |= dWindowStart
+	m.expr &^= dWindowStart
+}
+
+func (m *Mut) SetWindowEnd(v time.Time) {
+	m.row.WindowEnd = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dWindowEnd
+	m.expr &^= dWindowEnd
+}
+
+// SetWindowEndNow assigns the database's clock, not this process's.
+func (m *Mut) SetWindowEndNow() {
+	m.expr |= dWindowEnd
+	m.dirty &^= dWindowEnd
+}
+
+// SetWindowEndNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetWindowEndNull() {
+	m.row.WindowEnd = runtime.Null[time.Time]{}
+	m.dirty |= dWindowEnd
+	m.expr &^= dWindowEnd
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2490,6 +2733,14 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.Options.OrNull())
 		case 23:
 			args = append(args, n.row.Undo.Arg())
+		case 24:
+			args = append(args, n.row.PlanID.Arg())
+		case 25:
+			args = append(args, n.row.PlanVersion.Arg())
+		case 26:
+			args = append(args, n.row.WindowStart.Arg())
+		case 27:
+			args = append(args, n.row.WindowEnd.Arg())
 		}
 	}
 	return args
@@ -2684,6 +2935,54 @@ func (n *Ins) SetUndoNull() {
 	n.set |= iUndo
 }
 
+func (n *Ins) SetPlanID(v [16]byte) {
+	n.row.PlanID = runtime.Null[[16]byte]{V: v, Valid: true}
+	n.set |= iPlanID
+}
+
+// SetPlanIDNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetPlanIDNull() {
+	n.row.PlanID = runtime.Null[[16]byte]{}
+	n.set |= iPlanID
+}
+
+func (n *Ins) SetPlanVersion(v int32) {
+	n.row.PlanVersion = runtime.Null[int32]{V: v, Valid: true}
+	n.set |= iPlanVersion
+}
+
+// SetPlanVersionNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetPlanVersionNull() {
+	n.row.PlanVersion = runtime.Null[int32]{}
+	n.set |= iPlanVersion
+}
+
+func (n *Ins) SetWindowStart(v time.Time) {
+	n.row.WindowStart = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iWindowStart
+}
+
+// SetWindowStartNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetWindowStartNull() {
+	n.row.WindowStart = runtime.Null[time.Time]{}
+	n.set |= iWindowStart
+}
+
+func (n *Ins) SetWindowEnd(v time.Time) {
+	n.row.WindowEnd = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iWindowEnd
+}
+
+// SetWindowEndNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetWindowEndNull() {
+	n.row.WindowEnd = runtime.Null[time.Time]{}
+	n.set |= iWindowEnd
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2720,7 +3019,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 22)
+	set := make([]string, 0, 26)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2733,13 +3032,13 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [2][]uint8{
-	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
-	{2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
+	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27},
+	{2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27},
 }
 
 var assignNames = [2][]string{
-	{"updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo"},
-	{"updated_at", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo"},
+	{"updated_at", "database_id", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo", "plan_id", "plan_version", "window_start", "window_end"},
+	{"updated_at", "kind", "target", "statement", "weight", "state", "stage", "error", "requested_by", "request_id", "decided_by", "cancelled_by", "progress", "bytes_before", "bytes_after", "cleaned_up", "cleanup_error", "started_at", "finished_at", "options", "undo", "plan_id", "plan_version", "window_start", "window_end"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2822,6 +3121,10 @@ var assignFor = map[string]string{
 	"finished_at":   "\"finished_at\" = EXCLUDED.\"finished_at\"",
 	"options":       "\"options\" = EXCLUDED.\"options\"",
 	"undo":          "\"undo\" = EXCLUDED.\"undo\"",
+	"plan_id":       "\"plan_id\" = EXCLUDED.\"plan_id\"",
+	"plan_version":  "\"plan_version\" = EXCLUDED.\"plan_version\"",
+	"window_start":  "\"window_start\" = EXCLUDED.\"window_start\"",
+	"window_end":    "\"window_end\" = EXCLUDED.\"window_end\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2909,7 +3212,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0xffffff}
+		n := Ins{row: *r, set: 0xfffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2922,7 +3225,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 24)
+	args := make([]any, 0, 28)
 	args = append(args, r.ID)
 	args = append(args, r.CreatedAt)
 	args = append(args, r.UpdatedAt)
@@ -2947,6 +3250,10 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.FinishedAt.Arg())
 	args = append(args, r.Options.OrNull())
 	args = append(args, r.Undo.Arg())
+	args = append(args, r.PlanID.Arg())
+	args = append(args, r.PlanVersion.Arg())
+	args = append(args, r.WindowStart.Arg())
+	args = append(args, r.WindowEnd.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2997,13 +3304,17 @@ var copyCols = []string{
 	"finished_at",
 	"options",
 	"undo",
+	"plan_id",
+	"plan_version",
+	"window_start",
+	"window_end",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [24]any
+	buf  [28]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3039,6 +3350,10 @@ func (s *rowSource) Values() []any {
 	s.buf[21] = r.FinishedAt.Ptr()
 	s.buf[22] = &r.Options
 	s.buf[23] = r.Undo.Ptr()
+	s.buf[24] = r.PlanID.Ptr()
+	s.buf[25] = r.PlanVersion.Ptr()
+	s.buf[26] = r.WindowStart.Ptr()
+	s.buf[27] = r.WindowEnd.Ptr()
 	return s.buf[:]
 }
 
@@ -3059,7 +3374,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 24)
+	args := make([]any, 0, 28)
 	args = append(args, r.ID)
 	args = append(args, r.CreatedAt)
 	args = append(args, r.UpdatedAt)
@@ -3084,6 +3399,10 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.FinishedAt.Arg())
 	args = append(args, r.Options.OrNull())
 	args = append(args, r.Undo.Arg())
+	args = append(args, r.PlanID.Arg())
+	args = append(args, r.PlanVersion.Arg())
+	args = append(args, r.WindowStart.Arg())
+	args = append(args, r.WindowEnd.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3367,6 +3686,14 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.Options.OrNull())
 		case 21:
 			args = append(args, m.row.Undo.Arg())
+		case 22:
+			args = append(args, m.row.PlanID.Arg())
+		case 23:
+			args = append(args, m.row.PlanVersion.Arg())
+		case 24:
+			args = append(args, m.row.WindowStart.Arg())
+		case 25:
+			args = append(args, m.row.WindowEnd.Arg())
 		}
 	}
 	return args

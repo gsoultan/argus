@@ -1065,6 +1065,27 @@ func _assertDatabaseStatementItemShape(m m0.DatabaseStatementItem) {
 	}
 }
 
+// _assertDbMaintPlanShape fails to compile if m0.DbMaintPlan gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDbMaintPlanShape(m m0.DbMaintPlan) {
+	type shape m0.DbMaintPlan
+	_ = shape{
+		m.Model,
+		m.Database,
+		m.Name,
+		m.Version,
+		m.Enabled,
+		m.WindowDays,
+		m.WindowStart,
+		m.WindowLen,
+		m.Work,
+		m.Pending,
+		m.RequestID,
+		m.ChangedBy,
+		m.ApprovedBy,
+	}
+}
+
 // _assertDbMaintRunShape fails to compile if m0.DbMaintRun gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertDbMaintRunShape(m m0.DbMaintRun) {
@@ -1092,6 +1113,10 @@ func _assertDbMaintRunShape(m m0.DbMaintRun) {
 		m.FinishedAt,
 		m.Options,
 		m.Undo,
+		m.Plan,
+		m.PlanVersion,
+		m.WindowStart,
+		m.WindowEnd,
 	}
 }
 

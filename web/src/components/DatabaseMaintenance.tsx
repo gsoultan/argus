@@ -1,18 +1,20 @@
 import { useState } from 'react'
 import {
-  Alert, Anchor, Badge, Box, Button, Checkbox, Code, Drawer, Group, Loader, Modal, Paper, Progress, SegmentedControl, Select, SimpleGrid, Stack, Table, Tabs,
-  Text, Textarea, TextInput,
+  Alert, Anchor, Badge, Box, Button, Checkbox, Code, Drawer, Group, Loader, Modal, Paper, Progress, SegmentedControl, Select, SimpleGrid, Stack, Switch, Table,
+  Tabs, Text, Textarea, TextInput,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
-import { IconArrowBackUp, IconLock, IconRefresh, IconTool } from '@tabler/icons-react'
+import { IconArrowBackUp, IconCalendarTime, IconLock, IconPlus, IconRefresh, IconTool } from '@tabler/icons-react'
 import { AloneOr } from '~/components/ApproveOwn'
-import { bytes, relTime } from '~/components/primitives'
+import { DayPicker, START_TIMES } from '~/components/PackageUpdateSettings'
+import { absTime, bytes, relTime } from '~/components/primitives'
 import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  AUTOVACUUM_OPTIONS, KIND_WORDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, isActive, maintenanceQuery, optionWords,
-  progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor, useCancelMaint, useRunMaint, useSurveyMaint,
-  type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintRun, type MaintTarget, type MaintView,
+  AUTOVACUUM_OPTIONS, KIND_WORDS, PLAN_RULES, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
+  maintenanceQuery, optionWords, planChangeRefusal, planRefusal, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
+  useCancelMaint, useDeletePlan, useRunMaint, useSavePlan, useSurveyMaint, windowWords,
+  type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintPlan, type MaintPlanSpec, type MaintRun, type MaintTarget, type MaintView,
 } from '~/lib/maintApi'
 import { FS, INK } from '~/theme'
 import type { Database, DBLevel } from '~/types/domain'
@@ -22,7 +24,7 @@ const MONO = { input: { fontFamily: 'var(--mantine-font-family-monospace)' } }
 /** What a Run button hands the form: Performance's finding or a Due item. */
 export interface MaintSeed { kind: MaintKindName; target: MaintTarget; options?: Record<string, string> }
 
-type MaintTab = 'due' | 'running' | 'history'
+type MaintTab = 'due' | 'running' | 'plans' | 'history'
 
 /*
 Maintenance on a Postgres database (internal/control/maint_runs.go): one
@@ -45,9 +47,10 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
   const refusal = runRefusal(level, data)
   const runs = data?.runs ?? []
   const due = data?.due ?? []
-  const active = runs.filter((r) => isActive(r) || r.state === 'waiting')
-  const history = runs.filter((r) => !isActive(r) && r.state !== 'waiting')
-  const tab: MaintTab = picked ?? (active.length > 0 ? 'running' : 'due')
+  const active = runs.filter(isOpen)
+  const history = runs.filter((r) => !isOpen(r))
+  // It opens on a run going now; one waiting for approval or a window can wait.
+  const tab: MaintTab = picked ?? (runs.some(isActive) ? 'running' : 'due')
   const open = runs.find((r) => r.id === openId)
   const formSeed = fromDue ?? seed ?? undefined
   const asked = asking || Boolean(formSeed)
@@ -71,6 +74,7 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
           <Tabs.List mb="sm">
             <Tabs.Tab value="due">Due{due.length > 0 ? ` (${due.length})` : ''}</Tabs.Tab>
             <Tabs.Tab value="running">Running{active.length > 0 ? ` (${active.length})` : ''}</Tabs.Tab>
+            <Tabs.Tab value="plans">Plans{(data?.plans.length ?? 0) > 0 ? ` (${data!.plans.length})` : ''}</Tabs.Tab>
             <Tabs.Tab value="history">History</Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="due">
@@ -81,6 +85,9 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
               ? <Text size={FS.meta} c="dimmed">Nothing runs or waits on {database.dbname} now.</Text>
               : <RunTable runs={active} narrow={Boolean(narrow)} onOpen={setOpenId} />}
           </Tabs.Panel>
+          <Tabs.Panel value="plans">
+            {data && <PlansTab database={database} view={data} level={level} narrow={Boolean(narrow)} />}
+          </Tabs.Panel>
           <Tabs.Panel value="history">
             {history.length === 0
               ? <Text size={FS.meta} c="dimmed">No maintenance was run on {database.dbname} from Argus yet.</Text>
@@ -89,7 +96,8 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
         </Tabs>
       )}
       {asked && data && (
-        <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds} seed={formSeed} refusal={refusal} onClose={close}
+        <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds} seed={formSeed} refusal={refusal}
+          nextWindow={data.nextWindow} onClose={close}
           onStarted={started} />
       )}
       {open && (
@@ -216,15 +224,18 @@ function StateBadge({ r }: { r: MaintRun }) {
 }
 
 function rowWords(r: MaintRun): string {
+  if (r.state === 'scheduled') return r.windowStart ? `starts in the window ${relTime(r.windowStart)}` : 'waits for the next window'
   if (r.state === 'running') return r.progress?.waiting ? `waiting for ${r.progress.waiting}` : progressWords(r.progress)
   if (r.state === 'done') return savedWords(r, bytes) ?? (r.finishedAt ? `finished ${relTime(r.finishedAt)}` : '')
   if (r.state === 'cancelled' && r.cleanedUp.length > 0) return `dropped what it left: ${r.cleanedUp.join(', ')}`
   return r.error ?? ''
 }
 
-function RunForm({ database, kinds, seed, refusal, onClose, onStarted }: {
-  database: Database; kinds: MaintKind[]; seed?: MaintSeed; refusal: string | null; onClose: () => void; onStarted: (r: MaintRun) => void
+function RunForm({ database, kinds, seed, refusal, nextWindow, onClose, onStarted }: {
+  database: Database; kinds: MaintKind[]; seed?: MaintSeed; refusal: string | null; nextWindow?: string; onClose: () => void
+  onStarted: (r: MaintRun) => void
 }) {
+  const [when, setWhen] = useState<'now' | 'window'>('now')
   const run = useRunMaint()
   const [kind, setKind] = useState<MaintKindName>(seed?.kind ?? 'pg.analyze')
   const [typed, setTyped] = useState<Record<string, string>>(seed?.options ?? {})
@@ -245,8 +256,10 @@ function RunForm({ database, kinds, seed, refusal, onClose, onStarted }: {
     if (!target || !ready) return
     try {
       const r = await run.mutateAsync({ id: database.id, kind, target, ...(settings?.options ? { options: settings.options } : {}),
-        reason: reason.trim() || undefined })
-      if (r.state === 'waiting') notifyOk('Sent to approvers', `Nothing runs on ${database.dbname} until someone else approves it in Approvals.`)
+        reason: reason.trim() || undefined, ...(when === 'window' ? { when } : {}) })
+      if (r.state === 'scheduled') notifyOk('Sent to the next window', `It starts ${relTime(r.windowStart ?? null)}, before the plans’ own work.`)
+      else if (r.state === 'waiting' && when === 'window') notifyOk('Sent to approvers', 'Once approved, it waits for the next window.')
+      else if (r.state === 'waiting') notifyOk('Sent to approvers', `Nothing runs on ${database.dbname} until someone else approves it in Approvals.`)
       else notifyOk('Started', r.statement)
       onStarted(r)
     } catch (err) {
@@ -307,15 +320,173 @@ function RunForm({ database, kinds, seed, refusal, onClose, onStarted }: {
             </Alert>
           </>
         )}
-        {refusal && <Alert color="slate" variant="light" p="xs"><Text size={FS.meta}>{refusal}.</Text></Alert>}
+        {nextWindow && (
+          <Box>
+            <SegmentedControl size="xs" value={when} onChange={(v) => setWhen(v as 'now' | 'window')} w="fit-content"
+              data={[{ value: 'now', label: 'Run now' }, { value: 'window', label: 'In the next window' }]} aria-label="When" />
+            {when === 'window' && (
+              <Text size={FS.micro} c="dimmed" mt={4}>
+                The next window opens {relTime(nextWindow)} ({absTime(nextWindow)}). It runs first in it, and is cancelled if the window closes first.
+              </Text>
+            )}
+          </Box>
+        )}
+        {refusal && when === 'now' && <Alert color="slate" variant="light" p="xs"><Text size={FS.meta}>{refusal}.</Text></Alert>}
         <Group justify="space-between">
           <Group gap="xs">
-            <Button onClick={() => void submit()} loading={run.isPending} disabled={!ready || Boolean(refusal)}>
-              {k?.approval ? 'Ask to run' : 'Run now'}
+            <Button onClick={() => void submit()} loading={run.isPending} disabled={!ready || (Boolean(refusal) && when === 'now')}>
+              {k?.approval ? 'Ask to run' : when === 'window' ? 'Send to the window' : 'Run now'}
             </Button>
             <Button variant="default" onClick={onClose}>Cancel</Button>
           </Group>
           {k?.approval && <Text size={FS.micro} c="dimmed"><AloneOr kind="requests" what="the run">Approvers · 120 min to decide</AloneOr></Text>}
+        </Group>
+      </Stack>
+    </Modal>
+  )
+}
+
+/** The database's plans, when their windows next open, and changing them. */
+function PlansTab({ database, view, level, narrow }: { database: Database; view: MaintView; level?: DBLevel; narrow: boolean }) {
+  const [editing, setEditing] = useState<MaintPlan | 'new' | null>(null)
+  const remove = useDeletePlan()
+  const save = useSavePlan()
+  const cannot = planChangeRefusal(level)
+  const wait = changesWait(view)
+  const drop = async (p: MaintPlan) => {
+    try {
+      await remove.mutateAsync({ id: database.id, plan: p.id })
+      notifyOk('Plan deleted', `${p.name} starts nothing more. What it ran stays in History.`)
+    } catch (err) {
+      notifyError('Not deleted', err)
+    }
+  }
+  const turnOff = async (p: MaintPlan) => {
+    try {
+      await save.mutateAsync({ id: database.id, plan: p.id, spec: { ...specOf(p), enabled: false } })
+      notifyOk('Plan turned off', `${p.name} starts nothing until it is turned on again.`)
+    } catch (err) {
+      notifyError('Not turned off', err)
+    }
+  }
+  return (
+    <Stack gap="sm" data-testid="maint-plans">
+      <Group justify="space-between" wrap="nowrap" gap="sm" align="flex-start">
+        <Text size={FS.micro} c="dimmed" maw={640}>
+          A plan runs the fixes of the Due items it takes on by itself, one at a time, inside its window on {database.hostname}’s clock
+          {view.nextWindow ? `; the next window opens ${relTime(view.nextWindow)}` : ''}. Saving a plan is its approval
+          {wait ? `; on ${database.dbname} a change waits for someone else, but turning one off never does` : ''}. Nothing that locks a table runs from a plan.
+        </Text>
+        <Button size="compact-xs" variant="light" leftSection={<IconPlus size={12} />} disabled={Boolean(cannot)} title={cannot ?? undefined}
+          onClick={() => setEditing('new')} style={{ flexShrink: 0 }}>
+          New plan
+        </Button>
+      </Group>
+      {view.plans.length === 0 && <Text size={FS.meta} c="dimmed">No plans on {database.dbname} yet. Due work waits for someone to run it.</Text>}
+      {view.plans.map((p) => (
+        <Paper key={p.id} withBorder p="sm" radius="md" data-testid="maint-plan">
+          <Group gap={6} wrap="wrap" align="center">
+            <Text size={FS.body} fw={650} style={{ overflowWrap: 'anywhere' }}>{p.name}</Text>
+            <Badge size="sm" variant="light" radius="sm" color={p.version === 0 ? 'amber' : p.enabled ? 'teal' : 'slate'}>
+              {p.version === 0 ? 'waiting for approval' : p.enabled ? (p.inWindow ? 'in its window' : 'on') : 'off'}
+            </Badge>
+            {p.version > 0 && <Text size={FS.micro} c="dimmed">version {p.version}{p.approvedBy ? `, approved by ${p.approvedBy}` : `, by ${p.changedBy}`}</Text>}
+          </Group>
+          <Text size={FS.meta} mt={4}>{windowWords(p)}{p.enabled && p.nextWindow && !p.inWindow ? ` · opens ${relTime(p.nextWindow)}` : ''}</Text>
+          <Box component="ul" m={0} mt={4} pl={18} style={{ listStyle: 'disc' }}>
+            {p.work.map((w) => <Text key={w.rule} component="li" size={FS.meta} c="dimmed">{PLAN_RULES.find((x) => x.rule === w.rule)?.label ?? w.rule}</Text>)}
+          </Box>
+          {p.pending && p.version > 0 && (
+            <Alert color="amber" variant="light" p="xs" mt={6} icon={<IconLock size={14} />}>
+              <Text size={FS.meta}>
+                A change by {p.pending.by} waits for approval in <Anchor href="/approvals" size={FS.meta}>Approvals</Anchor>: {windowWords(p.pending)},
+                {' '}{p.pending.work.map((w) => PLAN_RULES.find((x) => x.rule === w.rule)?.label.toLowerCase()).join(', ')}
+                {p.pending.enabled ? '' : ', off'}. Version {p.version} goes on until it is decided.
+              </Text>
+            </Alert>
+          )}
+          {!cannot && (
+            <Group gap="xs" mt={8}>
+              <Button size="compact-xs" variant="default" disabled={Boolean(p.pending)} title={p.pending ? 'A change already waits for approval' : undefined}
+                onClick={() => setEditing(p)}>Edit</Button>
+              {p.enabled && p.version > 0 && (
+                <Button size="compact-xs" variant="default" disabled={Boolean(p.pending)} loading={save.isPending} onClick={() => void turnOff(p)}>Turn off</Button>
+              )}
+              <Button size="compact-xs" variant="subtle" color="rose" loading={remove.isPending} onClick={() => void drop(p)}>Delete</Button>
+            </Group>
+          )}
+        </Paper>
+      ))}
+      {editing && (
+        <PlanForm database={database} plan={editing === 'new' ? undefined : editing} wait={wait} narrow={narrow} onClose={() => setEditing(null)} />
+      )}
+    </Stack>
+  )
+}
+
+const specOf = (p: MaintPlanSpec): MaintPlanSpec =>
+  ({ name: p.name, enabled: p.enabled, windowDays: p.windowDays, windowStart: p.windowStart, windowLen: p.windowLen, work: p.work })
+
+const NEW_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowDays: [0], windowStart: 120, windowLen: 180,
+  work: [{ rule: 'stale-stats' }, { rule: 'dead-rows' }, { rule: 'wraparound' }] }
+
+function PlanForm({ database, plan, wait, narrow, onClose }: {
+  database: Database; plan?: MaintPlan; wait: boolean; narrow: boolean; onClose: () => void
+}) {
+  const save = useSavePlan()
+  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : NEW_PLAN)
+  const [reason, setReason] = useState('')
+  const set = (p: Partial<MaintPlanSpec>) => setSpec((s) => ({ ...s, ...p }))
+  const refusal = planRefusal(spec)
+  // Turning a plan off never waits; anything else does where changes do.
+  const waits = wait && !(plan && !spec.enabled && JSON.stringify({ ...specOf(plan), enabled: false }) === JSON.stringify(spec))
+  const submit = async () => {
+    try {
+      const out = await save.mutateAsync({ id: database.id, plan: plan?.id, spec, reason: reason.trim() || undefined })
+      if (out.pending) notifyOk('Sent to approvers', `Nothing changes on ${database.dbname} until someone else approves it in Approvals.`)
+      else notifyOk(plan ? 'Plan saved' : 'Plan added', `${out.name}, version ${out.version}: ${windowWords(out)}.`)
+      onClose()
+    } catch (err) {
+      notifyError('Not saved', err)
+    }
+  }
+  const rules = new Set(spec.work.map((w) => w.rule))
+  return (
+    <Modal opened onClose={onClose} title={plan ? `Edit ${plan.name}` : `New maintenance plan on ${database.dbname}`} centered size="lg"
+      fullScreen={narrow}>
+      <Stack gap="sm">
+        <TextInput label="Name" value={spec.name} maxLength={80} onChange={(e) => set({ name: e.currentTarget.value })} />
+        <DayPicker label="Window days" days={spec.windowDays} canEdit onChange={(windowDays) => set({ windowDays })} />
+        <Group grow align="flex-start">
+          <Select label="Starts (server time)" allowDeselect={false} data={START_TIMES} value={String(spec.windowStart - (spec.windowStart % 30))}
+            onChange={(v) => v && set({ windowStart: Number(v) })} />
+          <Select label="Lasts" allowDeselect={false} value={String(spec.windowLen)} onChange={(v) => v && set({ windowLen: Number(v) })}
+            data={[30, 60, 120, 180, 240, 360, 480, 720].map((m) => ({ value: String(m), label: m < 60 ? `${m} minutes` : `${m / 60} hour${m === 60 ? '' : 's'}` }))} />
+        </Group>
+        <Text size={FS.micro} c="dimmed">{windowWords(spec)}. A run still going when the window closes is cancelled, and a run starts only with 10 minutes of the window left.</Text>
+        <Checkbox.Group label="What it does" value={[...rules]} onChange={(v) => set({ work: PLAN_RULES.filter((r) => v.includes(r.rule)).map((r) => ({ rule: r.rule })) })}>
+          <Stack gap={6} mt={4}>
+            {PLAN_RULES.map((r) => <Checkbox key={r.rule} value={r.rule} label={r.label} description={r.what} size="xs" />)}
+          </Stack>
+        </Checkbox.Group>
+        <Switch label="On" description="Off keeps the plan but starts nothing." checked={spec.enabled} onChange={(e) => set({ enabled: e.currentTarget.checked })} size="sm" />
+        {waits && (
+          <>
+            <Textarea label="Why (approvers see this)" value={reason} onChange={(e) => setReason(e.currentTarget.value)} autosize minRows={2} maxLength={500} />
+            <Alert color="amber" variant="light" p="xs" icon={<IconLock size={14} />}>
+              <Text size={FS.meta}>
+                Needs an approver: changes to {database.dbname} wait for someone else. {plan ? `Version ${plan.version} goes on until it is decided.` : 'The plan starts nothing until it is approved.'}
+              </Text>
+            </Alert>
+          </>
+        )}
+        {refusal && <Text size={FS.micro} c={INK.denied}>{refusal}.</Text>}
+        <Group justify="space-between">
+          <Group gap="xs">
+            <Button onClick={() => void submit()} loading={save.isPending} disabled={Boolean(refusal)}>{waits ? 'Ask to save' : 'Save plan'}</Button>
+            <Button variant="default" onClick={onClose}>Cancel</Button>
+          </Group>
+          {waits && <Text size={FS.micro} c="dimmed"><AloneOr kind="requests" what="the plan">Approvers · 120 min to decide</AloneOr></Text>}
         </Group>
       </Stack>
     </Modal>
@@ -349,12 +520,13 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
     }
   }
   const frac = progressFraction(r.progress)
-  const canStop = level === 'dba' && (r.state === 'running' || r.state === 'queued' || r.state === 'waiting')
+  const canStop = level === 'dba' && (r.state === 'running' || r.state === 'queued' || r.state === 'waiting' || r.state === 'scheduled')
   const stop = async () => {
     try {
       await cancel.mutateAsync({ id: database.id, run: r.id })
-      notifyOk(r.state === 'waiting' ? 'Withdrawn' : 'Stopping', r.state === 'waiting'
-        ? 'The request was taken back; nothing ran.'
+      const before = r.state === 'waiting' || r.state === 'scheduled'
+      notifyOk(before ? 'Withdrawn' : 'Stopping', before
+        ? 'Taken back; nothing ran.'
         : 'Postgres is told to cancel the statement; a stopped rebuild’s leftovers are dropped.')
     } catch (err) {
       notifyError('Not stopped', err)
@@ -387,6 +559,14 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
             {r.progress?.pid && <Text size={FS.micro} c="dimmed">Backend {r.progress.pid}, application_name argus-maint:{r.id.slice(0, 8)}…</Text>}
           </Box>
         )}
+        {r.state === 'scheduled' && (
+          <Alert color="violet" variant="light" p="xs" icon={<IconCalendarTime size={14} />}>
+            <Text size={FS.meta}>
+              Waits for the maintenance window that opens {relTime(r.windowStart ?? null)}{r.windowStart ? ` (${absTime(r.windowStart)})` : ''}. It runs
+              first in it, and is cancelled if the window closes before it ends.
+            </Text>
+          </Alert>
+        )}
         {r.state === 'waiting' && (
           <Alert color="amber" variant="light" p="xs" icon={<IconLock size={14} />}>
             <Text size={FS.meta}>Waiting for someone else to approve it in <Anchor href="/approvals" size={FS.meta}>Approvals</Anchor>. Nothing runs until then.</Text>
@@ -399,7 +579,8 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
         )}
         {r.cleanupError && <Text size={FS.meta} c={INK.denied}>Could not drop what it left: {r.cleanupError}</Text>}
         <Stack gap={2}>
-          <Text size={FS.micro} c="dimmed">Asked by {r.requestedBy} · {relTime(r.createdAt)}</Text>
+          <Text size={FS.micro} c="dimmed">{r.planId || r.requestedBy.startsWith('plan ') ? 'Started by' : 'Asked by'} {r.requestedBy} · {relTime(r.createdAt)}</Text>
+          {r.windowEnd && r.state !== 'scheduled' && <Text size={FS.micro} c="dimmed">In the window that closed or closes {relTime(r.windowEnd)}</Text>}
           {r.decidedBy && <Text size={FS.micro} c="dimmed">Decided by {r.decidedBy}</Text>}
           {r.cancelledBy && <Text size={FS.micro} c="dimmed">Cancelled by {r.cancelledBy}</Text>}
           {r.startedAt && <Text size={FS.micro} c="dimmed">Started {relTime(r.startedAt)}{r.finishedAt ? ` · ended ${relTime(r.finishedAt)}` : ''}</Text>}
@@ -408,7 +589,7 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
         {canStop && (
           <Group>
             <Button size="xs" variant="light" color="rose" loading={cancel.isPending} onClick={() => void stop()}>
-              {r.state === 'waiting' ? 'Withdraw' : 'Cancel run'}
+              {r.state === 'waiting' || r.state === 'scheduled' ? 'Withdraw' : 'Cancel run'}
             </Button>
           </Group>
         )}

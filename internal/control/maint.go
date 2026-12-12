@@ -20,6 +20,8 @@ A run's state moves one way:
 
 	waiting -> queued -> running -> (cancelling ->) done | failed | cancelled
 	waiting -> denied | cancelled
+	(waiting ->) scheduled -> queued: sent to the database's next window
+	scheduled -> skipped | cancelled: no window any more, or withdrawn
 	queued | running | cancelling -> interrupted (this control plane or its
 	agent went away; the sweep finds it)
 
@@ -59,10 +61,16 @@ type MaintRun struct {
 	Options      map[string]string `json:"options,omitempty"`
 	Undo         map[string]string `json:"undo,omitempty"`
 	CleanupError string            `json:"cleanupError,omitempty"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	StartedAt    *time.Time        `json:"startedAt,omitempty"`
-	FinishedAt   *time.Time        `json:"finishedAt,omitempty"`
-	UpdatedAt    time.Time         `json:"updatedAt"`
+	// PlanID and PlanVersion are the plan that started it; WindowStart and
+	// WindowEnd the window it ran in, or the one a scheduled run waits for.
+	PlanID      *string    `json:"planId,omitempty"`
+	PlanVersion *int       `json:"planVersion,omitempty"`
+	WindowStart *time.Time `json:"windowStart,omitempty"`
+	WindowEnd   *time.Time `json:"windowEnd,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	StartedAt   *time.Time `json:"startedAt,omitempty"`
+	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
 }
 
 // Active says the run is queued or running: it holds the database's one
@@ -85,7 +93,7 @@ var (
 
 const maintCols = `id::text, database_id::text, kind, target, statement, weight, state, stage, error, requested_by,
 	request_id::text, decided_by, cancelled_by, progress, bytes_before, bytes_after, cleaned_up, cleanup_error,
-	created_at, started_at, finished_at, updated_at, options, undo`
+	created_at, started_at, finished_at, updated_at, options, undo, plan_id::text, plan_version, window_start, window_end`
 
 func scanMaintRun(row rowScanner) (MaintRun, error) {
 	var (
@@ -94,7 +102,8 @@ func scanMaintRun(row rowScanner) (MaintRun, error) {
 	)
 	err := row.Scan(&r.ID, &r.DatabaseID, &r.Kind, &target, &r.Statement, &r.Weight, &r.State, &r.Stage, &r.Error,
 		&r.RequestedBy, &r.RequestID, &r.DecidedBy, &r.CancelledBy, &progress, &r.BytesBefore, &r.BytesAfter,
-		&cleaned, &r.CleanupError, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt, &options, &undo)
+		&cleaned, &r.CleanupError, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt, &options, &undo,
+		&r.PlanID, &r.PlanVersion, &r.WindowStart, &r.WindowEnd)
 	if err != nil {
 		return r, err
 	}
@@ -133,9 +142,11 @@ func (s *Store) CreateMaintRun(ctx context.Context, r MaintRun) (MaintRun, error
 		undo = &u
 	}
 	out, err := scanMaintRun(s.db(ctx).QueryRow(ctx, `INSERT INTO db_maint_runs
-		(database_id, kind, target, statement, weight, state, requested_by, options, undo)
-		VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8::jsonb, $9::jsonb) RETURNING `+maintCols,
-		r.DatabaseID, r.Kind, string(target), r.Statement, r.Weight, r.State, r.RequestedBy, string(opts), undo))
+		(database_id, kind, target, statement, weight, state, requested_by, options, undo, plan_id, plan_version,
+		 window_start, window_end, decided_by)
+		VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::uuid, $11, $12, $13, $14) RETURNING `+maintCols,
+		r.DatabaseID, r.Kind, string(target), r.Statement, r.Weight, r.State, r.RequestedBy, string(opts), undo,
+		r.PlanID, r.PlanVersion, r.WindowStart, r.WindowEnd, r.DecidedBy))
 	if err != nil && isUniqueViolation(err) {
 		return r, ErrMaintBusy
 	}
@@ -201,7 +212,7 @@ func (s *Store) MoveMaintRun(ctx context.Context, id string, from []string, to, 
 		stage = CASE WHEN $4 = '' THEN stage ELSE $4 END,
 		error = CASE WHEN $5 = '' THEN error ELSE $5 END,
 		started_at = CASE WHEN $3 = 'running' THEN now() ELSE started_at END,
-		finished_at = CASE WHEN $3 IN ('done', 'failed', 'cancelled', 'denied', 'interrupted') THEN now() ELSE finished_at END,
+		finished_at = CASE WHEN $3 IN ('done', 'failed', 'cancelled', 'denied', 'interrupted', 'skipped') THEN now() ELSE finished_at END,
 		updated_at = now()
 		WHERE id = $1::uuid AND state = ANY($2::text[])`, id, from, to, stage, errText)
 	if err != nil {
@@ -296,4 +307,74 @@ func (s *Store) InterruptStaleMaintRuns(ctx context.Context, after time.Duration
 		error = 'its approval request ended without a decision', finished_at = now(), updated_at = now()
 		FROM access_requests q WHERE r.request_id = q.id AND r.state = 'waiting' AND q.state NOT IN ('pending', 'approved')`)
 	return out, err
+}
+
+// queryMaintRuns reads runs by a condition.
+func (s *Store) queryMaintRuns(ctx context.Context, where string, args ...any) ([]MaintRun, error) {
+	rows, err := s.db(ctx).Query(ctx, `SELECT `+maintCols+` FROM db_maint_runs `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MaintRun{}
+	for rows.Next() {
+		r, err := scanMaintRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ScheduledMaintRuns lists the runs waiting for a window, oldest first: on
+// one database, or on all when dbID is "".
+func (s *Store) ScheduledMaintRuns(ctx context.Context, dbID string) ([]MaintRun, error) {
+	if dbID == "" {
+		return s.queryMaintRuns(ctx, `WHERE state = 'scheduled' ORDER BY created_at, id`)
+	}
+	return s.queryMaintRuns(ctx, `WHERE state = 'scheduled' AND database_id = $1::uuid ORDER BY created_at, id`, dbID)
+}
+
+// MaintRunsPastWindow lists the runs still going after their window
+// closed.
+func (s *Store) MaintRunsPastWindow(ctx context.Context, now time.Time) ([]MaintRun, error) {
+	return s.queryMaintRuns(ctx, `WHERE state IN ('queued', 'running') AND window_end IS NOT NULL AND window_end <= $1
+		ORDER BY created_at`, now)
+}
+
+// MaintRunActive says whether a run holds the database's one slot.
+func (s *Store) MaintRunActive(ctx context.Context, dbID string) (bool, error) {
+	var n int
+	err := s.db(ctx).QueryRow(ctx, `SELECT count(*) FROM db_maint_runs WHERE database_id = $1::uuid
+		AND state IN ('queued', 'running', 'cancelling')`, dbID).Scan(&n)
+	return n > 0, err
+}
+
+// QueueScheduledMaintRun moves a scheduled run into the window open now.
+func (s *Store) QueueScheduledMaintRun(ctx context.Context, id string, start, end time.Time) (bool, error) {
+	tag, err := s.db(ctx).Exec(ctx, `UPDATE db_maint_runs SET state = 'queued', window_start = $2, window_end = $3,
+		updated_at = now() WHERE id = $1::uuid AND state = 'scheduled'`, id, start, end)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return false, ErrMaintBusy
+		}
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// MaintWindowRuns says what ran on a database in the window that opened
+// at start, by kind and target (maintKey), whatever became of it: a window
+// tries each thing once.
+func (s *Store) MaintWindowRuns(ctx context.Context, dbID string, start time.Time) (map[string]bool, error) {
+	runs, err := s.queryMaintRuns(ctx, `WHERE database_id = $1::uuid AND window_start = $2`, dbID, start)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, r := range runs {
+		out[maintKey(r.Kind, r.Target)] = true
+	}
+	return out, nil
 }

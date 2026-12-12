@@ -50,6 +50,7 @@ import (
 	"github.com/gsoultan/argus/internal/control/rgen/databaserestore"
 	"github.com/gsoultan/argus/internal/control/rgen/databasestatement"
 	"github.com/gsoultan/argus/internal/control/rgen/databasestatementitem"
+	"github.com/gsoultan/argus/internal/control/rgen/dbmaintplan"
 	"github.com/gsoultan/argus/internal/control/rgen/dbmaintrun"
 	"github.com/gsoultan/argus/internal/control/rgen/dbmaintsurvey"
 	"github.com/gsoultan/argus/internal/control/rgen/firewallchange"
@@ -109,91 +110,92 @@ var FlushOrder = map[string]int{
 	"console_alert_prefs":       19,
 	"console_alerts":            20,
 	"databases":                 21,
-	"db_maint_runs":             22,
-	"db_maint_survey":           23,
-	"direct_login_requests":     24,
-	"disk_grow_rules":           25,
-	"disk_grow_runs":            26,
-	"disk_space":                27,
-	"disk_space_history":        28,
-	"disk_space_runs":           29,
-	"firewall_policies":         30,
-	"firewall_policy_targets":   31,
-	"firewall_policy_versions":  32,
-	"firewall_rollouts":         33,
-	"firewall_servers":          34,
-	"gateway_policy":            35,
-	"host_key_pins":             36,
-	"ipsec_links":               37,
-	"log_cleanup_rules":         38,
-	"log_cleanup_runs":          39,
-	"package_runs":              40,
-	"package_update_rules":      41,
-	"pooler_history":            42,
-	"recording_policies":        43,
-	"recording_storages":        44,
-	"redeemed_tickets":          45,
-	"revoked_sessions":          46,
-	"saved_queries":             47,
-	"scale_groups":              48,
-	"schema_migrations":         49,
-	"secret_apps":               50,
-	"secret_read_requests":      51,
-	"secret_rules":              52,
-	"secrets_servers":           53,
-	"server_logins":             54,
-	"sessions":                  55,
-	"sign_in_devices":           56,
-	"software_files":            57,
-	"software_previews":         58,
-	"software_scripts":          59,
-	"teams":                     60,
-	"telegram_bots":             61,
-	"telegram_routes":           62,
-	"ui_preferences":            63,
-	"usage_history":             64,
-	"usage_hourly":              65,
-	"users":                     66,
-	"website_alert_settings":    67,
-	"website_checks":            68,
-	"website_outages":           69,
-	"website_rounds":            70,
-	"wg_networks":               71,
-	"wg_staff_devices":          72,
-	"wg_staff_grants":           73,
-	"wg_staff_modes":            74,
-	"access_requests":           75,
-	"agent_enrollment_tokens":   76,
-	"asset_assignments":         77,
-	"asset_team_assignments":    78,
-	"cdc_ms_dbs":                79,
-	"check_outages":             80,
-	"check_rounds":              81,
-	"check_viewers":             82,
-	"cloud_access":              83,
-	"cloud_schedule_runs":       84,
-	"console_alert_reads":       85,
-	"database_access_rules":     86,
-	"database_assignments":      87,
-	"database_backup_schedules": 88,
-	"database_backups":          89,
-	"database_changes":          90,
-	"database_clusters":         91,
-	"database_read_endpoints":   92,
-	"database_replicas":         93,
-	"database_restores":         94,
-	"database_statements":       95,
-	"firewall_changes":          96,
-	"recovery_codes":            97,
-	"scale_group_activity":      98,
-	"scale_group_members":       99,
-	"software_script_versions":  100,
-	"team_members":              101,
-	"wg_members":                102,
-	"agent_credentials":         103,
-	"database_backup_tests":     104,
-	"database_cluster_members":  105,
-	"database_statement_items":  106,
+	"db_maint_plans":            22,
+	"db_maint_runs":             23,
+	"db_maint_survey":           24,
+	"direct_login_requests":     25,
+	"disk_grow_rules":           26,
+	"disk_grow_runs":            27,
+	"disk_space":                28,
+	"disk_space_history":        29,
+	"disk_space_runs":           30,
+	"firewall_policies":         31,
+	"firewall_policy_targets":   32,
+	"firewall_policy_versions":  33,
+	"firewall_rollouts":         34,
+	"firewall_servers":          35,
+	"gateway_policy":            36,
+	"host_key_pins":             37,
+	"ipsec_links":               38,
+	"log_cleanup_rules":         39,
+	"log_cleanup_runs":          40,
+	"package_runs":              41,
+	"package_update_rules":      42,
+	"pooler_history":            43,
+	"recording_policies":        44,
+	"recording_storages":        45,
+	"redeemed_tickets":          46,
+	"revoked_sessions":          47,
+	"saved_queries":             48,
+	"scale_groups":              49,
+	"schema_migrations":         50,
+	"secret_apps":               51,
+	"secret_read_requests":      52,
+	"secret_rules":              53,
+	"secrets_servers":           54,
+	"server_logins":             55,
+	"sessions":                  56,
+	"sign_in_devices":           57,
+	"software_files":            58,
+	"software_previews":         59,
+	"software_scripts":          60,
+	"teams":                     61,
+	"telegram_bots":             62,
+	"telegram_routes":           63,
+	"ui_preferences":            64,
+	"usage_history":             65,
+	"usage_hourly":              66,
+	"users":                     67,
+	"website_alert_settings":    68,
+	"website_checks":            69,
+	"website_outages":           70,
+	"website_rounds":            71,
+	"wg_networks":               72,
+	"wg_staff_devices":          73,
+	"wg_staff_grants":           74,
+	"wg_staff_modes":            75,
+	"access_requests":           76,
+	"agent_enrollment_tokens":   77,
+	"asset_assignments":         78,
+	"asset_team_assignments":    79,
+	"cdc_ms_dbs":                80,
+	"check_outages":             81,
+	"check_rounds":              82,
+	"check_viewers":             83,
+	"cloud_access":              84,
+	"cloud_schedule_runs":       85,
+	"console_alert_reads":       86,
+	"database_access_rules":     87,
+	"database_assignments":      88,
+	"database_backup_schedules": 89,
+	"database_backups":          90,
+	"database_changes":          91,
+	"database_clusters":         92,
+	"database_read_endpoints":   93,
+	"database_replicas":         94,
+	"database_restores":         95,
+	"database_statements":       96,
+	"firewall_changes":          97,
+	"recovery_codes":            98,
+	"scale_group_activity":      99,
+	"scale_group_members":       100,
+	"software_script_versions":  101,
+	"team_members":              102,
+	"wg_members":                103,
+	"agent_credentials":         104,
+	"database_backup_tests":     105,
+	"database_cluster_members":  106,
+	"database_statement_items":  107,
 }
 
 // NewUnit stages writes across this context and flushes them in foreign-key
@@ -6278,6 +6280,123 @@ func (p DatabaseWithAssetQuery) All(ctx context.Context, ex runtime.Executor) ([
 	return out, nil
 }
 
+// DbMaintPlanWithDatabaseRow is db_maint_plans with its Database loaded.
+type DbMaintPlanWithDatabaseRow struct {
+	dbmaintplan.Row
+	Database database.Row
+}
+
+type DbMaintPlanWithDatabaseQuery struct {
+	q dbmaintplan.Query
+}
+
+// DbMaintPlanWithDatabase starts the plan.
+func DbMaintPlanWithDatabase() DbMaintPlanWithDatabaseQuery {
+	return DbMaintPlanWithDatabaseQuery{q: dbmaintplan.New()}
+}
+
+func (p DbMaintPlanWithDatabaseQuery) Where(ps ...dbmaintplan.Pred) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) WhereIf(cond bool, pr dbmaintplan.Pred) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) Any(ps ...dbmaintplan.Pred) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) Not(pr dbmaintplan.Pred) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) NotAny(ps ...dbmaintplan.Pred) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) Order(ts ...dbmaintplan.Sort) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) Limit(n int64) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p DbMaintPlanWithDatabaseQuery) Offset(n int64) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p DbMaintPlanWithDatabaseQuery) After(r DbMaintPlanWithDatabaseRow) DbMaintPlanWithDatabaseQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p DbMaintPlanWithDatabaseQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p DbMaintPlanWithDatabaseQuery) All(ctx context.Context, ex runtime.Executor) ([]DbMaintPlanWithDatabaseRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]DbMaintPlanWithDatabaseRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = DbMaintPlanWithDatabaseRow{Row: r}
+		key := r.DatabaseID
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := database.New().Unordered().
+		Where(database.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key := out[i].Row.DatabaseID
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "db_maint_plans", "databases")
+		}
+		out[i].Database = targets[j]
+	}
+	return out, nil
+}
+
 // DbMaintRunWithDatabaseRow is db_maint_runs with its Database loaded.
 type DbMaintRunWithDatabaseRow struct {
 	dbmaintrun.Row
@@ -6391,6 +6510,131 @@ func (p DbMaintRunWithDatabaseQuery) All(ctx context.Context, ex runtime.Executo
 			return nil, fmt.Errorf("storm: %s references a missing %s row", "db_maint_runs", "databases")
 		}
 		out[i].Database = targets[j]
+	}
+	return out, nil
+}
+
+// DbMaintRunWithPlanRow is db_maint_runs with its Plan loaded.
+type DbMaintRunWithPlanRow struct {
+	dbmaintrun.Row
+	// A pointer because the link is optional. nil means the row has no
+	// Plan, which is different from having one that failed to load.
+	Plan *dbmaintplan.Row
+}
+
+type DbMaintRunWithPlanQuery struct {
+	q dbmaintrun.Query
+}
+
+// DbMaintRunWithPlan starts the plan.
+func DbMaintRunWithPlan() DbMaintRunWithPlanQuery {
+	return DbMaintRunWithPlanQuery{q: dbmaintrun.New()}
+}
+
+func (p DbMaintRunWithPlanQuery) Where(ps ...dbmaintrun.Pred) DbMaintRunWithPlanQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) WhereIf(cond bool, pr dbmaintrun.Pred) DbMaintRunWithPlanQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) Any(ps ...dbmaintrun.Pred) DbMaintRunWithPlanQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) Not(pr dbmaintrun.Pred) DbMaintRunWithPlanQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) NotAny(ps ...dbmaintrun.Pred) DbMaintRunWithPlanQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) Order(ts ...dbmaintrun.Sort) DbMaintRunWithPlanQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) Limit(n int64) DbMaintRunWithPlanQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p DbMaintRunWithPlanQuery) Offset(n int64) DbMaintRunWithPlanQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p DbMaintRunWithPlanQuery) After(r DbMaintRunWithPlanRow) DbMaintRunWithPlanQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p DbMaintRunWithPlanQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p DbMaintRunWithPlanQuery) All(ctx context.Context, ex runtime.Executor) ([]DbMaintRunWithPlanRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]DbMaintRunWithPlanRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = DbMaintRunWithPlanRow{Row: r}
+		key, ok := r.PlanID.Get()
+		if !ok {
+			continue
+		}
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := dbmaintplan.New().Unordered().
+		Where(dbmaintplan.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key, ok := out[i].Row.PlanID.Get()
+		if !ok {
+			continue
+		}
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "db_maint_runs", "db_maint_plans")
+		}
+		out[i].Plan = &targets[j]
 	}
 	return out, nil
 }

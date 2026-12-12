@@ -1857,6 +1857,7 @@ func All() []any {
 		&UsageHistory{},
 		&PoolerHistory{},
 		&DbMaintRun{},
+		&DbMaintPlan{},
 		&DbMaintSurvey{},
 		&UsageHourly{},
 		&User{},
@@ -4001,6 +4002,12 @@ type DbMaintRun struct {
 	// back (migration 136).
 	Options storm.JSON
 	Undo    *storm.JSON
+	// The plan that started it, and the window it ran in or waits for
+	// (migration 137).
+	Plan        *DbMaintPlan
+	PlanVersion *int32
+	WindowStart *time.Time
+	WindowEnd   *time.Time
 }
 
 func (m *DbMaintRun) Schema(t *storm.Table) {
@@ -4013,12 +4020,47 @@ func (m *DbMaintRun) Schema(t *storm.Table) {
 	t.Col(&m.BytesAfter).Default("0")
 	t.Col(&m.CleanedUp).Default("'[]'::jsonb")
 	t.Col(&m.CleanupError).Default("''::text")
-	t.CheckNamed("db_maint_runs_state_check", "state = ANY (ARRAY['waiting'::text, 'queued'::text, 'running'::text, 'cancelling'::text, 'done'::text, 'failed'::text, 'cancelled'::text, 'denied'::text, 'interrupted'::text])")
+	t.Col(&m.Options).Default("'{}'::jsonb")
+	t.Col(&m.Plan).ConstraintName("db_maint_runs_plan_id_fkey")
+	t.Col(&m.Plan).OnDelete(storm.SetNull)
+	t.CheckNamed("db_maint_runs_state_check", "state = ANY (ARRAY['waiting'::text, 'scheduled'::text, 'queued'::text, 'running'::text, 'cancelling'::text, 'done'::text, 'failed'::text, 'cancelled'::text, 'denied'::text, 'interrupted'::text, 'skipped'::text])")
 	t.CheckNamed("db_maint_runs_weight_check", "weight = ANY (ARRAY['light'::text, 'heavy'::text, 'locks'::text, 'drops'::text])")
 	t.Index(&m.Database, storm.Desc(&m.CreatedAt)).Named("db_maint_runs_history")
 	t.Index(&m.Database).Unique().Where("state = ANY (ARRAY['queued'::text, 'running'::text, 'cancelling'::text])").Named("db_maint_runs_one_active")
+	t.Index(&m.Plan, &m.WindowStart).Where("plan_id IS NOT NULL").Named("db_maint_runs_plan")
 	t.Index(&m.RequestID).Where("request_id IS NOT NULL").Named("db_maint_runs_request")
-	t.Col(&m.Options).Default("'{}'::jsonb")
+	t.Index(&m.Database, &m.WindowStart).Where("state = 'scheduled'::text").Named("db_maint_runs_scheduled")
+}
+
+// DbMaintPlan is table db_maint_plans: maintenance that runs itself inside
+// a weekly window on the database's server clock (migration 137).
+type DbMaintPlan struct {
+	storm.Model
+
+	Database    Database
+	Name        string
+	Version     int32
+	Enabled     bool
+	WindowDays  []int32
+	WindowStart int32
+	WindowLen   int32
+	Work        storm.JSON
+	Pending     *storm.JSON
+	RequestID   *[16]byte
+	ChangedBy   string
+	ApprovedBy  *string
+}
+
+func (m *DbMaintPlan) Schema(t *storm.Table) {
+	t.Col(&m.Database).ConstraintName("db_maint_plans_database_id_fkey")
+	t.Col(&m.Database).OnDelete(storm.Cascade)
+	t.Col(&m.Version).Default("1")
+	t.Col(&m.Enabled).Default("true")
+	t.Col(&m.Work).Default("'[]'::jsonb")
+	t.CheckNamed("db_maint_plans_window_len_check", "(window_len >= 30) AND (window_len <= 720)")
+	t.CheckNamed("db_maint_plans_window_start_check", "(window_start >= 0) AND (window_start <= 1439)")
+	t.Index(&m.Database).Named("db_maint_plans_database")
+	t.Index(&m.RequestID).Where("request_id IS NOT NULL").Named("db_maint_plans_request")
 }
 
 // DbMaintSurvey is table db_maint_survey: a database's latest maintenance
