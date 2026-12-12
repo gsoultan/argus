@@ -79,6 +79,9 @@ type PackageReport struct {
 	// rebooted while there is any; absent from an older agent.
 	Unfinished       []string `json:"unfinished,omitempty"`
 	UTCOffsetMinutes int      `json:"utc_offset_minutes"`
+	// AptStopped says which hung apt the check stopped to free apt's lock;
+	// absent from an older agent and when it stopped none.
+	AptStopped string `json:"apt_stopped,omitempty"`
 	// Release is the server's operating system release and the next one it
 	// can be upgraded to; absent from an older agent.
 	Release *ReleaseInfo `json:"release,omitempty"`
@@ -336,6 +339,7 @@ func (r *PackageReport) bounded() {
 		clip(&r.Unfinished[i], 200)
 	}
 	clip(&r.Error, 1000)
+	clip(&r.AptStopped, 1000)
 	clip(&r.Reason, 500)
 	clip(&r.Manager, 20)
 	if rel := r.Release; rel != nil {

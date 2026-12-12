@@ -495,7 +495,8 @@ func TestApplyLockHeld(t *testing.T) {
 	f.lockHeld = true
 	a, _ := applier(t, f, PackageRunRequest{ID: "run-locked-1", Mode: PackagesAll})
 	st := a.Apply(context.Background())
-	if st.State != RunFailed || !strings.Contains(st.Message, "Could not get lock") {
+	if st.State != RunFailed || !strings.Contains(st.Message, "apt is busy: process 812") ||
+		!strings.Contains(st.Message, "nothing was installed") {
 		t.Fatalf("got %+v", st)
 	}
 	if len(st.Upgraded) != 0 {

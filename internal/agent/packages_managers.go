@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 /*
@@ -38,6 +39,10 @@ type cmdRunner func(ctx context.Context, out io.Writer, env []string, name strin
 func execRunner(ctx context.Context, out io.Writer, env []string, name string, args ...string) (int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), env...)
+	// Once ctx ends the command is killed, but a child it started (apt's
+	// download methods, a maintainer script) can keep the output pipe open
+	// and Wait with it forever: give up on the pipe after a while.
+	cmd.WaitDelay = runWaitDelay
 	if out != nil {
 		cmd.Stdout, cmd.Stderr = out, out
 	}
@@ -51,6 +56,9 @@ func execRunner(ctx context.Context, out io.Writer, env []string, name string, a
 	}
 	return 0, nil
 }
+
+// runWaitDelay is how long a killed command's output is waited for.
+const runWaitDelay = 30 * time.Second
 
 // output runs a command and returns what it printed.
 func output(ctx context.Context, run cmdRunner, env []string, name string, args ...string) ([]byte, int, error) {
@@ -132,12 +140,24 @@ var aptLock = []string{"-o", "DPkg::Lock::Timeout=120"}
 func (aptManager) refresh(ctx context.Context, run cmdRunner, log io.Writer) error {
 	// A mirror caught mid-sync is run again before anything is read from it
 	// (packages_apt_retry.go): out is the last run's alone.
-	out, code, err := aptUpdate(ctx, run, log, append(append([]string{}, aptLock...), "-q", "update")...)
+	args := append(append([]string{}, aptLock...), "-q", "update")
+	out, code, err := aptUpdate(ctx, run, log, args...)
 	if err != nil {
 		return err
 	}
+	// Another apt holding the lock for hours is hung: stop it and look
+	// again (packages_apt_stale.go).
 	if code != 0 {
-		if why := aptLockHeld(out, procCmdline); why != "" {
+		if again, err := aptUnstick(ctx, run, log, out, liveProcs); err != nil {
+			return err
+		} else if again {
+			if out, code, err = aptUpdate(ctx, run, log, args...); err != nil {
+				return err
+			}
+		}
+	}
+	if code != 0 {
+		if why := aptBusy(out, liveProcs); why != "" {
 			return errors.New(why)
 		}
 		// Third parties' sources apt refused, the rest read: a warning
@@ -447,6 +467,20 @@ func (aptManager) install(ctx context.Context, run cmdRunner, log io.Writer, nam
 		return err
 	}
 	if code != 0 {
+		if again, err := aptUnstick(ctx, run, log, b.Bytes(), liveProcs); err != nil {
+			return err
+		} else if again {
+			b.Reset()
+			if code, err = run(ctx, io.MultiWriter(&b, log), aptEnv, "apt-get", args...); err != nil {
+				return err
+			}
+		}
+	}
+	if code != 0 {
+		if why := aptBusy(b.Bytes(), liveProcs); why != "" {
+			why = strings.Replace(why, "updates could not be looked for", "nothing was installed", 1)
+			return errors.New(strings.Replace(why, "Look again once", "Run the update again once", 1))
+		}
 		return fmt.Errorf("apt-get install failed (exit %d): %s", code, tail(b.Bytes(), 400))
 	}
 	return nil

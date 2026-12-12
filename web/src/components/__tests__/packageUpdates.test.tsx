@@ -251,6 +251,14 @@ describe('UpdatesTab', () => {
     expect(screen.getByText(/The last look failed: apt could not refresh its lists\. This list/)).toBeTruthy()
   })
 
+  it('says which hung apt the last look stopped to free its lock', async () => {
+    const v = view()
+    v.report!.apt_stopped = 'Argus stopped process 531576 (apt-get -qq -y update), running for 31 days, which had held apt\'s lock.'
+    live.assetPackages.mockResolvedValue(v)
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText(/apt was stuck, so before looking Argus stopped process 531576 \(apt-get -qq -y update\), running for 31 days/)).toBeTruthy()
+  })
+
   it('installs security updates only, rebooting if asked', async () => {
     live.assetPackages.mockResolvedValue(view())
     live.startPackageRun.mockResolvedValue(runOf({}))

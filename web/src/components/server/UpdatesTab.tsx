@@ -959,6 +959,8 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
     <SectionCard title="Waiting to install" icon={IconPackage} flush action={actions}
       description={v.report?.error
         ? <Text span size={FS.meta} c="rose">The last look failed: {inSentence(v.report.error)}. This list is from the look before.</Text>
+        : v.report?.apt_stopped
+        ? <Text span size={FS.meta} c="dimmed">apt was stuck, so before looking {inSentence(v.report.apt_stopped)}.</Text>
         : undefined}>
       {unreachable.length > 0 && (
         <Unreachable sources={unreachable} canEdit={canEdit} busy={busy} onTurnOff={() => setTurningOff(true)} />

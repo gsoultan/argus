@@ -2559,6 +2559,8 @@ export interface PackageReport {
    * must not be rebooted while there is any; newer agents only.
    */
   unfinished?: string[]
+  /** Which hung apt the last look stopped to free apt's lock; newer agents only. */
+  apt_stopped?: string
   utc_offset_minutes: number
   /** The operating system's release and the next one it can move to; absent from an older agent. */
   release?: ReleaseInfo

@@ -103,6 +103,9 @@ type PackageReport struct {
 	// server with any must not be rebooted until they are finished: a kernel
 	// or boot loader left half configured may not boot.
 	Unfinished []string `json:"unfinished,omitempty"`
+	// AptStopped says which hung apt this check stopped to free apt's lock
+	// (packages_apt_stale.go), "" when it stopped none.
+	AptStopped string `json:"apt_stopped,omitempty"`
 	// Release is the operating system's own release and the next one it
 	// can be upgraded to, when the agent can tell (packages_release.go).
 	Release *ReleaseInfo `json:"release,omitempty"`

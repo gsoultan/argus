@@ -36,6 +36,7 @@ func (a *API) heartbeatPackages(ctx context.Context, host string, b *PackageBeat
 	}
 	if b.Report != nil {
 		a.alertNewSecurityUpdates(ctx, assetID, assetHost, prev, *b.Report)
+		a.auditAptStopped(ctx, assetHost, prev, *b.Report)
 	}
 	if b.Run != nil {
 		ended, err := a.store.recordPackageRunStatus(ctx, host, *b.Run)
@@ -130,6 +131,19 @@ func (a *API) startAutomaticRun(ctx context.Context, host, assetHost string, rul
 			what, assetHost, ruleName(rule), reboot),
 	})
 	a.log.Info("automatic update run started", "hostname", host, "run", run.ID, "mode", rule.Mode)
+}
+
+// auditAptStopped records that the agent stopped a hung apt on a server to
+// free apt's lock: a process the agent killed as root is a change to the
+// server, and nobody asked for it. Once per check: the same report comes
+// again on later heartbeats.
+func (a *API) auditAptStopped(ctx context.Context, assetHost string, prev *PackageReport, now PackageReport) {
+	if now.AptStopped == "" || (prev != nil && prev.CheckedAt.Equal(now.CheckedAt)) {
+		return
+	}
+	a.auditPackages(ctx, AuditEvent{Action: "packages.apt_stopped", Severity: "notice", Target: assetHost,
+		Detail: "While looking for updates on " + assetHost + ", the agent found apt's lock held by a hung run. " +
+			strings.TrimSuffix(now.AptStopped, ".") + "."})
 }
 
 func ruleName(r PackageRule) string {

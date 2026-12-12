@@ -78,9 +78,11 @@ func (c PackageChecker) Check(ctx context.Context) (PackageReport, error) {
 		return r, nil
 	}
 	r.Manager, r.Supported = m.name(), true
-	if err := c.refreshed(ctx, m, nil); err != nil {
+	var stopped aptStoppedNote
+	if err := c.refreshed(ctx, m, &stopped); err != nil {
 		return r, err
 	}
+	r.AptStopped = stopped.note
 	return c.listInto(ctx, m, r)
 }
 

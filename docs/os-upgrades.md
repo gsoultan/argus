@@ -253,6 +253,18 @@ helper stops while the upgrader itself goes on, the run stays open until the
 upgrader ends. Ubuntu writes the new release into `/etc/os-release` early,
 so do not judge by that file alone.
 
+Any other apt holding the lock is waited for up to two minutes, and the check
+then names it: its command line, how long it has run and what started it.
+A holder that has hung is stopped instead, so one stuck run cannot block every
+check after it. An `apt-get update` (which only refreshes the package lists)
+counts as hung after an hour; anything else (an install, unattended-upgrades)
+after six hours, and only when neither apt nor dpkg has logged anything for an
+hour. The agent sends it SIGTERM, then SIGKILL, with the download methods it
+started; after a stopped install it runs `dpkg --configure -a` and
+`apt-get -f install`, then looks again. Lock files are never deleted. The
+Updates tab says what was stopped, and the audit log records it as
+`packages.apt_stopped`. The operating system upgrader is never stopped.
+
 If the upgrade tool fails part way, the server is **not** rebooted. The
 helper runs `dpkg --configure -a` and `apt-get -f install` to finish what can
 be finished (giving `grub-pc` the boot disk first), then reads the server
