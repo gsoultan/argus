@@ -81,7 +81,43 @@ export interface DBProxyResult {
   proxies: DBProxy[]
   /** live: taken without dropping a connection; restart: the proxy restarted. */
   applied?: 'live' | 'restart' | 'stopped'
+  /** The PgBouncers on this server and what replacing each would carry over. */
+  pgbouncers?: PgBouncerFound[]
 }
+
+/** One of a PgBouncer's [databases] and how a pool carries it. */
+export interface PgBouncerDatabase {
+  name: string
+  host?: string
+  port: number
+  dbname?: string
+  carry: 'any-user' | 'skip'
+  why?: string
+}
+
+/** A PgBouncer on this server (tunnel.PgBouncerFound). No password. */
+export interface PgBouncerFound {
+  config: string
+  port: number
+  socket?: string
+  poolMode?: string
+  authType?: string
+  authUser?: string
+  unit?: string
+  running: boolean
+  enabled: boolean
+  databases: PgBouncerDatabase[]
+  notes?: string[]
+  /** The port of Argus's pool in its place, after a cutover. */
+  replaced?: number
+  /** Until when the agent puts PgBouncer back by itself if the pool stops answering. */
+  watchUntil?: string
+}
+
+/** Where a rehearsal runs unless told otherwise. */
+export const DBPROXY_REHEARSE_PORT = 16432
+/** How long after a cutover the agent watches the pool. */
+export const PGBOUNCER_WATCH_MINUTES = 15
 
 /** ok: the agent answered, and result says how it went. */
 export interface DBProxyAnswer {
@@ -128,8 +164,21 @@ export type DBProxyRequest =
   | { op: 'route.add'; port: number; route: DBProxyRouteInput; password?: string }
   | { op: 'lookup.set'; port: number; lookup: DBProxyLookup; password: string }
   | { op: 'lookup.clear'; port: number }
+  | { op: 'pgbouncer.rehearse'; bouncer: string; port: number; maxClients?: number; lookup: DBProxyLookup; password: string }
+  | { op: 'pgbouncer.cutover'; bouncer: string; port: number }
+  | { op: 'pgbouncer.rollback'; bouncer: string }
+  | { op: 'pgbouncer.retire'; bouncer: string }
+  | { op: 'pool.adopt'; port: number; from: number; anyUser?: boolean }
+  | { op: 'settings'; port: number; maxClients: number }
   | { op: 'route.edit'; port: number; route: DBProxyRouteInput; password?: string }
   | { op: 'route.remove'; port: number; route: { name: string } }
+
+/** The answer's error in words, or null when it went through. */
+export function answerError(a: DBProxyAnswer): string | null {
+  if (a.state !== 'ok') return a.error ?? 'the agent did not answer'
+  if (!a.result?.ok) return a.result?.error ?? 'the agent did not say why'
+  return null
+}
 
 /** Limits the control plane holds a request to (tunnel/dbproxy.go). */
 export const DBPROXY_MAX_ROUTES = 64

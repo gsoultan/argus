@@ -145,6 +145,18 @@ func dbproxyAction(op string) string {
 		return "dbproxy.lookup.set"
 	case tunnel.DBProxyLookupClear:
 		return "dbproxy.lookup.cleared"
+	case tunnel.PgBouncerRehearse:
+		return "dbproxy.pgbouncer.rehearsed"
+	case tunnel.PgBouncerCutover:
+		return "dbproxy.pgbouncer.replaced"
+	case tunnel.PgBouncerRollback:
+		return "dbproxy.pgbouncer.rolledback"
+	case tunnel.PgBouncerRetire:
+		return "dbproxy.pgbouncer.retired"
+	case tunnel.DBProxyAdopt:
+		return "dbproxy.pool.adopted"
+	case tunnel.DBProxySettings:
+		return "dbproxy.settings.changed"
 	}
 	return "dbproxy." + op
 }

@@ -546,6 +546,24 @@ server.
   (ARGUS_TEST_PG_SUPER_DSN).
 - A per-database pool is a pgproxy Route for its own database name, not
   `Upstream` (which was AnyDatabase: any name reached this database).
+- Replacing PgBouncer (dbproxy_pgbouncer_linux.go): ops pgbouncer.rehearse
+  (hub on 16432 via hubCreate + hubLookup + hubRoute, any-user routes for
+  local named targets; session mode = Always [{ApplicationName:"*"}] with
+  MaxPinned = pool_size and MaxConns + 1), pgbouncer.cutover (systemctl kill
+  --signal=SIGINT, wait for the port, stop; `hubMove` copies files to the
+  new port and removes the rehearsal; failure starts PgBouncer again),
+  pgbouncer.rollback, pgbouncer.retire (disable only). `Bouncer` must be a
+  config pgLocator found; the unit comes from /proc/<pid>/cgroup. Every
+  answer carries `PgBouncers` (tunnel.PgBouncerFound). The post-cutover watch
+  is an in-agent goroutine (`bouncerWatches`), 15 min, 3 missed stats reads.
+  Console: web/src/components/server/ReplacePgBouncer.tsx.
+- pool.adopt (From = a per-database pool's port): a route for its database
+  on 127.0.0.1 with its role and the password read from `<from>.upstream`
+  (or AnyUser); the old pool is left running. settings (MaxClients) rewrites
+  json + unit and restarts (pgproxy cannot Reload a listener change), putting
+  the old limit back on failure. Console: ServerPoolForDatabase.tsx in
+  Database > Pooling (hides "Set up a pool" once the server has a pool) and
+  `Limits` in DBProxyTab.
 
 ## Pooler metrics (2026-12)
 

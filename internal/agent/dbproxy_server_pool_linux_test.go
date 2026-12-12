@@ -152,7 +152,7 @@ func TestHubProxyConfigAnyUser(t *testing.T) {
 // and nowhere else new.
 func TestHubCreateWithSocket(t *testing.T) {
 	h, _ := fakeHubHost(t, ok, ok)
-	h.SocketDir = func() (string, string, error) { return "/run/postgresql", "postgres", nil }
+	h.SocketDir = func([]string) (string, string, error) { return "/run/postgresql", "postgres", nil }
 	op := tunnel.DBProxyOp{Op: tunnel.DBProxyCreate, Port: 6432, Socket: true}
 	if err := op.Validate(); err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestHubAnyUserSignsInAsTheApplication(t *testing.T) {
 
 	h := dbproxyHost{Root: t.TempDir(), Runtime: t.TempDir(), Executable: "/x", SignIn: pgSignIn, Free: portFree,
 		Prove: proveServer, Push: pushHubSecrets, ProveLookup: proveLookup, SocketAnswers: socketAnswers,
-		SocketDir: func() (string, string, error) { return sockDir, "postgres", nil }}
+		SocketDir: func([]string) (string, string, error) { return sockDir, "postgres", nil }}
 	live := &liveHub{t: t, h: &h}
 	h.Systemctl = live.systemctl
 	t.Cleanup(func() { live.mu.Lock(); live.stopLocked(); live.mu.Unlock() })

@@ -275,6 +275,18 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 			res.Applied, err = h.hubRoute(ctx, op, pw)
 		case tunnel.DBProxyLookupSet, tunnel.DBProxyLookupClear:
 			res.Applied, err = h.hubLookup(ctx, op, pw)
+		case tunnel.PgBouncerRehearse:
+			err = h.bouncerRehearse(ctx, op, by, pw)
+		case tunnel.PgBouncerCutover:
+			res.Applied, err = h.bouncerCutover(ctx, op)
+		case tunnel.PgBouncerRollback:
+			err = h.bouncerRollback(ctx, op)
+		case tunnel.PgBouncerRetire:
+			err = h.bouncerRetire(ctx, op)
+		case tunnel.DBProxyAdopt:
+			res.Applied, err = h.hubAdopt(ctx, op)
+		case tunnel.DBProxySettings:
+			res.Applied, err = h.hubSettings(ctx, op)
 		default:
 			err = fmt.Errorf("unknown database proxy operation %q", op.Op)
 		}
@@ -287,6 +299,7 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 	}
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	res.Proxies = h.hubList(lctx)
+	res.PgBouncers = h.bouncersFound(lctx)
 	cancel()
 	return res
 }
@@ -834,13 +847,16 @@ func (h dbproxyHost) hubUnit(c hubConfig) string {
 // Debian's and Red Hat's first. /tmp is left out: the service's is private.
 var pgSocketDirs = []string{"/run/postgresql", "/var/run/postgresql"}
 
-// socketDir is the directory a proxy's socket goes in, and the group that
-// may write it.
-func (h dbproxyHost) socketDir() (string, string, error) {
-	if h.SocketDir != nil {
-		return h.SocketDir()
+// socketDir is the directory a proxy's socket goes in, the first of dirs
+// (Postgres's own unless given) that will do, and the group that may write it.
+func (h dbproxyHost) socketDir(dirs ...string) (string, string, error) {
+	if len(dirs) == 0 {
+		dirs = pgSocketDirs
 	}
-	return findSocketDir(pgSocketDirs)
+	if h.SocketDir != nil {
+		return h.SocketDir(dirs)
+	}
+	return findSocketDir(dirs)
 }
 
 // findSocketDir is the first of dirs that exists and that its group may

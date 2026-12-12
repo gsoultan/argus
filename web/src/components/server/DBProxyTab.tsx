@@ -11,13 +11,14 @@ import { POOLING_FIX, POOL_MAX_CLIENTS, POOL_MAX_CONNS, POOL_MAX_REPLICATION } f
 import { SAFE } from '~/components/DatabaseAdmin'
 import {
   DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
-  type DBProxy, type DBProxyAnswer, type DBProxyRequest, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
+  answerError, type DBProxy, type DBProxyRequest, type PgBouncerFound, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
 } from '~/lib/dbProxyApi'
 import { dbProxyQuery, useChangeDBProxy } from '~/lib/dbProxyQueries'
 import { isConfigured } from '~/lib/live'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
 import { NOT_A_SIGN_IN } from '~/lib/autofill'
+import { ReplacePgBouncer } from '~/components/server/ReplacePgBouncer'
 
 /**
  * Pooling on this server: argus-dbproxy as one pool for the whole server,
@@ -75,13 +76,14 @@ export function DBProxyTab({ asset }: { asset: Asset }) {
       </Card>
     )
   }
-  return <Proxies asset={asset} proxies={res.proxies} />
+  return <Proxies asset={asset} proxies={res.proxies} bouncers={res.pgbouncers ?? []} />
 }
 
-function Proxies({ asset, proxies }: { asset: Asset; proxies: DBProxy[] }) {
+function Proxies({ asset, proxies, bouncers }: { asset: Asset; proxies: DBProxy[]; bouncers: PgBouncerFound[] }) {
   const [creating, setCreating] = useState(false)
   return (
     <Stack gap="md">
+      {bouncers.map((b) => <ReplacePgBouncer key={b.config} asset={asset} bouncer={b} proxies={proxies} />)}
       <SectionCard
         title="Pooling"
         description={
@@ -168,6 +170,7 @@ function ProxyCard({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
           <Text size={FS.body} c="dimmed">No database yet. The pool starts with the first one you add.</Text>
         )}
         <LookupPanel asset={asset} proxy={p} />
+        <Limits asset={asset} proxy={p} />
         {p.routes.length > 0 && (
           <RouteTable proxy={p} hostname={asset.hostname} busy={change.isPending}
             onEdit={(name) => { setEditing(name); setAdding(false) }}
@@ -199,12 +202,7 @@ function ProxyState({ proxy: p }: { proxy: DBProxy }) {
     : <Badge size="sm" variant="light" color="teal">running</Badge>
 }
 
-/** The answer's error in words, or null when it went through. */
-export function answerError(a: DBProxyAnswer): string | null {
-  if (a.state !== 'ok') return a.error ?? 'the agent did not answer'
-  if (!a.result?.ok) return a.result?.error ?? 'the agent did not say why'
-  return null
-}
+export { answerError }
 
 const SSL_LABEL: Record<SSLMode, string> = Object.fromEntries(SSL_MODES.map((m) => [m.value, m.label])) as Record<SSLMode, string>
 
@@ -305,6 +303,56 @@ function ServerBadge({ server: s }: { server?: DBProxyServer }) {
   if (s.role === 'primary') return <Badge size="xs" variant="light" color="teal">primary</Badge>
   if (s.role === 'standby') return <Badge size="xs" variant="light" color="azure">replica</Badge>
   return <Badge size="xs" variant="light" color="slate">not reached yet</Badge>
+}
+
+/* ── Limits ──────────────────────────────────────────────────────────────── */
+
+/**
+ * What the pool may open: application connections, which the pool's
+ * listener holds (a change restarts it), and the server connections its
+ * databases on this server may open to the local Postgres in all.
+ */
+function Limits({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
+  const change = useChangeDBProxy(asset.id)
+  const [open, setOpen] = useState(false)
+  const [maxClients, setMaxClients] = useState(p.maxClients)
+  const [err, setErr] = useState<string | null>(null)
+  const local = p.routes.filter((r) => isLoopback(r.host))
+  const fixed = local.filter((r) => !r.anyUser).reduce((n, r) => n + r.maxConns + (r.readMaxConns ?? 0), 0)
+  const perRole = local.filter((r) => r.anyUser).reduce((n, r) => n + r.maxConns, 0)
+  const save = () => {
+    setErr(null)
+    change.mutate({ op: 'settings', port: p.port, maxClients }, {
+      onSuccess: (a) => { const e = answerError(a); setErr(e); if (!e) setOpen(false) },
+      onError: (e) => setErr(e.message),
+    })
+  }
+  return (
+    <Box data-testid="dbproxy-limits">
+      <Group gap={SP.tight} wrap="wrap">
+        <Text size={FS.meta} fw={600}>Limits</Text>
+        <Text size={FS.meta} c="dimmed">
+          Up to {p.maxClients} application connections.
+          {local.length > 0 && ` To this server’s Postgres: up to ${fixed > 0 ? `${fixed} server connections` : ''}` +
+            `${fixed > 0 && perRole > 0 ? ', plus ' : ''}${perRole > 0 ? `${perRole} for each role signed in` : ''}.`}
+        </Text>
+        {!open && <Button size="compact-xs" variant="default" onClick={() => setOpen(true)}>Change</Button>}
+      </Group>
+      {open && (
+        <Stack gap={SP.cozy} mt={SP.tight}>
+          <NumberInput label="Application connections" size="xs" w={220} value={maxClients} onChange={(v) => setMaxClients(Number(v) || 0)}
+            min={1} max={POOL_MAX_CLIENTS} allowDecimal={false} />
+          <Text size={FS.micro} c="amber">The pool restarts to take it: applications connected now reconnect, as after a PgBouncer restart.</Text>
+          {err && <Text size={FS.meta} c="rose">{err}</Text>}
+          <Group gap="xs">
+            <Button size="xs" loading={change.isPending} disabled={maxClients < 1 || maxClients > POOL_MAX_CLIENTS || maxClients === p.maxClients}
+              onClick={save}>Save and restart</Button>
+            <Button size="xs" variant="default" onClick={() => setOpen(false)} disabled={change.isPending}>Cancel</Button>
+          </Group>
+        </Stack>
+      )}
+    </Box>
+  )
 }
 
 /* ── Who may sign in ─────────────────────────────────────────────────────── */
