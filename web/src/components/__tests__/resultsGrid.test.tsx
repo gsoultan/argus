@@ -134,6 +134,31 @@ describe('Results grid', () => {
     expect(await screen.findByText(/Postgres reloaded and is using it now/)).toBeInTheDocument()
   })
 
+  // A DBA ran ALTER ROLE on an application's role and Postgres refused it
+  // (42501): the DBA level role holds no ADMIN OPTION on a role it did not
+  // create. The refusal said Argus would not help; at DBA it now offers the
+  // Roles & access change, as postgres.
+  it('offers to change a refused ALTER ROLE as the postgres account at DBA', async () => {
+    const refused: GridResult = { id: 5, sql: "ALTER ROLE app WITH LOGIN PASSWORD 's3cret'", cols: [], rows: [],
+      error: { error: 'permission denied to alter role', code: '42501' } }
+    const ops: AdminOp[] = []
+    const admin = (async (op: AdminOp) => { ops.push(op); return { tag: 'ALTER ROLE' } }) as Admin
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} />)
+    expect(screen.queryByText(/does not lend out/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Change as postgres/ }))
+    await waitFor(() => expect(ops).toEqual([{ kind: 'role.alter', role: { name: 'app', login: true, password: 's3cret' } }]))
+    expect(await screen.findByText(/app changed as the postgres account/)).toBeInTheDocument()
+  })
+
+  it('points a refused ALTER ROLE it cannot carry at what can', () => {
+    const refused: GridResult = { id: 6, sql: "ALTER ROLE app SET search_path = 'x'", cols: [], rows: [],
+      error: { error: 'permission denied to alter role', code: '42501' } }
+    const admin = (async () => ({})) as Admin
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} />)
+    expect(screen.queryByRole('button', { name: /Change as postgres/ })).not.toBeInTheDocument()
+    expect(screen.getByText(/ALTER ROLE … SET, has to be run by whoever runs this Postgres/)).toBeInTheDocument()
+  })
+
   it('does not offer it for anything but settings Argus may change', () => {
     const refused: GridResult = { id: 4, sql: "ALTER SYSTEM SET archive_command = 'x'", cols: [], rows: [],
       error: { error: 'permission denied to set parameter "archive_command"', code: '42501' } }
