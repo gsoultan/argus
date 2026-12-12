@@ -153,6 +153,10 @@ func dbproxyAction(op string) string {
 		return "dbproxy.pgbouncer.rolledback"
 	case tunnel.PgBouncerRetire:
 		return "dbproxy.pgbouncer.retired"
+	case tunnel.DBProxyAdopt:
+		return "dbproxy.pool.adopted"
+	case tunnel.DBProxySettings:
+		return "dbproxy.settings.changed"
 	}
 	return "dbproxy." + op
 }

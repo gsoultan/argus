@@ -78,6 +78,16 @@ const (
 	// PgBouncerRetire disables PgBouncer's service, so a reboot does not
 	// start it; nothing is uninstalled or deleted.
 	PgBouncerRetire = "pgbouncer.retire"
+
+	// DBProxyAdopt adds the database of the per-database pool on From
+	// (DBA > Pooling) to the pool on Port, with that pool's role and
+	// password, which never leave the server; AnyUser takes any user
+	// instead. The old pool keeps running until it is removed, so
+	// applications move to the new port when their owners are ready.
+	DBProxyAdopt = "pool.adopt"
+	// DBProxySettings changes the pool's application connection limit. The
+	// listener holds it, so the pool restarts and its clients reconnect.
+	DBProxySettings = "settings"
 )
 
 // DBProxyRehearsePort is where a rehearsal runs unless told otherwise.
@@ -148,6 +158,10 @@ type DBProxyOp struct {
 	Lookup *DBProxyLookup `json:"lookup,omitempty"`
 	// Bouncer is the PgBouncer config file a pgbouncer.* step is about.
 	Bouncer string `json:"bouncer,omitempty"`
+	// From is the per-database pool's port an adopt takes the database of;
+	// AnyUser has the adopted database take any user.
+	From    int  `json:"from,omitempty"`
+	AnyUser bool `json:"anyUser,omitempty"`
 	// NewPassword says a route edit brings the role's new password in a
 	// FrameDBProxyPassword. An add always brings one.
 	NewPassword bool `json:"newPassword,omitempty"`
@@ -422,6 +436,19 @@ func (o *DBProxyOp) Validate() error {
 		return validateDBProxyPort(o.Port)
 	case PgBouncerRollback, PgBouncerRetire:
 		return o.validateBouncer()
+	case DBProxyAdopt:
+		if err := validateDBProxyPort(o.From); err != nil {
+			return err
+		}
+		if o.From == o.Port {
+			return errors.New("a pool cannot take its own port's database")
+		}
+		return validateDBProxyPort(o.Port)
+	case DBProxySettings:
+		if o.MaxClients < 1 || o.MaxClients > PoolMaxClientsLimit {
+			return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
+		}
+		return validateDBProxyPort(o.Port)
 	case DBProxyLookupSet:
 		if err := validateDBProxyPort(o.Port); err != nil {
 			return err
@@ -717,6 +744,14 @@ func (o DBProxyOp) Text() string {
 		return fmt.Sprintf("replace the PgBouncer of %s with the pool rehearsed on port %d, on PgBouncer's own port", o.Bouncer, o.Port)
 	case PgBouncerRollback:
 		return fmt.Sprintf("put the PgBouncer of %s back in place of Argus's pool", o.Bouncer)
+	case DBProxyAdopt:
+		as := "its role"
+		if o.AnyUser {
+			as = "any user"
+		}
+		return fmt.Sprintf("add the database pooled on port %d to the pool on port %d, as %s", o.From, o.Port, as)
+	case DBProxySettings:
+		return fmt.Sprintf("allow up to %d application connections on the pool on port %d, restarting it", o.MaxClients, o.Port)
 	case PgBouncerRetire:
 		return fmt.Sprintf("disable the PgBouncer service of %s so it does not start at boot; nothing is uninstalled", o.Bouncer)
 	case DBProxyRouteEdit:

@@ -549,6 +549,13 @@ server.
   answer carries `PgBouncers` (tunnel.PgBouncerFound). The post-cutover watch
   is an in-agent goroutine (`bouncerWatches`), 15 min, 3 missed stats reads.
   Console: web/src/components/server/ReplacePgBouncer.tsx.
+- pool.adopt (From = a per-database pool's port): a route for its database
+  on 127.0.0.1 with its role and the password read from `<from>.upstream`
+  (or AnyUser); the old pool is left running. settings (MaxClients) rewrites
+  json + unit and restarts (pgproxy cannot Reload a listener change), putting
+  the old limit back on failure. Console: ServerPoolForDatabase.tsx in
+  Database > Pooling (hides "Set up a pool" once the server has a pool) and
+  `Limits` in DBProxyTab.
 
 ## Pooler metrics (2026-12)
 

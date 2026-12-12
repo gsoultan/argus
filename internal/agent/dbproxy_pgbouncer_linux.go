@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -513,4 +514,88 @@ func (h dbproxyHost) bouncerRetire(ctx context.Context, op tunnel.DBProxyOp) err
 	}
 	stopWatch(b.Config)
 	return nil
+}
+
+// hubAdopt adds the database of the per-database pool on op.From to the
+// pool on op.Port: as that pool's role, with the password it already
+// keeps, or as any user. The old pool is left running.
+func (h dbproxyHost) hubAdopt(ctx context.Context, op tunnel.DBProxyOp) (string, error) {
+	old, err := readDBProxyConfig(h.path(op.From, ".json"))
+	if err != nil {
+		return "", fmt.Errorf("no per-database pool on port %d", op.From)
+	}
+	route := tunnel.DBProxyRoute{Name: old.Database, Host: "127.0.0.1", Port: old.UpstreamPort, Database: old.Database,
+		MaxConns: old.MaxConns, Pinning: old.Pinning}
+	pw := ""
+	if op.AnyUser {
+		route.AnyUser = true
+	} else {
+		route.Role = old.Role
+		if pw, err = h.poolPassword(op.From); err != nil {
+			return "", err
+		}
+	}
+	add := tunnel.DBProxyOp{Op: tunnel.DBProxyRouteAdd, Port: op.Port, Route: &route}
+	if err := add.Validate(); err != nil {
+		return "", err
+	}
+	return h.hubRoute(ctx, add, pw)
+}
+
+// poolPassword is the role's password a per-database pool signs in with,
+// from its root-only upstream file.
+func (h dbproxyHost) poolPassword(port int) (string, error) {
+	b, err := os.ReadFile(h.path(port, ".upstream"))
+	if err != nil {
+		return "", fmt.Errorf("the pool on port %d keeps no password Argus can read: add the database with its password instead", port)
+	}
+	u, err := url.Parse(strings.TrimSpace(string(b)))
+	if err != nil || u.User == nil {
+		return "", fmt.Errorf("the pool on port %d's sign-in cannot be read", port)
+	}
+	pw, _ := u.User.Password()
+	return pw, nil
+}
+
+// hubSettings changes how many applications the pool takes, which its
+// listener holds: the pool restarts when it runs.
+func (h dbproxyHost) hubSettings(ctx context.Context, op tunnel.DBProxyOp) (string, error) {
+	c, err := readHubConfig(h.path(op.Port, ".json"))
+	if err != nil {
+		return "", fmt.Errorf("no pool listens on port %d", op.Port)
+	}
+	if c.MaxClients == op.MaxClients {
+		return "", errors.New("nothing to change")
+	}
+	saved, err := snapshot([]poolFile{{h.path(op.Port, ".json"), "", 0o644}, {h.unitPath(op.Port), "", 0o644}})
+	if err != nil {
+		return "", err
+	}
+	c.MaxClients = op.MaxClients
+	conf, _ := json.MarshalIndent(c, "", "  ")
+	for _, f := range []poolFile{{h.unitPath(c.Port), h.hubUnit(c), 0o644}, {h.path(c.Port, ".json"), string(conf) + "\n", 0o644}} {
+		if err := h.write(f.path, f.body, f.mode); err != nil {
+			_ = h.restore(saved)
+			return "", err
+		}
+	}
+	if err := h.Systemctl(ctx, "daemon-reload"); err != nil {
+		return "", err
+	}
+	if len(c.Routes) == 0 {
+		return "", nil
+	}
+	err = h.Systemctl(ctx, "restart", dbproxyUnitName(c.Port))
+	if err == nil {
+		err = h.awaitHub(ctx, c.Port)
+	}
+	if err == nil {
+		return "restart", nil
+	}
+	// Put the old limit back and start the pool as it was.
+	back := context.WithoutCancel(ctx)
+	if rerr := errors.Join(h.restore(saved), h.Systemctl(back, "daemon-reload"), h.Systemctl(back, "restart", dbproxyUnitName(c.Port))); rerr != nil {
+		return "", fmt.Errorf("%w; putting the pool back also failed: %v", err, rerr)
+	}
+	return "", fmt.Errorf("%w; the pool was put back as it was", err)
 }

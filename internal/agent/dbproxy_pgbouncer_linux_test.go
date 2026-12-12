@@ -87,6 +87,9 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 
 // listen answers on a pool's stats socket as a started one would.
 func (b *bouncerHost) listen(t *testing.T, port int) {
+	if old := b.stats[port]; old != nil {
+		old.Close()
+	}
 	path := b.h.statsPath(port)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -300,5 +303,56 @@ func TestBouncerOnlyOneFoundHere(t *testing.T) {
 	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerRollback, Bouncer: "/etc/other.ini"}, "")
 	if res.OK || !strings.Contains(res.Error, "no PgBouncer") {
 		t.Errorf("res = %+v", res)
+	}
+}
+
+// A per-database pool's database joins the server pool with the role and
+// password that pool keeps, which no admin has to type again; the old pool
+// keeps running for the applications that still use it.
+func TestHubAdoptsAPerDatabasePool(t *testing.T) {
+	b := newBouncerHost(t)
+	if err := b.h.setup(t.Context(), tunnel.GrantDB{Name: "shop", Port: 5432, Host: "127.0.0.1"},
+		tunnel.PGPoolSpec{Port: 6433, Role: "shop_app", Password: "shop-pw", MaxConns: 12, MaxClients: 100}, "dba@corp.example"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	var proved []string
+	b.h.Prove = func(_ context.Context, r hubRoute, server, pw, _ string) error {
+		proved = append(proved, r.Role+":"+pw+"@"+server)
+		return nil
+	}
+	if res := b.do(t, tunnel.DBProxyOp{Op: tunnel.DBProxyCreate, Port: 7432}, ""); !res.OK {
+		t.Fatal(res.Error)
+	}
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.DBProxyAdopt, Port: 7432, From: 6433}, "")
+	if !res.OK {
+		t.Fatalf("adopt: %s", res.Error)
+	}
+	if strings.Join(proved, ",") != "shop_app:shop-pw@127.0.0.1:5432" {
+		t.Errorf("proved %v, want the pool's own role and password", proved)
+	}
+	c, _ := readHubConfig(b.h.path(7432, ".json"))
+	if len(c.Routes) != 1 || c.Routes[0].Name != "shop" || c.Routes[0].MaxConns != 12 || c.Routes[0].Role != "shop_app" {
+		t.Errorf("routes = %+v", c.Routes)
+	}
+	if _, err := readDBProxyConfig(b.h.path(6433, ".json")); err != nil {
+		t.Error("the old pool was removed; applications on it would lose their connection")
+	}
+	if res := b.do(t, tunnel.DBProxyOp{Op: tunnel.DBProxyAdopt, Port: 7432, From: 6433}, ""); res.OK {
+		t.Error("the same database was added twice")
+	}
+}
+
+// Changing how many applications a pool takes restarts it with the new
+// limit in its config and its unit.
+func TestHubSettingsRestartsWithTheNewLimit(t *testing.T) {
+	b := newBouncerHost(t)
+	rehearse(t, b)
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.DBProxySettings, Port: tunnel.DBProxyRehearsePort, MaxClients: 2500}, "")
+	if !res.OK || res.Applied != "restart" {
+		t.Fatalf("settings: %+v", res)
+	}
+	c, _ := readHubConfig(b.h.path(tunnel.DBProxyRehearsePort, ".json"))
+	if c.MaxClients != 2500 {
+		t.Errorf("maxClients = %d", c.MaxClients)
 	}
 }

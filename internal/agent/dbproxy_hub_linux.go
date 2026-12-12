@@ -283,6 +283,10 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 			err = h.bouncerRollback(ctx, op)
 		case tunnel.PgBouncerRetire:
 			err = h.bouncerRetire(ctx, op)
+		case tunnel.DBProxyAdopt:
+			res.Applied, err = h.hubAdopt(ctx, op)
+		case tunnel.DBProxySettings:
+			res.Applied, err = h.hubSettings(ctx, op)
 		default:
 			err = fmt.Errorf("unknown database proxy operation %q", op.Op)
 		}

@@ -368,6 +368,15 @@ Postgres's own local socket.
   PgBouncer's service so a reboot does not start it; **roll back** stops the
   pool and starts PgBouncer. Only a PgBouncer the agent found itself, run by
   systemd, is acted on.
+- Once a server has a pool of its own, **Database › Pooling** shows where
+  the database is pooled and sets up no new per-database pool. A pool it
+  still has can be **moved into the server's pool**: the database joins it
+  with that pool's role and password, which stay on the server (or as any
+  user, when the pool has a lookup role), and the old pool keeps running
+  until it is removed, so applications move when their owners are ready.
+  A pool's **limits** show its application connections and what its
+  databases here may open to the local Postgres; changing the application
+  limit restarts the pool.
 - **How a pooler performs** is charted under both: the Pooling panel, one
   pool at a time, and each pool on the server's Pooling tab. It shows what the
   pooler carries (transactions and queries a second, the figures PgBouncer

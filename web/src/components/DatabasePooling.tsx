@@ -8,6 +8,7 @@ import { AnchorLink } from '~/components/links'
 import { FS, SP } from '~/theme'
 import { PanelFrame, SAFE, type AdminPanelProps } from '~/components/DatabaseAdmin'
 import { NOT_A_SIGN_IN } from '~/lib/autofill'
+import { ServerPoolForDatabase, useServerPools } from '~/components/ServerPoolForDatabase'
 
 // The charts share the server Metrics tab's drawing, which this panel's
 // chunk need not carry until a pool is there to chart.
@@ -264,6 +265,9 @@ export function PoolingPanel(props: PoolingPanelProps) {
   const [editing, setEditing] = useState<number | null>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  // Once the server has a pool of its own, databases are pooled there: this
+  // panel shows where, and moves the pools it still has into it.
+  const servers = useServerPools(assetId)
 
   const refresh = useCallback(async () => {
     setBusy(true)
@@ -327,12 +331,16 @@ export function PoolingPanel(props: PoolingPanelProps) {
               {data.pools.length === 0 && !adding && (
                 <Text size={FS.body} c="dimmed">No pool runs in front of {database} yet.</Text>
               )}
-              <Text size={FS.meta} c="dimmed" data-testid="pooling-server-wide">
-                To pool every database on this server with one pool, in PgBouncer’s place, use{' '}
-                {assetId
-                  ? <AnchorLink to="/assets/$assetId" params={{ assetId }} search={{ tab: 'dbproxy' }} size={FS.meta}>the server’s Pooling tab</AnchorLink>
-                  : 'the server’s Pooling tab'}.
-              </Text>
+              {assetId && servers.length > 0 ? (
+                <ServerPoolForDatabase assetId={assetId} hostname={hostname} database={database} pools={data.pools} servers={servers} />
+              ) : (
+                <Text size={FS.meta} c="dimmed" data-testid="pooling-server-wide">
+                  To pool every database on this server with one pool, in PgBouncer’s place, use{' '}
+                  {assetId
+                    ? <AnchorLink to="/assets/$assetId" params={{ assetId }} search={{ tab: 'dbproxy' }} size={FS.meta}>the server’s Pooling tab</AnchorLink>
+                    : 'the server’s Pooling tab'}.
+                </Text>
+              )}
               {data.pools.length > 0 && (
                 <PoolTable pools={data.pools} hostname={hostname} narrow={narrow} busy={busy} onRemove={remove}
                   onEdit={level === 'dba' ? (port) => { setEditing(port); setAdding(false) } : undefined} />
@@ -343,7 +351,7 @@ export function PoolingPanel(props: PoolingPanelProps) {
                 <EditForm key={editing} admin={admin} pool={data.pools.find((p) => p.port === editing)!} sizing={data.sizing}
                   onDone={(d) => { setData(d); setEditing(null) }} onCancel={() => setEditing(null)} />
               )}
-              {adding ? (
+              {servers.length > 0 && !adding ? null : adding ? (
                 <SetupForm admin={admin} pgPort={pgPort} poolerPort={poolerPort} pools={data.pools} database={database} sizing={data.sizing}
                   onDone={(d) => { setData(d); setAdding(false) }} onCancel={() => setAdding(false)} />
               ) : (

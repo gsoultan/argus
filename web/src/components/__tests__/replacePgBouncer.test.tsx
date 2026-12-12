@@ -83,3 +83,19 @@ describe('Replacing PgBouncer', () => {
     await waitFor(() => expect(sent[1]).toEqual({ op: 'pgbouncer.rollback', bouncer: bouncer.config }))
   })
 })
+
+describe('Pool limits', () => {
+  beforeEach(() => { sent.length = 0 })
+
+  it('changes the application limit only after saying the pool restarts', async () => {
+    current = ok([{ ...rehearsal, port: 6432 }], [])
+    ui(<DBProxyTab asset={asset} />)
+    const limits = await screen.findByTestId('dbproxy-limits')
+    expect(limits).toHaveTextContent('20 for each role signed in')
+    fireEvent.click(within(limits).getByRole('button', { name: 'Change' }))
+    expect(limits).toHaveTextContent('applications connected now reconnect')
+    fireEvent.change(within(limits).getByLabelText('Application connections'), { target: { value: '2500' } })
+    fireEvent.click(within(limits).getByRole('button', { name: 'Save and restart' }))
+    await waitFor(() => expect(sent).toEqual([{ op: 'settings', port: 6432, maxClients: 2500 }]))
+  })
+})

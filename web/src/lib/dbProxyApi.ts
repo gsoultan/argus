@@ -168,6 +168,8 @@ export type DBProxyRequest =
   | { op: 'pgbouncer.cutover'; bouncer: string; port: number }
   | { op: 'pgbouncer.rollback'; bouncer: string }
   | { op: 'pgbouncer.retire'; bouncer: string }
+  | { op: 'pool.adopt'; port: number; from: number; anyUser?: boolean }
+  | { op: 'settings'; port: number; maxClients: number }
   | { op: 'route.edit'; port: number; route: DBProxyRouteInput; password?: string }
   | { op: 'route.remove'; port: number; route: { name: string } }
 
