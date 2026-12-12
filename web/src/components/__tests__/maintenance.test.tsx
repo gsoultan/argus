@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MaintenancePanel } from '~/components/DatabaseMaintenance'
 import {
-  autovacuumOptions, maintCalls, msOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
+  autovacuumOptions, maintCalls, msOptions, myOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
   targetFor, windowWords,
   type MaintDue, type MaintPlan, type MaintRun, type MaintView,
 } from '~/lib/maintApi'
@@ -349,5 +349,62 @@ describe('SQL Server maintenance words', () => {
     expect(planRulesFor('mssql').map((r) => r.rule)).toContain('checkdb')
     expect(planRulesFor('postgres').map((r) => r.rule)).not.toContain('checkdb')
     expect(planRuleLabel('mssql', 'fragmented-index')).toMatch(/fragmented indexes/)
+  })
+})
+
+describe('MySQL maintenance', () => {
+  const mydb: Database = { ...db, engine: 'mysql', dbname: 'shop', port: 3306 }
+  const myKinds: MaintView['kinds'] = [
+    { kind: 'my.analyze', weight: 'light', approval: false },
+    { kind: 'my.histogram', weight: 'light', approval: false },
+    { kind: 'my.optimize', weight: 'heavy', approval: true },
+    { kind: 'my.check', weight: 'locks', approval: true },
+    { kind: 'my.rebuild_offline', weight: 'locks', approval: true },
+  ]
+
+  it('targets a table in this database, with only the options a kind takes', () => {
+    expect(targetFor('my.optimize', 'shop', 'orders', false).target).toEqual({ schema: 'shop', table: 'orders' })
+    expect(targetFor('my.analyze', 'shop', '', false).why).toMatch(/Name the table/)
+    const o = { local: false, persistent: false, columns: '', buckets: '', mode: '' }
+    expect(myOptions('my.analyze', o)).toEqual({})
+    expect(myOptions('my.optimize', { ...o, local: true, persistent: true })).toEqual({ options: { local: 'on' } })
+    expect(myOptions('my.rebuild_offline', { ...o, local: true })).toEqual({})
+    expect(myOptions('my.histogram', o).why).toMatch(/Name the columns/)
+    expect(myOptions('my.histogram', { ...o, columns: 'status, country ', buckets: '32' })).toEqual({ options: { columns: 'status,country', buckets: '32' } })
+    expect(myOptions('my.histogram', { ...o, columns: 'a,a' }).why).toMatch(/twice/)
+    expect(myOptions('my.check', { ...o, mode: 'extended' })).toEqual({ options: { mode: 'extended' } })
+    expect(planRulesFor('mysql').map((r) => r.rule)).toEqual(['stale-stats', 'data-free'])
+  })
+
+  it('optimizes a table with much free space, from Due', async () => {
+    const free: MaintDue = {
+      id: 'free:shop.orders', rule: 'data-free', severity: 'medium', title: 'shop.orders is 62% free space',
+      why: 'Deleted rows leave their space allocated to the table.', evidence: ['3.1 GiB of its 5.0 GiB is allocated but holds nothing (DATA_FREE).'],
+      action: { label: 'Optimize online', kind: 'my.optimize', target: { schema: 'shop', table: 'orders' }, weight: 'heavy' },
+    }
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: myKinds, due: [free], surveyedAt: new Date().toISOString(),
+      server: { edition: '8.4.3', online: true, resumable: false, histograms: true } }))
+    const start = vi.spyOn(maintCalls, 'run').mockResolvedValue(run({ id: 'r11', kind: 'my.optimize', state: 'waiting' }))
+    renderWithProviders(<MaintenancePanel database={mydb} level="dba" narrow={false} />)
+    expect(await screen.findByText(/give back the space deleted rows left/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /^Optimize online/ }))
+    expect(await screen.findByLabelText('Database')).toHaveValue('shop')
+    expect(screen.getByLabelText('Table')).toHaveValue('orders')
+    fireEvent.click(screen.getByLabelText(/This server only/))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to run' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('db1', expect.objectContaining({
+      kind: 'my.optimize', target: { schema: 'shop', table: 'orders' }, options: { local: 'on' },
+    })))
+  })
+
+  it('says a rebuild that copies the table holds writes, and runs it only once that is ticked', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: myKinds }))
+    renderWithProviders(<MaintenancePanel database={mydb} level="dba" narrow={false}
+      seed={{ kind: 'my.rebuild_offline', target: { schema: 'shop', table: 'docs' } }} />)
+    expect(await screen.findByText(/every write to it waits until the copy ends/)).toBeInTheDocument()
+    const ask = screen.getByRole('button', { name: 'Ask to run' })
+    expect(ask).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('I understand writes to shop.docs wait while it runs'))
+    expect(ask).toBeEnabled()
   })
 })

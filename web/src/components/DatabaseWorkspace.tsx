@@ -1703,7 +1703,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }}
             onRunMaint={level === 'dba' ? (seed) => { setMaintSeed(seed); setPanel('maintenance') } : undefined} />
         )}
-        {view === 'query' && panel === 'maintenance' && (dialect === 'postgres' || dialect === 'mssql') && (
+        {view === 'query' && panel === 'maintenance' && (dialect === 'postgres' || dialect === 'mssql' || dialect === 'mysql') && (
           <MaintenancePanel database={database} level={level || undefined} narrow={narrow} seed={maintSeed} onSeedUsed={() => setMaintSeed(null)} />
         )}
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
@@ -2212,6 +2212,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Partitioned tables and their partitions, the tables worth partitioning and how, and splitting one', group: 'care' },
   { key: 'performance', label: 'Performance', icon: IconGauge, hint: 'Why this database is slow or heavy, and what to change: costly queries, parts and merges, mutations, replicas, memory and disks', dba: true, group: 'care', only: 'clickhouse' },
   { key: 'integrity', label: 'Integrity', icon: IconShieldCheck, hint: 'CHECK TABLE on the tables you pick, and what the server found', dba: true, group: 'care', only: 'mysql' },
+  { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Statistics, histograms, OPTIMIZE online and CHECK TABLE, one at a time, with plans that run in a window', group: 'care', only: 'mysql' },
   { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Vacuum, analyze and rebuild indexes, one at a time, with progress, cancel and history', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Replication slots and who reads them: a slot nobody reads keeps WAL until the disk is full', group: 'care', only: 'postgres' },
   { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads the binary log, and how long one that went away has before it loses its place', group: 'care', only: 'mysql' },

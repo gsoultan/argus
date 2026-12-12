@@ -201,7 +201,7 @@ describe('MySQL workspace', () => {
   it('shows the panels it has on the rail, Activity & locks among them', async () => {
     await open('owner', { ...db, engine: 'mysql', port: 3306 }, 'network')
     const names = within(screen.getByRole('navigation', { name: 'Database' })).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
-    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Partitions', 'Integrity', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Cluster', 'Network'])
+    expect(names).toEqual(['Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Partitions', 'Integrity', 'Maintenance', 'Change capture', 'Backups', 'Tuning', 'Roles & access', 'Replication', 'Events', 'Cluster', 'Network'])
   })
 
   it('draws the Diagram from MySQL’s own catalogue, on the session’s database', async () => {

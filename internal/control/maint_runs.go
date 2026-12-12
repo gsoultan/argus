@@ -87,6 +87,9 @@ type maintServer struct {
 	Edition   string `json:"edition"`
 	Online    bool   `json:"online"`
 	Resumable bool   `json:"resumable"`
+	// MariaDB and Histograms are MySQL's: which statistics it keeps.
+	MariaDB    bool `json:"mariadb,omitempty"`
+	Histograms bool `json:"histograms,omitempty"`
 }
 
 type maintKind struct {
@@ -129,6 +132,9 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		}
 		if sv.MS != nil {
 			v.Server = &maintServer{Edition: sv.MS.Edition, Online: sv.MS.Online, Resumable: sv.MS.Resumable}
+		}
+		if sv.My != nil {
+			v.Server = &maintServer{Edition: sv.My.Version, Online: true, MariaDB: sv.My.MariaDB, Histograms: sv.My.Histograms}
 		}
 	}
 	for _, k := range tunnel.MaintKinds {

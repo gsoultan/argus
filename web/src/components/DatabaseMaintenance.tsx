@@ -12,7 +12,7 @@ import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
   AUTOVACUUM_OPTIONS, KIND_WORDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
-  maintenanceQuery, msOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
+  maintenanceQuery, msOptions, myOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
   useCancelMaint, useDeletePlan, useRunMaint, useSavePlan, useSurveyMaint, windowWords,
   type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintPlan, type MaintPlanSpec, type MaintRun, type MaintTarget, type MaintView,
 } from '~/lib/maintApi'
@@ -61,7 +61,11 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
     <Box p="md" data-testid="maintenance">
       <Group justify="space-between" align="flex-start" mb="sm" wrap="nowrap" gap="md">
         <Text size={FS.meta} c="dimmed" maw={640}>
-          {database.engine === 'mssql'
+          {database.engine === 'mysql'
+            ? <>Update statistics and histograms, give back the space deleted rows left with OPTIMIZE, and check tables on {database.dbname}, one run
+              at a time, by the agent on {database.hostname}. Due is what the latest survey of its tables says they need; progress comes from the
+              server where it keeps it, and a cancel stops the statement (KILL QUERY), which throws away what it did.</>
+            : database.engine === 'mssql'
             ? <>Update statistics, reorganize and rebuild indexes, run CHECKDB and keep msdb and the error log in hand on {database.dbname}, one run
               at a time, by the agent on {database.hostname}. Due is what the latest survey of its indexes, statistics and checks says it needs;
               progress comes from SQL Server, and a cancel stops the statement, or pauses a resumable rebuild so it can carry on later.</>
@@ -135,7 +139,7 @@ function DueList({ database, view, level, refusal, onRun }: {
           {view.surveying
             ? <><Loader size={8} mr={6} />Reading the statistics of {database.dbname}…</>
             : view.surveyedAt
-              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
+              ? `Read ${relTime(view.surveyedAt)} from ${database.engine === 'mssql' ? 'SQL Server’s catalog' : database.engine === 'mysql' ? 'the server’s catalog' : 'Postgres’s statistics'}, and again every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}.`
               : `Argus reads ${database.dbname}’s statistics every ${view.surveyEvery === '6h' ? '6 hours' : view.surveyEvery}; the first read comes within minutes of its agent connecting.`}
         </Text>
         <Button size="compact-xs" variant="default" leftSection={<IconRefresh size={12} />} disabled={Boolean(cannot)} title={cannot ?? undefined}
@@ -244,25 +248,29 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
   onClose: () => void; onStarted: (r: MaintRun) => void
 }) {
   const ms = database.engine === 'mssql'
+  const my = database.engine === 'mysql'
+  const pg = !ms && !my
   const [when, setWhen] = useState<'now' | 'window'>('now')
   const run = useRunMaint()
   const [kind, setKind] = useState<MaintKindName>(seed?.kind ?? kinds[0]?.kind ?? 'pg.analyze')
   const [typed, setTyped] = useState<Record<string, string>>(seed?.options ?? {})
   const [sure, setSure] = useState(false)
-  const [schema, setSchema] = useState(seed?.target.schema ?? (ms ? 'dbo' : 'public'))
-  const [name, setName] = useState((ms ? seed?.target.table : seed?.target.index ?? seed?.target.table) ?? '')
+  const [schema, setSchema] = useState(my ? database.dbname : seed?.target.schema ?? (ms ? 'dbo' : 'public'))
+  const [name, setName] = useState((pg ? seed?.target.index ?? seed?.target.table : seed?.target.table) ?? '')
   const [index, setIndex] = useState(ms ? seed?.target.index ?? '' : '')
   const [of, setOf] = useState<'table' | 'index'>(seed?.target.index ? 'index' : 'table')
   const [msOpts, setMsOpts] = useState({ sample: seed?.options?.sample ?? 'default', resumable: seed?.options?.resumable === 'on',
     physicalOnly: seed?.options?.physicalOnly === 'on', days: seed?.options?.days ?? '90' })
+  const [myOpts, setMyOpts] = useState({ local: seed?.options?.local === 'on', persistent: seed?.options?.persistent === 'on',
+    columns: seed?.options?.columns ?? '', buckets: seed?.options?.buckets ?? '', mode: seed?.options?.mode ?? '' })
   const [reason, setReason] = useState('')
   const k = kinds.find((x) => x.kind === kind)
   const words = KIND_WORDS[kind]
   const { target, why } = targetFor(kind, schema, name, of === 'index', index)
-  const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : ms ? msOptions(kind, msOpts, index) : null
+  const settings = kind === 'pg.autovacuum' ? autovacuumOptions(typed) : ms ? msOptions(kind, msOpts, index) : my ? myOptions(kind, myOpts) : null
   // Locking a table and dropping an index are said out loud before they run.
-  const confirm = kind === 'pg.vacuum_full' || kind === 'pg.drop_invalid' || kind === 'ms.rebuild_offline'
-  const named = ms ? `${schema.trim()}.${name.trim()}` : `${schema.trim()}.${name.trim()}`
+  const confirm = kind === 'pg.vacuum_full' || kind === 'pg.drop_invalid' || kind === 'ms.rebuild_offline' || kind === 'my.rebuild_offline' || kind === 'my.check'
+  const named = `${schema.trim()}.${name.trim()}`
   const ready = Boolean(target) && !settings?.why && (!confirm || sure)
   const submit = async () => {
     if (!target || !ready) return
@@ -334,17 +342,64 @@ function RunForm({ database, kinds, seed, refusal, nextWindow, server, onClose, 
               label={`I understand ${named} is locked while it runs`} />
           </Alert>
         )}
-        {!ms && words.target === 'index-or-table' && (
+        {my && (
+          <Group grow align="flex-start">
+            <TextInput label="Database" value={schema} styles={MONO} readOnly description="Maintenance runs in this database only" />
+            <TextInput label="Table" value={name} styles={MONO} maxLength={64} onChange={(e) => { setName(e.currentTarget.value); setSure(false) }} />
+          </Group>
+        )}
+        {kind === 'my.histogram' && (
+          <Group grow align="flex-start">
+            <TextInput label="Columns" description="Comma-separated; columns without an index gain most" value={myOpts.columns} styles={MONO}
+              onChange={(e) => { const v = e.currentTarget.value; setMyOpts((o) => ({ ...o, columns: v })) }} placeholder="status, country" />
+            <TextInput label="Buckets" description="1 to 1024; empty is 100" value={myOpts.buckets} inputMode="numeric" maw={160}
+              onChange={(e) => { const v = e.currentTarget.value; setMyOpts((o) => ({ ...o, buckets: v })) }} />
+          </Group>
+        )}
+        {kind === 'my.histogram' && server && !server.histograms && (
+          <Alert color="amber" variant="light" p="xs">
+            <Text size={FS.meta}>
+              {server.mariadb ? 'MariaDB builds histograms with Update statistics, ticking “Every column”.' : `${server.edition} has no histograms; they came with MySQL 8.0.`} This run would fail.
+            </Text>
+          </Alert>
+        )}
+        {kind === 'my.analyze' && (!server || server.mariadb) && (
+          <Checkbox size="xs" checked={myOpts.persistent} label="Every column (PERSISTENT FOR ALL): MariaDB’s column statistics and histograms too; reads the whole table"
+            onChange={(e) => { const v = e.currentTarget.checked; setMyOpts((o) => ({ ...o, persistent: v })) }} />
+        )}
+        {(kind === 'my.analyze' || kind === 'my.histogram' || kind === 'my.optimize') && (
+          <Checkbox size="xs" checked={myOpts.local} label="This server only (NO_WRITE_TO_BINLOG): replicas do not run it too"
+            onChange={(e) => { const v = e.currentTarget.checked; setMyOpts((o) => ({ ...o, local: v })) }} />
+        )}
+        {kind === 'my.check' && (
+          <SegmentedControl size="xs" w="fit-content" aria-label="How thorough" value={myOpts.mode || 'medium'}
+            onChange={(v) => setMyOpts((o) => ({ ...o, mode: v === 'medium' ? '' : v }))}
+            data={[{ value: 'quick', label: 'Quick' }, { value: 'medium', label: 'Normal' }, { value: 'extended', label: 'Every row (EXTENDED)' }]} />
+        )}
+        {my && settings?.why && <Text size={FS.micro} c={INK.denied}>{settings.why}.</Text>}
+        {my && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
+        {(kind === 'my.rebuild_offline' || kind === 'my.check') && target && (
+          <Alert color="rose" variant="light" p="xs" icon={<IconLock size={14} />}>
+            <Text size={FS.meta}>
+              {kind === 'my.check'
+                ? `CHECK TABLE holds writes to ${named} while it reads it; reads go on. On a big table run it in a quiet hour.`
+                : `This copies ${named}: reads go on, but every write to it waits until the copy ends, which on a big table can be a long time. A cancel throws the copy away. Use Optimize online instead wherever it can run.`}
+            </Text>
+            <Checkbox mt={6} size="xs" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)}
+              label={`I understand writes to ${named} wait while it runs`} />
+          </Alert>
+        )}
+        {pg && words.target === 'index-or-table' && (
           <SegmentedControl size="xs" value={of} onChange={(v) => setOf(v as 'table' | 'index')} w="fit-content"
             data={[{ value: 'index', label: 'One index' }, { value: 'table', label: 'Every index of a table' }]} />
         )}
-        {!ms && <Group grow align="flex-start">
+        {pg && <Group grow align="flex-start">
           <TextInput label="Schema" value={schema} onChange={(e) => setSchema(e.currentTarget.value)} styles={MONO} maxLength={63} />
           <TextInput label={(kind === 'pg.reindex' && of === 'index') || words.target === 'index' ? 'Index' : 'Table'} value={name} styles={MONO}
             maxLength={63} onChange={(e) => { setName(e.currentTarget.value); setSure(false) }}
             placeholder={words.target === 'table' ? 'Leave empty for every table' : undefined} />
         </Group>}
-        {!ms && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
+        {pg && why && name && <Text size={FS.micro} c={INK.denied}>{why}.</Text>}
         {kind === 'pg.autovacuum' && (
           <Stack gap={4}>
             <Text size={FS.micro} c="dimmed">Leave a setting empty to leave it as it is. The run keeps what each was, and Undo in its record puts them back.</Text>
@@ -492,6 +547,9 @@ const specOf = (p: MaintPlanSpec): MaintPlanSpec =>
 const NEW_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowDays: [0], windowStart: 120, windowLen: 180,
   work: [{ rule: 'stale-stats' }, { rule: 'dead-rows' }, { rule: 'wraparound' }] }
 
+const NEW_MY_PLAN: MaintPlanSpec = { name: 'Nightly upkeep', enabled: true, windowDays: [0, 1, 2, 3, 4, 5, 6], windowStart: 120, windowLen: 180,
+  work: [{ rule: 'stale-stats' }, { rule: 'data-free' }] }
+
 const NEW_MS_PLAN: MaintPlanSpec = { name: 'Weekly upkeep', enabled: true, windowDays: [0], windowStart: 60, windowLen: 300,
   work: [{ rule: 'stale-stats' }, { rule: 'fragmented-index' }, { rule: 'resumable' }, { rule: 'checkdb' }] }
 
@@ -499,7 +557,7 @@ function PlanForm({ database, plan, wait, narrow, onClose }: {
   database: Database; plan?: MaintPlan; wait: boolean; narrow: boolean; onClose: () => void
 }) {
   const save = useSavePlan()
-  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : database.engine === 'mssql' ? NEW_MS_PLAN : NEW_PLAN)
+  const [spec, setSpec] = useState<MaintPlanSpec>(plan ? specOf(plan) : database.engine === 'mssql' ? NEW_MS_PLAN : database.engine === 'mysql' ? NEW_MY_PLAN : NEW_PLAN)
   const ruleList = planRulesFor(database.engine)
   const [reason, setReason] = useState('')
   const set = (p: Partial<MaintPlanSpec>) => setSpec((s) => ({ ...s, ...p }))
@@ -596,7 +654,9 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
       const before = r.state === 'waiting' || r.state === 'scheduled'
       notifyOk(before ? 'Withdrawn' : 'Stopping', before
         ? 'Taken back; nothing ran.'
-        : database.engine === 'mssql'
+        : database.engine === 'mysql'
+          ? 'The server is told to stop the statement (KILL QUERY); what it did so far is thrown away.'
+          : database.engine === 'mssql'
           ? 'SQL Server is told to stop the statement; a resumable rebuild is paused instead, keeping what it built.'
           : 'Postgres is told to cancel the statement; a stopped rebuild’s leftovers are dropped.')
     } catch (err) {
@@ -627,9 +687,9 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
               </Alert>
             )}
             <TimeLeft startedAt={r.startedAt ?? null} fraction={frac}
-              unknown={database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
-            {r.progress?.pid && (database.engine === 'mssql'
-              ? <Text size={FS.micro} c="dimmed">Session {r.progress.pid}</Text>
+              unknown={database.engine === 'mysql' ? 'The server does not say how far this is (MySQL counts only with performance_schema’s stage events on), so there is no estimate.' : database.engine === 'mssql' ? 'SQL Server does not say how far this is, so there is no estimate.' : 'Postgres does not count this phase, so there is no estimate.'} />
+            {r.progress?.pid && (database.engine === 'mssql' || database.engine === 'mysql'
+              ? <Text size={FS.micro} c="dimmed">{database.engine === 'mysql' ? 'Connection' : 'Session'} {r.progress.pid}</Text>
               : <Text size={FS.micro} c="dimmed">Backend {r.progress.pid}, application_name argus-maint:{r.id.slice(0, 8)}…</Text>)}
           </Box>
         )}

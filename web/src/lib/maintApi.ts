@@ -20,6 +20,7 @@ import { get, isConfigured, post, send } from '~/lib/live'
 
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
   | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
+  | 'my.analyze' | 'my.histogram' | 'my.optimize' | 'my.rebuild_offline' | 'my.check'
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
 export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
@@ -94,7 +95,7 @@ export interface MaintDue {
 
 /** A Due rule a plan may take on. */
 export type PlanRule = 'stale-stats' | 'dead-rows' | 'wraparound' | 'index-bloat' | 'invalid-index'
-  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog'
+  | 'fragmented-index' | 'resumable' | 'checkdb' | 'msdb-history' | 'errorlog' | 'data-free'
 
 /** What a person sets on a plan. */
 export interface MaintPlanSpec {
@@ -142,7 +143,7 @@ export interface MaintView {
   surveying: boolean
   surveyEvery: string
   /** What the server's edition allows, from the latest SQL Server survey. */
-  server?: { edition: string; online: boolean; resumable: boolean }
+  server?: { edition: string; online: boolean; resumable: boolean; mariadb?: boolean; histograms?: boolean }
   /** The Due rules a plan here may take on. */
   planRules?: PlanRule[]
 }
@@ -208,7 +209,7 @@ export const useCancelMaint = () => useMaintMutation((v: { id: string; run: stri
  * table (and maybe one of its statistics or indexes), an index on its
  * table, or nothing named.
  */
-export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'none'
+export type MaintTargetShape = 'table' | 'index-or-table' | 'one-table' | 'index' | 'ms-table' | 'ms-index-or-table' | 'ms-index' | 'my-table' | 'none'
 
 export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; target: MaintTargetShape }> = {
   'pg.analyze': { label: 'Analyze', what: 'Refreshes the statistics the planner chooses plans from. Reads a sample; blocks nothing.', target: 'table' },
@@ -227,10 +228,15 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'ms.checkdb': { label: 'DBCC CHECKDB', what: 'Reads every page of the database and checks it is whole. Reads and writes go on; it is heavy on I/O. Pages only is much faster and finds damage on disk.', target: 'none' },
   'ms.history': { label: 'Clear msdb history', what: 'Deletes backup and job history older than the days kept, on the whole server (sp_delete_backuphistory, sp_purge_jobhistory). Argus keeps its own backup record.', target: 'none' },
   'ms.errorlog': { label: 'Cycle the error log', what: 'Starts a new SQL Server error log (sp_cycle_errorlog); the old ones are kept.', target: 'none' },
+  'my.analyze': { label: 'Update statistics', what: 'ANALYZE TABLE: recomputes the index statistics the optimizer plans from. Quick, and reads and writes go on.', target: 'my-table' },
+  'my.histogram': { label: 'Build histograms', what: 'ANALYZE TABLE … UPDATE HISTOGRAM (MySQL 8): how values spread in columns that have no index, so the optimizer stops guessing. Reads a sample; blocks nothing.', target: 'my-table' },
+  'my.optimize': { label: 'Optimize online', what: 'OPTIMIZE TABLE on InnoDB: writes the table out again without the gaps deleted rows left, and gives the space back. Reads and writes go on, but for a moment at the start and end. Needs room for the copy.', target: 'my-table' },
+  'my.rebuild_offline': { label: 'Rebuild, holding writes', what: 'ALTER TABLE … FORCE, ALGORITHM = COPY: rebuilds any table, including one with a FULLTEXT index or on MyISAM. Reads go on; writes wait until it ends.', target: 'my-table' },
+  'my.check': { label: 'CHECK TABLE', what: 'Reads the table and its indexes and checks they are whole. On InnoDB, writes wait while it reads.', target: 'my-table' },
 }
 
 /** The engine a kind is for, as the control plane names it. */
-export const kindEngine = (k: MaintKindName) => (k.startsWith('ms.') ? 'mssql' : 'postgres')
+export const kindEngine = (k: MaintKindName) => (k.startsWith('ms.') ? 'mssql' : k.startsWith('my.') ? 'mysql' : 'postgres')
 
 /** The per-table autovacuum settings Argus sets, as tunnel.MaintAutovacuumOptions allows them. */
 export const AUTOVACUUM_OPTIONS: { key: string; label: string; hint: string; whole: boolean; min: number; max: number }[] = [
@@ -311,9 +317,15 @@ export const MS_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = 
   { rule: 'errorlog', label: 'Cycle the error log', what: 'When it is over 100 MB or a month old.' },
 ]
 
+/** MySQL's and MariaDB's plan rules. */
+export const MY_PLAN_RULES: { rule: PlanRule; label: string; what: string }[] = [
+  { rule: 'stale-stats', label: 'Update stale statistics', what: 'ANALYZE TABLE where a fifth of the rows changed since InnoDB computed them. Keeps working.' },
+  { rule: 'data-free', label: 'Optimize tables with much free space', what: 'OPTIMIZE online where a fifth of a table, and at least 256 MB, is free space. Never the rebuild that holds writes.' },
+]
+
 /** The plan rules a database of engine offers, in order. */
 export function planRulesFor(engine: string | undefined): { rule: PlanRule; label: string; what: string }[] {
-  return engine === 'mssql' ? MS_PLAN_RULES : PLAN_RULES
+  return engine === 'mssql' ? MS_PLAN_RULES : engine === 'mysql' ? MY_PLAN_RULES : PLAN_RULES
 }
 
 /** A rule's label, whichever engine. */
@@ -370,6 +382,12 @@ export function targetFor(kind: MaintKindName, schema: string, name: string, isI
   const s = schema.trim(), n = name.trim(), ix = index.trim()
   const shape = KIND_WORDS[kind].target
   if (shape === 'none') return { target: {} }
+  if (shape === 'my-table') {
+    if (!n) return { why: 'Name the table' }
+    if (!s) return { why: 'Name the database' }
+    if ([...s].length > 64 || [...n].length > 64) return { why: 'MySQL names are at most 64 characters' }
+    return { target: { schema: s, table: n } }
+  }
   if (shape.startsWith('ms-')) {
     if (!n) return { why: 'Name the table' }
     if (!s) return { why: 'Name the schema too' }
@@ -411,6 +429,35 @@ export function msOptions(kind: MaintKindName, o: { sample: string; resumable: b
     }
   }
   return {}
+}
+
+/** A MySQL kind's options from the form, or why they cannot be sent. */
+export function myOptions(kind: MaintKindName, o: { local: boolean; persistent: boolean; columns: string; buckets: string; mode: string }):
+  { options?: Record<string, string>; why?: string } {
+  const out: Record<string, string> = {}
+  if (o.local && (kind === 'my.analyze' || kind === 'my.histogram' || kind === 'my.optimize')) out.local = 'on'
+  switch (kind) {
+    case 'my.analyze':
+      if (o.persistent) out.persistent = 'on'
+      break
+    case 'my.histogram': {
+      const cols = o.columns.split(',').map((c) => c.trim()).filter(Boolean)
+      if (cols.length === 0) return { why: 'Name the columns to build histograms on' }
+      if (cols.length > 16) return { why: 'At most 16 columns at a time' }
+      if (new Set(cols).size !== cols.length) return { why: 'A column is named twice' }
+      out.columns = cols.join(',')
+      if (o.buckets.trim()) {
+        const n = Number(o.buckets)
+        if (!Number.isInteger(n) || n < 1 || n > 1024) return { why: 'A histogram has 1 to 1024 buckets' }
+        out.buckets = String(n)
+      }
+      break
+    }
+    case 'my.check':
+      if (o.mode === 'quick' || o.mode === 'extended') out.mode = o.mode
+      break
+  }
+  return Object.keys(out).length ? { options: out } : {}
 }
 
 /** Why a survey cannot be asked for now, or null. */

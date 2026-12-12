@@ -27,6 +27,7 @@ type maintAgent struct {
 	// msSurvey answers for SQL Server.
 	survey   *tunnel.PGMaintSurvey
 	msSurvey *tunnel.MSMaintSurvey
+	mySurvey *tunnel.MyMaintSurvey
 	// options are each run's options, as the grant carried them.
 	options []map[string]string
 }
@@ -57,11 +58,15 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 	write := func(typ byte, v any) { _ = tunnel.WriteFrame(c, typ, tunnel.EncodeBackupMessage(v)) }
 	if b.Job == tunnel.BackupJobMaintSurvey {
 		f.mu.Lock()
-		sv, ms := f.survey, f.msSurvey
+		sv, ms, my := f.survey, f.msSurvey, f.mySurvey
 		f.ran = append(f.ran, "survey")
 		f.mu.Unlock()
 		if b.Engine == tunnel.EngineMSSQL && ms != nil {
 			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MSMaintSurvey: ms})
+			return
+		}
+		if b.Engine == tunnel.EngineMySQL && my != nil {
+			write(tunnel.FrameBackupResult, tunnel.BackupResult{OK: true, Stage: "done", MyMaintSurvey: my})
 			return
 		}
 		if sv == nil {

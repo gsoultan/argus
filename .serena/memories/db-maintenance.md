@@ -96,3 +96,20 @@ Due rules `internal/control/maint_due_mssql.go`; plan rules are per engine
 minus 5 to a resumable rebuild (`resumableUntil`). Alerts `maint-checkdb:<db>`
 (14 days, warning) and `maint-suspect:<db>` (critical). The agent tests need a
 real SQL Server (`ARGUS_TEST_MSSQL_SA_PASSWORD`); CI does not run them.
+
+**MySQL and MariaDB (PR 5).** Kinds `my.analyze|histogram|optimize|rebuild_offline|check`
+(`internal/tunnel/maint_mysql.go`); the target's Schema is the database, and the agent
+refuses another. ANALYZE, OPTIMIZE and CHECK TABLE report failure as answer rows
+(Msg_type error, or a CHECK status other than OK), not as an error: `myMaintSend` reads
+them. `my.optimize` is refused unless InnoDB without FULLTEXT (then it is online);
+`my.rebuild_offline` is `ALTER TABLE … FORCE, ALGORITHM = COPY` (weight locks, like
+`my.check`). `local` adds NO_WRITE_TO_BINLOG. Every run sets `lock_wait_timeout`;
+cancel is `KILL QUERY` from a second connection. The agent pins one `sql.Conn` per pool
+(session settings: `information_schema_stats_expiry = 0` so sizes are current on
+MySQL 8). Progress: MariaDB `PROCESSLIST.PROGRESS`; MySQL `events_stages_current`, off by
+default and never turned on by Argus. Survey `MyMaintSurvey` (database, tables, DATA_FREE,
+FULLTEXT, `MODIFIED_COUNTER` from `INNODB_TABLESTATS` / MariaDB `INNODB_SYS_TABLESTATS`,
+needs PROCESS). Stored facts with neither versionNum nor edition decode as MySQL. Due
+`internal/control/maint_due_mysql.go`: data-free (skipped in a shared tablespace),
+stale-stats; no alerts. Agent tests run on a Docker MySQL or MariaDB via its socket
+(`ARGUS_TEST_MYSQL_SOCKET`, port 3306 is the server's own port, not the published one).

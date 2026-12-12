@@ -50,18 +50,21 @@ const (
 )
 
 // maintSurvey is the stored survey of one database: Facts for Postgres,
-// MS for SQL Server.
+// MS for SQL Server, My for MySQL and MariaDB.
 type maintSurvey struct {
 	ReadAt  *time.Time
 	Facts   *tunnel.PGMaintSurvey
 	MS      *tunnel.MSMaintSurvey
+	My      *tunnel.MyMaintSurvey
 	Error   string
 	TriedAt time.Time
 	Alerted []string
 }
 
 // has says the survey holds facts to work from.
-func (m maintSurvey) has() bool { return (m.Facts != nil || m.MS != nil) && m.ReadAt != nil }
+func (m maintSurvey) has() bool {
+	return (m.Facts != nil || m.MS != nil || m.My != nil) && m.ReadAt != nil
+}
 
 // due is the Due list of the stored facts.
 func (m maintSurvey) due() []MaintDue {
@@ -71,6 +74,8 @@ func (m maintSurvey) due() []MaintDue {
 		return maintDue(m.Facts, *m.ReadAt)
 	case m.MS != nil:
 		return msMaintDue(m.MS, *m.ReadAt)
+	case m.My != nil:
+		return myMaintDue(m.My, *m.ReadAt)
 	}
 	return []MaintDue{}
 }
@@ -97,17 +102,25 @@ func (s *Store) MaintSurvey(ctx context.Context, dbID string) (maintSurvey, bool
 		return m, false, err
 	}
 	if len(facts) > 0 && string(facts) != "null" {
-		// Postgres's facts carry versionNum, SQL Server's a version text.
+		// Postgres's facts carry versionNum, SQL Server's an edition, and
+		// MySQL's neither.
 		var probe struct {
-			VersionNum *int `json:"versionNum"`
+			VersionNum *int    `json:"versionNum"`
+			Edition    *string `json:"edition"`
 		}
 		_ = json.Unmarshal(facts, &probe)
-		if probe.VersionNum != nil {
+		switch {
+		case probe.VersionNum != nil:
 			var f tunnel.PGMaintSurvey
 			if json.Unmarshal(facts, &f) == nil {
 				m.Facts = &f
 			}
-		} else {
+		case probe.Edition == nil:
+			var f tunnel.MyMaintSurvey
+			if json.Unmarshal(facts, &f) == nil {
+				m.My = &f
+			}
+		default:
 			var f tunnel.MSMaintSurvey
 			if json.Unmarshal(facts, &f) == nil {
 				m.MS = &f
@@ -213,7 +226,7 @@ func maintSurveys(db Database) bool {
 }
 
 // maintEngines are the engines with a Maintenance panel.
-var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL}
+var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL}
 
 // maintEngine says engine has a Maintenance panel.
 func maintEngine(engine string) bool {
@@ -229,7 +242,7 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 	if err == nil && !res.OK {
 		err = errors.New(res.Error)
 	}
-	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil {
+	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil && res.MyMaintSurvey == nil {
 		err = errors.New("the agent sent no survey")
 	}
 	if err != nil {
@@ -242,8 +255,13 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 	// has ended, and by then its alerts should be in the bell.
 	var facts any = res.MaintSurvey
 	wants := maintAlertsFor(db, res.MaintSurvey)
-	if res.MSMaintSurvey != nil {
+	switch {
+	case res.MSMaintSurvey != nil:
 		facts, wants = res.MSMaintSurvey, msMaintAlertsFor(db, res.MSMaintSurvey, time.Now())
+	case res.MyMaintSurvey != nil:
+		// MySQL's Due list rings no alert: nothing it finds stops the
+		// server or loses data.
+		facts, wants = res.MyMaintSurvey, nil
 	}
 	a.maintSurveyAlerts(ctx, db, wants)
 	if err := a.store.PutMaintSurvey(ctx, db.ID, facts, ""); err != nil {
