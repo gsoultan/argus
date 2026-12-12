@@ -8,7 +8,7 @@ import { SettingsPage } from '~/components/SettingsPage'
  * organization's.
  */
 export const Route = createFileRoute('/global')({
-  beforeLoad: ({ context }) => guardGlobal(context.queryClient),
+  beforeLoad: ({ context, preload }) => guardGlobal(context.queryClient, preload),
   component: () => <SettingsPage scope="global" />,
   validateSearch: (s: Record<string, unknown>): { section?: string } => ({
     ...(typeof s.section === 'string' && s.section ? { section: s.section } : {}),
