@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
-  ActionIcon, Alert, Badge, Box, Button, Card, Checkbox, Code, Group, NumberInput, PasswordInput, ScrollArea, Select, Skeleton, Stack,
-  Table, Text, Textarea, TextInput, Tooltip,
+  ActionIcon, Alert, Badge, Box, Button, Card, Checkbox, Code, Group, NumberInput, PasswordInput, ScrollArea, SegmentedControl, Select, Skeleton,
+  Stack, Table, Text, Textarea, TextInput, Tooltip,
 } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import { IconPencil, IconPlus, IconTrash } from '@tabler/icons-react'
@@ -10,7 +10,7 @@ import { PoolerMetricsView } from '~/components/PoolerMetrics'
 import { POOLING_FIX, POOL_MAX_CLIENTS, POOL_MAX_CONNS, POOL_MAX_REPLICATION } from '~/components/DatabasePooling'
 import { SAFE } from '~/components/DatabaseAdmin'
 import {
-  DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, SSL_MODES, parseReplicas, readNameOf,
+  DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
   type DBProxy, type DBProxyAnswer, type DBProxyRequest, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
 } from '~/lib/dbProxyApi'
 import { dbProxyQuery, useChangeDBProxy } from '~/lib/dbProxyQueries'
@@ -20,8 +20,11 @@ import type { Asset } from '~/types/domain'
 import { NOT_A_SIGN_IN } from '~/lib/autofill'
 
 /**
- * A database proxy on this server: argus-dbproxy in front of Postgres
- * databases on other servers, and their replicas. Each database has a name
+ * Pooling on this server: argus-dbproxy as one pool for the whole server,
+ * in front of this server's own Postgres databases, Postgres databases on
+ * other servers and their replicas, or both. A database here can take any
+ * user: each application signs in as its own role, checked against Postgres
+ * through the pool's lookup role, as PgBouncer's auth_user does. Each database has a name
  * applications ask for, which always reaches whichever server is its primary
  * now, and with replicas a read name spread over them. Adding, changing or
  * removing a database is applied without dropping a connection.
@@ -80,20 +83,21 @@ function Proxies({ asset, proxies }: { asset: Asset; proxies: DBProxy[] }) {
   return (
     <Stack gap="md">
       <SectionCard
-        title="Database proxy"
+        title="Pooling"
         description={
-          'Pools connections to Postgres databases on other servers. Applications connect here; a database’s name reaches ' +
-          'whichever of its servers is the primary now, and its read name spreads over its replicas.'
+          'One pool for the whole server, in PgBouncer’s place: this server’s own databases and databases on other servers. ' +
+          'Applications connect here and name a database; a database’s name reaches whichever of its servers is the primary now, ' +
+          'and its read name spreads over its replicas.'
         }
         action={!creating && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setCreating(true)}>
-            {proxies.length ? 'Another proxy' : 'Set up a proxy'}
+            {proxies.length ? 'Another pool' : 'Set up pooling'}
           </Button>
         )}
       >
         <Stack gap="sm">
           {proxies.length === 0 && !creating && (
-            <Text size={FS.body} c="dimmed" data-testid="dbproxy-none">No database proxy runs on this server yet.</Text>
+            <Text size={FS.body} c="dimmed" data-testid="dbproxy-none">No pool runs on this server yet.</Text>
           )}
           {creating && <CreateForm asset={asset} taken={proxies.map((p) => p.port)} onDone={() => setCreating(false)} />}
           <Text size={FS.micro} c="dimmed">
@@ -122,17 +126,18 @@ function ProxyCard({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
   const full = p.routes.length >= DBPROXY_MAX_ROUTES
   return (
     <SectionCard
-      title={`Proxy on port ${p.port}`}
+      title={`Pool on port ${p.port}`}
       badge={<ProxyState proxy={p} />}
       description={
         `${p.running ? `${p.clients} of up to ${p.maxClients}` : `Up to ${p.maxClients}`} application connections` +
         `${p.clientTls ? ', TLS offered' : ''}` +
+        `${p.socket ? `, also on ${p.socket}` : ''}` +
         `${(p.replication ?? 0) > 0 ? `, ${p.replication} replication connections (CDC) passed through` : ''}.`
       }
       action={
         <Group gap={SP.tight} wrap="nowrap">
           {!adding && (
-            <Tooltip label={full ? `At most ${DBPROXY_MAX_ROUTES} databases on one proxy` : 'Add a database on another server'} withArrow>
+            <Tooltip label={full ? `At most ${DBPROXY_MAX_ROUTES} databases on one pool` : 'Add a database on this server or another'} withArrow>
               <Button size="xs" variant="default" leftSection={<IconPlus size={14} />} disabled={full}
                 onClick={() => { setAdding(true); setEditing(null) }}>
                 Add a database
@@ -148,8 +153,8 @@ function ProxyCard({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
               <Button size="compact-xs" variant="default" onClick={() => setConfirm(false)}>Keep</Button>
             </>
           ) : (
-            <Tooltip label="Stop this proxy and remove it. Applications connected to it lose their connection." withArrow multiline w={260}>
-              <ActionIcon variant="subtle" color="rose" aria-label={`Remove the proxy on port ${p.port}`} onClick={() => setConfirm(true)}>
+            <Tooltip label="Stop this pool and remove it. Applications connected to it lose their connection." withArrow multiline w={260}>
+              <ActionIcon variant="subtle" color="rose" aria-label={`Remove the pool on port ${p.port}`} onClick={() => setConfirm(true)}>
                 <IconTrash size={14} />
               </ActionIcon>
             </Tooltip>
@@ -160,8 +165,9 @@ function ProxyCard({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
       <Stack gap="sm">
         {p.error && !p.running && p.routes.length > 0 && <Text size={FS.meta} c="rose">{p.error}</Text>}
         {p.routes.length === 0 && !adding && (
-          <Text size={FS.body} c="dimmed">No database yet. The proxy starts with the first one you add.</Text>
+          <Text size={FS.body} c="dimmed">No database yet. The pool starts with the first one you add.</Text>
         )}
+        <LookupPanel asset={asset} proxy={p} />
         {p.routes.length > 0 && (
           <RouteTable proxy={p} hostname={asset.hostname} busy={change.isPending}
             onEdit={(name) => { setEditing(name); setAdding(false) }}
@@ -222,8 +228,18 @@ function RouteTable({ proxy: p, hostname, busy, onEdit, onRemove }: {
           {p.routes.map((r) => (
             <Table.Tr key={r.name} data-testid={`dbproxy-route-${r.name}`}>
               <Table.Td>
-                <Text size={FS.meta} fw={600}>{r.name}</Text>
-                <Code fz={FS.micro}>postgres://{r.role}@{hostname}:{p.port}/{r.name}</Code>
+                <Group gap={SP.tight} wrap="nowrap">
+                  <Text size={FS.meta} fw={600}>{r.name}</Text>
+                  {r.anyUser && (
+                    <Tooltip label="Each application signs in as its own role, checked against Postgres" withArrow>
+                      <Badge size="xs" variant="light" color="azure">any user</Badge>
+                    </Tooltip>
+                  )}
+                </Group>
+                <Code fz={FS.micro}>postgres://{r.anyUser ? '<role>' : r.role}@{hostname}:{p.port}/{r.name}</Code>
+                {r.anyUser && p.running && (r.users ?? 0) > 0 && (
+                  <Text size={FS.micro} c="dimmed">{r.users} {r.users === 1 ? 'role' : 'roles'} connected so far</Text>
+                )}
                 {r.readName && (
                   <Text size={FS.micro} c="dimmed">reads: <Code fz={FS.micro}>{r.readName}</Code></Text>
                 )}
@@ -275,7 +291,7 @@ function Servers({ route: r }: { route: DBProxyRoute }) {
     <Stack gap={SP.hair}>
       {all.map((a) => (
         <Group key={a} gap={SP.tight} wrap="nowrap">
-          <Text size={FS.meta} ff="monospace">{a}</Text>
+          <Text size={FS.meta} ff="monospace">{isLoopback(r.host) && a === `${r.host}:${r.port}` ? `this server, port ${r.port}` : a}</Text>
           <ServerBadge server={known.get(a)} />
         </Group>
       ))}
@@ -291,6 +307,80 @@ function ServerBadge({ server: s }: { server?: DBProxyServer }) {
   return <Badge size="xs" variant="light" color="slate">not reached yet</Badge>
 }
 
+/* ── Who may sign in ─────────────────────────────────────────────────────── */
+
+/**
+ * The pool's lookup role: how a database that takes any user checks each
+ * application against Postgres, as PgBouncer's auth_user does. The role must
+ * be a member of argus_pgbouncer, which may run argus_auth.pgbouncer_lookup;
+ * that answers only for the people Argus made and the application roles it
+ * was told of.
+ */
+function LookupPanel({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
+  const change = useChangeDBProxy(asset.id)
+  const [open, setOpen] = useState(false)
+  const [role, setRole] = useState(p.lookup?.role ?? '')
+  const [port, setPort] = useState(p.lookup?.port ?? 5432)
+  const [database, setDatabase] = useState(p.lookup?.database ?? 'postgres')
+  const [password, setPassword] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const needed = p.routes.some((r) => r.anyUser)
+  const run = (req: DBProxyRequest) => {
+    setErr(null)
+    change.mutate(req, {
+      onSuccess: (a) => { const e = answerError(a); setErr(e); if (!e) { setPassword(''); setOpen(false) } },
+      onError: (e) => setErr(e.message),
+    })
+  }
+  const roleErr = role === '' || SAFE.test(role) ? undefined : 'a plain role name: lowercase letters, digits, _'
+  return (
+    <Box data-testid="dbproxy-lookup">
+      <Group gap={SP.tight} wrap="wrap">
+        <Text size={FS.meta} fw={600}>Who may sign in</Text>
+        <Text size={FS.meta} c="dimmed">
+          {p.lookup
+            ? `Any user, checked against Postgres on port ${p.lookup.port ?? 5432} as ${p.lookup.role}.`
+            : 'Only the role each database names. Set a lookup role to let every application sign in as itself.'}
+        </Text>
+        {!open && (
+          <Button size="compact-xs" variant="default" onClick={() => setOpen(true)}>{p.lookup ? 'Change' : 'Set a lookup role'}</Button>
+        )}
+        {!open && p.lookup && (
+          <Tooltip label={needed ? 'A database here takes any user and needs it' : 'Only the role each database names may sign in'} withArrow>
+            <Button size="compact-xs" variant="subtle" color="rose" disabled={needed} loading={change.isPending}
+              onClick={() => run({ op: 'lookup.clear', port: p.port })}>Clear</Button>
+          </Tooltip>
+        )}
+      </Group>
+      {open && (
+        <Stack gap={SP.cozy} mt={SP.tight}>
+          <Text size={FS.micro} c="dimmed">
+            A login role that is a member of <Code fz={FS.micro}>{POOLER_AUTH_ROLE}</Code>, in a database where Argus set up PgBouncer sign-in
+            (<Code fz={FS.micro}>GRANT {POOLER_AUTH_ROLE} TO {role || 'pool_lookup'};</Code>). PgBouncer’s auth_user works as it is.
+            The lookup answers only for the people Argus made and the application roles it knows.
+          </Text>
+          <Group gap="md" align="flex-start" wrap="wrap">
+            <TextInput label="Lookup role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)} error={roleErr} {...NOT_A_SIGN_IN} />
+            <PasswordInput label="Lookup role’s password" size="xs" w={220} value={password} onChange={(e) => setPassword(e.currentTarget.value)}
+              autoComplete="new-password" />
+            <NumberInput label="Postgres port" size="xs" w={120} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1} max={65535} allowDecimal={false} />
+            <TextInput label="Database with the lookup" size="xs" w={200} value={database} onChange={(e) => setDatabase(e.currentTarget.value)} {...NOT_A_SIGN_IN} />
+          </Group>
+          {err && <Text size={FS.meta} c="rose">{err}</Text>}
+          <Group gap="xs">
+            <Button size="xs" loading={change.isPending} disabled={!role || !!roleErr || !password || !database.trim() || port < 1}
+              onClick={() => run({ op: 'lookup.set', port: p.port, lookup: { role, port, database: database.trim() }, password })}>
+              Check and save
+            </Button>
+            <Button size="xs" variant="default" onClick={() => setOpen(false)} disabled={change.isPending}>Cancel</Button>
+          </Group>
+        </Stack>
+      )}
+      {!open && err && <Text size={FS.meta} c="rose">{err}</Text>}
+    </Box>
+  )
+}
+
 /* ── Forms ───────────────────────────────────────────────────────────────── */
 
 function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; onDone: () => void }) {
@@ -303,20 +393,21 @@ function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; o
   const [maxClients, setMaxClients] = useState(1000)
   const [clientTls, setClientTls] = useState(true)
   const [replication, setReplication] = useState(0)
+  const [socket, setSocket] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const portErr = port < 1024 || port > 65535 ? 'between 1024 and 65535' : taken.includes(port) ? 'a proxy has it' : undefined
   const ready = !portErr && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS && replication >= 0 && replication <= POOL_MAX_REPLICATION
   const submit = () => {
     setErr(null)
     change.mutate(
-      { op: 'create', port, maxClients, ...(clientTls ? { clientTls } : {}), ...(replication > 0 ? { replication } : {}) },
+      { op: 'create', port, maxClients, ...(clientTls ? { clientTls } : {}), ...(replication > 0 ? { replication } : {}), ...(socket ? { socket } : {}) },
       { onSuccess: (a) => { const e = answerError(a); setErr(e); if (!e) onDone() }, onError: (e) => setErr(e.message) },
     )
   }
   return (
     <Box p="sm" style={{ border: '1px solid var(--mantine-color-default-border)', borderRadius: 8 }}>
       <Stack gap={SP.cozy}>
-        <Text size={FS.body} fw={600}>A database proxy on this server</Text>
+        <Text size={FS.body} fw={600}>A pool on this server</Text>
         <Group gap="md" align="flex-start" wrap="wrap">
           <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1024} max={65535}
             allowDecimal={false} error={portErr} />
@@ -332,9 +423,11 @@ function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; o
           </Stack>
         </Group>
         <Checkbox size="xs" label="Offer TLS to applications" checked={clientTls} onChange={(e) => setClientTls(e.currentTarget.checked)}
-          description="With a certificate the agent makes for this proxy. Applications on other machines should use it." />
+          description="With a certificate the agent makes for this pool. Applications on other machines should use it." />
+        <Checkbox size="xs" label="Also listen on Postgres’s socket" checked={socket} onChange={(e) => setSocket(e.currentTarget.checked)}
+          description={`/run/postgresql/.s.PGSQL.${port || 'port'}, where applications on this server find PgBouncer today. Only when this server runs Postgres.`} />
         <Text size={FS.micro} c="dimmed">
-          The proxy listens on every interface. Applications on other machines also need the port open: see Firewall.
+          The pool listens on every interface. Applications on other machines also need the port open: see Firewall.
         </Text>
         {err && <Text size={FS.meta} c="rose">{err}</Text>}
         <Group gap="xs">
@@ -354,6 +447,10 @@ function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; o
 function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBProxy; route?: DBProxyRoute; onDone: () => void }) {
   const change = useChangeDBProxy(asset.id)
   const editing = !!route
+  // Where the database is: this server's own Postgres, or another server.
+  const [here, setHere] = useState(route ? isLoopback(route.host) : true)
+  // On this server, every application may sign in as itself.
+  const [anyUser, setAnyUser] = useState(route ? !!route.anyUser : !!proxy.lookup)
   const [name, setName] = useState(route?.name ?? '')
   const [host, setHost] = useState(route?.host ?? '')
   const [port, setPort] = useState(route?.port ?? 5432)
@@ -364,7 +461,17 @@ function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBPro
   const [readName, setReadName] = useState(route?.readName ?? '')
   const [maxConns, setMaxConns] = useState(route?.maxConns ?? 20)
   const [readMaxConns, setReadMaxConns] = useState(route?.readMaxConns ?? 0)
-  const [sslmode, setSSLMode] = useState<SSLMode>(route?.sslmode ?? 'require')
+  const [sslmode, setSSLMode] = useState<SSLMode>(route?.sslmode ?? (here ? 'disable' : 'require'))
+  const where = (v: string) => {
+    const h = v === 'here'
+    setHere(h)
+    setHost(h ? '127.0.0.1' : '')
+    setSSLMode(h ? 'disable' : 'require')
+    if (!h) setAnyUser(false)
+    else setAnyUser(!!proxy.lookup)
+  }
+  const hostNow = here && !editing ? '127.0.0.1' : host.trim()
+  const asAny = here && anyUser
   const [caCert, setCACert] = useState('')
   const [err, setErr] = useState<string | null>(null)
 
@@ -377,14 +484,14 @@ function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBPro
   const readErr = replicas.replicas.length === 0 || readName === '' ? undefined
     : !DBPROXY_NAME.test(readName.trim()) || readName.trim() === name.trim() ? 'a plain name, not the database’s own'
       : names.has(readName.trim()) ? 'this proxy has that name' : undefined
-  const roleErr = editing || role === '' || SAFE.test(role) ? undefined : 'a plain role name: lowercase letters, digits, _'
+  const roleErr = editing || asAny || role === '' || SAFE.test(role) ? undefined : 'a plain role name: lowercase letters, digits, _'
   const caErr = caCert.trim() && !caCert.includes('-----BEGIN CERTIFICATE-----') ? 'a PEM certificate' : undefined
 
   const sameReplicas = (route?.replicas ?? []).join('\n') === replicas.replicas.join('\n')
   const spec: DBProxyRouteInput = editing
     ? {
         name: route.name,
-        ...(host.trim() !== route.host ? { host: host.trim() } : {}),
+        ...(hostNow !== route.host ? { host: hostNow } : {}),
         ...(port !== route.port ? { port } : {}),
         ...(database.trim() !== route.database ? { database: database.trim() } : {}),
         ...(sslmode !== route.sslmode ? { sslmode } : {}),
@@ -395,7 +502,8 @@ function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBPro
         ...(readMaxConns !== (route.readMaxConns ?? 0) && readMaxConns > 0 ? { readMaxConns } : {}),
       }
     : {
-        name: name.trim(), host: host.trim(), port, database: database.trim(), role, sslmode, maxConns,
+        name: name.trim(), host: hostNow, port, database: database.trim(), sslmode, maxConns,
+        ...(asAny ? { anyUser: true } : { role }),
         ...(caCert.trim() ? { caCert: caCert.trim() } : {}),
         ...(replicas.replicas.length ? { replicas: replicas.replicas } : {}),
         ...(readName.trim() ? { readName: readName.trim() } : {}),
@@ -403,14 +511,14 @@ function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBPro
       }
   const changed = Object.keys(spec).length > 1 || password !== ''
   const valid = !nameErr && !readErr && !roleErr && !caErr && !replicas.error && port >= 1 && port <= 65535 &&
-    maxConns >= 1 && maxConns <= POOL_MAX_CONNS && readMaxConns >= 0 && readMaxConns <= POOL_MAX_CONNS && host.trim() !== '' && database.trim() !== ''
-  const ready = valid && (editing ? changed : name.trim() !== '' && role !== '' && password !== '')
+    maxConns >= 1 && maxConns <= POOL_MAX_CONNS && readMaxConns >= 0 && readMaxConns <= POOL_MAX_CONNS && hostNow !== '' && database.trim() !== ''
+  const ready = valid && (editing ? changed : name.trim() !== '' && (asAny || (role !== '' && password !== '')))
 
   const submit = () => {
     setErr(null)
     const req: DBProxyRequest = editing
       ? { op: 'route.edit', port: proxy.port, route: spec, ...(password ? { password } : {}) }
-      : { op: 'route.add', port: proxy.port, route: spec, password }
+      : { op: 'route.add', port: proxy.port, route: spec, ...(asAny ? {} : { password }) }
     change.mutate(req, {
       onSuccess: (a) => { const e = answerError(a); setErr(e); if (!e) { setPassword(''); onDone() } },
       onError: (e) => setErr(e.message),
@@ -423,27 +531,56 @@ function RouteForm({ asset, proxy, route, onDone }: { asset: Asset; proxy: DBPro
       <Stack gap={SP.cozy}>
         <Text size={FS.body} fw={600}>{editing ? `Change ${route.name}` : `A database behind port ${proxy.port}`}</Text>
         {!editing && (
+          <Group gap="md" align="flex-start" wrap="wrap">
+            <Stack gap={SP.hair}>
+              <Text size={FS.meta} fw={500}>Where it is</Text>
+              <SegmentedControl size="xs" value={here ? 'here' : 'other'} onChange={where}
+                data={[{ value: 'here', label: 'This server' }, { value: 'other', label: 'Another server' }]} />
+            </Stack>
+            {here && (
+              <Stack gap={SP.hair}>
+                <Text size={FS.meta} fw={500}>Who signs in</Text>
+                <SegmentedControl size="xs" value={anyUser ? 'any' : 'one'} onChange={(v) => setAnyUser(v === 'any')}
+                  data={[{ value: 'any', label: 'Any user', disabled: !proxy.lookup }, { value: 'one', label: 'One role' }]} />
+              </Stack>
+            )}
+          </Group>
+        )}
+        {!editing && (
           <Text size={FS.meta} c="dimmed">
-            Applications connect as this role, with its usual password, and ask for the name below. The proxy signs in to Postgres as
-            the same role. Argus checks every server from here before it changes anything.
+            {asAny
+              ? 'Each application signs in as its own role with its usual password, as with PgBouncer; Postgres checks it through the ' +
+                'pool’s lookup role, and the pool signs in as that same role. Argus never sees an application’s password.'
+              : 'Applications connect as this role, with its usual password, and ask for the name below. The pool signs in to Postgres as ' +
+                'the same role. Argus checks every server from here before it changes anything.'}
           </Text>
+        )}
+        {!editing && here && !proxy.lookup && (
+          <Text size={FS.micro} c="dimmed">Any user needs the pool’s lookup role first: set it under “Who may sign in” above.</Text>
         )}
         <Group gap="md" align="flex-start" wrap="wrap">
           <TextInput label="Name applications use" size="xs" w={200} value={name} onChange={(e) => setName(e.currentTarget.value)} {...NOT_A_SIGN_IN}
             disabled={editing} error={nameErr} />
-          <TextInput label="Server" size="xs" w={240} value={host} onChange={(e) => setHost(e.currentTarget.value)} {...NOT_A_SIGN_IN}
-            placeholder="10.0.0.5 or db1.internal" description="The primary, or any one of its servers" />
+          {(!here || editing) && (
+            <TextInput label="Server" size="xs" w={240} value={host} onChange={(e) => setHost(e.currentTarget.value)} {...NOT_A_SIGN_IN}
+              placeholder="10.0.0.5 or db1.internal" description="The primary, or any one of its servers" disabled={editing && !!route.anyUser} />
+          )}
           <NumberInput label="Port" size="xs" w={110} value={port} onChange={(v) => setPort(Number(v) || 0)} min={1} max={65535} allowDecimal={false} />
           <TextInput label="Database on it" size="xs" w={200} value={database} onChange={(e) => setDatabase(e.currentTarget.value)} {...NOT_A_SIGN_IN} />
         </Group>
         <Group gap="md" align="flex-start" wrap="wrap">
-          <TextInput label="Role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)} disabled={editing} error={roleErr} {...NOT_A_SIGN_IN}
-            description={editing ? 'To use another role, remove the database and add it again' : undefined} />
-          <PasswordInput label={editing ? 'New password for the role' : 'Its password'} size="xs" w={240} value={password}
-            onChange={(e) => setPassword(e.currentTarget.value)} autoComplete="new-password" placeholder={editing ? 'unchanged' : undefined}
-            description={editing ? 'Only after it changed in Postgres. Every database of this role gets it.' : 'Every database of this role on this proxy uses one password'} />
+          {!asAny && !route?.anyUser && (
+            <>
+              <TextInput label="Role" size="xs" w={200} value={role} onChange={(e) => setRole(e.currentTarget.value)} disabled={editing} error={roleErr} {...NOT_A_SIGN_IN}
+                description={editing ? 'To use another role, remove the database and add it again' : undefined} />
+              <PasswordInput label={editing ? 'New password for the role' : 'Its password'} size="xs" w={240} value={password}
+                onChange={(e) => setPassword(e.currentTarget.value)} autoComplete="new-password" placeholder={editing ? 'unchanged' : undefined}
+                description={editing ? 'Only after it changed in Postgres. Every database of this role gets it.' : 'Every database of this role on this pool uses one password'} />
+            </>
+          )}
           <NumberInput label="Server connections" size="xs" w={200} value={maxConns} onChange={(v) => setMaxConns(Number(v) || 0)}
-            min={1} max={POOL_MAX_CONNS} allowDecimal={false} />
+            min={1} max={POOL_MAX_CONNS} allowDecimal={false}
+            description={asAny || route?.anyUser ? 'For each role that signs in' : undefined} />
         </Group>
         <Group gap="md" align="flex-start" wrap="wrap">
           <Stack gap={SP.tight} w={260}>

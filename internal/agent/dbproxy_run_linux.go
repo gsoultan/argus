@@ -107,22 +107,26 @@ func runDBProxy(ctx context.Context, configPath, creds, runtime string) error {
 // may grow to PoolMaxConnsLimit on a reload, so that an edit of its server
 // connections resizes it in place rather than starting another.
 func dbproxyProxyConfig(cfg dbproxyConfig, upstream, creds string) pgproxy.Config {
+	pin := dbproxyPinning(cfg.pinning())
 	return pgproxy.Config{
-		Listen:     cfg.Listen,
-		Upstream:   upstream,
+		Listen: cfg.Listen,
+		// One route, by the pool's database name: a client that asks for
+		// another database is told it does not exist, rather than being
+		// handed this one under the other's name.
+		Routes: []pgproxy.Route{{Database: cfg.Database, Upstream: upstream, Pinning: &pin,
+			Pool: pooling.Config{
+				MaxConns:      int32(cfg.MaxConns),
+				MaxConnsLimit: tunnel.PoolMaxConnsLimit,
+				// Recovers the pool after a failover or a DNS change.
+				MaxConnLifetime: time.Hour,
+				MaxConnIdleTime: 10 * time.Minute,
+			}}},
 		Userlist:   filepath.Join(creds, "userlist"),
 		MaxClients: cfg.MaxClients,
 		// Each replication client gets a Postgres connection of its own,
 		// outside Pool, for as long as it streams. Zero refuses them.
 		MaxReplicationClients: cfg.Replication,
-		Pool: pooling.Config{
-			MaxConns:      int32(cfg.MaxConns),
-			MaxConnsLimit: tunnel.PoolMaxConnsLimit,
-			// Recovers the pool after a failover or a DNS change.
-			MaxConnLifetime: time.Hour,
-			MaxConnIdleTime: 10 * time.Minute,
-		},
-		Pinning: dbproxyPinning(cfg.pinning()),
+		Pinning:               pin,
 	}
 }
 

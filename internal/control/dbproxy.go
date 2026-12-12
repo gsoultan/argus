@@ -81,6 +81,11 @@ func (a *API) postDBProxy(w http.ResponseWriter, r *http.Request, actor string) 
 		route.Name, route.Host, route.Database = strings.TrimSpace(route.Name), strings.TrimSpace(route.Host), strings.TrimSpace(route.Database)
 		op.Route = &route
 	}
+	if op.Lookup != nil {
+		lookup := *op.Lookup
+		lookup.Role, lookup.Database = strings.TrimSpace(lookup.Role), strings.TrimSpace(lookup.Database)
+		op.Lookup = &lookup
+	}
 	if op.Op == tunnel.DBProxyList {
 		writeErr(w, http.StatusBadRequest, "list with GET")
 		return
@@ -93,7 +98,7 @@ func (a *API) postDBProxy(w http.ResponseWriter, r *http.Request, actor string) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if op.Op == tunnel.DBProxyRouteAdd && pw == "" {
+	if op.Op != tunnel.DBProxyRouteEdit && op.NeedsPassword() && pw == "" {
 		writeErr(w, http.StatusBadRequest, "the role's password is needed: the proxy signs in to Postgres as that role")
 		return
 	}
@@ -136,6 +141,10 @@ func dbproxyAction(op string) string {
 		return "dbproxy.database.changed"
 	case tunnel.DBProxyRouteRemove:
 		return "dbproxy.database.removed"
+	case tunnel.DBProxyLookupSet:
+		return "dbproxy.lookup.set"
+	case tunnel.DBProxyLookupClear:
+		return "dbproxy.lookup.cleared"
 	}
 	return "dbproxy." + op
 }

@@ -37,7 +37,12 @@ export interface DBProxyRoute extends DBProxyPoolStat {
   host: string
   port: number
   database: string
+  /** Empty on an any-user database. */
   role: string
+  /** Each application signs in as its own role, checked against Postgres. */
+  anyUser?: boolean
+  /** Roles an any-user database has a pool for now. */
+  users?: number
   sslmode: SSLMode
   hasCa?: boolean
   maxConns: number
@@ -54,6 +59,10 @@ export interface DBProxy {
   maxClients: number
   clientTls?: boolean
   replication?: number
+  /** The unix socket it also listens on. */
+  socket?: string
+  /** How any-user databases' applications are checked. */
+  lookup?: DBProxyLookup
   createdBy?: string
   createdAt?: string
   running: boolean
@@ -81,6 +90,19 @@ export interface DBProxyAnswer {
   result?: DBProxyResult
 }
 
+/** The role a pool checks applications against Postgres with (tunnel.DBProxyLookup). */
+export interface DBProxyLookup {
+  role: string
+  port?: number
+  database?: string
+}
+
+/** The role a lookup role must be a member of (tunnel.PoolerAuthRole). */
+export const POOLER_AUTH_ROLE = 'argus_pgbouncer'
+
+/** Hosts that are this server itself: an any-user database must be on one. */
+export const isLoopback = (host: string) => /^(127\.\d+\.\d+\.\d+|::1|localhost)$/.test(host.trim())
+
 export type SSLMode = 'disable' | 'require' | 'verify-ca' | 'verify-full'
 
 /** A database to add or change; on a change only what changes is set. */
@@ -90,6 +112,7 @@ export interface DBProxyRouteInput {
   port?: number
   database?: string
   role?: string
+  anyUser?: boolean
   sslmode?: SSLMode
   caCert?: string
   maxConns?: number
@@ -100,9 +123,11 @@ export interface DBProxyRouteInput {
 }
 
 export type DBProxyRequest =
-  | { op: 'create'; port: number; maxClients: number; clientTls?: boolean; replication?: number }
+  | { op: 'create'; port: number; maxClients: number; clientTls?: boolean; replication?: number; socket?: boolean }
   | { op: 'delete'; port: number }
-  | { op: 'route.add'; port: number; route: DBProxyRouteInput; password: string }
+  | { op: 'route.add'; port: number; route: DBProxyRouteInput; password?: string }
+  | { op: 'lookup.set'; port: number; lookup: DBProxyLookup; password: string }
+  | { op: 'lookup.clear'; port: number }
   | { op: 'route.edit'; port: number; route: DBProxyRouteInput; password?: string }
   | { op: 'route.remove'; port: number; route: { name: string } }
 
