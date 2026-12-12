@@ -53,7 +53,9 @@ func startXvfb(t *testing.T, w, h int) string {
 			t.Fatal(err)
 		}
 		// TERM, so Xvfb removes its socket and lock and the next test can use the display.
-		t.Cleanup(func() { _ = cmd.Process.Signal(syscall.SIGTERM); _ = cmd.Wait() })
+		// It once ignored the TERM and the wait held the package to its
+		// ten-minute timeout, so a server still running after five seconds is killed.
+		t.Cleanup(func() { stopXvfb(cmd) })
 		hex, err := x11Cookie(auth, display)
 		if err != nil {
 			t.Fatal(err)
@@ -326,5 +328,19 @@ func TestX11HelperServesTheScreen(t *testing.T) {
 	}
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stopXvfb sends TERM and waits, killing the server if it has not gone
+// in five seconds.
+func stopXvfb(cmd *exec.Cmd) {
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
 	}
 }
