@@ -11,13 +11,14 @@ import { POOLING_FIX, POOL_MAX_CLIENTS, POOL_MAX_CONNS, POOL_MAX_REPLICATION } f
 import { SAFE } from '~/components/DatabaseAdmin'
 import {
   DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
-  type DBProxy, type DBProxyAnswer, type DBProxyRequest, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
+  answerError, type DBProxy, type DBProxyRequest, type PgBouncerFound, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
 } from '~/lib/dbProxyApi'
 import { dbProxyQuery, useChangeDBProxy } from '~/lib/dbProxyQueries'
 import { isConfigured } from '~/lib/live'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
 import { NOT_A_SIGN_IN } from '~/lib/autofill'
+import { ReplacePgBouncer } from '~/components/server/ReplacePgBouncer'
 
 /**
  * Pooling on this server: argus-dbproxy as one pool for the whole server,
@@ -75,13 +76,14 @@ export function DBProxyTab({ asset }: { asset: Asset }) {
       </Card>
     )
   }
-  return <Proxies asset={asset} proxies={res.proxies} />
+  return <Proxies asset={asset} proxies={res.proxies} bouncers={res.pgbouncers ?? []} />
 }
 
-function Proxies({ asset, proxies }: { asset: Asset; proxies: DBProxy[] }) {
+function Proxies({ asset, proxies, bouncers }: { asset: Asset; proxies: DBProxy[]; bouncers: PgBouncerFound[] }) {
   const [creating, setCreating] = useState(false)
   return (
     <Stack gap="md">
+      {bouncers.map((b) => <ReplacePgBouncer key={b.config} asset={asset} bouncer={b} proxies={proxies} />)}
       <SectionCard
         title="Pooling"
         description={
@@ -199,12 +201,7 @@ function ProxyState({ proxy: p }: { proxy: DBProxy }) {
     : <Badge size="sm" variant="light" color="teal">running</Badge>
 }
 
-/** The answer's error in words, or null when it went through. */
-export function answerError(a: DBProxyAnswer): string | null {
-  if (a.state !== 'ok') return a.error ?? 'the agent did not answer'
-  if (!a.result?.ok) return a.result?.error ?? 'the agent did not say why'
-  return null
-}
+export { answerError }
 
 const SSL_LABEL: Record<SSLMode, string> = Object.fromEntries(SSL_MODES.map((m) => [m.value, m.label])) as Record<SSLMode, string>
 

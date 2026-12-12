@@ -538,6 +538,17 @@ server.
   (ARGUS_TEST_PG_SUPER_DSN).
 - A per-database pool is a pgproxy Route for its own database name, not
   `Upstream` (which was AnyDatabase: any name reached this database).
+- Replacing PgBouncer (dbproxy_pgbouncer_linux.go): ops pgbouncer.rehearse
+  (hub on 16432 via hubCreate + hubLookup + hubRoute, any-user routes for
+  local named targets; session mode = Always [{ApplicationName:"*"}] with
+  MaxPinned = pool_size and MaxConns + 1), pgbouncer.cutover (systemctl kill
+  --signal=SIGINT, wait for the port, stop; `hubMove` copies files to the
+  new port and removes the rehearsal; failure starts PgBouncer again),
+  pgbouncer.rollback, pgbouncer.retire (disable only). `Bouncer` must be a
+  config pgLocator found; the unit comes from /proc/<pid>/cgroup. Every
+  answer carries `PgBouncers` (tunnel.PgBouncerFound). The post-cutover watch
+  is an in-agent goroutine (`bouncerWatches`), 15 min, 3 missed stats reads.
+  Console: web/src/components/server/ReplacePgBouncer.tsx.
 
 ## Pooler metrics (2026-12)
 

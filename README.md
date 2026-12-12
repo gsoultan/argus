@@ -352,6 +352,22 @@ Postgres's own local socket.
   (`/run/postgresql/.s.PGSQL.<port>`), where libpq looks for a local server.
   A per-database pool serves its own database's name only; a client asking
   it for another database is refused rather than handed this one.
+- **Replacing PgBouncer** (the Pooling tab, when the server runs one) goes
+  one step at a time, and nothing is uninstalled or deleted. Argus shows each
+  of PgBouncer's databases and whether the pool carries it (this server's
+  databases, by name, each taking any user; a database on another server or
+  the `*` fallback is left for an admin), with what to know first: SCRAM
+  only, which roles the lookup answers for, session mode. A **rehearsal**
+  runs beside PgBouncer on port 16432 with PgBouncer's pool sizes, its
+  auth_user as the lookup role by default. **Cut over**, after a second
+  click, asks PgBouncer to finish its transactions and stop (its safe
+  shutdown, SIGINT), moves the pool onto its port and socket and checks it
+  there; if the pool does not start PgBouncer starts again, and for 15
+  minutes the agent puts PgBouncer back by itself if the pool stops
+  answering (an agent restart ends that watch). **Retire** disables
+  PgBouncer's service so a reboot does not start it; **roll back** stops the
+  pool and starts PgBouncer. Only a PgBouncer the agent found itself, run by
+  systemd, is acted on.
 - **How a pooler performs** is charted under both: the Pooling panel, one
   pool at a time, and each pool on the server's Pooling tab. It shows what the
   pooler carries (transactions and queries a second, the figures PgBouncer

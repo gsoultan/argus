@@ -56,10 +56,15 @@ type dbproxyHost struct {
 	Push  func(ctx context.Context, path string, s hubSecrets) error
 	// ProveLookup signs in as a proxy's lookup role and runs the lookup.
 	ProveLookup func(ctx context.Context, l tunnel.DBProxyLookup, pw string) error
-	// SocketDir is Postgres's socket directory and its group; nil looks.
-	SocketDir func() (string, string, error)
+	// SocketDir is the first usable of dirs and its group; nil looks.
+	SocketDir func(dirs []string) (string, string, error)
 	// SocketAnswers says something listens on a unix socket.
 	SocketAnswers func(path string) bool
+	// Bouncers are the PgBouncers on this server; UnitOf a process's
+	// systemd service; UnitState whether a unit is active and enabled.
+	Bouncers  func() []pgBouncerSeen
+	UnitOf    func(pid string) string
+	UnitState func(ctx context.Context, unit string) (bool, bool)
 	// Files writes, removes and makes the pools' files. The agent's own
 	// sandbox has /etc read only, so on a server it is the dbproxy-file
 	// helper (dbproxy_files_linux.go); nil changes them here, for tests.
@@ -526,6 +531,7 @@ func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
 		ProveLookup: proveLookup, SocketAnswers: socketAnswers,
+		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()

@@ -56,7 +56,36 @@ const (
 	// DBProxyLookupClear takes the lookup away; refused while an any-user
 	// route still needs it.
 	DBProxyLookupClear = "lookup.clear"
+
+	// Replacing a PgBouncer on this server, one step at a time
+	// (PgBouncerRehearse to PgBouncerRetire); every answer's PgBouncers says
+	// what is there and what replacing it would carry over. Bouncer names its config file,
+	// which the agent accepts only as one it found itself.
+
+	// PgBouncerRehearse starts a pool on Port (a spare one, 16432 unless
+	// given) with every database Bouncer serves on this server, taking any
+	// user through Lookup, whose password follows. PgBouncer keeps serving.
+	PgBouncerRehearse = "pgbouncer.rehearse"
+	// PgBouncerCutover moves the rehearsed pool on Port onto Bouncer's own
+	// port and socket: PgBouncer finishes its transactions and stops, the
+	// pool starts there and is proved, and PgBouncer comes back if not.
+	// For the watch that follows, the agent puts PgBouncer back by itself
+	// if the pool stops answering.
+	PgBouncerCutover = "pgbouncer.cutover"
+	// PgBouncerRollback stops the pool on Bouncer's port and starts
+	// PgBouncer again.
+	PgBouncerRollback = "pgbouncer.rollback"
+	// PgBouncerRetire disables PgBouncer's service, so a reboot does not
+	// start it; nothing is uninstalled or deleted.
+	PgBouncerRetire = "pgbouncer.retire"
 )
+
+// DBProxyRehearsePort is where a rehearsal runs unless told otherwise.
+const DBProxyRehearsePort = 16432
+
+// PgBouncerWatchMinutes is how long after a cutover the agent puts PgBouncer
+// back by itself if the pool stops answering.
+const PgBouncerWatchMinutes = 15
 
 // FrameDBProxyPassword carries a role's password, control plane to agent,
 // after the grant: never in the grant, which is logged and relayed.
@@ -115,8 +144,10 @@ type DBProxyOp struct {
 	Socket bool `json:"socket,omitempty"`
 	// Route is the route to add, change or remove.
 	Route *DBProxyRoute `json:"route,omitempty"`
-	// Lookup is the lookup to set.
+	// Lookup is the lookup to set, or a rehearsal's.
 	Lookup *DBProxyLookup `json:"lookup,omitempty"`
+	// Bouncer is the PgBouncer config file a pgbouncer.* step is about.
+	Bouncer string `json:"bouncer,omitempty"`
 	// NewPassword says a route edit brings the role's new password in a
 	// FrameDBProxyPassword. An add always brings one.
 	NewPassword bool `json:"newPassword,omitempty"`
@@ -201,6 +232,42 @@ type DBProxyResult struct {
 	// Applied says how a change reached the running proxy: "live" when it
 	// took it without dropping a client, "restart" when it was restarted.
 	Applied string `json:"applied,omitempty"`
+	// PgBouncers are the PgBouncers on this server, for every list.
+	PgBouncers []PgBouncerFound `json:"pgbouncers,omitempty"`
+}
+
+// PgBouncerFound is a PgBouncer on this server and what replacing it with
+// a pool would carry over. It holds no password.
+type PgBouncerFound struct {
+	Config   string `json:"config"`
+	Port     int    `json:"port"`
+	Socket   string `json:"socket,omitempty"`
+	PoolMode string `json:"poolMode,omitempty"`
+	AuthType string `json:"authType,omitempty"`
+	AuthUser string `json:"authUser,omitempty"`
+	// Unit is its systemd service; Running whether it runs now, Enabled
+	// whether it starts at boot.
+	Unit    string `json:"unit,omitempty"`
+	Running bool   `json:"running"`
+	Enabled bool   `json:"enabled"`
+	// Databases are its [databases], each with what the pool would do.
+	Databases []PgBouncerDatabase `json:"databases"`
+	// Notes are what an admin should know before replacing it.
+	Notes []string `json:"notes,omitempty"`
+	// Replaced is the port of an Argus pool on its port, after a cutover:
+	// PgBouncer is stopped, and Rollback puts it back. WatchUntil is when
+	// the agent stops watching that pool, if it still is.
+	Replaced   int    `json:"replaced,omitempty"`
+	WatchUntil string `json:"watchUntil,omitempty"`
+}
+
+// PgBouncerDatabase is one [databases] line and how a pool carries it.
+type PgBouncerDatabase struct {
+	PoolerTarget
+	// Carry is "any-user" (this server's Postgres, every role), or "skip"
+	// with Why: a database on another server, or the "*" fallback.
+	Carry string `json:"carry"`
+	Why   string `json:"why,omitempty"`
 }
 
 // DBProxy is one proxy on the server, as list reports it.
@@ -288,6 +355,13 @@ var (
 	dbproxyHostname = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?$`)
 )
 
+func (o DBProxyOp) validateBouncer() error {
+	if !strings.HasPrefix(o.Bouncer, "/") || strings.Contains(o.Bouncer, "..") || len(o.Bouncer) > 4096 {
+		return errors.New("say which PgBouncer, by its config file")
+	}
+	return nil
+}
+
 // NeedsPassword says the agent waits for a FrameDBProxyPassword: an add
 // does unless the route is any-user; an edit when it says NewPassword; a
 // lookup always.
@@ -297,7 +371,7 @@ func (o DBProxyOp) NeedsPassword() bool {
 		return o.Route == nil || !o.Route.AnyUser
 	case DBProxyRouteEdit:
 		return o.NewPassword
-	case DBProxyLookupSet:
+	case DBProxyLookupSet, PgBouncerRehearse:
 		return true
 	}
 	return false
@@ -324,6 +398,30 @@ func (o *DBProxyOp) Validate() error {
 		return validateDBProxyPort(o.Port)
 	case DBProxyDelete, DBProxyLookupClear:
 		return validateDBProxyPort(o.Port)
+	case PgBouncerRehearse, PgBouncerCutover:
+		if o.Port == 0 {
+			o.Port = DBProxyRehearsePort
+		}
+		if err := o.validateBouncer(); err != nil {
+			return err
+		}
+		if o.Op == PgBouncerRehearse {
+			if o.MaxClients == 0 {
+				o.MaxClients = PoolMaxClientsDefault
+			}
+			if o.MaxClients < 1 || o.MaxClients > PoolMaxClientsLimit {
+				return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
+			}
+			if o.Lookup == nil {
+				return errors.New("say which role the pool looks applications up as: PgBouncer's auth_user works")
+			}
+			if err := o.Lookup.validate(); err != nil {
+				return err
+			}
+		}
+		return validateDBProxyPort(o.Port)
+	case PgBouncerRollback, PgBouncerRetire:
+		return o.validateBouncer()
 	case DBProxyLookupSet:
 		if err := validateDBProxyPort(o.Port); err != nil {
 			return err
@@ -613,6 +711,14 @@ func (o DBProxyOp) Text() string {
 			o.Port, l.Port, l.Database, l.Role)
 	case DBProxyLookupClear:
 		return fmt.Sprintf("stop the database proxy on port %d checking applications against Postgres", o.Port)
+	case PgBouncerRehearse:
+		return fmt.Sprintf("rehearse replacing the PgBouncer of %s with a pool on port %d, checking applications as %s", o.Bouncer, o.Port, o.Lookup.Role)
+	case PgBouncerCutover:
+		return fmt.Sprintf("replace the PgBouncer of %s with the pool rehearsed on port %d, on PgBouncer's own port", o.Bouncer, o.Port)
+	case PgBouncerRollback:
+		return fmt.Sprintf("put the PgBouncer of %s back in place of Argus's pool", o.Bouncer)
+	case PgBouncerRetire:
+		return fmt.Sprintf("disable the PgBouncer service of %s so it does not start at boot; nothing is uninstalled", o.Bouncer)
 	case DBProxyRouteEdit:
 		text := o.Route.editText()
 		if o.NewPassword {
