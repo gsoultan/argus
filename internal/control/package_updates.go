@@ -200,8 +200,20 @@ type AptSourcesFix struct {
 	Refused []AptRefused `json:"refused,omitempty"`
 	// Unsigned are third-party sources apt would not read because it could
 	// not check their signature; absent from an older agent.
-	Unsigned    []AptUnsigned `json:"unsigned,omitempty"`
-	Fingerprint string        `json:"fingerprint"`
+	Unsigned []AptUnsigned `json:"unsigned,omitempty"`
+	// Mirror is the server's country mirror apt could not reach while the
+	// main archive answers; a run points apt at the main archive. Absent
+	// from an older agent.
+	Mirror      *AptMirror `json:"mirror,omitempty"`
+	Fingerprint string     `json:"fingerprint"`
+}
+
+// AptMirror mirrors the agent's (internal/agent/packages_mirror.go).
+type AptMirror struct {
+	Host  string   `json:"host"`
+	To    string   `json:"to"`
+	Why   string   `json:"why"`
+	Files []string `json:"files"`
 }
 
 // AptUnsigned is a third-party source apt would not read for its
@@ -429,6 +441,12 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 		}
 	}
 	if a := r.AptSources; a != nil {
+		if m := a.Mirror; m != nil {
+			clip(&m.Host, 255)
+			clip(&m.To, 255)
+			clip(&m.Why, 500)
+			m.Files = list(m.Files, 20, 300)
+		}
 		if len(a.Leftovers) > 100 {
 			a.Leftovers = a.Leftovers[:100]
 		}

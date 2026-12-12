@@ -177,7 +177,14 @@ func (aptManager) refresh(ctx context.Context, run cmdRunner, log io.Writer) err
 		}
 		return fmt.Errorf("apt-get update failed (exit %d): %s", code, aptError(out))
 	}
-	return aptFetchFailed(out)
+	// The system's country mirror gone while its main archive answers:
+	// offer to point apt there (packages_mirror.go).
+	err = aptFetchFailed(out)
+	var ue *unreachableError
+	if err != nil && !errors.As(err, &ue) {
+		return mirrorDown(ctx, out, err)
+	}
+	return err
 }
 
 // reAptLock reads apt's refusal to run beside another apt:

@@ -1293,6 +1293,10 @@ func aptSourcesWhat(src *AptSourcesFix) string {
 		return "as last reported"
 	}
 	var w []string
+	if m := src.Mirror; m != nil {
+		w = append(w, "point apt at "+m.To+" instead of the mirror "+m.Host+" in /etc/apt/"+
+			strings.Join(m.Files, ", /etc/apt/"))
+	}
 	for _, u := range src.Unsigned {
 		switch u.Action {
 		case "key":

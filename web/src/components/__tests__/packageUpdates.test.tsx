@@ -124,6 +124,29 @@ describe('UpdatesTab', () => {
     expect(screen.getByText('Will be needed')).toBeTruthy()
   })
 
+  // The look that failed on 2026-12-12: the installer's country mirror
+  // stopped answering, and only a hand edit of sources.list fixed it.
+  it('offers to point apt at the main archive when the country mirror is down', async () => {
+    const v = view()
+    v.report!.error = 'apt could not reach the mirror id.archive.ubuntu.com (Could not connect to id.archive.ubuntu.com:80), ' +
+      'so what is waiting is not known. archive.ubuntu.com answers; Argus can point apt at it instead'
+    v.report!.apt_sources = {
+      fingerprint: 'e'.repeat(64),
+      mirror: { host: 'id.archive.ubuntu.com', to: 'archive.ubuntu.com', why: 'Could not connect to id.archive.ubuntu.com:80',
+        files: ['sources.list'] },
+    }
+    live.assetPackages.mockResolvedValue(v)
+    live.startPackageRun.mockResolvedValue(runOf({ mode: 'apt_sources_fix' as PackageRun['mode'] }))
+    renderWith(<UpdatesTab asset={asset} canEdit />)
+    expect(await screen.findByText('The mirror id.archive.ubuntu.com is not answering')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Use archive.ubuntu.com…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/If apt still cannot read archive.ubuntu.com, the files are put back/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Use archive.ubuntu.com instead of id.archive.ubuntu.com' }))
+    await waitFor(() => expect(live.startPackageRun).toHaveBeenCalledWith('a1',
+      { mode: 'apt_sources_fix', reboot: 'never', expect: 'e'.repeat(64) }))
+  })
+
   it('names a source apt could not reach, still lists the rest, and offers to turn it off', async () => {
     const v = view()
     v.report!.apt_sources = {

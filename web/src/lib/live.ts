@@ -2641,7 +2641,18 @@ export interface AptSourcesFix {
   refused?: AptRefused[]
   /** Third-party sources apt would not read for their signature; a run installs the key or turns them off. */
   unsigned?: AptUnsigned[]
+  /** The country mirror apt could not reach while the main archive answers; a run points apt there. */
+  mirror?: AptMirror
   fingerprint: string
+}
+
+/** A country mirror of the system's archive that stopped answering, and the main archive to use instead. */
+export interface AptMirror {
+  host: string
+  to: string
+  why: string
+  /** Sources files naming the mirror, under /etc/apt. */
+  files: string[]
 }
 
 /**

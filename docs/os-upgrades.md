@@ -265,6 +265,16 @@ started; after a stopped install it runs `dpkg --configure -a` and
 Updates tab says what was stopped, and the audit log records it as
 `packages.apt_stopped`. The operating system upgrader is never stopped.
 
+When the server's country mirror (`id.archive.ubuntu.com`,
+`ftp.de.debian.org`) stops answering and nothing else of the system's
+archive fails, apt is retried first; if it still fails, the check asks the
+main archive (`archive.ubuntu.com`, `deb.debian.org`) whether it answers. If
+it does, the Updates tab offers **Use archive.ubuntu.com…**: an
+`apt_sources_fix` run points every entry naming the mirror at the main
+archive, keeps the files as they were in `/var/backups/argus-apt-sources`,
+runs apt update, and puts the files back if apt still cannot read it.
+Nothing changes until someone presses it.
+
 If the upgrade tool fails part way, the server is **not** rebooted. The
 helper runs `dpkg --configure -a` and `apt-get -f install` to finish what can
 be finished (giving `grub-pc` the boot disk first), then reads the server

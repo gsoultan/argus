@@ -1466,3 +1466,15 @@ func (e pkgEnv) setTimeZone(t *testing.T, tz string) {
 		_ = e.s.SavePackagePolicy(ctx, p)
 	})
 }
+
+// The audit entry of a mirror switch names the mirror, the archive and
+// the files, not only "apt's sources".
+func TestAptSourcesWhatMirror(t *testing.T) {
+	got := aptSourcesWhat(&AptSourcesFix{Mirror: &AptMirror{Host: "id.archive.ubuntu.com", To: "archive.ubuntu.com",
+		Files: []string{"sources.list", "sources.list.d/extra.list"}}})
+	want := "point apt at archive.ubuntu.com instead of the mirror id.archive.ubuntu.com in /etc/apt/sources.list, " +
+		"/etc/apt/sources.list.d/extra.list"
+	if !strings.HasPrefix(got, want) {
+		t.Errorf("got %q", got)
+	}
+}

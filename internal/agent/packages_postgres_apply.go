@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -392,15 +393,23 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	var unreachable []AptUnreachable
 	var refused []AptRefused
 	var unsigned []AptUnsigned
+	var mirror *AptMirror
 	if m := detectManager(a.Look); m != nil {
 		if _, apt := m.(aptManager); apt {
 			a.update(func(s *PackageRunStatus) { s.Message = "asking apt which sources it can reach" })
-			if err := a.refreshed(ctx, m, a.lw); err == nil {
+			var md *mirrorDownError
+			switch err := a.refreshed(ctx, m, a.lw); {
+			case err == nil:
 				unreachable, refused, unsigned = a.unreachable, a.refused, a.unsigned
+			case errors.As(err, &md):
+				mirror = &md.mirror
 			}
 		}
 	}
 	f := aptSourcesFix(osr, pgdg, unreachable, refused, unsigned)
+	if mirror != nil {
+		f = mirrorSourcesFix(*mirror)
+	}
 	if f == nil {
 		a.writeReportNow(ctx)
 		return a.finish(RunDone, "apt's sources need nothing any more; nothing was changed", nil)
@@ -414,6 +423,14 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 		return a.nothingChanged("could not make " + keep + ": " + err.Error() + "; nothing was changed")
 	}
 	var done, failed []string
+	if f.Mirror != nil {
+		what, err := a.switchMirror(ctx, *f.Mirror, keep)
+		if err != nil {
+			fmt.Fprintln(a.lw, "argus: "+err.Error())
+			return a.nothingChanged(err.Error(), "The mirror may answer again by itself; press Check for updates later.")
+		}
+		done = append(done, what)
+	}
 	a.update(func(s *PackageRunStatus) { s.Step, s.Message = "move", "moving aside the files apt ignores to "+keep })
 	for _, l := range f.Leftovers {
 		if !l.Movable {
