@@ -10,7 +10,7 @@ import { FS } from '~/theme'
 
 /*
  * How one argus-dbproxy service performs: a database's pool (Databases >
- * Pooling) or a proxy in front of other servers (a server's Database proxy
+ * Pooling) or a proxy in front of other servers (a server's Pooling
  * tab). What the pooler itself uses, beside what it carries, so it can be
  * read against what PgBouncer's SHOW STATS used to say.
  *

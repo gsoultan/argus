@@ -99,7 +99,7 @@ test('the Database proxy tab shows what the proxy carries beside what it uses', 
 
   if (SHOTS) {
     await page.setViewportSize({ width: 1440, height: 1500 })
-    await page.getByRole('heading', { name: 'Proxy on port 6432', exact: true }).scrollIntoViewIfNeeded()
+    await page.getByRole('heading', { name: 'Pool on port 6432', exact: true }).scrollIntoViewIfNeeded()
     await page.screenshot({ path: `${SHOTS}/proxy-performance.png` })
     await box.screenshot({ path: `${SHOTS}/proxy-performance-charts.png` })
     await page.emulateMedia({ colorScheme: 'dark' })

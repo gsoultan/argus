@@ -301,9 +301,9 @@ Postgres's own local socket.
   sign in to the pool can then read the WAL its role may; the role needs the
   REPLICATION attribute. A pool does not open the firewall; the Network panel
   does that.
-- **Database proxy** (admins, a Linux server's own tab) runs argus-dbproxy on
-  a server with no database of its own, in front of Postgres databases on
-  other servers and their replicas. One proxy listens on one port and holds
+- **Pooling**, a server's own tab (admins, Linux; called Database proxy
+  before), runs argus-dbproxy in front of that server's own Postgres,
+  Postgres databases on other servers and their replicas, or both. One proxy listens on one port and holds
   up to 64 databases. Each database has a name applications ask for, which
   always reaches whichever of its servers is the primary now: the proxy asks
   each server whether it is in recovery, so it follows a failover without a
@@ -337,7 +337,7 @@ Postgres's own local socket.
   A per-database pool serves its own database's name only; a client asking
   it for another database is refused rather than handed this one.
 - **How a pooler performs** is charted under both: the Pooling panel, one
-  pool at a time, and each proxy on the Database proxy tab. It shows what the
+  pool at a time, and each pool on the server's Pooling tab. It shows what the
   pooler carries (transactions and queries a second, the figures PgBouncer
   calls xact_count and query_count, applications connected and waiting,
   server connections open and busy, the average wait for one) beside what it
