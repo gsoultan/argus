@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -370,10 +369,12 @@ func TestLookupDatabasesListsWhatApplicationsCanReach(t *testing.T) {
 	}
 }
 
-// Argus's own lookup: the SQL makes a role that signs in with the new
-// password and may run the lookup, in a database that had none of it, and
-// running it again only changes the password.
-func TestOwnLookupSQLMakesARoleThatCanLookUp(t *testing.T) {
+// Argus's own lookup, as the pg-admin helper makes it: a role that signs
+// in with the new password and may run the lookup, in a database that had
+// none of it; running it again only changes the password. The agent itself
+// never changes user: its sandbox refuses setuid, which is how runuser
+// failed with "cannot set user id" on a real server.
+func TestOwnLookupMakesARoleThatCanLookUp(t *testing.T) {
 	dsn := os.Getenv("ARGUS_TEST_PG_SUPER_DSN")
 	if dsn == "" {
 		t.Skip("ARGUS_TEST_PG_SUPER_DSN not set")
@@ -382,25 +383,13 @@ func TestOwnLookupSQLMakesARoleThatCanLookUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	superPW, _ := u.User.Password()
-	psql := func(sql string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", u.Hostname(), "-p", u.Port(),
-			"-U", u.User.Username(), "-d", "postgres")
-		cmd.Env = append(os.Environ(), "PGPASSWORD="+superPW)
-		cmd.Stdin = strings.NewReader(sql)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("psql: %v: %s", err, out)
-		}
-	}
+	admin := DSNAdmin(func(db string) string { v := *u; v.Path = "/" + db; return v.String() })
+	make := ownLookup(admin, func(int) string { return "/unused" })
 	for range 2 {
-		pw, _ := sessionPassword()
-		v, err := scramVerifier(pw)
+		l, pw, err := make(t.Context(), mustPort(u.Host))
 		if err != nil {
 			t.Fatal(err)
 		}
-		psql(ownLookupSQL(v))
-		l := tunnel.DBProxyLookup{Role: tunnel.DBProxyOwnLookupRole, Port: mustPort(u.Host), Database: "postgres"}
 		if err := proveLookup(t.Context(), l, pw); err != nil {
 			t.Fatal(err)
 		}

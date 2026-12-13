@@ -559,8 +559,10 @@ server.
   Console: web/src/components/server/ReplacePgBouncer.tsx.
   pgbouncer.replace = rehearse + cutover in one op (a rehearsal already on
   16432 is reused; one it started is deleted if the cutover fails). With no
-  Lookup, rehearse/replace call `dbproxyHost.OwnLookup` (ownLookup:
-  `runuser -u postgres -- psql` on stdin, ownLookupSQL: argus_people,
+  Lookup, rehearse/replace call `dbproxyHost.OwnLookup` (ownLookup: the
+  pg-admin helper's `pool-lookup` op via helperAdmin, i.e. systemd-run as
+  postgres; never runuser, which the agent's sandbox refuses with "cannot
+  set user id". ownLookupStatements: argus_people,
   PoolerApps/AuthSetupSQL, role argus_pool_lookup LOGIN with a SCRAM
   verifier of a fresh password, GRANT argus_pgbouncer); NeedsPassword only
   when Lookup is set. The console asks for no role or password.

@@ -409,8 +409,10 @@ Postgres's own local socket.
   becomes every database it has, each by name; a database on another
   server stays with PgBouncer. After a confirmation that lists the steps,
   the agent, as root:
-  1. makes its own sign-in check in Postgres, as the postgres user over the
-     local socket: Argus's lookup function in the `postgres` database and a
+  1. makes its own sign-in check in Postgres through the pg-admin helper,
+     which runs as the postgres account outside the agent's sandbox (the
+     sandbox cannot change user) and signs in over the local socket:
+     Argus's lookup function in the `postgres` database and a
      login role `argus_pool_lookup` in `argus_pgbouncer`, with a new random
      password of which only the SCRAM verifier reaches Postgres;
   2. starts the pool on port 16432 beside PgBouncer, with PgBouncer's pool
