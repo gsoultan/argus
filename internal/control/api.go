@@ -488,6 +488,8 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/start", a.withEngines("cluster", tunnel.LevelDBA, clusterEngines, a.postClusterStart))
 	mux.HandleFunc("GET /api/v1/databases/{id}/cluster/upgrade", a.withEngines("cluster", tunnel.LevelRead, clusterEngines, a.getClusterUpgrade))
 	mux.HandleFunc("POST /api/v1/databases/{id}/cluster/upgrade", a.withEngines("cluster", tunnel.LevelDBA, clusterEngines, a.postClusterUpgrade))
+	// Maintenance across every database the person may read; see maint_fleet.go.
+	mux.HandleFunc("GET /api/v1/maintenance", a.getMaintFleet)
 	// Its read endpoint, kept to the replicas that are not behind; see
 	// db_read_endpoint.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/maintenance", a.withEngines("maintenance", tunnel.LevelRead, maintEngines, a.getMaintenance))

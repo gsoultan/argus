@@ -4,7 +4,7 @@ import { Alert, Badge, Box, Button, Checkbox, Group, SegmentedControl, Select, S
 import { useMediaQuery } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { IconDatabase, IconInfoCircle, IconPlus, IconSearch } from '@tabler/icons-react'
+import { IconDatabase, IconInfoCircle, IconPlus, IconSearch, IconTool } from '@tabler/icons-react'
 import { Fragment, useMemo, useState } from 'react'
 import { DataTable, EmptyState, PageBody, PageHeader, Toolbar } from '~/components/page'
 import { ButtonLink } from '~/components/links'
@@ -133,11 +133,19 @@ function Databases() {
         title="Databases"
         description="Open a Postgres database or a Redis you've been given. Argus signs you in for this session only and records every statement and command. Message brokers are under Brokers."
         actions={
-          admin ? (
-            <Group gap="xs"><NewOnServer label="New database" kind="database" /><ButtonLink to="/assets" size="sm" variant="default" leftSection={<IconPlus size={16} />}>
-              Add from a server's page
-            </ButtonLink></Group>
-          ) : undefined
+          <Group gap="xs">
+            <ButtonLink to="/databases/maintenance" size="sm" variant="default" leftSection={<IconTool size={16} />}>
+              Maintenance
+            </ButtonLink>
+            {admin && (
+              <>
+                <NewOnServer label="New database" kind="database" />
+                <ButtonLink to="/assets" size="sm" variant="default" leftSection={<IconPlus size={16} />}>
+                  Add from a server's page
+                </ButtonLink>
+              </>
+            )}
+          </Group>
         }
       />
       <PageBody>

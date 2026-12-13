@@ -41,6 +41,7 @@ import { Route as CloudLaunchRouteImport } from './routes/cloud.launch'
 import { Route as CloudScheduleRouteImport } from './routes/cloud.schedule'
 import { Route as DatabasesIndexRouteImport } from './routes/databases.index'
 import { Route as DatabasesDbIdRouteImport } from './routes/databases.$dbId'
+import { Route as DatabasesMaintenanceRouteImport } from './routes/databases.maintenance'
 import { Route as SessionsIndexRouteImport } from './routes/sessions.index'
 import { Route as SessionsSessionIdRouteImport } from './routes/sessions.$sessionId'
 import { Route as AssetsFirewallPoliciesIndexRouteImport } from './routes/assets.firewall-policies.index'
@@ -210,6 +211,11 @@ const DatabasesDbIdRoute = DatabasesDbIdRouteImport.update({
   path: '/databases/$dbId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DatabasesMaintenanceRoute = DatabasesMaintenanceRouteImport.update({
+  id: '/databases/maintenance',
+  path: '/databases/maintenance',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SessionsIndexRoute = SessionsIndexRouteImport.update({
   id: '/sessions/',
   path: '/sessions/',
@@ -282,6 +288,7 @@ export interface FileRoutesByFullPath {
   '/cloud/launch': typeof CloudLaunchRoute
   '/cloud/schedule': typeof CloudScheduleRoute
   '/databases/$dbId': typeof DatabasesDbIdRoute
+  '/databases/maintenance': typeof DatabasesMaintenanceRoute
   '/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/assets/': typeof AssetsIndexRoute
   '/brokers/': typeof BrokersIndexRoute
@@ -324,6 +331,7 @@ export interface FileRoutesByTo {
   '/cloud/launch': typeof CloudLaunchRoute
   '/cloud/schedule': typeof CloudScheduleRoute
   '/databases/$dbId': typeof DatabasesDbIdRoute
+  '/databases/maintenance': typeof DatabasesMaintenanceRoute
   '/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/assets': typeof AssetsIndexRoute
   '/brokers': typeof BrokersIndexRoute
@@ -367,6 +375,7 @@ export interface FileRoutesById {
   '/cloud/launch': typeof CloudLaunchRoute
   '/cloud/schedule': typeof CloudScheduleRoute
   '/databases/$dbId': typeof DatabasesDbIdRoute
+  '/databases/maintenance': typeof DatabasesMaintenanceRoute
   '/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/assets/': typeof AssetsIndexRoute
   '/brokers/': typeof BrokersIndexRoute
@@ -411,6 +420,7 @@ export interface FileRouteTypes {
     | '/cloud/launch'
     | '/cloud/schedule'
     | '/databases/$dbId'
+    | '/databases/maintenance'
     | '/sessions/$sessionId'
     | '/assets/'
     | '/brokers/'
@@ -453,6 +463,7 @@ export interface FileRouteTypes {
     | '/cloud/launch'
     | '/cloud/schedule'
     | '/databases/$dbId'
+    | '/databases/maintenance'
     | '/sessions/$sessionId'
     | '/assets'
     | '/brokers'
@@ -495,6 +506,7 @@ export interface FileRouteTypes {
     | '/cloud/launch'
     | '/cloud/schedule'
     | '/databases/$dbId'
+    | '/databases/maintenance'
     | '/sessions/$sessionId'
     | '/assets/'
     | '/brokers/'
@@ -538,6 +550,7 @@ export interface RootRouteChildren {
   CloudLaunchRoute: typeof CloudLaunchRoute
   CloudScheduleRoute: typeof CloudScheduleRoute
   DatabasesDbIdRoute: typeof DatabasesDbIdRoute
+  DatabasesMaintenanceRoute: typeof DatabasesMaintenanceRoute
   SessionsSessionIdRoute: typeof SessionsSessionIdRoute
   AssetsIndexRoute: typeof AssetsIndexRoute
   BrokersIndexRoute: typeof BrokersIndexRoute
@@ -778,6 +791,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DatabasesDbIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/databases/maintenance': {
+      id: '/databases/maintenance'
+      path: '/databases/maintenance'
+      fullPath: '/databases/maintenance'
+      preLoaderRoute: typeof DatabasesMaintenanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/sessions/': {
       id: '/sessions/'
       path: '/sessions'
@@ -866,6 +886,7 @@ const rootRouteChildren: RootRouteChildren = {
   CloudLaunchRoute: CloudLaunchRoute,
   CloudScheduleRoute: CloudScheduleRoute,
   DatabasesDbIdRoute: DatabasesDbIdRoute,
+  DatabasesMaintenanceRoute: DatabasesMaintenanceRoute,
   SessionsSessionIdRoute: SessionsSessionIdRoute,
   AssetsIndexRoute: AssetsIndexRoute,
   BrokersIndexRoute: BrokersIndexRoute,

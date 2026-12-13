@@ -182,3 +182,16 @@ and ≥ 64 MiB, medium ≥ 4×; a failed rewrite is high), aof-write (high, no a
 the text as evidence). No alerts. Plan rules `aof`, `fragmentation`; the scheduler caps a plan's
 defrag `maxMinutes` at the window's end less 5 minutes. Console: `rdOptions`, `RD_PLAN_RULES`,
 server facts `jemalloc`/`aof`/`activeDefrag`, and a Maintenance tab in RedisWorkspace's rail.
+
+**Fleet view (PR 9).** `GET /api/v1/maintenance[?from=RFC3339]` in `internal/control/maint_fleet.go`:
+the databases with a maintenance engine the person may read (auditor: all; else
+`DatabasesFor` with a Level, not ones only Approvable; then `filterByService`), each with its Due
+(`maintSurvey.due()`), survey time/error, count of plans on, and `planWindows` over [from,
+from+7d) on its server clock (`maintFleetClocks` reads the update policy once and each host's
+report once). `planWindows` includes a window already open at `from` with its real start, steps
+past each window's end, and is bounded at 16. Runs: `Store.MaintRunsFleet`, not finished or
+finished in the 7 days before, newest first, at most 200. Store only: no agent call. Console:
+`routes/databases.maintenance.tsx` (Due, This week, Runs cards; each database links to
+`/databases/$dbId?panel=maintenance`), `maintFleetQuery` (key `maintenance-fleet`, invalidated by
+every maintenance mutation), `fleetDue`, `weekDays`, `windowsOn` in `maintApi.ts`; a Maintenance
+button on the Databases page for everyone.

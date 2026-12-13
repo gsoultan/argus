@@ -19,6 +19,7 @@
  */
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { get, isConfigured, post, send } from '~/lib/live'
+import type { DBEngine, DBLabel } from '~/types/domain'
 
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
   | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
@@ -190,12 +191,75 @@ export const maintenanceQuery = (id: string, enabled = true) =>
     },
   })
 
+/** One plan window on the fleet view's week. */
+export interface MaintWindow { planId: string; plan: string; start: string; end: string; work: PlanRule[] }
+
+/** One database on the fleet view (internal/control/maint_fleet.go). */
+export interface MaintFleetDB {
+  id: string
+  dbname: string
+  engine: DBEngine
+  hostname: string
+  label: DBLabel
+  level: string
+  agentConnected: boolean
+  due: MaintDue[]
+  surveyedAt?: string
+  surveyError?: string
+  /** Plans turned on; windows are theirs in the week. */
+  plans: number
+  windows: MaintWindow[]
+  clockOffset: number
+}
+
+/** Databases › Maintenance: every database the person may read, one week of windows, and the runs. */
+export interface MaintFleet { from: string; to: string; databases: MaintFleetDB[]; runs: MaintRun[] }
+
+/** The fleet view; every 10 s while a run waits or runs anywhere, else every minute. */
+export const maintFleetQuery = () =>
+  queryOptions({
+    queryKey: ['maintenance-fleet'] as const,
+    queryFn: (): Promise<MaintFleet> => get<MaintFleet>('/api/v1/maintenance'),
+    enabled: isConfigured(),
+    refetchInterval: (q) => {
+      const v = q.state.data as MaintFleet | undefined
+      return v?.runs?.some((r) => isActive(r) || r.state === 'waiting') ? 10_000 : 60_000
+    },
+  })
+
+const SEVERITY_RANK: Record<DueSeverity, number> = { high: 0, medium: 1, low: 2 }
+
+/** Every Due item on the fleet with its database, most severe first, then by server and database. */
+export function fleetDue(dbs: MaintFleetDB[]): { db: MaintFleetDB; due: MaintDue }[] {
+  return dbs
+    .flatMap((db) => db.due.map((due) => ({ db, due })))
+    .sort((a, b) => SEVERITY_RANK[a.due.severity] - SEVERITY_RANK[b.due.severity] ||
+      a.db.hostname.localeCompare(b.db.hostname) || a.db.dbname.localeCompare(b.db.dbname))
+}
+
+/** The seven days of the week from `from`, each as its local midnight. */
+export function weekDays(from: string): Date[] {
+  const start = new Date(from)
+  start.setHours(0, 0, 0, 0)
+  return Array.from({ length: 7 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i))
+}
+
+/** The windows that open on day (local), and the one already open at the week's start on its first day. */
+export function windowsOn(windows: MaintWindow[], day: Date, first: boolean): MaintWindow[] {
+  const end = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1)
+  return windows.filter((w) => {
+    const s = new Date(w.start)
+    return (s >= day && s < end) || (first && s < day && new Date(w.end) > day)
+  })
+}
+
 function useMaintMutation<V extends { id: string }, R>(fn: (v: V) => Promise<R>) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,
     onSettled: (_d, _e, v) => {
       void qc.invalidateQueries({ queryKey: ['database', v.id, 'maintenance'] })
+      void qc.invalidateQueries({ queryKey: ['maintenance-fleet'] })
       void qc.invalidateQueries({ queryKey: ['requests'] })
     },
   })
