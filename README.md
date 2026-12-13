@@ -277,6 +277,17 @@ Postgres's own local socket.
   PURGE where they are empty pages), swapping, an append-only file grown to
   twice its rewritten size, a failed rewrite or write, and what MEMORY DOCTOR
   reports. Plans rewrite the file and defragment, within the window.
+- **Maintenance across every database.** *Databases › Maintenance* puts
+  the maintenance of every database you can open on one page: what each
+  one's latest survey says is due, most severe first, with the survey that
+  failed or has not run yet named rather than read as nothing due; every
+  window of the plans turned on over the coming week, on the day it opens in
+  your time zone; and the runs waiting, going or ended in the week before.
+  Each database links to its own *Maintenance* panel, where runs are started
+  and plans edited. It reads what Argus already stored, so it asks no agent
+  anything and works with servers offline. An auditor sees every database;
+  anyone else sees the ones assigned to them, not those they could only ask
+  for (`GET /api/v1/maintenance`).
 - **It lives beside your applications.** Argus adds roles named `argus_…`
   and grants to them; it never alters, revokes from, drops or disconnects a
   role it did not make. An application's users, grants and default privileges
