@@ -843,6 +843,36 @@ func TestPackageSecurityAlert(t *testing.T) {
 	}
 }
 
+// The agent stopping a hung apt to free its lock is a change to the server
+// nobody asked for: it is audited once per check, not on every heartbeat
+// that carries the same report again.
+func TestPackageAptStoppedAudited(t *testing.T) {
+	e := packagesAPI(t)
+	asset, cred := e.server(t)
+	count := func() int {
+		var n int
+		_ = e.s.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action = $1 AND target = $2`,
+			"packages.apt_stopped", asset.Hostname).Scan(&n)
+		return n
+	}
+	now := time.Now().UTC()
+	r := pkgReport(now, openssl)
+	r.AptStopped = "Argus stopped process 531576 (apt-get -qq -y update), running for 31 days, which had held apt's lock"
+	e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Report: r})
+	e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Report: r})
+	if n := count(); n != 1 {
+		t.Fatalf("audit rows = %d, want 1", n)
+	}
+	a := lastAuditOn(t, e.s, asset.Hostname)
+	if a.Action != "packages.apt_stopped" || !strings.Contains(a.Detail, "process 531576 (apt-get -qq -y update)") {
+		t.Errorf("audit = %s: %s", a.Action, a.Detail)
+	}
+	e.beat(t, cred, asset.Hostname, &PackageBeat{Supported: true, Report: pkgReport(now.Add(time.Minute), openssl)})
+	if n := count(); n != 1 {
+		t.Errorf("a check that stopped nothing was audited: %d", n)
+	}
+}
+
 func TestPackagePolicyRoute(t *testing.T) {
 	e := packagesAPI(t)
 	w := do(t, e.h, http.MethodGet, "/api/v1/settings/package-updates", "admin-token", "")
@@ -1435,4 +1465,16 @@ func (e pkgEnv) setTimeZone(t *testing.T, tz string) {
 		p.TimeZone = was
 		_ = e.s.SavePackagePolicy(ctx, p)
 	})
+}
+
+// The audit entry of a mirror switch names the mirror, the archive and
+// the files, not only "apt's sources".
+func TestAptSourcesWhatMirror(t *testing.T) {
+	got := aptSourcesWhat(&AptSourcesFix{Mirror: &AptMirror{Host: "id.archive.ubuntu.com", To: "archive.ubuntu.com",
+		Files: []string{"sources.list", "sources.list.d/extra.list"}}})
+	want := "point apt at archive.ubuntu.com instead of the mirror id.archive.ubuntu.com in /etc/apt/sources.list, " +
+		"/etc/apt/sources.list.d/extra.list"
+	if !strings.HasPrefix(got, want) {
+		t.Errorf("got %q", got)
+	}
 }

@@ -103,6 +103,9 @@ type PackageReport struct {
 	// server with any must not be rebooted until they are finished: a kernel
 	// or boot loader left half configured may not boot.
 	Unfinished []string `json:"unfinished,omitempty"`
+	// AptStopped says which hung apt this check stopped to free apt's lock
+	// (packages_apt_stale.go), "" when it stopped none.
+	AptStopped string `json:"apt_stopped,omitempty"`
 	// Release is the operating system's own release and the next one it
 	// can be upgraded to, when the agent can tell (packages_release.go).
 	Release *ReleaseInfo `json:"release,omitempty"`
@@ -881,6 +884,20 @@ func (p *Packages) maybeCheck(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, packageCheckTimeout)
 	r, err := p.platform.check(cctx)
 	cancel()
+	if err == nil && r.Error != "" {
+		// The check failed but says what can be put right (a country
+		// mirror gone): keep that, with what the last good check found.
+		prev := PackageReport{Supported: true, Manager: r.Manager, UTCOffsetMinutes: r.UTCOffsetMinutes,
+			Updates: []PackageUpdate{}}
+		p.mu.Lock()
+		if p.report != nil {
+			prev = *p.report
+		}
+		p.mu.Unlock()
+		prev.Error, prev.CheckedAt, prev.AptSources, prev.AptStopped = r.Error, r.CheckedAt, r.AptSources, r.AptStopped
+		r = prev
+		p.Log.Warn("packages: check failed", "error", r.Error)
+	}
 
 	p.mu.Lock()
 	p.checking = false

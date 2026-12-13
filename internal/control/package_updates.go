@@ -79,6 +79,9 @@ type PackageReport struct {
 	// rebooted while there is any; absent from an older agent.
 	Unfinished       []string `json:"unfinished,omitempty"`
 	UTCOffsetMinutes int      `json:"utc_offset_minutes"`
+	// AptStopped says which hung apt the check stopped to free apt's lock;
+	// absent from an older agent and when it stopped none.
+	AptStopped string `json:"apt_stopped,omitempty"`
 	// Release is the server's operating system release and the next one it
 	// can be upgraded to; absent from an older agent.
 	Release *ReleaseInfo `json:"release,omitempty"`
@@ -197,8 +200,20 @@ type AptSourcesFix struct {
 	Refused []AptRefused `json:"refused,omitempty"`
 	// Unsigned are third-party sources apt would not read because it could
 	// not check their signature; absent from an older agent.
-	Unsigned    []AptUnsigned `json:"unsigned,omitempty"`
-	Fingerprint string        `json:"fingerprint"`
+	Unsigned []AptUnsigned `json:"unsigned,omitempty"`
+	// Mirror is the server's country mirror apt could not reach while the
+	// main archive answers; a run points apt at the main archive. Absent
+	// from an older agent.
+	Mirror      *AptMirror `json:"mirror,omitempty"`
+	Fingerprint string     `json:"fingerprint"`
+}
+
+// AptMirror mirrors the agent's (internal/agent/packages_mirror.go).
+type AptMirror struct {
+	Host  string   `json:"host"`
+	To    string   `json:"to"`
+	Why   string   `json:"why"`
+	Files []string `json:"files"`
 }
 
 // AptUnsigned is a third-party source apt would not read for its
@@ -336,6 +351,7 @@ func (r *PackageReport) bounded() {
 		clip(&r.Unfinished[i], 200)
 	}
 	clip(&r.Error, 1000)
+	clip(&r.AptStopped, 1000)
 	clip(&r.Reason, 500)
 	clip(&r.Manager, 20)
 	if rel := r.Release; rel != nil {
@@ -425,6 +441,12 @@ func (r *PackageReport) boundPostgres(clip func(*string, int)) {
 		}
 	}
 	if a := r.AptSources; a != nil {
+		if m := a.Mirror; m != nil {
+			clip(&m.Host, 255)
+			clip(&m.To, 255)
+			clip(&m.Why, 500)
+			m.Files = list(m.Files, 20, 300)
+		}
 		if len(a.Leftovers) > 100 {
 			a.Leftovers = a.Leftovers[:100]
 		}

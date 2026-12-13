@@ -13,7 +13,7 @@ import { SectionCard } from '~/components/page'
 import { absTime, AssetDialogTitle, relTime, Stat, inSentence } from '~/components/primitives'
 import {
   isConfigured,
-  type AptRefused, type AptUnreachable, type AptUnsigned, type AutoRelease, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
+  type AptMirror, type AptRefused, type AptUnreachable, type AptUnsigned, type AutoRelease, type PackageReboot, type PackageRule, type PackageRun, type PackageUpdate, type PackagesView, type ReleaseInfo,
   type StrandedPackages,
 } from '~/lib/live'
 import { run as notifyRun } from '~/lib/notify'
@@ -766,6 +766,36 @@ function Unreachable({ sources, canEdit, busy, onTurnOff }: {
   )
 }
 
+function MirrorDown({ mirror: m, canEdit, busy, onSwitch }: {
+  mirror: AptMirror
+  canEdit: boolean
+  busy: boolean
+  onSwitch: () => void
+}) {
+  return (
+    <Box px="md" pt="sm">
+      <Alert color="amber" p="xs" icon={<IconAlertTriangle size={16} />} title={`The mirror ${m.host} is not answering`}>
+        <Stack gap={SP.cozy}>
+          <Text size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
+            apt said: {inSentence(m.why)}. {m.to} answers, so apt can use it instead. Mirrors often come back by
+            {' '}themselves; switching is a lasting change to <Code>/etc/apt/{m.files[0]}</Code>
+            {m.files.length > 1 ? ` and ${m.files.length - 1} more` : ''}.
+          </Text>
+          {canEdit && (
+            <Group gap={SP.cozy} wrap="wrap">
+              <Button size="compact-sm" variant="default" disabled={busy}
+                title={busy ? 'Once the run going now has ended' : undefined} onClick={onSwitch}>
+                Use {m.to}…
+              </Button>
+              <Text size={FS.meta} c="dimmed">A copy is kept, so it can be put back.</Text>
+            </Group>
+          )}
+        </Stack>
+      </Alert>
+    </Box>
+  )
+}
+
 /** What the repository serves, and what a run does with the entry. */
 function refusedFix(r: AptRefused): ReactNode {
   const at = r.address ? <>That is not where its repository is: that is <Code>{r.address}</Code>, which </> : 'It '
@@ -905,6 +935,7 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   const chosen = picked ?? new Set(updates.filter((u) => !held.get(u.name) && !u.new).map((u) => u.name))
   const [filter, setFilter] = useState<Filter>('all')
   const [confirm, setConfirm] = useState<null | { mode: 'all' | 'security' | 'selected'; names: string[] }>(null)
+  const mirror = v.report?.apt_sources?.mirror
   const unreachable = v.report?.apt_sources?.unreachable ?? []
   const refused = v.report?.apt_sources?.refused ?? []
   const unsigned = v.report?.apt_sources?.unsigned ?? []
@@ -959,7 +990,12 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
     <SectionCard title="Waiting to install" icon={IconPackage} flush action={actions}
       description={v.report?.error
         ? <Text span size={FS.meta} c="rose">The last look failed: {inSentence(v.report.error)}. This list is from the look before.</Text>
+        : v.report?.apt_stopped
+        ? <Text span size={FS.meta} c="dimmed">apt was stuck, so before looking {inSentence(v.report.apt_stopped)}.</Text>
         : undefined}>
+      {mirror && (
+        <MirrorDown mirror={mirror} canEdit={canEdit} busy={busy} onSwitch={() => setTurningOff(true)} />
+      )}
       {unreachable.length > 0 && (
         <Unreachable sources={unreachable} canEdit={canEdit} busy={busy} onTurnOff={() => setTurningOff(true)} />
       )}
@@ -1150,6 +1186,7 @@ const DROP_STEPS: { key: string; label: string; detail: string }[] = [
 
 const SOURCES_STEPS: { key: string; label: string; detail: string }[] = [
   { key: 'preflight', label: "Read apt's sources", detail: 'and check they are as they were shown' },
+  { key: 'mirror', label: 'Point apt at the main archive', detail: 'put back if apt cannot read it' },
   { key: 'move', label: 'Move aside what apt ignores', detail: 'to /var/backups/argus-apt-sources' },
   { key: 'pgdg', label: 'Point apt.postgresql.org at this release', detail: 'put back if apt cannot read it' },
 ]

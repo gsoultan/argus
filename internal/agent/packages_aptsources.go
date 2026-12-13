@@ -49,6 +49,10 @@ type AptSourcesFix struct {
 	// not check their signature (packages_unsigned.go); a run installs the
 	// vendor's key, or turns them off.
 	Unsigned []AptUnsigned `json:"unsigned,omitempty"`
+	// Mirror is the system's country mirror apt could not reach while the
+	// main archive answers (packages_mirror.go); a run points apt at the
+	// main archive. The check failed then, so nothing else is offered.
+	Mirror *AptMirror `json:"mirror,omitempty"`
 	// Fingerprint names what a run would change, so it changes nothing if
 	// the files moved on since the console showed them.
 	Fingerprint string `json:"fingerprint"`
@@ -164,6 +168,7 @@ func (f *AptSourcesFix) fingerprint() string {
 	unreachableFingerprint(h, f.Unreachable)
 	refusedFingerprint(h, f.Refused)
 	unsignedFingerprint(h, f.Unsigned)
+	mirrorFingerprint(h, f.Mirror)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -431,4 +436,12 @@ func fixPGDGOneLine(b []byte, codename string) []byte {
 		lines[i] = strings.Join(f, " ")
 	}
 	return []byte(strings.Join(lines, "\n"))
+}
+
+// mirrorSourcesFix is a report's offer when the check failed on the
+// system's country mirror: switching it is all that can be offered.
+func mirrorSourcesFix(m AptMirror) *AptSourcesFix {
+	f := &AptSourcesFix{Mirror: &m}
+	f.Fingerprint = f.fingerprint()
+	return f
 }

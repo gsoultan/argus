@@ -78,9 +78,19 @@ func (c PackageChecker) Check(ctx context.Context) (PackageReport, error) {
 		return r, nil
 	}
 	r.Manager, r.Supported = m.name(), true
-	if err := c.refreshed(ctx, m, nil); err != nil {
+	var stopped aptStoppedNote
+	if err := c.refreshed(ctx, m, &stopped); err != nil {
+		// A country mirror that stopped answering: the check failed, but
+		// the report carries the offer to switch, and the agent keeps the
+		// last good list beside it (Packages.maybeCheck).
+		var md *mirrorDownError
+		if errors.As(err, &md) {
+			r.Error, r.AptSources, r.AptStopped = md.Error(), mirrorSourcesFix(md.mirror), stopped.note
+			return r, nil
+		}
 		return r, err
 	}
+	r.AptStopped = stopped.note
 	return c.listInto(ctx, m, r)
 }
 

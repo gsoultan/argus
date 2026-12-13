@@ -599,13 +599,21 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
   // Only installing one vendor's key: say whose.
   const onlyKey = unsigned.length === 1 && unsigned[0]?.action === 'key' && refused.length === 0 && off.length === 0 &&
     movable.length === 0 && !src.pgdg ? unsigned[0] : undefined
-  const verb = onlyOff ? `Turn off ${offWhat}` : onlyPoint ? `Point ${onlyPoint.host} at ${onlyPoint.want}`
+  const mirror = src.mirror
+  const verb = mirror ? `Use ${mirror.to} instead of ${mirror.host}` : onlyOff ? `Turn off ${offWhat}` : onlyPoint ? `Point ${onlyPoint.host} at ${onlyPoint.want}`
     : onlyKey ? `Install ${onlyKey.host}'s signing key` : "Fix apt's sources"
   return (
     <Modal opened onClose={onClose} size="md"
       title={<AssetDialogTitle text={`${verb} on ${name}?`} name={name} hostname={v.hostname} />}>
       <Stack gap="sm">
         <List size="sm" spacing={4}>
+          {mirror && (
+            <List.Item>
+              Points every entry naming <Code>{mirror.host}</Code> at <Code>{mirror.to}</Code> in
+              {' '}{mirror.files.map((f, i) => <span key={f}>{i > 0 ? ', ' : ''}<Code>/etc/apt/{f}</Code></span>)}, then runs
+              {' '}apt update. If apt still cannot read {mirror.to}, the files are put back as they were.
+            </List.Item>
+          )}
           {off.map((u) => (
             <List.Item key={u.host}>
               Turns off {u.host} by moving <Code>/etc/apt/{u.file}</Code> aside, so apt stops trying it. Nothing
@@ -669,8 +677,8 @@ export function ConfirmSources({ assetId, name, view: v, src, onClose }: {
           <Button variant="default" onClick={onClose}>Cancel</Button>
           <Button leftSection={<IconFolderOff size={16} />} loading={pending}
             onClick={() => ask({ mode: 'apt_sources_fix', reboot: 'never', expect: src.fingerprint },
-              onlyOff ? `${offWhat} not turned off` : "apt's sources not fixed",
-              [onlyOff ? `Turning off ${offWhat}` : "Fixing apt's sources", 'The server starts at its next check-in, within 30 seconds.'])}>
+              mirror ? `apt not pointed at ${mirror.to}` : onlyOff ? `${offWhat} not turned off` : "apt's sources not fixed",
+              [mirror ? `Pointing apt at ${mirror.to}` : onlyOff ? `Turning off ${offWhat}` : "Fixing apt's sources", 'The server starts at its next check-in, within 30 seconds.'])}>
             {verb}
           </Button>
         </Group>
