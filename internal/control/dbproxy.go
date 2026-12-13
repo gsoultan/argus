@@ -147,7 +147,7 @@ func dbproxyAction(op string) string {
 		return "dbproxy.lookup.cleared"
 	case tunnel.PgBouncerRehearse:
 		return "dbproxy.pgbouncer.rehearsed"
-	case tunnel.PgBouncerCutover:
+	case tunnel.PgBouncerCutover, tunnel.PgBouncerReplace:
 		return "dbproxy.pgbouncer.replaced"
 	case tunnel.PgBouncerRollback:
 		return "dbproxy.pgbouncer.rolledback"

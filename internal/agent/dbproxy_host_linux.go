@@ -61,6 +61,9 @@ type dbproxyHost struct {
 	// Databases lists the databases on this server's Postgres at port,
 	// signing in as the lookup role.
 	Databases func(ctx context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error)
+	// OwnLookup makes Argus's own lookup role on the Postgres at port, for
+	// replacing a PgBouncer with no lookup role named, and returns its password.
+	OwnLookup func(ctx context.Context, port int) (tunnel.DBProxyLookup, string, error)
 	// SocketDir is the first usable of dirs and its group; nil looks.
 	SocketDir func(dirs []string) (string, string, error)
 	// SocketAnswers says something listens on a unix socket.
@@ -535,7 +538,7 @@ func writeExact(path string, body []byte, mode os.FileMode) error {
 func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree, Holder: portHolder,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
-		ProveLookup: proveLookup, Databases: lookupDatabases, SocketAnswers: socketAnswers,
+		ProveLookup: proveLookup, Databases: lookupDatabases, OwnLookup: ownLookup, SocketAnswers: socketAnswers,
 		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)

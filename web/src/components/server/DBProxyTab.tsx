@@ -10,7 +10,7 @@ import { PoolerMetricsView } from '~/components/PoolerMetrics'
 import { POOLING_FIX, POOL_MAX_CLIENTS, POOL_MAX_CONNS, POOL_MAX_REPLICATION } from '~/components/DatabasePooling'
 import { SAFE } from '~/components/DatabaseAdmin'
 import {
-  DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, DBPROXY_REHEARSE_PORT, PGBOUNCER_WATCH_MINUTES, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
+  DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
   answerError, type DBProxy, type DBProxyRequest, type PgBouncerFound, type PortHolder, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
 } from '~/lib/dbProxyApi'
 import { dbProxyQuery, useChangeDBProxy } from '~/lib/dbProxyQueries'
@@ -93,7 +93,7 @@ function Proxies({ asset, proxies, bouncers }: { asset: Asset; proxies: DBProxy[
         }
         action={!creating && (
           <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setCreating(true)}>
-            {proxies.length ? 'Another pool' : 'Set up pooling'}
+            {proxies.length ? 'Another pool' : bouncers.some((b) => !b.replaced) ? 'A pool beside PgBouncer' : 'Set up pooling'}
           </Button>
         )}
       >
@@ -434,8 +434,10 @@ function LookupPanel({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
 function CreateForm({ asset, taken, bouncers, onDone }: { asset: Asset; taken: number[]; bouncers: PgBouncerFound[]; onDone: () => void }) {
   const change = useChangeDBProxy(asset.id)
   const [port, setPort] = useState(() => {
+    // PgBouncer's port is taken over from its own card, not set up here.
+    const busy = [...taken, ...bouncers.filter((b) => !b.replaced).map((b) => b.port)]
     let n = DBPROXY_PORT_DEFAULT
-    while (taken.includes(n)) n++
+    while (busy.includes(n)) n++
     return n
   })
   const [maxClients, setMaxClients] = useState(1000)
@@ -484,10 +486,8 @@ function CreateForm({ asset, taken, bouncers, onDone }: { asset: Asset; taken: n
           <Alert color="azure" title={`PgBouncer serves port ${port}`} data-testid="dbproxy-port-pgbouncer">
             <Stack gap={SP.tight}>
               <Text size={FS.meta}>
-                The pool takes its place from the PgBouncer card above. Rehearse starts the pool beside PgBouncer on port {DBPROXY_REHEARSE_PORT};
-                Cut over then lets PgBouncer finish its transactions, stops it, and moves the pool onto port {port}
-                {bouncer.socket ? ' and its socket' : ''}. For {PGBOUNCER_WATCH_MINUTES} minutes Argus puts PgBouncer back if the pool stops
-                answering, and Roll back does the same at any time.
+                To take its place, use Replace PgBouncer on its card above: Argus stops PgBouncer and moves a pool onto port {port}, and
+                you can roll back.
               </Text>
               <Group gap="xs">
                 <Button size="xs" onClick={() => { onDone(); document.getElementById(pgBouncerAnchor(port))?.scrollIntoView({ behavior: 'smooth' }) }}>

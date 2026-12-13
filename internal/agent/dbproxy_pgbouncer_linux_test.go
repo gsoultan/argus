@@ -37,10 +37,13 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 	h.Push = func(context.Context, string, hubSecrets) error { return nil }
 	h.ProveLookup = func(context.Context, tunnel.DBProxyLookup, string) error { return nil }
 	h.Databases = func(_ context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error) {
-		if l.Role != "pgbouncer_auth" || pw != "auth-pw" || port != 5432 {
+		if !(l.Role == "pgbouncer_auth" && pw == "auth-pw" || l.Role == tunnel.DBProxyOwnLookupRole && pw == "own-pw") || port != 5432 {
 			return nil, errors.New("refused")
 		}
 		return []string{"crm", "postgres", "shop", "bad name"}, nil
+	}
+	h.OwnLookup = func(_ context.Context, port int) (tunnel.DBProxyLookup, string, error) {
+		return tunnel.DBProxyLookup{Role: tunnel.DBProxyOwnLookupRole, Port: port, Database: "postgres"}, "own-pw", nil
 	}
 	h.SocketDir = func(dirs []string) (string, string, error) { return dirs[0], "postgres", nil }
 	h.SocketAnswers = func(string) bool { return true }
@@ -404,5 +407,54 @@ func TestHubCreateNamesWhatHoldsThePort(t *testing.T) {
 	}
 	if want := "port 6432 is in use on this server: pgbouncer (pgbouncer.service, pid 42) listens on it"; res.Error != want {
 		t.Errorf("error = %q, want %q", res.Error, want)
+	}
+}
+
+// Replace asks for nothing: Argus makes its own lookup role, starts the
+// pool beside PgBouncer, proves it, and moves it onto PgBouncer's port.
+// Before, the admin had to know PgBouncer's auth_user and its password, and
+// the lookup function had to be set up elsewhere first.
+func TestBouncerReplaceInOneStepWithItsOwnLookup(t *testing.T) {
+	b := newBouncerHost(t)
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: bouncerIni}, "")
+	if !res.OK {
+		t.Fatalf("replace: %s", res.Error)
+	}
+	defer stopWatch(bouncerIni)
+	c, err := readHubConfig(b.h.path(6432, ".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Lookup == nil || c.Lookup.Role != tunnel.DBProxyOwnLookupRole || len(c.Routes) != 4 {
+		t.Errorf("pool on 6432: %+v", c)
+	}
+	s, err := readHubSecrets(b.h.path(6432, ".secrets"))
+	if err != nil || s.Lookup != "own-pw" {
+		t.Errorf("the pool cannot sign in as its lookup role: %v", err)
+	}
+	if _, err := os.Stat(b.h.path(tunnel.DBProxyRehearsePort, ".json")); err == nil {
+		t.Error("the pool beside PgBouncer was left behind")
+	}
+	if b.up {
+		t.Error("PgBouncer still listens on 6432")
+	}
+}
+
+// A replacement whose pool does not start leaves PgBouncer serving and
+// nothing of Argus's running beside it.
+func TestBouncerReplaceThatFailsLeavesPgBouncer(t *testing.T) {
+	b := newBouncerHost(t)
+	b.failStart = true
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: bouncerIni}, "")
+	if res.OK {
+		t.Fatal("a pool that never started replaced PgBouncer")
+	}
+	if !b.up {
+		t.Error("PgBouncer was not started again")
+	}
+	for _, port := range []int{6432, tunnel.DBProxyRehearsePort} {
+		if _, err := os.Stat(b.h.path(port, ".json")); err == nil {
+			t.Errorf("a pool on %d was left behind", port)
+		}
 	}
 }

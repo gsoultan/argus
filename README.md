@@ -402,26 +402,32 @@ Postgres's own local socket.
   (`/run/postgresql/.s.PGSQL.<port>`), where libpq looks for a local server.
   A per-database pool serves its own database's name only; a client asking
   it for another database is refused rather than handed this one.
-- **Replacing PgBouncer** (the Pooling tab, when the server runs one) goes
-  one step at a time, and nothing is uninstalled or deleted. Argus shows each
-  of PgBouncer's databases and whether the pool carries it (this server's
+- **Replacing PgBouncer** (the Pooling tab, when the server runs one) is one
+  button, **Replace PgBouncer**, and asks for no role or password. Nothing
+  is uninstalled or deleted. The card says what carries over: this server's
   databases, by name, each taking any user; a `*` to this server's Postgres
-  becomes every database it has, each by name, read as the lookup role when
-  you rehearse; a database on another server is left for an admin), with
-  what to know first: SCRAM
-  only, which roles the lookup answers for, session mode. Setting up a pool
-  on PgBouncer's own port leads here instead of being refused, and a port
-  that is taken names the process listening on it. A **rehearsal**
-  runs beside PgBouncer on port 16432 with PgBouncer's pool sizes, its
-  auth_user as the lookup role by default. **Cut over**, after a second
-  click, asks PgBouncer to finish its transactions and stop (its safe
-  shutdown, SIGINT), moves the pool onto its port and socket and checks it
-  there; if the pool does not start PgBouncer starts again, and for 15
-  minutes the agent puts PgBouncer back by itself if the pool stops
-  answering (an agent restart ends that watch). **Retire** disables
-  PgBouncer's service so a reboot does not start it; **roll back** stops the
-  pool and starts PgBouncer. Only a PgBouncer the agent found itself, run by
-  systemd, is acted on.
+  becomes every database it has, each by name; a database on another
+  server stays with PgBouncer. After a confirmation that lists the steps,
+  the agent, as root:
+  1. makes its own sign-in check in Postgres, as the postgres user over the
+     local socket: Argus's lookup function in the `postgres` database and a
+     login role `argus_pool_lookup` in `argus_pgbouncer`, with a new random
+     password of which only the SCRAM verifier reaches Postgres;
+  2. starts the pool on port 16432 beside PgBouncer, with PgBouncer's pool
+     sizes, and checks it;
+  3. asks PgBouncer to finish its transactions and stop (SIGINT, its safe
+     shutdown);
+  4. moves the pool onto PgBouncer's port and socket and checks it there.
+
+  If any step fails PgBouncer starts again and the pool is removed, and for
+  15 minutes after, the agent puts PgBouncer back by itself if the pool
+  stops answering (an agent restart ends that watch). **Try it beside
+  PgBouncer first** runs only step 2, for a test on 16432; Replace then uses
+  that pool. **Keep the pool** disables PgBouncer's service so a reboot does
+  not start it; **roll back** stops the pool and starts PgBouncer. The pool
+  form opens on the next free port, beside PgBouncer, and points PgBouncer's
+  own port to this card; a port that is taken names the process listening
+  on it. Only a PgBouncer the agent found itself, run by systemd, is acted on.
 - Once a server has a pool of its own, **Database › Pooling** shows where
   the database is pooled and sets up no new per-database pool. A pool it
   still has can be **moved into the server's pool**: the database joins it

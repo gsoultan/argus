@@ -47,36 +47,43 @@ const asset = assets.find((a) => a.protocol !== 'rdp')!
 describe('Replacing PgBouncer', () => {
   beforeEach(() => { sent.length = 0 })
 
-  it('shows what carries over and rehearses as PgBouncer’s auth_user', async () => {
+  // Replacing used to need PgBouncer's auth_user and its password, and failed
+  // until a lookup function had been set up elsewhere. Now one button asks
+  // for nothing: the agent makes its own sign-in check.
+  it('replaces in one step after saying what happens, asking for no role or password', async () => {
     current = ok([], [bouncer])
     ui(<DBProxyTab asset={asset} />)
-    expect(await screen.findByText('carried, any user')).toBeInTheDocument()
-    expect(within(screen.getByTestId('pgbouncer-db-reports')).getByText('on another server')).toBeInTheDocument()
-    const form = screen.getByTestId('rehearse-form')
-    expect(within(form).getByLabelText('Lookup role')).toHaveValue('pgbouncer_auth')
-    fireEvent.change(within(form).getByLabelText('Lookup role’s password'), { target: { value: 'auth-pw' } })
-    fireEvent.click(within(form).getByRole('button', { name: 'Rehearse' }))
-    await waitFor(() => expect(sent).toHaveLength(1))
-    expect(sent[0]).toEqual({ op: 'pgbouncer.rehearse', bouncer: bouncer.config, port: 16432,
-      lookup: { role: 'pgbouncer_auth', port: 5432, database: 'postgres' }, password: 'auth-pw' })
+    expect(await screen.findByTestId('pgbouncer-carries')).toHaveTextContent('Carries over: crm · stays with PgBouncer: reports')
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Replace PgBouncer…' }))
+    expect(sent).toHaveLength(0)
+    const confirm = screen.getByTestId('replace-confirm')
+    expect(confirm).toHaveTextContent('Argus sets up its own sign-in check in Postgres (role argus_pool_lookup)')
+    expect(confirm).toHaveTextContent('PgBouncer finishes the queries in flight and stops')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Replace now' }))
+    await waitFor(() => expect(sent).toEqual([{ op: 'pgbouncer.replace', bouncer: bouncer.config, port: 16432 }]))
   })
 
-  it('cuts over only after a second, explicit click', async () => {
+  it('can try the pool beside PgBouncer first, then replace with it', async () => {
+    current = ok([], [bouncer])
+    const { unmount } = ui(<DBProxyTab asset={asset} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Try it beside PgBouncer first' }))
+    await waitFor(() => expect(sent).toEqual([{ op: 'pgbouncer.rehearse', bouncer: bouncer.config, port: 16432 }]))
+    unmount()
+    sent.length = 0
     current = ok([rehearsal], [bouncer])
     ui(<DBProxyTab asset={asset} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Cut over to port 6432…' }))
-    expect(sent).toHaveLength(0)
-    const confirm = screen.getByTestId('cutover-confirm')
-    expect(confirm).toHaveTextContent('finishes the transactions in flight')
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Cut over' }))
-    await waitFor(() => expect(sent).toEqual([{ op: 'pgbouncer.cutover', bouncer: bouncer.config, port: 16432 }]))
+    expect(await screen.findByText(/psql -h/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Replace PgBouncer…' }))
+    fireEvent.click(within(screen.getByTestId('replace-confirm')).getByRole('button', { name: 'Replace now' }))
+    await waitFor(() => expect(sent).toEqual([{ op: 'pgbouncer.replace', bouncer: bouncer.config, port: 16432 }]))
   })
 
-  it('after a cutover, watches, retires, and rolls back on a second click', async () => {
+  it('after replacing, watches, keeps the pool, and rolls back on a second click', async () => {
     current = ok([{ ...rehearsal, port: 6432 }], [{ ...bouncer, running: false, replaced: 6432, watchUntil: new Date(Date.now() + 600_000).toISOString() }])
     ui(<DBProxyTab asset={asset} />)
     expect(await screen.findByTestId('pgbouncer-watch')).toHaveTextContent('put back by itself')
-    fireEvent.click(screen.getByRole('button', { name: 'Retire PgBouncer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep the pool' }))
     await waitFor(() => expect(sent).toEqual([{ op: 'pgbouncer.retire', bouncer: bouncer.config }]))
     fireEvent.click(screen.getByRole('button', { name: 'Roll back to PgBouncer…' }))
     fireEvent.click(screen.getByRole('button', { name: 'Roll back' }))
@@ -87,26 +94,27 @@ describe('Replacing PgBouncer', () => {
 describe('PgBouncer on the port the pool wants', () => {
   beforeEach(() => { sent.length = 0 })
 
-  // A PgBouncer with only "*" used to show "add each one by name" and no
-  // Rehearse button, so its port could not be taken over at all.
-  it('rehearses a PgBouncer that only has *, carrying every database here', async () => {
+  // A PgBouncer with only "*" used to carry nothing, so its port could not
+  // be taken over at all.
+  it('replaces a PgBouncer that only has *, carrying every database here', async () => {
     current = ok([], [{ ...bouncer, databases: [{ name: '*', host: 'localhost', port: 5432, carry: 'each-database', why: 'every database on this Postgres' }] }])
     ui(<DBProxyTab asset={asset} />)
-    expect(await screen.findByText('every database here, any user')).toBeInTheDocument()
-    expect(screen.getByTestId('rehearse-form')).toBeInTheDocument()
+    expect(await screen.findByTestId('pgbouncer-carries')).toHaveTextContent('every database on this Postgres')
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    expect(screen.getByText('every database here, any user')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Replace PgBouncer…' })).toBeInTheDocument()
   })
 
-  // Setting up a pool on PgBouncer's port used to end in "port 6432 is in
-  // use on this server"; it now leads to the replacement, which keeps a way back.
-  it('sends a pool on PgBouncer’s port to Replace PgBouncer instead of refusing', async () => {
+  // The pool form used to start on PgBouncer's port and read as a second
+  // way to replace it; it now offers a pool beside it, on the next port.
+  it('offers a pool beside PgBouncer, and sends its own port to the card', async () => {
     current = ok([], [bouncer])
     ui(<DBProxyTab asset={asset} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Set up pooling' }))
-    expect(screen.getByLabelText('Port')).toHaveValue('6432')
-    expect(screen.getByTestId('dbproxy-port-pgbouncer')).toHaveTextContent('Cut over then lets PgBouncer finish its transactions')
+    fireEvent.click(await screen.findByRole('button', { name: 'A pool beside PgBouncer' }))
+    expect(screen.getByLabelText('Port')).toHaveValue('6433')
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '6432' } })
+    expect(screen.getByTestId('dbproxy-port-pgbouncer')).toHaveTextContent('use Replace PgBouncer on its card above')
     expect(screen.getByRole('button', { name: 'Set up' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Replace PgBouncer' }))
-    expect(screen.queryByTestId('dbproxy-port-pgbouncer')).not.toBeInTheDocument()
     expect(sent).toHaveLength(0)
   })
 })

@@ -127,6 +127,8 @@ export interface PgBouncerFound {
 
 /** Where a rehearsal runs unless told otherwise. */
 export const DBPROXY_REHEARSE_PORT = 16432
+/** The lookup role Argus makes itself when it replaces a PgBouncer (tunnel.DBProxyOwnLookupRole). */
+export const DBPROXY_OWN_LOOKUP_ROLE = 'argus_pool_lookup'
 /** How long after a cutover the agent watches the pool. */
 export const PGBOUNCER_WATCH_MINUTES = 15
 
@@ -175,7 +177,7 @@ export type DBProxyRequest =
   | { op: 'route.add'; port: number; route: DBProxyRouteInput; password?: string }
   | { op: 'lookup.set'; port: number; lookup: DBProxyLookup; password: string }
   | { op: 'lookup.clear'; port: number }
-  | { op: 'pgbouncer.rehearse'; bouncer: string; port: number; maxClients?: number; lookup: DBProxyLookup; password: string }
+  | { op: 'pgbouncer.rehearse' | 'pgbouncer.replace'; bouncer: string; port: number; maxClients?: number; lookup?: DBProxyLookup; password?: string }
   | { op: 'pgbouncer.cutover'; bouncer: string; port: number }
   | { op: 'pgbouncer.rollback'; bouncer: string }
   | { op: 'pgbouncer.retire'; bouncer: string }

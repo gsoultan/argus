@@ -557,6 +557,13 @@ server.
   answer carries `PgBouncers` (tunnel.PgBouncerFound). The post-cutover watch
   is an in-agent goroutine (`bouncerWatches`), 15 min, 3 missed stats reads.
   Console: web/src/components/server/ReplacePgBouncer.tsx.
+  pgbouncer.replace = rehearse + cutover in one op (a rehearsal already on
+  16432 is reused; one it started is deleted if the cutover fails). With no
+  Lookup, rehearse/replace call `dbproxyHost.OwnLookup` (ownLookup:
+  `runuser -u postgres -- psql` on stdin, ownLookupSQL: argus_people,
+  PoolerApps/AuthSetupSQL, role argus_pool_lookup LOGIN with a SCRAM
+  verifier of a fresh password, GRANT argus_pgbouncer); NeedsPassword only
+  when Lookup is set. The console asks for no role or password.
   A local `*` target is Carry `each-database`: rehearse lists pg_database as
   the lookup role (`dbproxyHost.Databases`) and adds a route per name
   (pgproxy's AnyDatabase goes to one fixed database, so it cannot stand in
