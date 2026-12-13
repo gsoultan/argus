@@ -196,6 +196,22 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 	if op.Port == b.Port {
 		return fmt.Errorf("port %d is PgBouncer's own; rehearse on a spare one", op.Port)
 	}
+	if op.Lookup == nil {
+		// No role named: Argus makes its own, so nobody has to know
+		// PgBouncer's auth_user or its password.
+		if h.OwnLookup == nil {
+			return errors.New("say which role the pool looks applications up as: PgBouncer's auth_user works")
+		}
+		port := bouncerPostgresPort(b)
+		if port == 0 {
+			return errors.New("PgBouncer sends no database to this server's Postgres, so the pool would have nothing to serve")
+		}
+		l, own, err := h.OwnLookup(ctx, port)
+		if err != nil {
+			return err
+		}
+		op.Lookup, pw = &l, own
+	}
 	carry, err := h.bouncerCarry(ctx, b, op.Lookup, pw)
 	if err != nil {
 		return err
@@ -239,6 +255,39 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 		}
 	}
 	return nil
+}
+
+// bouncerPostgresPort is the port of this server's Postgres that b sends
+// its databases to, or 0 when it sends none here.
+func bouncerPostgresPort(b pgBouncerSeen) int {
+	for _, t := range b.Targets {
+		if d := carryOf(t); d.Carry != "skip" {
+			return d.Port
+		}
+	}
+	return 0
+}
+
+// bouncerReplace rehearses and cuts over in one step. A rehearsal already
+// on op.Port is used as it is; one this call started is removed again if
+// the cutover fails, and PgBouncer keeps serving.
+func (h dbproxyHost) bouncerReplace(ctx context.Context, op tunnel.DBProxyOp, by, pw string) (string, error) {
+	started := false
+	if _, err := os.Stat(h.path(op.Port, ".json")); err != nil {
+		if err := h.bouncerRehearse(ctx, op, by, pw); err != nil {
+			return "", err
+		}
+		started = true
+	}
+	applied, err := h.bouncerCutover(ctx, tunnel.DBProxyOp{Op: tunnel.PgBouncerCutover, Bouncer: op.Bouncer, Port: op.Port})
+	if err != nil && started {
+		if _, serr := os.Stat(h.path(op.Port, ".json")); serr == nil {
+			if rerr := h.hubDelete(context.WithoutCancel(ctx), op.Port); rerr != nil {
+				err = fmt.Errorf("%w; removing the pool it started also failed: %v", err, rerr)
+			}
+		}
+	}
+	return applied, err
 }
 
 // bouncerCarry is each database a pool takes over from b: its local

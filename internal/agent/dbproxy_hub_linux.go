@@ -277,6 +277,8 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 			res.Applied, err = h.hubLookup(ctx, op, pw)
 		case tunnel.PgBouncerRehearse:
 			err = h.bouncerRehearse(ctx, op, by, pw)
+		case tunnel.PgBouncerReplace:
+			res.Applied, err = h.bouncerReplace(ctx, op, by, pw)
 		case tunnel.PgBouncerCutover:
 			res.Applied, err = h.bouncerCutover(ctx, op)
 		case tunnel.PgBouncerRollback:

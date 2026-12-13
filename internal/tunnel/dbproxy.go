@@ -64,8 +64,12 @@ const (
 
 	// PgBouncerRehearse starts a pool on Port (a spare one, 16432 unless
 	// given) with every database Bouncer serves on this server, taking any
-	// user through Lookup, whose password follows. PgBouncer keeps serving.
+	// user through Lookup, whose password follows. Without Lookup the agent
+	// makes its own (DBProxyOwnLookupRole). PgBouncer keeps serving.
 	PgBouncerRehearse = "pgbouncer.rehearse"
+	// PgBouncerReplace is a rehearsal and a cutover in one step: the pool
+	// starts on Port, is proved, then moves onto PgBouncer's port.
+	PgBouncerReplace = "pgbouncer.replace"
 	// PgBouncerCutover moves the rehearsed pool on Port onto Bouncer's own
 	// port and socket: PgBouncer finishes its transactions and stops, the
 	// pool starts there and is proved, and PgBouncer comes back if not.
@@ -300,6 +304,18 @@ type PgBouncerDatabase struct {
 	Why   string `json:"why,omitempty"`
 }
 
+// DBProxyOwnLookupRole is the role the agent makes, with a password of its
+// own, when a PgBouncer is replaced without a lookup role named.
+const DBProxyOwnLookupRole = "argus_pool_lookup"
+
+// lookupRole is the role a rehearsal or replacement checks applications as.
+func (o DBProxyOp) lookupRole() string {
+	if o.Lookup != nil {
+		return o.Lookup.Role
+	}
+	return DBProxyOwnLookupRole
+}
+
 // DBProxy is one proxy on the server, as list reports it.
 type DBProxy struct {
 	Port       int  `json:"port"`
@@ -401,8 +417,10 @@ func (o DBProxyOp) NeedsPassword() bool {
 		return o.Route == nil || !o.Route.AnyUser
 	case DBProxyRouteEdit:
 		return o.NewPassword
-	case DBProxyLookupSet, PgBouncerRehearse:
+	case DBProxyLookupSet:
 		return true
+	case PgBouncerRehearse, PgBouncerReplace:
+		return o.Lookup != nil
 	}
 	return false
 }
@@ -428,25 +446,24 @@ func (o *DBProxyOp) Validate() error {
 		return validateDBProxyPort(o.Port)
 	case DBProxyDelete, DBProxyLookupClear:
 		return validateDBProxyPort(o.Port)
-	case PgBouncerRehearse, PgBouncerCutover:
+	case PgBouncerRehearse, PgBouncerReplace, PgBouncerCutover:
 		if o.Port == 0 {
 			o.Port = DBProxyRehearsePort
 		}
 		if err := o.validateBouncer(); err != nil {
 			return err
 		}
-		if o.Op == PgBouncerRehearse {
+		if o.Op != PgBouncerCutover {
 			if o.MaxClients == 0 {
 				o.MaxClients = PoolMaxClientsDefault
 			}
 			if o.MaxClients < 1 || o.MaxClients > PoolMaxClientsLimit {
 				return fmt.Errorf("application connections must be between 1 and %d", PoolMaxClientsLimit)
 			}
-			if o.Lookup == nil {
-				return errors.New("say which role the pool looks applications up as: PgBouncer's auth_user works")
-			}
-			if err := o.Lookup.validate(); err != nil {
-				return err
+			if o.Lookup != nil {
+				if err := o.Lookup.validate(); err != nil {
+					return err
+				}
 			}
 		}
 		return validateDBProxyPort(o.Port)
@@ -755,7 +772,9 @@ func (o DBProxyOp) Text() string {
 	case DBProxyLookupClear:
 		return fmt.Sprintf("stop the database proxy on port %d checking applications against Postgres", o.Port)
 	case PgBouncerRehearse:
-		return fmt.Sprintf("rehearse replacing the PgBouncer of %s with a pool on port %d, checking applications as %s", o.Bouncer, o.Port, o.Lookup.Role)
+		return fmt.Sprintf("rehearse replacing the PgBouncer of %s with a pool on port %d, checking applications as %s", o.Bouncer, o.Port, o.lookupRole())
+	case PgBouncerReplace:
+		return fmt.Sprintf("replace the PgBouncer of %s with a pool on its own port, checking applications as %s", o.Bouncer, o.lookupRole())
 	case PgBouncerCutover:
 		return fmt.Sprintf("replace the PgBouncer of %s with the pool rehearsed on port %d, on PgBouncer's own port", o.Bouncer, o.Port)
 	case PgBouncerRollback:

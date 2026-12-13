@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -366,5 +367,42 @@ func TestLookupDatabasesListsWhatApplicationsCanReach(t *testing.T) {
 	}
 	if _, err := lookupDatabases(t.Context(), tunnel.DBProxyLookup{Role: u.User.Username(), Port: mustPort(u.Host), Database: "postgres"}, "wrong", mustPort(u.Host)); err == nil {
 		t.Error("a wrong password listed the databases")
+	}
+}
+
+// Argus's own lookup: the SQL makes a role that signs in with the new
+// password and may run the lookup, in a database that had none of it, and
+// running it again only changes the password.
+func TestOwnLookupSQLMakesARoleThatCanLookUp(t *testing.T) {
+	dsn := os.Getenv("ARGUS_TEST_PG_SUPER_DSN")
+	if dsn == "" {
+		t.Skip("ARGUS_TEST_PG_SUPER_DSN not set")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	superPW, _ := u.User.Password()
+	psql := func(sql string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", u.Hostname(), "-p", u.Port(),
+			"-U", u.User.Username(), "-d", "postgres")
+		cmd.Env = append(os.Environ(), "PGPASSWORD="+superPW)
+		cmd.Stdin = strings.NewReader(sql)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("psql: %v: %s", err, out)
+		}
+	}
+	for range 2 {
+		pw, _ := sessionPassword()
+		v, err := scramVerifier(pw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		psql(ownLookupSQL(v))
+		l := tunnel.DBProxyLookup{Role: tunnel.DBProxyOwnLookupRole, Port: mustPort(u.Host), Database: "postgres"}
+		if err := proveLookup(t.Context(), l, pw); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
