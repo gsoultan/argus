@@ -206,7 +206,8 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 		if port == 0 {
 			return errors.New("PgBouncer sends no database to this server's Postgres, so the pool would have nothing to serve")
 		}
-		l, own, err := h.OwnLookup(ctx, port)
+		apps, all := bouncerApps(b)
+		l, own, err := h.OwnLookup(ctx, port, apps, all)
 		if err != nil {
 			return err
 		}
@@ -255,6 +256,21 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 		}
 	}
 	return nil
+}
+
+// bouncerApps are the roles b lets in, for Argus's lookup to answer for:
+// every one in its auth_file, and with an auth_query (or no check at all)
+// every login role, as PgBouncer asked Postgres about anyone.
+func bouncerApps(b pgBouncerSeen) ([]string, bool) {
+	var names []string
+	if b.AuthFile != "" {
+		(pgLocator{root: "/"}).userlistOrdered(b.AuthFile, &names)
+	}
+	switch poolerAuth(b) {
+	case "query", "trust":
+		return names, true
+	}
+	return names, false
 }
 
 // bouncerPostgresPort is the port of this server's Postgres that b sends

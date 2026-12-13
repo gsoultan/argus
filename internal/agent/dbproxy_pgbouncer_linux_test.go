@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,7 +43,7 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 		}
 		return []string{"crm", "postgres", "shop", "bad name"}, nil
 	}
-	h.OwnLookup = func(_ context.Context, port int) (tunnel.DBProxyLookup, string, error) {
+	h.OwnLookup = func(_ context.Context, port int, _ []string, _ bool) (tunnel.DBProxyLookup, string, error) {
 		return tunnel.DBProxyLookup{Role: tunnel.DBProxyOwnLookupRole, Port: port, Database: "postgres"}, "own-pw", nil
 	}
 	h.SocketDir = func(dirs []string) (string, string, error) { return dirs[0], "postgres", nil }
@@ -464,12 +465,15 @@ func TestBouncerReplaceThatFailsLeavesPgBouncer(t *testing.T) {
 func TestOwnLookupSendsTheHelperOnlyAVerifier(t *testing.T) {
 	var got PGAdminRequest
 	l, pw, err := ownLookup(func(_ context.Context, r PGAdminRequest) PGAdminResult { got = r; return PGAdminResult{OK: true} },
-		func(int) string { return "/var/run/postgresql" })(t.Context(), 5432)
+		func(int) string { return "/var/run/postgresql" })(t.Context(), 5432, []string{"app"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Op != "pool-lookup" || got.Socket != "/var/run/postgresql" || got.Port != 5432 || !strings.HasPrefix(got.Verifier, "SCRAM-SHA-256$") {
 		t.Errorf("request = %+v", got)
+	}
+	if len(got.Apps) != 1 || got.Apps[0] != "app" || got.AllApps {
+		t.Errorf("apps sent = %v, all %v", got.Apps, got.AllApps)
 	}
 	if pw == "" || strings.Contains(got.Verifier, pw) || l.Role != tunnel.DBProxyOwnLookupRole || l.Database != "postgres" {
 		t.Errorf("lookup %+v", l)
@@ -477,11 +481,43 @@ func TestOwnLookupSendsTheHelperOnlyAVerifier(t *testing.T) {
 	_, _, err = ownLookup(func(context.Context, PGAdminRequest) PGAdminResult {
 		return PGAdminResult{Error: "peer authentication failed"}
 	},
-		func(int) string { return "/x" })(t.Context(), 5432)
+		func(int) string { return "/x" })(t.Context(), 5432, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "peer authentication failed") {
 		t.Errorf("err = %v", err)
 	}
 	if r := pgPoolLookup(t.Context(), nil, PGAdminRequest{Op: "pool-lookup", Verifier: "plain"}); r.OK {
 		t.Error("the helper took a password that is not a verifier")
+	}
+}
+
+// The lookup answers only for Argus's people and members of
+// argus_pool_apps. Replace made the lookup but enrolled nobody, so on a
+// real server every application PgBouncer let in was refused by the pool
+// ("authentication failed") once it took PgBouncer's port. The roles
+// PgBouncer lets in are now the ones the lookup answers for.
+func TestBouncerAppsAreWhoPgBouncerLetsIn(t *testing.T) {
+	list := filepath.Join(t.TempDir(), "userlist.txt")
+	if err := os.WriteFile(list, []byte(`"app" "SCRAM-SHA-256$4096:x"`+"\n"+`"etl" "md5abc"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		b    pgBouncerSeen
+		want []string
+		all  bool
+	}{
+		{"auth_file", pgBouncerSeen{AuthFile: list, AuthType: "scram-sha-256"}, []string{"app", "etl"}, false},
+		{"auth_query asks about anyone", pgBouncerSeen{AuthFile: list, AuthUser: "pgbouncer", AuthQuery: "SELECT usename, passwd FROM pg_shadow WHERE usename=$1"}, []string{"app", "etl"}, true},
+		{"trust", pgBouncerSeen{AuthType: "trust"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, all := bouncerApps(tc.b)
+			if !slices.Equal(got, tc.want) || all != tc.all {
+				t.Errorf("got %v all %v, want %v all %v", got, all, tc.want, tc.all)
+			}
+		})
+	}
+	if sql := ownLookupApps([]string{"app", "o'brien"}, false); !strings.Contains(sql, "'o''brien'") || !strings.Contains(sql, "false OR") {
+		t.Errorf("apps statement = %s", sql)
 	}
 }

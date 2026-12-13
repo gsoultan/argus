@@ -69,6 +69,11 @@ type PGAdminRequest struct {
 	// Pooled says sessions reach this database through PgBouncer, so the
 	// lookup PgBouncer authenticates Argus roles with must exist.
 	Pooled bool `json:"pooled,omitempty"`
+	// Apps are the roles pool-lookup lets Argus's pool look up, as the
+	// PgBouncer it replaces let them in; AllApps is every login role that
+	// is not a superuser, for a PgBouncer that asked Postgres about anyone.
+	Apps    []string `json:"apps,omitempty"`
+	AllApps bool     `json:"allApps,omitempty"`
 	// Admin is the operation, for admin. Owner names who asked, for the
 	// comment on what it creates.
 	Admin *tunnel.PGAdminOp `json:"admin,omitempty"`

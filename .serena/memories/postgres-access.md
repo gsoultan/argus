@@ -465,6 +465,15 @@ Windows poller, so the runtime is `//go:build linux`).
   be passable by others: postinstall installs it 0751 and the dbproxy-file
   helper's mkdir of /etc/argus/dbproxy adds o+x. At 0750 the proxy exits on
   start and the agent only sees "stats.sock: no such file or directory".
+- Replace's own lookup (pg-admin pool-lookup) also enrolls in
+  argus_pool_apps the roles PgBouncer let in: its auth_file's names, and
+  with auth_query/trust every non-superuser login role (`bouncerApps`).
+  Without that the lookup answers for nobody and every app is refused after
+  the cutover. Superusers are never answered for.
+- systemctl runs with SYSTEMCTL_SKIP_SYSV=1: Debian's pgbouncer has a SysV
+  script, and disable would run update-rc.d (read only in the sandbox).
+- `scripts/e2e-pgbouncer-replace.sh`: the whole Replace under real systemd
+  in a privileged container, test run inside the agent's sandbox.
 - A proxy that does not start: `awaitHub` puts the unit's own journal lines
   (`dbproxyHost.Journal`, journalctl --output cat, deduped) in the error.
 - The agent's own unit has /etc read only (ProtectSystem=strict), so every
