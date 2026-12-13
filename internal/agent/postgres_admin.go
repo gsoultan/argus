@@ -184,6 +184,8 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgMaintSurvey(ctx, conn)
 	case "cluster-probe", "cluster-promote", "cluster-follow", "cluster-slot":
 		return pgClusterOp(ctx, conn, req)
+	case "pool-lookup":
+		return pgPoolLookup(ctx, conn, req)
 	}
 	if !tunnel.ValidPersonalRole(req.Role) {
 		return PGAdminResult{Error: "not a role name Argus will manage: " + req.Role}

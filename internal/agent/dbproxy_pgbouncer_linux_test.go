@@ -458,3 +458,30 @@ func TestBouncerReplaceThatFailsLeavesPgBouncer(t *testing.T) {
 		}
 	}
 }
+
+// Argus's own lookup is made by the pg-admin helper, which is sent only a
+// SCRAM verifier, never the password; a refusal says what failed.
+func TestOwnLookupSendsTheHelperOnlyAVerifier(t *testing.T) {
+	var got PGAdminRequest
+	l, pw, err := ownLookup(func(_ context.Context, r PGAdminRequest) PGAdminResult { got = r; return PGAdminResult{OK: true} },
+		func(int) string { return "/var/run/postgresql" })(t.Context(), 5432)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Op != "pool-lookup" || got.Socket != "/var/run/postgresql" || got.Port != 5432 || !strings.HasPrefix(got.Verifier, "SCRAM-SHA-256$") {
+		t.Errorf("request = %+v", got)
+	}
+	if pw == "" || strings.Contains(got.Verifier, pw) || l.Role != tunnel.DBProxyOwnLookupRole || l.Database != "postgres" {
+		t.Errorf("lookup %+v", l)
+	}
+	_, _, err = ownLookup(func(context.Context, PGAdminRequest) PGAdminResult {
+		return PGAdminResult{Error: "peer authentication failed"}
+	},
+		func(int) string { return "/x" })(t.Context(), 5432)
+	if err == nil || !strings.Contains(err.Error(), "peer authentication failed") {
+		t.Errorf("err = %v", err)
+	}
+	if r := pgPoolLookup(t.Context(), nil, PGAdminRequest{Op: "pool-lookup", Verifier: "plain"}); r.OK {
+		t.Error("the helper took a password that is not a verifier")
+	}
+}

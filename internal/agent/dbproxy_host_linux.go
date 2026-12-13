@@ -538,7 +538,7 @@ func writeExact(path string, body []byte, mode os.FileMode) error {
 func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree, Holder: portHolder,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
-		ProveLookup: proveLookup, Databases: lookupDatabases, OwnLookup: ownLookup, SocketAnswers: socketAnswers,
+		ProveLookup: proveLookup, Databases: lookupDatabases, OwnLookup: ownLookup(helperAdmin(PostgresConfig{Helper: executable}), localSocketDir), SocketAnswers: socketAnswers,
 		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
