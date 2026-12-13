@@ -77,6 +77,8 @@ type dbproxyHost struct {
 	// sandbox has /etc read only, so on a server it is the dbproxy-file
 	// helper (dbproxy_files_linux.go); nil changes them here, for tests.
 	Files func(ctx context.Context, op dbproxyFileOp) error
+	// Journal is what unit wrote since then, its own words first, or "".
+	Journal func(ctx context.Context, unit string, since time.Time) string
 }
 
 // dbproxyConfig is <port>.json.
@@ -539,7 +541,7 @@ func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree, Holder: portHolder,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
 		ProveLookup: proveLookup, Databases: lookupDatabases, OwnLookup: ownLookup(helperAdmin(PostgresConfig{Helper: executable}), localSocketDir), SocketAnswers: socketAnswers,
-		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState,
+		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState, Journal: unitJournal,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()

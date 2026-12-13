@@ -777,22 +777,37 @@ func (h dbproxyHost) hubPutBack(ctx context.Context, old hubConfig, s hubSecrets
 }
 
 // awaitHub waits for a started proxy to answer on its stats socket.
+// When it does not, the error is what the proxy itself said, from the
+// unit's journal, so nobody has to go to the server to find out.
 func (h dbproxyHost) awaitHub(ctx context.Context, port int) error {
-	ctx, cancel := context.WithTimeout(ctx, awaitTimeout)
+	since := time.Now().Add(-time.Minute)
+	wait, cancel := context.WithTimeout(ctx, awaitTimeout)
 	defer cancel()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		_, err := readHubStats(ctx, h.statsPath(port))
+		_, err := readHubStats(wait, h.statsPath(port))
 		if err == nil {
 			return nil
 		}
 		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the proxy on port %d did not start: %w; systemctl status %s on the server says why", port, err, dbproxyUnitName(port))
+		case <-wait.Done():
+			return h.didNotStart(context.WithoutCancel(ctx), port, since, err)
 		case <-tick.C:
 		}
 	}
+}
+
+// didNotStart is the error for a proxy that never answered: its own last
+// words when the journal has them, else where to look.
+func (h dbproxyHost) didNotStart(ctx context.Context, port int, since time.Time, err error) error {
+	unit := dbproxyUnitName(port)
+	if h.Journal != nil {
+		if why := h.Journal(ctx, unit, since); why != "" {
+			return fmt.Errorf("the proxy on port %d did not start: %s", port, why)
+		}
+	}
+	return fmt.Errorf("the proxy on port %d did not start: %w; journalctl -u %s on the server says why", port, err, unit)
 }
 
 func (h dbproxyHost) controlPath(port int) string {

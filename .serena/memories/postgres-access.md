@@ -458,7 +458,15 @@ Windows poller, so the runtime is `//go:build linux`).
 - Files: /etc/argus/dbproxy/<port>.json (0644, no secret), .upstream and
   .userlist (0600 root), handed to the unit as `LoadCredential`; the unit is
   DynamicUser, ProtectSystem=strict. Stats: one JSON line from
-  /run/argus-dbproxy-<port>/stats.sock (0600).
+  /run/argus-dbproxy-<port>/stats.sock (0666 inside the unit's 0700
+  RuntimeDirectory: the agent is root without CAP_DAC_OVERRIDE, so a 0600
+  socket owned by the DynamicUser refuses it).
+- The DynamicUser reads its config in /etc/argus/dbproxy, so /etc/argus must
+  be passable by others: postinstall installs it 0751 and the dbproxy-file
+  helper's mkdir of /etc/argus/dbproxy adds o+x. At 0750 the proxy exits on
+  start and the agent only sees "stats.sock: no such file or directory".
+- A proxy that does not start: `awaitHub` puts the unit's own journal lines
+  (`dbproxyHost.Journal`, journalctl --output cat, deduped) in the error.
 - The agent's own unit has /etc read only (ProtectSystem=strict), so every
   write, removal and mkdir of those files (pools and database proxies) goes
   through `dbproxyHost.Files`: on a server `argus-agent dbproxy-file` as root
