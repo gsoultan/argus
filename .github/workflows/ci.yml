@@ -1914,8 +1914,12 @@ jobs:
             dump; echo "::error::POST $1 answered $code: $(cat "$tmp/post.out")"; exit 1
           }
           # msi <log name> <msiexec arguments...>: msiexec's exit code, with its log kept.
+          # 3010 is success with a restart deferred: Windows says that when a file it
+          # replaced was still open, which happens on the runner when the agent being
+          # taken over has not let go of it yet. It is not a failure; the checks after
+          # each call (the service's binary, its version, the enrolment) still decide.
           msi() { local name=$1; shift
-            powershell -NoProfile -Command "exit (Start-Process msiexec.exe -Wait -PassThru -ArgumentList '$* /qn /norestart /l*v $(cygpath -w "$tmp/$name.log")').ExitCode"; }
+            powershell -NoProfile -Command "\$c = (Start-Process msiexec.exe -Wait -PassThru -ArgumentList '$* /qn /norestart /l*v $(cygpath -w "$tmp/$name.log")').ExitCode; if (\$c -eq 3010) { \$c = 0 }; exit \$c"; }
           # The log is UTF-16, which grep cannot read; PowerShell can.
           msifail() { echo "--- msiexec log ($1), where it failed"
             powershell -NoProfile -Command "\$l = Get-Content '$(cygpath -w "$tmp/$1.log")'; \$i = [array]::FindIndex([string[]]\$l, [Predicate[string]]{ param(\$x) \$x -match 'Return value 3' }); if (\$i -lt 0) { \$l | Select-Object -Last 120 } else { \$l[[math]::Max(0, \$i - 60)..\$i] }" || true
