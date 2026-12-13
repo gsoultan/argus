@@ -198,8 +198,12 @@ const BUDGET_KB = {
    * remove, which a chunk the overview shares carries. The Remove button,
    * the keep-or-delete-data choice and the dependents list are in the asset
    * route's chunk.
+   * 332.116 kB (332.004 before) with Databases › Maintenance: 112 bytes,
+   * its entry in the route tree, which the shell carries for every route.
+   * The page, its query and its helpers are in its own lazy chunk, and the
+   * Databases page's button in that route's.
    */
-  overview: 332.1,
+  overview: 332.2,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
