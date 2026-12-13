@@ -82,6 +82,10 @@ type GrantSoftware struct {
 	Action string         `json:"action,omitempty"`
 	Items  []SoftwareItem `json:"items,omitempty"`
 	Purge  bool           `json:"purge,omitempty"`
+	// DeleteData is a removal that also deletes the data folders of the
+	// database and broker servers it removes (DataDirs). Without it their
+	// data stays where it is, so a reinstall picks it up again.
+	DeleteData bool `json:"delete_data,omitempty"`
 }
 
 // rePkg is a package name as apt, dnf and zypper spell them, with an
@@ -117,6 +121,9 @@ func (g *GrantSoftware) Validate() error {
 		}
 		return nil
 	case SoftwarePreview:
+		if err := ValidateDeleteData(g.Action, g.DeleteData); err != nil {
+			return err
+		}
 		return ValidateSoftwareChange(g.Action, g.Items, g.Purge)
 	}
 	return errors.New("unknown question " + g.Op)
@@ -166,6 +173,27 @@ func ValidateSoftwareChange(action string, items []SoftwareItem, purge bool) err
 	}
 	return nil
 }
+
+// ValidateDeleteData refuses deleting data on anything but a removal.
+func ValidateDeleteData(action string, deleteData bool) error {
+	if deleteData && action != SoftwareRemove {
+		return errors.New("deleting data is for removing")
+	}
+	return nil
+}
+
+// DataDir is a folder a database or broker server keeps its data in, which
+// removing the package leaves behind unless the removal deletes data too.
+type DataDir struct {
+	Path string `json:"path"`
+	// Package is the package removed that the folder belongs to.
+	Package string `json:"package"`
+	// SizeKB is what it holds; -1 when it could not be measured in time.
+	SizeKB int64 `json:"size_kb"`
+}
+
+// MaxDataDirs bounds the data folders one preview lists.
+const MaxDataDirs = 32
 
 // InstalledPackage is one package on the server.
 type InstalledPackage struct {
@@ -240,8 +268,18 @@ type SoftwarePreviewResult struct {
 	// Services are the systemd services the packages bring (install) or
 	// that stop (remove).
 	Services []string `json:"services,omitempty"`
-	// PurgeAllowed is false when a package removed keeps data.
+	// PurgeAllowed is false when a package removed keeps data, unless the
+	// removal deletes its data too.
 	PurgeAllowed bool `json:"purge_allowed"`
+	// KeepsData says a package removed is a database or broker server,
+	// so the console asks whether to keep its data or delete it.
+	KeepsData bool `json:"keeps_data,omitempty"`
+	// DeleteData is the removal deleting DataDirs once the packages are
+	// gone.
+	DeleteData bool `json:"delete_data,omitempty"`
+	// DataDirs are the data folders of the servers removed that exist:
+	// kept, or deleted with DeleteData.
+	DataDirs []DataDir `json:"data_dirs,omitempty"`
 	// Hash names Changes, so a run can tell whether the server still
 	// answers the same.
 	Hash string `json:"hash"`

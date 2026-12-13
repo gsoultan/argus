@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
@@ -60,7 +61,7 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 	if pm, ok := m.(pkgManager); ok {
 		a.answerGrubForApt(ctx, pm)
 	}
-	pv, targets, err := previewSoftware(ctx, a.Run, m, action, a.Plan.Items, a.Plan.Purge)
+	pv, targets, err := previewChange(ctx, a.Run, m, action, a.Plan.Items, a.Plan.Purge, a.Plan.DeleteData)
 	if err != nil {
 		return a.fail(err.Error())
 	}
@@ -90,6 +91,7 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 	var files map[string]bool
 	if action == PackagesRemove {
 		files = ownedFiles(ctx, a.Run, m, targets)
+		a.stopFirst(ctx, m, targets)
 	}
 
 	var env []string
@@ -99,7 +101,7 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 			restore = a.holdServices()
 		}
 	}
-	err = m.apply(ctx, a.Run, a.lw, action, targets, a.Plan.Purge, env)
+	err = m.apply(ctx, a.Run, a.lw, action, targets, pv.Purge, env)
 	restore()
 	a.lw.Flush()
 	changed := a.softwareChanges(ctx, m, pv.Changes, before)
@@ -154,6 +156,14 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 			}
 		}
 	}
+	var deleted, keptData []string
+	if action == PackagesRemove && pv.DeleteData && len(pv.DataDirs) > 0 {
+		a.update(func(s *PackageRunStatus) {
+			s.Step, s.Message = "data", "deleting the data it kept"
+		})
+		deleted, keptData = deleteDataDirs(ctx, a.Run, m, pv.DataDirs, a.lw)
+		a.lw.Flush()
+	}
 	a.writeReport(ctx, m)
 	msg := fmt.Sprintf("%s %d package%s", map[string]string{PackagesInstall: "installed or changed",
 		PackagesRemove: "removed"}[action], len(changed), plural(len(changed)))
@@ -163,7 +173,51 @@ func (a *PackageApplier) applySoftware(ctx context.Context) PackageRunStatus {
 	if len(stopped) > 0 {
 		msg += ", stopped " + strings.Join(stopped, ", ")
 	}
+	if len(deleted) > 0 {
+		msg += ", deleted its data in " + strings.Join(deleted, ", ")
+	}
+	if len(keptData) > 0 {
+		msg += "; kept " + strings.Join(keptData, ", ") + " (see the log)"
+	}
+	if action == PackagesRemove && !pv.DeleteData && len(pv.DataDirs) > 0 {
+		dirs := make([]string, 0, len(pv.DataDirs))
+		for _, d := range pv.DataDirs {
+			dirs = append(dirs, d.Path)
+		}
+		msg += "; its data stays in " + strings.Join(dirs, ", ")
+	}
 	return a.finish(RunDone, msg, func(s *PackageRunStatus) { s.Started = started })
+}
+
+// softwareStopWait bounds stopping one service before a removal.
+const softwareStopWait = 2 * time.Minute
+
+// stopFirst stops the services the packages ship before they are removed,
+// so a database shuts down cleanly on its own terms rather than inside a
+// maintainer script, and a service that will not stop says so in the log
+// before anything is taken away. The package's own scripts stop it again;
+// a stop that fails here is said, not fatal.
+func (a *PackageApplier) stopFirst(ctx context.Context, m swManager, targets []string) {
+	units := m.unitsOf(ctx, a.Run, targets)
+	if len(units) == 0 {
+		return
+	}
+	a.update(func(s *PackageRunStatus) {
+		s.Step, s.Message = "services", "stopping "+strings.Join(units, ", ")
+	})
+	for _, u := range units {
+		if protectedService(u) {
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, softwareStopWait)
+		code, err := a.Run(sctx, a.lw, nil, "systemctl", "stop", u)
+		cancel()
+		if err != nil || code != 0 {
+			fmt.Fprintf(a.lw, "argus: could not stop %s before removing it; the package's own scripts try again\n", u)
+			continue
+		}
+		fmt.Fprintf(a.lw, "argus: stopped %s before removing it\n", u)
+	}
 }
 
 // holdServices keeps Debian from starting services while packages are

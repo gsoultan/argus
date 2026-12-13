@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { endedIds, useOnRunsEnded } from '~/lib/afterChange'
 import {
-  ActionIcon, Alert, Badge, Box, Button, Checkbox, Drawer, Group, Loader, Menu, Modal, ScrollArea, SegmentedControl, Select, Skeleton,
+  ActionIcon, Alert, Badge, Box, Button, Checkbox, Drawer, Group, Loader, Menu, Modal, Radio, ScrollArea, SegmentedControl, Select, Skeleton,
   Stack, Switch, Table, Text, TextInput, UnstyledButton,
 } from '@mantine/core'
 import { useDebouncedValue, useMediaQuery } from '@mantine/hooks'
@@ -21,7 +21,7 @@ import { useDecidePackageRun } from '~/lib/packageQueries'
 import { meQuery } from '~/lib/queries'
 import {
   sizeText, softwareRunText,
-  type FoundPackage, type InstalledPackage, type SoftwareChange, type SoftwarePreview,
+  type FoundPackage, type InstalledPackage, type RemovalDependent, type SoftwareChange, type SoftwarePreview,
 } from '~/lib/softwareApi'
 import {
   installedSoftwareQuery, searchSoftwareQuery, softwareRunsQuery, usePreviewSoftware, useRefreshSoftware,
@@ -55,7 +55,11 @@ export function InstalledSoftware({ asset, canEdit, apps, active }: {
   const [filter, setFilter] = useState('')
   const [installing, setInstalling] = useState(false)
   const [preview, setPreview] = useState<SoftwarePreview | null>(null)
-  const { data, isLoading, error } = useQuery(installedSoftwareQuery(asset.id, all, active))
+  // A filter looks through libraries and dependencies too: a server package
+  // pulled in by a meta package (postgresql-16 by postgresql) is not "asked
+  // for", and hiding it from a search for it read as it not being there.
+  const searching = filter.trim() !== ''
+  const { data, isLoading, error } = useQuery(installedSoftwareQuery(asset.id, all || searching, active))
   const { data: runs } = useQuery(softwareRunsQuery(asset.id, active))
   const askPreview = usePreviewSoftware(asset.id)
   const busy = (runs?.runs ?? []).some((r) => !runFinished(r.state))
@@ -168,7 +172,7 @@ export function InstalledSoftware({ asset, canEdit, apps, active }: {
           </Table>
         </Table.ScrollContainer>
         <Text size={FS.micro} c="dimmed" mt={SP.cozy}>
-          Showing {shown.length} of {rows.length}{data.truncated ? ' (the server has more than Argus lists; filter to narrow)' : ''}
+          Showing {shown.length} of {rows.length}{searching && !all ? ', libraries and dependencies included while filtering' : ''}{data.truncated ? ' (the server has more than Argus lists; filter to narrow)' : ''}
           {askPreview.isPending && <> · <Loader size={10} /> asking the server what that would change…</>}
         </Text>
       </>
@@ -412,54 +416,140 @@ export function ConfirmPreview({ asset, preview, apps, onClose }: {
 }) {
   const [pv, setPv] = useState(preview)
   const [typed, setTyped] = useState('')
+  const [understood, setUnderstood] = useState(false)
+  const dependents = pv.dependents ?? []
+  // Entries with backups stay unless the person ticks them: removing an
+  // entry drops its backup list from Argus.
+  const [retire, setRetire] = useState(() => dependents.length > 0 && dependents.every((d) => d.backups === 0))
   const ask = usePreviewSoftware(asset.id)
   const go = useStartSoftwareRun(asset.id)
   const removing = pv.action === 'remove'
+  const deleting = removing && Boolean(pv.deleteData)
   const names = pv.items.length > 3 ? `${pv.items.length} packages` : pv.items.map((i) => i.label || i.name).join(', ')
   const short = asset.hostname.split('.')[0] ?? asset.hostname
-  const confirmed = !removing || typed.trim() === short || typed.trim() === asset.hostname
+  const confirmed = !removing || ((typed.trim() === short || typed.trim() === asset.hostname) && (!deleting || understood))
   // What runs here knows what is listening; say it before it stops.
   const live = removing ? apps.filter((a) => a.running && !a.container && a.package && pv.items.some((i) => i.name === a.package)) : []
   const title = pv.undoOf
     ? (removing ? `Remove what that installed on ${short}?` : `Put back what that removed on ${short}?`)
     : removing ? `Remove ${names} from ${short}?` : `Reinstall ${names} on ${short}?`
-  const purge = (on: boolean) => void notifyRun(async () => {
-    setPv(await ask.mutateAsync({ action: 'remove', items: pv.items, purge: on }))
+  const again = (body: { purge?: boolean; deleteData?: boolean }) => void notifyRun(async () => {
+    setPv(await ask.mutateAsync({ action: 'remove', items: pv.items, ...body }))
+    setUnderstood(false)
   }, { failure: 'Could not preview that' })
+  const label = pv.needsApproval
+    ? (removing ? 'Ask to remove' : 'Ask for approval')
+    : deleting ? 'Remove and delete data' : removing ? 'Remove' : 'Install'
   return (
     <Modal opened onClose={onClose} title={<Box><Text fw={600}>{title}</Text>
       <Text size={FS.micro} c="dimmed">Simulated on the server {relTime(pv.createdAt)}</Text></Box>} size="lg">
       <Stack gap="sm">
         {live.map((a) => (
           <Alert key={a.name} color="rose" p="xs">
-            <Text size={FS.body}><b>{a.name} is running</b>{a.listen.length > 0 ? <> and listening on {a.listen.map((l) => `${l.address}:${l.port}`).join(', ')}</> : null}. It stops{a.listen.length > 0 ? ', and those ports close' : ''}.</Text>
+            <Text size={FS.body}><b>{a.name} is running</b>{a.listen.length > 0 ? <> and listening on {a.listen.map((l) => `${l.address}:${l.port}`).join(', ')}</> : null}. It is stopped first{a.listen.length > 0 ? ', and those ports close' : ''}.</Text>
           </Alert>
         ))}
         {ask.isPending ? <Skeleton h={120} /> : <Changes preview={pv} hostname={short} />}
-        {removing && !pv.blocked && pv.result.purge_allowed && (
-          <Checkbox size="sm" checked={pv.purge} disabled={ask.isPending} onChange={(e) => purge(e.currentTarget.checked)}
+        {removing && !pv.blocked && pv.result.keeps_data && (
+          <DataChoice preview={pv} disabled={ask.isPending} onChange={(del) => again({ deleteData: del })} />
+        )}
+        {removing && !pv.blocked && !pv.result.keeps_data && pv.result.purge_allowed && (
+          <Checkbox size="sm" checked={pv.purge} disabled={ask.isPending} onChange={(e) => again({ purge: e.currentTarget.checked })}
             label="Also delete its configuration" description="Purge: the configuration files go too, and cannot be put back." />
+        )}
+        {removing && !pv.blocked && dependents.length > 0 && (
+          <Dependents dependents={dependents} retire={retire} onRetire={setRetire} />
         )}
         {removing && !pv.blocked && (
           <TextInput label="Type the server name to confirm" placeholder={short} value={typed}
             onChange={(e) => setTyped(e.currentTarget.value)} />
         )}
-        {pv.needsApproval && !pv.blocked && <ApprovalNote hostname={short} />}
+        {deleting && !pv.blocked && (
+          <Checkbox size="sm" color="rose" checked={understood} onChange={(e) => setUnderstood(e.currentTarget.checked)}
+            label="I understand the data is deleted for good" description="Reinstall puts the program back, not the data. Take a backup first if anything there matters." />
+        )}
+        {pv.needsApproval && !pv.blocked && (deleting
+          ? <Alert color="amber" p="xs"><Text size={FS.body}><AloneOr kind="runs" what="this run">Deleting data waits for another admin to approve it on {short}: its update rule asks for one, or it is a production server.</AloneOr></Text></Alert>
+          : <ApprovalNote hostname={short} />)}
         <Group justify="flex-end" gap="sm">
           <Button variant="default" onClick={onClose}>Cancel</Button>
           <Button color={removing ? 'rose' : undefined} disabled={Boolean(pv.blocked) || !confirmed || ask.isPending}
             loading={go.isPending}
-            onClick={() => void notifyRun(() => go.mutateAsync(pv.id), {
+            onClick={() => void notifyRun(() => go.mutateAsync(retire && dependents.length > 0
+              ? { previewId: pv.id, retireDatabases: dependents.map((d) => d.id) } : pv.id), {
               failure: removing ? 'Not removed' : 'Not installed',
               success: pv.needsApproval
                 ? ['Waiting for approval', 'Another admin approves it before the server changes anything.']
                 : ['Asked for', 'The server starts at its next check-in, within 30 seconds.'],
             }).then((ok) => ok && onClose())}>
-            {pv.needsApproval ? (removing ? 'Ask to remove' : 'Ask for approval') : removing ? 'Remove' : 'Install'}
+            {label}
           </Button>
         </Group>
       </Stack>
     </Modal>
+  )
+}
+
+/** Keep a database or broker server's data, or delete it with the program. */
+function DataChoice({ preview: pv, disabled, onChange }: { preview: SoftwarePreview; disabled: boolean; onChange: (deleteData: boolean) => void }) {
+  const dirs = pv.result.data_dirs ?? []
+  const where = dirs.length === 0 ? 'No data folder was found on the server.'
+    : dirs.map((d) => `${d.path}${d.size_kb >= 0 ? ` (${sizeText(d.size_kb) === '—' ? 'empty' : sizeText(d.size_kb)})` : ''}`).join(', ')
+  return (
+    <Box>
+      <Text size={FS.body} fw={600} mb={SP.snug}>Its data</Text>
+      <Radio.Group value={pv.deleteData ? 'delete' : 'keep'} onChange={(v) => onChange(v === 'delete')}>
+        <Stack gap="xs">
+          <Radio.Card value="keep" className="argus-pick" data-checked={!pv.deleteData || undefined} disabled={disabled}>
+            <Group gap="sm" wrap="nowrap" align="flex-start">
+              <Radio.Indicator disabled={disabled} />
+              <Box style={{ flex: 1, minWidth: 0 }}>
+                <Text size="sm" fw={600}>Keep its data</Text>
+                <Text size={FS.meta} c="dimmed" lh={1.4}>
+                  {dirs.length ? <>It stays in <Text span ff="monospace" size={FS.meta}>{where}</Text>. Installing it again picks it up.</> : where}
+                </Text>
+              </Box>
+            </Group>
+          </Radio.Card>
+          <Radio.Card value="delete" className="argus-pick" data-checked={pv.deleteData || undefined} disabled={disabled}>
+            <Group gap="sm" wrap="nowrap" align="flex-start">
+              <Radio.Indicator disabled={disabled} color="rose" />
+              <Box style={{ flex: 1, minWidth: 0 }}>
+                <Group gap={SP.tight}><Text size="sm" fw={600}>Delete its data too</Text><Badge size="xs" color="rose" variant="light">no undo</Badge></Group>
+                <Text size={FS.meta} c="dimmed" lh={1.4}>
+                  Removes it completely: its settings are purged and{' '}
+                  {dirs.length ? <>these folders are deleted once it is gone: <Text span ff="monospace" size={FS.meta}>{where}</Text>.</> : 'any data folder Argus knows for it is deleted.'}
+                </Text>
+              </Box>
+            </Group>
+          </Radio.Card>
+        </Stack>
+      </Radio.Group>
+    </Box>
+  )
+}
+
+/** The database entries in Argus that stop working, and cleaning them up. */
+function Dependents({ dependents, retire, onRetire }: { dependents: RemovalDependent[]; retire: boolean; onRetire: (v: boolean) => void }) {
+  const backups = dependents.reduce((n, d) => n + d.backups, 0)
+  const many = dependents.length > 1
+  return (
+    <Alert color="amber" p="xs">
+      <Text size={FS.body} fw={600}>{many ? `${dependents.length} databases in Argus use this` : 'A database in Argus uses this'}</Text>
+      <Stack gap={2} mt={SP.tight} mb={SP.cozy}>
+        {dependents.map((d) => (
+          <Text key={d.id} size={FS.meta}>
+            <b>{d.name}</b> <Text span c="dimmed" size={FS.meta}>· {d.why}{d.backups > 0 ? ` · ${d.backups} backup${d.backups === 1 ? '' : 's'}` : ''}</Text>
+          </Text>
+        ))}
+      </Stack>
+      <Text size={FS.meta} mb={SP.cozy}>Once it is removed, {many ? 'they' : 'it'} can no longer be opened.</Text>
+      <Checkbox size="sm" checked={retire} onChange={(e) => onRetire(e.currentTarget.checked)}
+        label={`Remove ${many ? 'them' : 'it'} from Argus when the removal finishes`}
+        description={backups > 0
+          ? `Their sessions and recordings are kept, but the list of ${backups} backup${backups === 1 ? '' : 's'} goes with ${many ? 'them' : 'it'}. Leave this off to keep it.`
+          : 'Their sessions and recordings are kept. Nothing is removed if the removal fails.'} />
+    </Alert>
   )
 }
 

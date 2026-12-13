@@ -243,7 +243,7 @@ func (s SoftwareAsker) Ask(ctx context.Context, q tunnel.GrantSoftware) tunnel.S
 		if q.Action == tunnel.SoftwareInstall {
 			refreshIfOld(ctx, s.Run, m)
 		}
-		pv, _, err := previewSoftware(ctx, s.Run, m, q.Action, q.Items, q.Purge)
+		pv, _, err := previewChange(ctx, s.Run, m, q.Action, q.Items, q.Purge, q.DeleteData)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -275,7 +275,22 @@ func refreshIfOld(ctx context.Context, run cmdRunner, m pkgManager) {
 // also returns the exact targets the real command is to be given.
 func previewSoftware(ctx context.Context, run cmdRunner, m swManager, action string, items []tunnel.SoftwareItem,
 	purge bool) (tunnel.SoftwarePreviewResult, []string, error) {
-	pv := tunnel.SoftwarePreviewResult{Action: action, Items: items, Purge: purge, Changes: []tunnel.SoftwareChange{}}
+	return previewChange(ctx, run, m, action, items, purge, false)
+}
+
+// previewChange is previewSoftware for a removal that may delete the data
+// of the database and broker servers it removes. Deleting data purges too,
+// where the package manager can: the configuration is part of what goes.
+func previewChange(ctx context.Context, run cmdRunner, m swManager, action string, items []tunnel.SoftwareItem,
+	purge, deleteData bool) (tunnel.SoftwarePreviewResult, []string, error) {
+	if deleteData && m.purges() {
+		purge = true
+	}
+	pv := tunnel.SoftwarePreviewResult{Action: action, Items: items, Purge: purge, DeleteData: deleteData,
+		Changes: []tunnel.SoftwareChange{}}
+	if err := tunnel.ValidateDeleteData(action, deleteData); err != nil {
+		return pv, nil, err
+	}
 	if err := tunnel.ValidateSoftwareChange(action, items, purge); err != nil {
 		return pv, nil, err
 	}
@@ -317,14 +332,22 @@ func previewSoftware(ctx context.Context, run cmdRunner, m swManager, action str
 					c.Name, why)
 			}
 			if keepsData(c.Name) {
-				pv.PurgeAllowed = false
+				pv.KeepsData = true
+				pv.PurgeAllowed = deleteData
 			}
 		case tunnel.ChangeDowngrade:
 			pv.Warnings = append(pv.Warnings, fmt.Sprintf("%s goes back from %s to %s.", c.Name, c.From, c.To))
 		}
 	}
 	if purge && !pv.PurgeAllowed && pv.Blocked == "" {
-		pv.Blocked = "Purging is not offered here: a package removed keeps data, and its purge can delete it."
+		pv.Blocked = "Purging is not offered here: a package removed keeps data, and its purge can delete it. " +
+			"Choose to delete its data to purge it too."
+	}
+	if action == tunnel.SoftwareRemove && pv.KeepsData {
+		pv.DataDirs = dataDirs(ctx, run, m, removed)
+	}
+	if deleteData && !pv.KeepsData && pv.Blocked == "" {
+		pv.Blocked = "Nothing removed here keeps data, so there is no data to delete: remove it without deleting data."
 	}
 	if action == tunnel.SoftwareInstall {
 		for _, it := range items {
@@ -363,6 +386,16 @@ func changesHash(pv tunnel.SoftwarePreviewResult) string {
 	}
 	sort.Strings(lines)
 	lines = append([]string{pv.Action, fmt.Sprint(pv.Purge), pv.Blocked}, lines...)
+	if pv.DeleteData {
+		// What is deleted is part of what was approved: a folder that
+		// appeared since is not deleted on an old yes.
+		dirs := make([]string, 0, len(pv.DataDirs))
+		for _, d := range pv.DataDirs {
+			dirs = append(dirs, "data "+d.Path)
+		}
+		sort.Strings(dirs)
+		lines = append(append(lines, "delete-data"), dirs...)
+	}
 	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return hex.EncodeToString(sum[:])
 }

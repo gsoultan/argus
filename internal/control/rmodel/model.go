@@ -2260,6 +2260,10 @@ type PackageRun struct {
 	// How a run ended (did it change the server, why, what next) and when
 	// it reached each step (migration 080).
 	Detail *storm.JSON
+	// DeleteData and RetireDatabases are a removal deleting its data and
+	// the database entries it takes out of Argus (migration 138).
+	DeleteData      bool
+	RetireDatabases storm.JSON
 }
 
 func (m *PackageRun) Schema(t *storm.Table) {
@@ -2285,6 +2289,8 @@ func (m *PackageRun) Schema(t *storm.Table) {
 	t.Col(&m.Started).Default("'{}'::text[]")
 	t.Col(&m.ScriptAction).Default("''::text")
 	t.Col(&m.ScriptParams).Default("'{}'::jsonb")
+	t.Col(&m.DeleteData).Default("false")
+	t.Col(&m.RetireDatabases).Default("'[]'::jsonb")
 	t.CheckNamed("package_runs_mode_check", "mode = ANY (ARRAY['all'::text, 'security'::text, 'selected'::text, 'install'::text, 'remove'::text, 'script'::text, 'file_install'::text, 'app_install'::text, 'app_uninstall'::text, 'app_disable'::text, 'app_restore'::text, 'reboot'::text, 'release_upgrade'::text, 'prepare_rabbitmq'::text, 'postgres_upgrade'::text, 'postgres_drop_old'::text, 'apt_sources_fix'::text, 'postgres_reindex'::text])")
 	t.CheckNamed("package_runs_reboot_check", "reboot = ANY (ARRAY['never'::text, 'if_needed'::text])")
 	t.CheckNamed("package_runs_state_check", "state = ANY (ARRAY['awaiting_approval'::text, 'waiting'::text, 'queued'::text, 'running'::text, 'rebooting'::text, 'done'::text, 'failed'::text, 'interrupted'::text, 'cancelled'::text, 'denied'::text])")
@@ -2356,6 +2362,7 @@ type SoftwarePreview struct {
 	UndoOf        *[16]byte
 	CreatedBy     string
 	CreatedAt     time.Time
+	DeleteData    bool
 }
 
 func (m *SoftwarePreview) Schema(t *storm.Table) {
@@ -2365,6 +2372,7 @@ func (m *SoftwarePreview) Schema(t *storm.Table) {
 	t.Col(&m.StartServices).Default("false")
 	t.Col(&m.Blocked).Default("''::text")
 	t.Col(&m.CreatedAt).Default("now()")
+	t.Col(&m.DeleteData).Default("false")
 	t.CheckNamed("software_previews_action_check", "action = ANY (ARRAY['install'::text, 'remove'::text])")
 	t.Index(&m.CreatedAt).Named("software_previews_created")
 }

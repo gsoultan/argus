@@ -1544,6 +1544,8 @@ func _assertPackageRunShape(m m0.PackageRun) {
 		m.ScriptReport,
 		m.SoftwareFileID,
 		m.Detail,
+		m.DeleteData,
+		m.RetireDatabases,
 	}
 }
 
@@ -1961,6 +1963,7 @@ func _assertSoftwarePreviewShape(m m0.SoftwarePreview) {
 		m.UndoOf,
 		m.CreatedBy,
 		m.CreatedAt,
+		m.DeleteData,
 	}
 }
 
