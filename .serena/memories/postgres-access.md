@@ -557,6 +557,14 @@ server.
   answer carries `PgBouncers` (tunnel.PgBouncerFound). The post-cutover watch
   is an in-agent goroutine (`bouncerWatches`), 15 min, 3 missed stats reads.
   Console: web/src/components/server/ReplacePgBouncer.tsx.
+  A local `*` target is Carry `each-database`: rehearse lists pg_database as
+  the lookup role (`dbproxyHost.Databases`) and adds a route per name
+  (pgproxy's AnyDatabase goes to one fixed database, so it cannot stand in
+  for PgBouncer's `*`). pgbouncer.service is sandboxed (own mount
+  namespace), so its ini via /proc/<pid>/root is matched to the host path
+  by os.SameFile (`sameOnHost`) or PgBouncer is listed twice. A refused
+  port is `portBusyError`, naming the listener (`dbproxyHost.Holder`) and
+  filling `DBProxyResult.PortHolder`.
 - pool.adopt (From = a per-database pool's port): a route for its database
   on 127.0.0.1 with its role and the password read from `<from>.upstream`
   (or AnyUser); the old pool is left running. settings (MaxClients) rewrites

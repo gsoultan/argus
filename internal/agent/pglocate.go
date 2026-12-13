@@ -184,7 +184,7 @@ func (l pgLocator) locate() pgLocation {
 		}
 		for _, a := range p.args[1:] {
 			if strings.HasSuffix(a, ".ini") {
-				c := l.inRoot(p, a)
+				c := l.sameOnHost(l.inRoot(p, a), a)
 				confs = append(confs, c)
 				if pidOf[c] == "" {
 					pidOf[c] = p.pid
@@ -318,6 +318,21 @@ func (l pgLocator) inRoot(p proc, path string) string {
 		return "/proc/" + p.pid + "/root" + path
 	}
 	return path
+}
+
+// sameOnHost is host when seen, read through a process's root, is the
+// host's own file: a service sandboxed by systemd has a mount namespace of
+// its own but the same files, and is no container.
+func (l pgLocator) sameOnHost(seen, host string) string {
+	if seen == host {
+		return seen
+	}
+	a, err1 := os.Stat(l.path(seen))
+	b, err2 := os.Stat(l.path(host))
+	if err1 == nil && err2 == nil && os.SameFile(a, b) {
+		return host
+	}
+	return seen
 }
 
 func (l pgLocator) fromPostmaster(p proc) []pgPlace {

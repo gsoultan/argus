@@ -47,8 +47,10 @@ type dbproxyHost struct {
 	Runtime string
 	// SignIn proves a role's password, upstream and then through the pool.
 	SignIn func(ctx context.Context, port int, user, pw, database string, tries int) error
-	// Free reports whether a port can be listened on.
-	Free func(port int) bool
+	// Free reports whether a port can be listened on; Holder names what
+	// listens on one that is not, when it can tell.
+	Free   func(port int) bool
+	Holder func(port int) (tunnel.PortHolder, bool)
 	// Prove signs in to one server of a database proxy's route, as the
 	// proxy will (dbproxy_hub_linux.go); Push hands a running proxy its
 	// passwords and has it reload.
@@ -56,6 +58,9 @@ type dbproxyHost struct {
 	Push  func(ctx context.Context, path string, s hubSecrets) error
 	// ProveLookup signs in as a proxy's lookup role and runs the lookup.
 	ProveLookup func(ctx context.Context, l tunnel.DBProxyLookup, pw string) error
+	// Databases lists the databases on this server's Postgres at port,
+	// signing in as the lookup role.
+	Databases func(ctx context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error)
 	// SocketDir is the first usable of dirs and its group; nil looks.
 	SocketDir func(dirs []string) (string, string, error)
 	// SocketAnswers says something listens on a unix socket.
@@ -241,7 +246,7 @@ func (h dbproxyHost) setup(ctx context.Context, db tunnel.GrantDB, spec tunnel.P
 		return fmt.Errorf("a pool already listens on port %d", spec.Port)
 	}
 	if !h.Free(spec.Port) {
-		return fmt.Errorf("port %d is in use on this server", spec.Port)
+		return h.portBusy(spec.Port)
 	}
 	// The password is proved before anything is written: a pool that
 	// cannot log in would only fail every application that tries it.
@@ -528,9 +533,9 @@ func writeExact(path string, body []byte, mode os.FileMode) error {
 
 // defaultDBProxyHost is the real server.
 func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
-	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree,
+	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree, Holder: portHolder,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
-		ProveLookup: proveLookup, SocketAnswers: socketAnswers,
+		ProveLookup: proveLookup, Databases: lookupDatabases, SocketAnswers: socketAnswers,
 		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -564,6 +569,18 @@ func portFree(port int) bool {
 	}
 	ln.Close()
 	return true
+}
+
+// portHolder names the process listening on port, from the kernel's
+// socket tables.
+func portHolder(port int) (tunnel.PortHolder, bool) {
+	ls, _ := listeningSockets("/proc")
+	for _, l := range ls {
+		if l.Port == port && l.Process != "" {
+			return tunnel.PortHolder{Port: port, Process: l.Process, Unit: l.Unit, Pid: l.pid}, true
+		}
+	}
+	return tunnel.PortHolder{}, false
 }
 
 // valueOr is *p, or fallback when p is nil.

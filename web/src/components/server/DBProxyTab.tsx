@@ -10,15 +10,15 @@ import { PoolerMetricsView } from '~/components/PoolerMetrics'
 import { POOLING_FIX, POOL_MAX_CLIENTS, POOL_MAX_CONNS, POOL_MAX_REPLICATION } from '~/components/DatabasePooling'
 import { SAFE } from '~/components/DatabaseAdmin'
 import {
-  DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
-  answerError, type DBProxy, type DBProxyRequest, type PgBouncerFound, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
+  DBPROXY_MAX_ROUTES, DBPROXY_NAME, DBPROXY_PORT_DEFAULT, DBPROXY_REHEARSE_PORT, PGBOUNCER_WATCH_MINUTES, POOLER_AUTH_ROLE, SSL_MODES, isLoopback, parseReplicas, readNameOf,
+  answerError, type DBProxy, type DBProxyRequest, type PgBouncerFound, type PortHolder, type DBProxyRoute, type DBProxyRouteInput, type DBProxyServer, type SSLMode,
 } from '~/lib/dbProxyApi'
 import { dbProxyQuery, useChangeDBProxy } from '~/lib/dbProxyQueries'
 import { isConfigured } from '~/lib/live'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
 import { NOT_A_SIGN_IN } from '~/lib/autofill'
-import { ReplacePgBouncer } from '~/components/server/ReplacePgBouncer'
+import { ReplacePgBouncer, pgBouncerAnchor } from '~/components/server/ReplacePgBouncer'
 
 /**
  * Pooling on this server: argus-dbproxy as one pool for the whole server,
@@ -101,7 +101,7 @@ function Proxies({ asset, proxies, bouncers }: { asset: Asset; proxies: DBProxy[
           {proxies.length === 0 && !creating && (
             <Text size={FS.body} c="dimmed" data-testid="dbproxy-none">No pool runs on this server yet.</Text>
           )}
-          {creating && <CreateForm asset={asset} taken={proxies.map((p) => p.port)} onDone={() => setCreating(false)} />}
+          {creating && <CreateForm asset={asset} taken={proxies.map((p) => p.port)} bouncers={bouncers} onDone={() => setCreating(false)} />}
           <Text size={FS.micro} c="dimmed">
             Each query crosses one more network hop: about 0.1 to 0.5 ms within one zone. For several proxies behind one address,
             put a TCP load balancer in front of them.
@@ -431,7 +431,7 @@ function LookupPanel({ asset, proxy: p }: { asset: Asset; proxy: DBProxy }) {
 
 /* ── Forms ───────────────────────────────────────────────────────────────── */
 
-function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; onDone: () => void }) {
+function CreateForm({ asset, taken, bouncers, onDone }: { asset: Asset; taken: number[]; bouncers: PgBouncerFound[]; onDone: () => void }) {
   const change = useChangeDBProxy(asset.id)
   const [port, setPort] = useState(() => {
     let n = DBPROXY_PORT_DEFAULT
@@ -444,12 +444,15 @@ function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; o
   const [socket, setSocket] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const portErr = port < 1024 || port > 65535 ? 'between 1024 and 65535' : taken.includes(port) ? 'a proxy has it' : undefined
-  const ready = !portErr && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS && replication >= 0 && replication <= POOL_MAX_REPLICATION
+  // A PgBouncer on this port is replaced through its own card, which keeps
+  // it serving until the cutover and keeps a way back.
+  const bouncer = bouncers.find((b) => b.port === port && !b.replaced)
+  const ready = !portErr && !bouncer && maxClients >= 1 && maxClients <= POOL_MAX_CLIENTS && replication >= 0 && replication <= POOL_MAX_REPLICATION
   const submit = () => {
     setErr(null)
     change.mutate(
       { op: 'create', port, maxClients, ...(clientTls ? { clientTls } : {}), ...(replication > 0 ? { replication } : {}), ...(socket ? { socket } : {}) },
-      { onSuccess: (a) => { const e = answerError(a); setErr(e); if (!e) onDone() }, onError: (e) => setErr(e.message) },
+      { onSuccess: (a) => { const e = answerError(a); setErr(e ? portAdvice(e, a.result?.portHolder) : null); if (!e) onDone() }, onError: (e) => setErr(e.message) },
     )
   }
   return (
@@ -477,6 +480,24 @@ function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; o
         <Text size={FS.micro} c="dimmed">
           The pool listens on every interface. Applications on other machines also need the port open: see Firewall.
         </Text>
+        {bouncer && (
+          <Alert color="azure" title={`PgBouncer serves port ${port}`} data-testid="dbproxy-port-pgbouncer">
+            <Stack gap={SP.tight}>
+              <Text size={FS.meta}>
+                The pool takes its place from the PgBouncer card above. Rehearse starts the pool beside PgBouncer on port {DBPROXY_REHEARSE_PORT};
+                Cut over then lets PgBouncer finish its transactions, stops it, and moves the pool onto port {port}
+                {bouncer.socket ? ' and its socket' : ''}. For {PGBOUNCER_WATCH_MINUTES} minutes Argus puts PgBouncer back if the pool stops
+                answering, and Roll back does the same at any time.
+              </Text>
+              <Group gap="xs">
+                <Button size="xs" onClick={() => { onDone(); document.getElementById(pgBouncerAnchor(port))?.scrollIntoView({ behavior: 'smooth' }) }}>
+                  Replace PgBouncer
+                </Button>
+                <Text size={FS.micro} c="dimmed">Or choose another port for a pool beside it.</Text>
+              </Group>
+            </Stack>
+          </Alert>
+        )}
         {err && <Text size={FS.meta} c="rose">{err}</Text>}
         <Group gap="xs">
           <Button size="xs" onClick={submit} loading={change.isPending} disabled={!ready}>Set up</Button>
@@ -485,6 +506,17 @@ function CreateForm({ asset, taken, onDone }: { asset: Asset; taken: number[]; o
       </Stack>
     </Box>
   )
+}
+
+/** A refused port, with what to do about what holds it. */
+function portAdvice(err: string, h?: PortHolder): string {
+  if (!h) return err
+  if (h.process === 'pgbouncer') {
+    return `${err}. Argus could not read that PgBouncer’s configuration, so it cannot replace it step by step: stop it with ` +
+      `“systemctl disable --now ${h.unit || 'pgbouncer'}”, then set up the pool here, or choose another port.`
+  }
+  if (h.process.startsWith('argus-dbproxy')) return `${err}. An Argus pool already has it: see Database › Pooling, or choose another port.`
+  return `${err}. Stop it first, or choose another port.`
 }
 
 /**

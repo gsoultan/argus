@@ -245,3 +245,26 @@ func TestConfValue(t *testing.T) {
 		}
 	}
 }
+
+// PgBouncer run by a sandboxed pgbouncer.service has a mount namespace of
+// its own, so its pgbouncer.ini was read twice, once through
+// /proc/<pid>/root and once as /etc/pgbouncer's, and the console showed the
+// same PgBouncer twice.
+func TestLocateSandboxedPgBouncerOnce(t *testing.T) {
+	f := newPGFakeHost(t)
+	f.process("700", "/usr/sbin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini")
+	f.file("/etc/pgbouncer/pgbouncer.ini", "[databases]\n* = host=localhost port=5432\n[pgbouncer]\nlisten_port = 6432\n")
+	for link, to := range map[string]string{"/proc/self/ns/mnt": "mnt:[1]", "/proc/700/ns/mnt": "mnt:[2]", "/proc/700/root": f.root} {
+		p := filepath.Join(f.root, link)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loc := pgLocator{root: f.root}.locate()
+	if len(loc.Bouncers) != 1 || loc.Bouncers[0].Config != "/etc/pgbouncer/pgbouncer.ini" || loc.Bouncers[0].Pid != "700" {
+		t.Fatalf("bouncers = %+v", loc.Bouncers)
+	}
+}

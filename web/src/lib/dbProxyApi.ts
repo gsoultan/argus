@@ -83,6 +83,16 @@ export interface DBProxyResult {
   applied?: 'live' | 'restart' | 'stopped'
   /** The PgBouncers on this server and what replacing each would carry over. */
   pgbouncers?: PgBouncerFound[]
+  /** What listens on the port a pool was refused, when the agent could tell. */
+  portHolder?: PortHolder
+}
+
+/** The process listening on a port (tunnel.PortHolder). */
+export interface PortHolder {
+  port: number
+  process: string
+  unit?: string
+  pid?: number
 }
 
 /** One of a PgBouncer's [databases] and how a pool carries it. */
@@ -91,7 +101,8 @@ export interface PgBouncerDatabase {
   host?: string
   port: number
   dbname?: string
-  carry: 'any-user' | 'skip'
+  /** each-database: PgBouncer's "*" to this server, carried as every database here by name. */
+  carry: 'any-user' | 'each-database' | 'skip'
   why?: string
 }
 
