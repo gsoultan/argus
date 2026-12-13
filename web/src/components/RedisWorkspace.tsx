@@ -5,7 +5,7 @@ import {
   Text, TextInput, Tooltip, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
-import { IconGauge, IconKey, IconLayoutColumns, IconNetwork, IconSettings, IconUsersGroup, IconFolder, IconList, IconMenu2, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconSitemap, IconStack2 } from '@tabler/icons-react'
+import { IconGauge, IconKey, IconTool, IconLayoutColumns, IconNetwork, IconSettings, IconUsersGroup, IconFolder, IconList, IconMenu2, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconSitemap, IconStack2 } from '@tabler/icons-react'
 import { redisArg } from '~/lib/redisArg'
 import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
@@ -36,9 +36,10 @@ const RedisOverview = lazy(() => import('~/components/redis/RedisOverview').then
 const RedisConfig = lazy(() => import('~/components/redis/RedisConfig').then((m) => ({ default: m.RedisConfig })))
 const RedisUsers = lazy(() => import('~/components/redis/RedisUsers').then((m) => ({ default: m.RedisUsers })))
 const RedisNetwork = lazy(() => import('~/components/redis/RedisNetwork').then((m) => ({ default: m.RedisNetwork })))
+const MaintenancePanel = lazy(() => import('~/components/DatabaseMaintenance').then((m) => ({ default: m.MaintenancePanel })))
 const RedisBulk = lazy(() => import('~/components/redis/RedisBulk').then((m) => ({ default: m.RedisBulk })))
 
-type Tab = 'overview' | 'keys' | 'partitions' | 'config' | 'users' | 'network'
+type Tab = 'overview' | 'keys' | 'partitions' | 'maintenance' | 'config' | 'users' | 'network'
 
 export interface RedisWorkspaceProps {
   database: Database
@@ -66,13 +67,14 @@ export function RedisWorkspace({ database, access, getTicket, endpoint, onAskFor
   const ops = s.ready?.ops ?? []
   const can = (op: string) => ops.includes(op)
   const { change, dialog: approvalDialog } = useRedisChange(s, database)
-  const [tab, setTab] = useState<Tab>(initialPanel === 'network' ? 'network' : 'keys')
+  const [tab, setTab] = useState<Tab>(initialPanel === 'network' || initialPanel === 'maintenance' ? initialPanel : 'keys')
   // The rail: what used to be the row of tabs, each shown only when the
   // session's user may run what it needs.
   const railItems: RailItem[] = [
     { key: 'keys', label: 'Keys', icon: IconKey, hint: 'Find, read and change keys; the command line', group: 'work' },
     ...(can('info') ? [{ key: 'overview', label: 'Overview', icon: IconGauge, hint: 'Memory, operations, hit rate, saves and replicas', group: 'care' as const }] : []),
     { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Why Redis has none to manage, and what does the same work', group: 'care' },
+    { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Rewrite the append-only file, defragment memory and give empty pages back, with plans that run in a window', group: 'care' },
     ...(can('config_get') ? [{ key: 'config', label: 'Configuration', icon: IconSettings, hint: 'The server’s settings, and changing them', group: 'dba' as const }] : []),
     ...(can('acl_list') ? [{ key: 'users', label: 'Users & ACL', icon: IconUsersGroup, hint: 'Users, what each may run, and changing them', group: 'dba' as const }] : []),
     ...(can('network') ? [{ key: 'network', label: 'Network', icon: IconNetwork, hint: 'Where it listens and which machines can connect', group: 'dba' as const }] : []),
@@ -379,6 +381,7 @@ export function RedisWorkspace({ database, access, getTicket, endpoint, onAskFor
           <Suspense fallback={<Loader size="sm" m="md" />}>
             {tab === 'overview' && <RedisOverview s={s} canSave={can('save')} change={change} go={setTab} />}
             {tab === 'partitions' && <RedisPartitions server={s.ready?.server} />}
+            {tab === 'maintenance' && <MaintenancePanel database={database} level={level || undefined} narrow={narrow} />}
             {tab === 'config' && <RedisConfig s={s} canSet={can('config_set')} change={change} />}
             {tab === 'users' && <RedisUsers s={s} database={database} canManage={can('acl_setuser')} canCheck={can('acl_dryrun')} change={change} />}
             {tab === 'network' && <RedisNetwork s={s} canChange={can('network_set')} change={change} assetId={database.assetId} />}

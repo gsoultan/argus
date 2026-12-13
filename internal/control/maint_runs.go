@@ -94,6 +94,12 @@ type maintServer struct {
 	// through, and whether there is a primary to step down.
 	ReplicaSet  string `json:"replicaSet,omitempty"`
 	Secondaries int    `json:"secondaries,omitempty"`
+	// Jemalloc, AOF and ActiveDefrag are Redis's: whether it can
+	// defragment and purge, has a file to rewrite, and defragments on its
+	// own already.
+	Jemalloc     bool `json:"jemalloc,omitempty"`
+	AOF          bool `json:"aof,omitempty"`
+	ActiveDefrag bool `json:"activeDefrag,omitempty"`
 }
 
 type maintKind struct {
@@ -145,6 +151,9 @@ func (a *API) getMaintenance(w http.ResponseWriter, r *http.Request, _ string, d
 		}
 		if sv.Ch != nil {
 			v.Server = &maintServer{Edition: sv.Ch.Version, Online: true}
+		}
+		if r := sv.Rd; r != nil {
+			v.Server = &maintServer{Edition: rdName(r) + " " + r.Version, Online: true, Jemalloc: r.Jemalloc(), AOF: r.AOF, ActiveDefrag: r.ActiveDefrag}
 		}
 	}
 	for _, k := range tunnel.MaintKinds {

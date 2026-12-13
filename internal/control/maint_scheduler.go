@@ -279,10 +279,16 @@ func (a *API) startPlanWork(ctx context.Context, db Database, plans []MaintPlan,
 	if !ok {
 		return
 	}
-	if tunnel.MaintResumable(act.Kind, act.Options) {
+	switch {
+	case tunnel.MaintResumable(act.Kind, act.Options):
 		// A resumable rebuild pauses itself before the window closes,
 		// keeping what it built for the next one.
 		act.Options = resumableUntil(act.Options, end, now)
+	case act.Kind == tunnel.MaintRDDefrag:
+		// Defragmenting ends with the window, if it has not before.
+		if int(end.Sub(now).Minutes())-5 < tunnel.MaintRDDefragMinutes {
+			act.Options = resumableUntil(act.Options, end, now)
+		}
 	}
 	stmt, err := tunnel.MaintText(act.Kind, act.Target, act.Options)
 	if err != nil {

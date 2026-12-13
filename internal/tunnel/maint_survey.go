@@ -29,9 +29,9 @@ type GrantMaintSurvey struct{}
 // surveys.
 func ValidateMaintSurvey(engine string) error {
 	switch engine {
-	case "", EnginePostgres, EngineMSSQL, EngineMySQL, EngineMongoDB, EngineClickHouse:
+	case "", EnginePostgres, EngineMSSQL, EngineMySQL, EngineMongoDB, EngineClickHouse, EngineRedis:
 	default:
-		return errors.New("maintenance surveys are for Postgres, SQL Server, MySQL, MongoDB and ClickHouse in this version")
+		return errors.New("maintenance surveys are for Postgres, SQL Server, MySQL, MongoDB, ClickHouse and Redis in this version")
 	}
 	return nil
 }

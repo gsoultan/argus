@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MaintenancePanel } from '~/components/DatabaseMaintenance'
 import {
-  autovacuumOptions, chOptions, maintCalls, msOptions, myOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
+  autovacuumOptions, chOptions, maintCalls, msOptions, myOptions, rdOptions, planRefusal, planRuleLabel, planRulesFor, progressWords, runRefusal, savedWords, surveyRefusal,
   targetFor, windowWords,
   type MaintDue, type MaintPlan, type MaintRun, type MaintView,
 } from '~/lib/maintApi'
@@ -540,5 +540,68 @@ describe('ClickHouse maintenance', () => {
       seed={{ kind: 'ch.drop_detached', target: { schema: 'logs', table: 'events' }, options: { parts: 'ignored_all_1_1_0,broken_all_2_2_0' } }} />)
     expect(await screen.findByLabelText('Delete 2 detached parts of logs.events')).toBeInTheDocument()
     expect(screen.getByText(/drop only parts you are sure nobody wants back/)).toBeInTheDocument()
+  })
+})
+
+describe('Redis maintenance', () => {
+  const rdb: Database = { ...db, engine: 'redis', dbname: '0', port: 6379 }
+  const rdKinds: MaintView['kinds'] = [
+    { kind: 'rd.memory_purge', weight: 'light', approval: false },
+    { kind: 'rd.aof_rewrite', weight: 'heavy', approval: false },
+    { kind: 'rd.defrag', weight: 'heavy', approval: false },
+  ]
+
+  it('runs on the whole server, with only a time limit to set', () => {
+    expect(targetFor('rd.aof_rewrite', '0', '', false).target).toEqual({})
+    expect(rdOptions('rd.defrag', '').options).toBeUndefined()
+    expect(rdOptions('rd.defrag', '45').options).toEqual({ maxMinutes: '45' })
+    expect(rdOptions('rd.defrag', '0').why).toMatch(/1 to 240 minutes/)
+    expect(rdOptions('rd.defrag', '30m').why).toMatch(/1 to 240 minutes/)
+    expect(rdOptions('rd.aof_rewrite', '45').options).toBeUndefined()
+    expect(planRulesFor('redis').map((r) => r.rule)).toEqual(['aof', 'fragmentation'])
+  })
+
+  it('defragments from Due, for the whole server, with the time limit it was given', async () => {
+    const frag: MaintDue = {
+      id: 'fragmentation', rule: 'fragmentation', severity: 'medium', title: 'Valkey holds 700.0 MiB more memory than its data needs',
+      why: 'When keys are deleted, the allocator keeps the pages.', evidence: ['Valkey allocated 1000.0 MiB, and the system gives it 1.7 GiB.'],
+      action: { label: 'Defragment for up to 30 minutes', kind: 'rd.defrag', target: {}, weight: 'heavy' },
+      also: [{ label: 'Give empty pages back (MEMORY PURGE)', kind: 'rd.memory_purge', target: {}, weight: 'light' }],
+    }
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: rdKinds, due: [frag], surveyedAt: new Date().toISOString(),
+      server: { edition: 'Valkey 8.1.1', online: true, resumable: false, jemalloc: true, aof: true } }))
+    const start = vi.spyOn(maintCalls, 'run').mockResolvedValue(run({ id: 'r41', kind: 'rd.defrag', state: 'running' }))
+    renderWithProviders(<MaintenancePanel database={rdb} level="dba" narrow={false} />)
+    expect(await screen.findByText(/the server’s INFO and MEMORY DOCTOR/)).toBeInTheDocument()
+    expect(screen.getByText(/whichever db it is opened from/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Give empty pages back/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Defragment for up to 30 minutes/ }))
+    expect(await screen.findByText('This runs on the whole server, not only db 0.')).toBeInTheDocument()
+    const limit = screen.getByLabelText('Time limit, minutes')
+    fireEvent.change(limit, { target: { value: '500' } })
+    expect(screen.getByText('The time limit is 1 to 240 minutes.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
+    fireEvent.change(limit, { target: { value: '45' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('db1', expect.objectContaining({
+      kind: 'rd.defrag', target: {}, options: { maxMinutes: '45' },
+    })))
+  })
+
+  it('says beforehand what the server cannot do', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: rdKinds,
+      server: { edition: 'Redis 7.0.15', online: true, resumable: false, jemalloc: false, aof: false } }))
+    renderWithProviders(<MaintenancePanel database={rdb} level="dba" narrow={false} seed={{ kind: 'rd.aof_rewrite', target: {} }} />)
+    expect(await screen.findByText(/keeps no append-only file \(appendonly no\)/)).toBeInTheDocument()
+    expect(screen.queryByText(/not built with jemalloc/)).not.toBeInTheDocument()
+  })
+
+  it('says defragmenting needs jemalloc, and that it is on already', async () => {
+    vi.spyOn(maintCalls, 'read').mockResolvedValue(view([], { kinds: rdKinds,
+      server: { edition: 'Redis 7.0.15', online: true, resumable: false, jemalloc: false, aof: true, activeDefrag: true } }))
+    renderWithProviders(<MaintenancePanel database={rdb} level="dba" narrow={false} seed={{ kind: 'rd.defrag', target: {} }} />)
+    expect(await screen.findByText(/not built with jemalloc/)).toBeInTheDocument()
+    expect(screen.getByText(/activedefrag is on already/)).toBeInTheDocument()
+    expect(screen.queryByText(/keeps no append-only file/)).not.toBeInTheDocument()
   })
 })

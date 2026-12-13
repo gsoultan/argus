@@ -305,6 +305,11 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 			return j.moMaintSurvey(ctx)
 		}
 		return j.mongoCDC(ctx)
+	case tunnel.EngineRedis:
+		if j.b.Job == tunnel.BackupJobMaintSurvey {
+			return j.rdMaintSurvey(ctx)
+		}
+		return j.rdMaint(ctx)
 	}
 	switch j.b.Job {
 	case tunnel.BackupJobCatalog:

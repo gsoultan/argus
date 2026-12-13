@@ -51,7 +51,7 @@ const (
 
 // maintSurvey is the stored survey of one database: Facts for Postgres,
 // MS for SQL Server, My for MySQL and MariaDB, Mo for MongoDB with the
-// validate runs Argus made on it, Ch for ClickHouse.
+// validate runs Argus made on it, Ch for ClickHouse, Rd for Redis and Valkey.
 type maintSurvey struct {
 	ReadAt *time.Time
 	Facts  *tunnel.PGMaintSurvey
@@ -59,6 +59,7 @@ type maintSurvey struct {
 	My     *tunnel.MyMaintSurvey
 	Mo     *tunnel.MoMaintSurvey
 	Ch     *tunnel.ChMaintSurvey
+	Rd     *tunnel.RdMaintSurvey
 	// MoValidated is MongoDB's last validate run on each collection.
 	MoValidated map[string]moValidated
 	Error       string
@@ -68,7 +69,7 @@ type maintSurvey struct {
 
 // has says the survey holds facts to work from.
 func (m maintSurvey) has() bool {
-	return (m.Facts != nil || m.MS != nil || m.My != nil || m.Mo != nil || m.Ch != nil) && m.ReadAt != nil
+	return (m.Facts != nil || m.MS != nil || m.My != nil || m.Mo != nil || m.Ch != nil || m.Rd != nil) && m.ReadAt != nil
 }
 
 // due is the Due list of the stored facts.
@@ -85,6 +86,8 @@ func (m maintSurvey) due() []MaintDue {
 		return moMaintDue(m.Mo, m.MoValidated, time.Now())
 	case m.Ch != nil:
 		return chMaintDue(m.Ch, *m.ReadAt)
+	case m.Rd != nil:
+		return rdMaintDue(m.Rd)
 	}
 	return []MaintDue{}
 }
@@ -112,13 +115,14 @@ func (s *Store) MaintSurvey(ctx context.Context, dbID string) (maintSurvey, bool
 	}
 	if len(facts) > 0 && string(facts) != "null" {
 		// Postgres's facts carry versionNum, SQL Server's an edition,
-		// MongoDB's ttlMonitor, ClickHouse's partsToThrow, and MySQL's
-		// none of them.
+		// MongoDB's ttlMonitor, ClickHouse's partsToThrow, Redis's
+		// autoRewritePct, and MySQL's none of them.
 		var probe struct {
 			VersionNum   *int    `json:"versionNum"`
 			Edition      *string `json:"edition"`
 			TTLMonitor   *bool   `json:"ttlMonitor"`
 			PartsToThrow *int64  `json:"partsToThrow"`
+			AutoRewrite  *int64  `json:"autoRewritePct"`
 		}
 		_ = json.Unmarshal(facts, &probe)
 		switch {
@@ -139,6 +143,11 @@ func (s *Store) MaintSurvey(ctx context.Context, dbID string) (maintSurvey, bool
 			var f tunnel.ChMaintSurvey
 			if json.Unmarshal(facts, &f) == nil {
 				m.Ch = &f
+			}
+		case probe.AutoRewrite != nil:
+			var f tunnel.RdMaintSurvey
+			if json.Unmarshal(facts, &f) == nil {
+				m.Rd = &f
 			}
 		case probe.Edition == nil:
 			var f tunnel.MyMaintSurvey
@@ -172,7 +181,7 @@ func (s *Store) ClaimMaintSurvey(ctx context.Context, dbID string, gap, retry ti
 
 // PutMaintSurvey records how a survey ended: its facts (a
 // *tunnel.PGMaintSurvey, *tunnel.MSMaintSurvey, *tunnel.MyMaintSurvey,
-// *tunnel.MoMaintSurvey or *tunnel.ChMaintSurvey), or why there are none,
+// *tunnel.MoMaintSurvey, *tunnel.ChMaintSurvey or *tunnel.RdMaintSurvey), or why there are none,
 // which keeps the last good facts.
 func (s *Store) PutMaintSurvey(ctx context.Context, dbID string, facts any, errText string) error {
 	var f *string
@@ -252,7 +261,8 @@ func maintSurveys(db Database) bool {
 }
 
 // maintEngines are the engines with a Maintenance panel.
-var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineMongoDB, tunnel.EngineClickHouse}
+var maintEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineMongoDB, tunnel.EngineClickHouse,
+	tunnel.EngineRedis}
 
 // maintEngine says engine has a Maintenance panel.
 func maintEngine(engine string) bool {
@@ -268,7 +278,8 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 	if err == nil && !res.OK {
 		err = errors.New(res.Error)
 	}
-	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil && res.MyMaintSurvey == nil && res.MoMaintSurvey == nil && res.ChMaintSurvey == nil {
+	if err == nil && res.MaintSurvey == nil && res.MSMaintSurvey == nil && res.MyMaintSurvey == nil && res.MoMaintSurvey == nil && res.ChMaintSurvey == nil &&
+		res.RdMaintSurvey == nil {
 		err = errors.New("the agent sent no survey")
 	}
 	if err != nil {
@@ -294,6 +305,9 @@ func (a *API) SurveyMaint(ctx context.Context, db Database) {
 		facts, wants = res.MoMaintSurvey, nil
 	case res.ChMaintSurvey != nil:
 		facts, wants = res.ChMaintSurvey, chMaintAlertsFor(db, res.ChMaintSurvey)
+	case res.RdMaintSurvey != nil:
+		// Nor Redis's: its own alerts watch memory and persistence.
+		facts, wants = res.RdMaintSurvey, nil
 	}
 	a.maintSurveyAlerts(ctx, db, wants)
 	if err := a.store.PutMaintSurvey(ctx, db.ID, facts, ""); err != nil {

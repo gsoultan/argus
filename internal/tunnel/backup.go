@@ -463,6 +463,8 @@ type BackupResult struct {
 	MoMaintSurvey *MoMaintSurvey `json:"moMaintSurvey,omitempty"`
 	// ChMaintSurvey is a ClickHouse maintenance survey's answer.
 	ChMaintSurvey *ChMaintSurvey `json:"chMaintSurvey,omitempty"`
+	// RdMaintSurvey is a Redis or Valkey maintenance survey's answer.
+	RdMaintSurvey *RdMaintSurvey `json:"rdMaintSurvey,omitempty"`
 	// MSCDC is a SQL Server change capture job's answer.
 	MSCDC *MSCDCStatus `json:"msCdc,omitempty"`
 	// MyCDC and MongoCDC are MySQL's and MongoDB's (cdclog.go).
@@ -512,7 +514,8 @@ var ValidDBName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
 // ValidBackupDBName is a database name Argus backs up, restores into or
 // keeps a copy under, on engine: ValidDBName for Postgres, ValidMSSQLDB for
-// SQL Server, ValidMySQLDB for MySQL, ValidClickHouseDB for ClickHouse.
+// SQL Server, ValidMySQLDB for MySQL, ValidClickHouseDB for ClickHouse, and
+// for Redis a db number, which maintenance runs on.
 func ValidBackupDBName(engine, name string) bool {
 	switch engine {
 	case EngineMSSQL:
@@ -523,6 +526,8 @@ func ValidBackupDBName(engine, name string) bool {
 		return ValidMongoDB(name)
 	case EngineClickHouse:
 		return ValidClickHouseDB(name)
+	case EngineRedis:
+		return ValidRedisDB(name)
 	}
 	return ValidDBName.MatchString(name)
 }
@@ -607,6 +612,19 @@ func (b *GrantBackup) Validate() error {
 		}
 		if b.ConfigPath != "" && !ValidMongoAdminFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
+		}
+	case EngineRedis:
+		// Maintenance only: Redis backups are not in Argus.
+		switch b.Job {
+		case BackupJobMaint, BackupJobMaintSurvey:
+		default:
+			return fmt.Errorf("Redis has no %s job", b.Job)
+		}
+		if b.Kind != "" || b.Format != "" || len(b.Parts) > 0 || b.Restore != nil {
+			return errors.New("Redis backups are not in Argus")
+		}
+		if b.ConfigPath != "" && !ValidRedisConfPath(b.ConfigPath) {
+			return fmt.Errorf("%s is not a redis.conf the agent will read", b.ConfigPath)
 		}
 	default:
 		return fmt.Errorf("backups are not for %s", b.Engine)
