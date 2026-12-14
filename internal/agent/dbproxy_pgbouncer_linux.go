@@ -169,7 +169,9 @@ func bouncerNotes(b pgBouncerSeen, unit string) []string {
 	if b.AuthType != "scram-sha-256" {
 		notes = append(notes, "The pool checks SCRAM passwords only: a role whose password Postgres keeps as md5 cannot sign in until it is set again with password_encryption = scram-sha-256")
 	}
-	notes = append(notes, "Through the lookup, the people Argus made and the application roles Argus knows of can sign in; any other role PgBouncer serves today is refused")
+	// Replace lets the lookup answer for the roles PgBouncer lets in
+	// (bouncerApps), so the note says what it cannot carry: superusers.
+	notes = append(notes, "Every role PgBouncer lets in today can sign in through the pool, except superusers (such as postgres): connect those to Postgres directly")
 	if b.PoolMode == "session" {
 		notes = append(notes, "PgBouncer runs in session mode: the pool keeps each client on one connection for its whole session, as PgBouncer did; past the pool size a new session is refused rather than queued")
 	}
@@ -431,15 +433,22 @@ func (h dbproxyHost) stopBouncerOnce(ctx context.Context, unit string, port int)
 	if !h.awaitBouncerGone(ctx, unit, port, bouncerGrace) {
 		// A transaction still runs. Debian's unit stops PgBouncer with
 		// SIGINT too, so systemctl stop would wait on it for 90 seconds and
-		// the agent's call gave up first: SIGTERM is PgBouncer's immediate
-		// shutdown, which ends those clients' connections.
+		// the agent's call gave up first. SIGTERM ends it at once: before
+		// 1.23 it is PgBouncer's immediate shutdown, and from 1.23 a second
+		// signal during a shutdown is. It ends those clients' connections.
 		if err := h.Systemctl(ctx, "kill", "--signal=SIGTERM", unit); err != nil {
 			return fmt.Errorf("could not stop PgBouncer: %w", err)
 		}
 		if !h.awaitBouncerGone(ctx, unit, port, 10*time.Second) {
-			return fmt.Errorf("PgBouncer did not stop, and port %d stayed in use", port)
+			if err := h.Systemctl(ctx, "kill", "--signal=SIGKILL", unit); err != nil {
+				return fmt.Errorf("could not stop PgBouncer: %w", err)
+			}
+			if !h.awaitBouncerGone(ctx, unit, port, 5*time.Second) {
+				return fmt.Errorf("PgBouncer did not stop (%s), and port %d stayed in use", h.bouncerState(ctx, unit), port)
+			}
 		}
 	}
+	// PgBouncer has exited; this only makes systemd record it as stopped.
 	return h.Systemctl(ctx, "stop", unit)
 }
 
@@ -447,11 +456,13 @@ func (h dbproxyHost) stopBouncerOnce(ctx context.Context, unit string, port int)
 var bouncerGrace = 30 * time.Second
 
 // awaitBouncerGone waits for PgBouncer's port to be free and its unit to
-// have stopped.
+// be inactive. Not active is not enough: PgBouncer 1.23 and later tell
+// systemd they are stopping as soon as a shutdown starts, and close their
+// port, while they still wait on transactions.
 func (h dbproxyHost) awaitBouncerGone(ctx context.Context, unit string, port int, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {
-		if h.Free(port) && (h.UnitState == nil || !h.bouncerActive(ctx, unit)) {
+		if h.Free(port) && h.bouncerStopped(ctx, unit) {
 			return true
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
@@ -464,9 +475,33 @@ func (h dbproxyHost) awaitBouncerGone(ctx context.Context, unit string, port int
 	}
 }
 
-func (h dbproxyHost) bouncerActive(ctx context.Context, unit string) bool {
-	active, _ := h.UnitState(ctx, unit)
-	return active
+// bouncerStopped says PgBouncer's unit has no process left.
+func (h dbproxyHost) bouncerStopped(ctx context.Context, unit string) bool {
+	switch h.bouncerState(ctx, unit) {
+	case "inactive", "failed", "":
+		return true
+	}
+	return false
+}
+
+// bouncerState is the unit's ActiveState, or "" when nobody can tell.
+func (h dbproxyHost) bouncerState(ctx context.Context, unit string) string {
+	if h.ActiveState == nil {
+		return ""
+	}
+	return h.ActiveState(ctx, unit)
+}
+
+// activeState is a systemd unit's ActiveState: active, deactivating,
+// inactive, failed and so on.
+func activeState(ctx context.Context, unit string) string {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "systemctl", "show", "--property=ActiveState", "--value", unit).Output()
+	if err != nil {
+		return "unknown"
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // hubMove starts the pool on from again on to, with socket, then removes

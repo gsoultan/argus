@@ -10,18 +10,22 @@
 #                                           # every slot held by PgBouncer
 set -eu
 full=${1:-}
+# BASE picks the distribution: Ubuntu 24.04 has PgBouncer 1.22, 25.10 has
+# 1.24, whose SIGTERM and systemd notifications differ.
+base=${BASE:-ubuntu:24.04}
+image=argus-e2e-pgb-$(echo "$base" | tr ':.' '--')
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'docker rm -f argus-e2e-pgb >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
-cat >"$work/Dockerfile" <<'EOF'
-FROM ubuntu:24.04
+cat >"$work/Dockerfile" <<EOF
+FROM $base
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv postgresql pgbouncer postgresql-client dbus >/dev/null && apt-get clean
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOF
-docker image inspect argus-e2e-pgb >/dev/null 2>&1 || docker build -q -t argus-e2e-pgb "$work" >/dev/null
+docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$work" >/dev/null
 
 CGO_ENABLED=0 go build -o "$work/argus-agent" ./cmd/argus-agent
 CGO_ENABLED=0 go test -c -o "$work/agent.test" ./internal/agent/
@@ -36,18 +40,18 @@ CGO_ENABLED=0 go test -c -o "$work/agent.test" ./internal/agent/
 } >"$work/run-e2e.sh"
 
 docker run -d --name argus-e2e-pgb --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-	--tmpfs /run --tmpfs /run/lock argus-e2e-pgb >/dev/null
+	--tmpfs /run --tmpfs /run/lock "$image" >/dev/null
 until docker exec argus-e2e-pgb systemctl is-system-running --wait >/dev/null 2>&1; do sleep 1; done
 docker cp "$work/argus-agent" argus-e2e-pgb:/usr/bin/argus-agent
 docker cp "$work/agent.test" argus-e2e-pgb:/usr/local/bin/agent.test
 docker cp "$work/run-e2e.sh" argus-e2e-pgb:/usr/local/bin/run-e2e.sh
-docker cp packaging/scripts/postinstall.sh argus-e2e-pgb:/tmp/postinstall.sh
+docker cp packaging/scripts/postinstall.sh argus-e2e-pgb:/usr/local/share/postinstall.sh
 
 docker exec argus-e2e-pgb sh -eu -c '
 # A host shares its mounts; docker'"'"'s --tmpfs /run does not, which hides
 # every unit'"'"'s LoadCredential.
 mount --make-rshared /
-sh /tmp/postinstall.sh >/dev/null
+sh /usr/local/share/postinstall.sh >/dev/null
 chmod 0750 /etc/argus
 mkdir -p /var/lib/argus
 chmod +x /usr/local/bin/run-e2e.sh

@@ -77,6 +77,8 @@ type dbproxyHost struct {
 	// sandbox has /etc read only, so on a server it is the dbproxy-file
 	// helper (dbproxy_files_linux.go); nil changes them here, for tests.
 	Files func(ctx context.Context, op dbproxyFileOp) error
+	// ActiveState is a unit's systemd ActiveState.
+	ActiveState func(ctx context.Context, unit string) string
 	// Journal is what unit wrote since then, its own words first, or "".
 	Journal func(ctx context.Context, unit string, since time.Time) string
 }
@@ -541,7 +543,7 @@ func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree, Holder: portHolder,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
 		ProveLookup: proveLookup, Databases: lookupDatabases, OwnLookup: ownLookup(helperAdmin(PostgresConfig{Helper: executable}), localSocketDir), SocketAnswers: socketAnswers,
-		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState, Journal: unitJournal,
+		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState, ActiveState: activeState, Journal: unitJournal,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
@@ -554,7 +556,14 @@ func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 			cmd.Env = append(os.Environ(), "SYSTEMCTL_SKIP_SYSV=1")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				return fmt.Errorf("systemctl %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+				why := strings.TrimSpace(string(out))
+				switch {
+				case cctx.Err() != nil:
+					why = "did not finish within a minute"
+				case why == "":
+					why = err.Error()
+				}
+				return fmt.Errorf("systemctl %s: %s", strings.Join(args, " "), why)
 			}
 			return nil
 		}}
