@@ -476,8 +476,12 @@ Windows poller, so the runtime is `//go:build linux`).
   prove the own lookup; the cutover proves it after PgBouncer stops
   (`proveMovedLookup`, `lookupSettle`), else PgBouncer goes back.
 - Debian's pgbouncer.service has KillSignal=SIGINT: `systemctl stop` waits on
-  open transactions. stopBouncer sends SIGINT, after `bouncerGrace` SIGTERM,
-  and restarts PgBouncer on any failure.
+  open transactions. stopBouncer sends SIGINT, after `bouncerGrace` SIGTERM
+  (immediate before 1.23; from 1.23 a second signal in a shutdown is), then
+  SIGKILL, and restarts PgBouncer on any failure. PgBouncer >= 1.23 closes
+  its port and notifies STOPPING (ActiveState deactivating) at SIGINT, so
+  "stopped" means ActiveState inactive/failed, never just "not active".
+  `BASE=ubuntu:25.10 scripts/e2e-pgbouncer-replace.sh` tests 1.24.
 - systemctl runs with SYSTEMCTL_SKIP_SYSV=1: Debian's pgbouncer has a SysV
   script, and disable would run update-rc.d (read only in the sandbox).
 - `scripts/e2e-pgbouncer-replace.sh`: the whole Replace under real systemd
