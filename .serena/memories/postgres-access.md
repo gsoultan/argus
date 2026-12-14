@@ -586,6 +586,12 @@ server.
   answer carries `PgBouncers` (tunnel.PgBouncerFound). The post-cutover watch
   is an in-agent goroutine (`bouncerWatches`), 15 min, 3 missed stats reads.
   Console: web/src/components/server/ReplacePgBouncer.tsx.
+  Live steps: hubDo starts a `bouncerProgress` (dbproxy_progress_linux.go,
+  keyed by the bouncer config, kept 10 min after the end) for rehearse,
+  cutover and replace, carried in ctx (`progressFrom(ctx).step/skip/detail`,
+  nil-safe); the list's PgBouncerFound.Progress returns it, and the list does
+  not take hubMu, so the console (ReplaceProgress.tsx) polls it every 1.5 s
+  during a run. A new step id needs a `bouncerSteps` entry and text.
   pgbouncer.replace = rehearse + cutover in one op (a rehearsal already on
   16432 is reused; one it started is deleted if the cutover fails). With no
   Lookup, rehearse/replace call `dbproxyHost.OwnLookup` (ownLookup: the

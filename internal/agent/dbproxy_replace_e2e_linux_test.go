@@ -88,6 +88,16 @@ func TestReplacePgBouncerOnARealServer(t *testing.T) {
 		t.Error("the pool on 6432 is not running")
 	}
 	reach("the pool after the replace", 6432)
+	if p := progressOf(config); p == nil || p.Error != "" || p.Finished == "" {
+		t.Errorf("the replace's steps: %+v", p)
+	} else {
+		for _, st := range p.Steps {
+			t.Logf("step %s: %s (%s)", st.ID, st.State, st.Detail)
+			if st.State != "done" {
+				t.Errorf("step %s ended %s", st.ID, st.State)
+			}
+		}
+	}
 	if got := e2eQuery(t, "127.0.0.1", 6432, databases[0], "SELECT application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()"); got != "argus-dbproxy" {
 		t.Errorf("6432 is not served by the pool: application_name %q", got)
 	}

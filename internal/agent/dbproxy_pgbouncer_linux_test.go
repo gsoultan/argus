@@ -614,3 +614,49 @@ func TestBouncerAppsAreWhoPgBouncerLetsIn(t *testing.T) {
 		t.Errorf("apps statement = %s", sql)
 	}
 }
+
+// Replace now showed only a spinner for up to two minutes, and nobody could
+// tell a long wait for PgBouncer's transactions from a hang. Each step's
+// state is kept for the list to show while the replacement runs.
+func TestBouncerReplaceReportsEachStep(t *testing.T) {
+	b := newBouncerHost(t)
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: bouncerIni}, "")
+	if !res.OK {
+		t.Fatalf("replace: %s", res.Error)
+	}
+	defer stopWatch(bouncerIni)
+	p := progressOf(bouncerIni)
+	if p == nil || p.Op != tunnel.PgBouncerReplace || p.Finished == "" || p.Error != "" {
+		t.Fatalf("progress: %+v", p)
+	}
+	var ids []string
+	for _, s := range p.Steps {
+		ids = append(ids, s.ID)
+		if s.State != "done" {
+			t.Errorf("step %s is %s", s.ID, s.State)
+		}
+	}
+	if want := []string{stepLookup, stepBeside, stepStop, stepMove, stepCheck}; !slices.Equal(ids, want) {
+		t.Errorf("steps %v, want %v", ids, want)
+	}
+}
+
+// A failed step is shown as failed, with the steps after it never begun.
+func TestBouncerReplaceReportsTheFailedStep(t *testing.T) {
+	b := newBouncerHost(t)
+	b.failStart = true
+	if res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: bouncerIni}, ""); res.OK {
+		t.Fatal("a pool that never started replaced PgBouncer")
+	}
+	p := progressOf(bouncerIni)
+	if p == nil || p.Error == "" || p.Finished == "" {
+		t.Fatalf("progress: %+v", p)
+	}
+	states := map[string]string{}
+	for _, s := range p.Steps {
+		states[s.ID] = s.State
+	}
+	if states[stepLookup] != "done" || states[stepBeside] != "failed" || states[stepStop] != "waiting" {
+		t.Errorf("states %v", states)
+	}
+}

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Anchor, Badge, Box, Button, Code, Group, List, Stack, Table, Text } from '@mantine/core'
 import { SectionCard } from '~/components/page'
 import {
@@ -6,6 +7,7 @@ import {
   type DBProxy, type DBProxyRequest, type PgBouncerFound,
 } from '~/lib/dbProxyApi'
 import { useChangeDBProxy } from '~/lib/dbProxyQueries'
+import { ReplaceProgress } from './ReplaceProgress'
 import { FS, SP } from '~/theme'
 import type { Asset } from '~/types/domain'
 
@@ -19,14 +21,22 @@ import type { Asset } from '~/types/domain'
  */
 export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset; bouncer: PgBouncerFound; proxies: DBProxy[] }) {
   const change = useChangeDBProxy(asset.id)
+  const qc = useQueryClient()
   const [err, setErr] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'replace' | 'rollback' | null>(null)
   const [showDatabases, setShowDatabases] = useState(false)
+  // Set when Replace or Try runs from here: its steps are shown, and the
+  // steps of an earlier run, still on the agent for ten minutes, are not.
+  const [watched, setWatched] = useState<{ stale?: string } | null>(null)
   const run = (req: DBProxyRequest, done?: () => void) => {
     setErr(null)
+    if (req.op === 'pgbouncer.replace' || req.op === 'pgbouncer.rehearse') setWatched({ stale: b.progress?.started })
+    // A failed answer does not replace the list: read it once more for the
+    // steps as the agent left them.
+    const reread = () => { void qc.invalidateQueries({ queryKey: ['dbproxy', asset.id] }) }
     change.mutate(req, {
-      onSuccess: (a) => { const e = answerError(a); setErr(e); if (!e) done?.() },
-      onError: (e) => setErr(e.message),
+      onSuccess: (a) => { const e = answerError(a); setErr(e); if (e) reread(); else done?.() },
+      onError: (e) => { setErr(e.message); reread() },
     })
   }
   const carried = b.databases.filter((d) => d.carry !== 'skip')
@@ -35,6 +45,10 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
   const step = b.replaced ? (b.enabled ? 'replaced' : 'kept') : trial ? 'trial' : 'found'
   const canReplace = carried.length > 0 && !!b.unit
   const busy = change.isPending
+  const progress = b.progress && b.progress.started !== watched?.stale ? b.progress : undefined
+  const live = !!progress && !progress.finished
+  const showProgress = live || (!!watched && (busy || !!progress))
+  usePollWhile(asset.id, live || (!!watched && busy))
 
   return (
     <SectionCard
@@ -75,7 +89,9 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
           </Text>
         )}
 
-        {(step === 'found' || step === 'trial') && canReplace && (
+        {showProgress && <ReplaceProgress progress={progress} />}
+
+        {(step === 'found' || step === 'trial') && canReplace && !showProgress && (
           confirm === 'replace' ? (
             <Box p="sm" style={{ border: '1px solid var(--mantine-color-amber-6)', borderRadius: 8 }} data-testid="replace-confirm">
               <Stack gap={SP.tight}>
@@ -145,6 +161,16 @@ export function ReplacePgBouncer({ asset, bouncer: b, proxies }: { asset: Asset;
       </Stack>
     </SectionCard>
   )
+}
+
+/** Reads the pool list again every 1.5 s while on is true, for a replacement's steps. */
+function usePollWhile(assetId: string, on: boolean) {
+  const qc = useQueryClient()
+  useEffect(() => {
+    if (!on) return
+    const t = setInterval(() => { void qc.invalidateQueries({ queryKey: ['dbproxy', assetId] }, { cancelRefetch: false }) }, 1500)
+    return () => clearInterval(t)
+  }, [qc, assetId, on])
 }
 
 /** Where the replacement is, as four steps. */

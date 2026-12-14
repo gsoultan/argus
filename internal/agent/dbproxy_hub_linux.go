@@ -266,6 +266,8 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 	var err error
 	if op.Op != tunnel.DBProxyList {
 		hubMu.Lock()
+		progress := startProgress(op.Bouncer, op.Op)
+		ctx := withProgress(ctx, progress)
 		switch op.Op {
 		case tunnel.DBProxyCreate:
 			err = h.hubCreate(ctx, op, by)
@@ -292,6 +294,7 @@ func (h dbproxyHost) hubDo(ctx context.Context, op tunnel.DBProxyOp, by, pw stri
 		default:
 			err = fmt.Errorf("unknown database proxy operation %q", op.Op)
 		}
+		progress.finish(err)
 		hubMu.Unlock()
 	}
 	if pb := (*portBusyError)(nil); errors.As(err, &pb) && pb.holder.Process != "" {

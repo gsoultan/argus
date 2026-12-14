@@ -123,6 +123,26 @@ export interface PgBouncerFound {
   replaced?: number
   /** Until when the agent puts PgBouncer back by itself if the pool stops answering. */
   watchUntil?: string
+  /** The steps of a replacement that runs now or ended in the last ten minutes. */
+  progress?: PgBouncerProgress
+}
+
+/** How one step of a replacement stands (tunnel.PgBouncerStep). */
+export interface PgBouncerStep {
+  id: string
+  text: string
+  state: 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
+  detail?: string
+  started?: string
+}
+
+/** A replacement's steps (tunnel.PgBouncerProgress). No finished: it still runs. */
+export interface PgBouncerProgress {
+  op: string
+  steps: PgBouncerStep[]
+  started: string
+  finished?: string
+  error?: string
 }
 
 /** Where a rehearsal runs unless told otherwise. */
