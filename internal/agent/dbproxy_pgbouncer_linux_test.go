@@ -28,6 +28,9 @@ type bouncerHost struct {
 	stats map[int]net.Listener
 	// failStart makes a pool's restart start nothing.
 	failStart bool
+	// busy is a transaction PgBouncer waits for: SIGINT, its safe
+	// shutdown, and Debian's stop do not end it.
+	busy bool
 }
 
 func newBouncerHost(t *testing.T) *bouncerHost {
@@ -36,15 +39,32 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 	h, _ := fakePoolHost(t, func(int, string) error { return nil })
 	h.Prove = func(context.Context, hubRoute, string, string, string) error { return nil }
 	h.Push = func(context.Context, string, hubSecrets) error { return nil }
-	h.ProveLookup = func(context.Context, tunnel.DBProxyLookup, string) error { return nil }
+	// Postgres is at max_connections while PgBouncer runs: only a
+	// superuser's reserved slot is free, so Argus's own lookup role is
+	// refused until PgBouncer lets its connections go. That is how Replace
+	// failed on a real server, listing the databases "*" reaches.
+	full := func(l tunnel.DBProxyLookup) error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if l.Role == tunnel.DBProxyOwnLookupRole && b.up {
+			return errors.New("remaining connection slots are reserved for roles with the SUPERUSER attribute")
+		}
+		return nil
+	}
+	h.ProveLookup = func(_ context.Context, l tunnel.DBProxyLookup, _ string) error { return full(l) }
 	h.Databases = func(_ context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error) {
+		if err := full(l); err != nil {
+			return nil, err
+		}
 		if !(l.Role == "pgbouncer_auth" && pw == "auth-pw" || l.Role == tunnel.DBProxyOwnLookupRole && pw == "own-pw") || port != 5432 {
 			return nil, errors.New("refused")
 		}
 		return []string{"crm", "postgres", "shop", "bad name"}, nil
 	}
-	h.OwnLookup = func(_ context.Context, port int, _ []string, _ bool) (tunnel.DBProxyLookup, string, error) {
-		return tunnel.DBProxyLookup{Role: tunnel.DBProxyOwnLookupRole, Port: port, Database: "postgres"}, "own-pw", nil
+	h.OwnLookup = func(_ context.Context, port int, _ []string, _ bool) (ownLookupMade, error) {
+		// Made, and the databases listed, as postgres in a reserved slot.
+		return ownLookupMade{Lookup: tunnel.DBProxyLookup{Role: tunnel.DBProxyOwnLookupRole, Port: port, Database: "postgres"},
+			Password: "own-pw", Databases: []string{"crm", "postgres", "shop", "bad name"}}, nil
 	}
 	h.SocketDir = func(dirs []string) (string, string, error) { return dirs[0], "postgres", nil }
 	h.SocketAnswers = func(string) bool { return true }
@@ -71,8 +91,12 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 		b.calls = append(b.calls, strings.Join(args, " "))
 		unit := args[len(args)-1]
 		switch {
+		case unit == "pgbouncer.service" && b.busy && (args[0] == "stop" || args[1] == "--signal=SIGINT"):
+			if args[0] == "stop" {
+				return errors.New("systemctl stop pgbouncer.service: timed out")
+			}
 		case unit == "pgbouncer.service" && (args[0] == "kill" || args[0] == "stop"):
-			b.up = false
+			b.up, b.busy = false, false
 		case unit == "pgbouncer.service" && args[0] == "start":
 			b.up = true
 		case args[0] == "restart" && !b.failStart:
@@ -460,11 +484,58 @@ func TestBouncerReplaceThatFailsLeavesPgBouncer(t *testing.T) {
 	}
 }
 
+// A client in a long transaction kept PgBouncer's safe shutdown waiting,
+// and Debian's unit stops PgBouncer with SIGINT too: systemctl stop waited
+// past the agent's minute and the replace failed with PgBouncer still
+// stopping. After the grace PgBouncer is now stopped at once.
+func TestBouncerReplaceCutsOffALongTransaction(t *testing.T) {
+	b := newBouncerHost(t)
+	b.busy = true
+	old := bouncerGrace
+	bouncerGrace = 300 * time.Millisecond
+	t.Cleanup(func() { bouncerGrace = old })
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: bouncerIni}, "")
+	if !res.OK {
+		t.Fatalf("replace: %s", res.Error)
+	}
+	defer stopWatch(bouncerIni)
+	if b.up || !slices.Contains(b.calls, "kill --signal=SIGTERM pgbouncer.service") {
+		t.Errorf("PgBouncer up %v after %v", b.up, b.calls)
+	}
+}
+
+// A server still at max_connections once PgBouncer has stopped would leave
+// the pool unable to check any application: PgBouncer comes back.
+func TestBouncerReplaceWithPostgresStillFullPutsPgBouncerBack(t *testing.T) {
+	b := newBouncerHost(t)
+	old := lookupSettle
+	lookupSettle = time.Second
+	t.Cleanup(func() { lookupSettle = old })
+	b.h.ProveLookup = func(context.Context, tunnel.DBProxyLookup, string) error {
+		return errors.New("remaining connection slots are reserved for roles with the SUPERUSER attribute")
+	}
+	res := b.do(t, tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: bouncerIni}, "")
+	if res.OK || !strings.Contains(res.Error, "cannot sign in to Postgres on port 5432") {
+		t.Fatalf("replace: %+v", res)
+	}
+	if !b.up {
+		t.Error("PgBouncer was not started again")
+	}
+	for _, port := range []int{6432, tunnel.DBProxyRehearsePort} {
+		if _, err := os.Stat(b.h.path(port, ".json")); err == nil {
+			t.Errorf("a pool on %d was left behind", port)
+		}
+	}
+}
+
 // Argus's own lookup is made by the pg-admin helper, which is sent only a
 // SCRAM verifier, never the password; a refusal says what failed.
 func TestOwnLookupSendsTheHelperOnlyAVerifier(t *testing.T) {
 	var got PGAdminRequest
-	l, pw, err := ownLookup(func(_ context.Context, r PGAdminRequest) PGAdminResult { got = r; return PGAdminResult{OK: true} },
+	made, err := ownLookup(func(_ context.Context, r PGAdminRequest) PGAdminResult {
+		got = r
+		return PGAdminResult{OK: true, Databases: []string{"shop"}}
+	},
 		func(int) string { return "/var/run/postgresql" })(t.Context(), 5432, []string{"app"}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -475,10 +546,14 @@ func TestOwnLookupSendsTheHelperOnlyAVerifier(t *testing.T) {
 	if len(got.Apps) != 1 || got.Apps[0] != "app" || got.AllApps {
 		t.Errorf("apps sent = %v, all %v", got.Apps, got.AllApps)
 	}
+	l, pw := made.Lookup, made.Password
+	if len(made.Databases) != 1 {
+		t.Errorf("databases = %v", made.Databases)
+	}
 	if pw == "" || strings.Contains(got.Verifier, pw) || l.Role != tunnel.DBProxyOwnLookupRole || l.Database != "postgres" {
 		t.Errorf("lookup %+v", l)
 	}
-	_, _, err = ownLookup(func(context.Context, PGAdminRequest) PGAdminResult {
+	_, err = ownLookup(func(context.Context, PGAdminRequest) PGAdminResult {
 		return PGAdminResult{Error: "peer authentication failed"}
 	},
 		func(int) string { return "/x" })(t.Context(), 5432, nil, false)

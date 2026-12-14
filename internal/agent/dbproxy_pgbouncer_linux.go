@@ -196,6 +196,11 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 	if op.Port == b.Port {
 		return fmt.Errorf("port %d is PgBouncer's own; rehearse on a spare one", op.Port)
 	}
+	// listed is the databases Postgres has, when Argus made the lookup: it
+	// listed them as postgres. own says the lookup was just made, with a
+	// password set as postgres, so nothing proves it here by signing in.
+	var listed []string
+	own := false
 	if op.Lookup == nil {
 		// No role named: Argus makes its own, so nobody has to know
 		// PgBouncer's auth_user or its password.
@@ -207,13 +212,13 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 			return errors.New("PgBouncer sends no database to this server's Postgres, so the pool would have nothing to serve")
 		}
 		apps, all := bouncerApps(b)
-		l, own, err := h.OwnLookup(ctx, port, apps, all)
+		made, err := h.OwnLookup(ctx, port, apps, all)
 		if err != nil {
 			return err
 		}
-		op.Lookup, pw = &l, own
+		op.Lookup, pw, listed, own = &made.Lookup, made.Password, made.Databases, true
 	}
-	carry, err := h.bouncerCarry(ctx, b, op.Lookup, pw)
+	carry, err := h.bouncerCarry(ctx, b, op.Lookup, pw, listed)
 	if err != nil {
 		return err
 	}
@@ -234,7 +239,10 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 		return err
 	}
 	set := tunnel.DBProxyOp{Op: tunnel.DBProxyLookupSet, Port: op.Port, Lookup: op.Lookup}
-	if _, err := h.hubLookup(ctx, set, pw); err != nil {
+	// A server at max_connections refuses the lookup role a connection
+	// while PgBouncer holds its own; the cutover proves the lookup once
+	// PgBouncer has let them go.
+	if _, err := h.hubSetLookup(ctx, set, pw, !own); err != nil {
 		return undo(err)
 	}
 	for _, d := range carry {
@@ -308,8 +316,9 @@ func (h dbproxyHost) bouncerReplace(ctx context.Context, op tunnel.DBProxyOp, by
 
 // bouncerCarry is each database a pool takes over from b: its local
 // [databases] lines, and for a local "*" every database its Postgres has
-// that no line names, read as the lookup role.
-func (h dbproxyHost) bouncerCarry(ctx context.Context, b pgBouncerSeen, l *tunnel.DBProxyLookup, pw string) ([]tunnel.PgBouncerDatabase, error) {
+// that no line names: listed when Argus listed them as postgres for that
+// Postgres, else read as the lookup role.
+func (h dbproxyHost) bouncerCarry(ctx context.Context, b pgBouncerSeen, l *tunnel.DBProxyLookup, pw string, listed []string) ([]tunnel.PgBouncerDatabase, error) {
 	var carry, each []tunnel.PgBouncerDatabase
 	named := map[string]bool{}
 	for _, t := range b.Targets {
@@ -321,13 +330,19 @@ func (h dbproxyHost) bouncerCarry(ctx context.Context, b pgBouncerSeen, l *tunne
 			each = append(each, d)
 		}
 	}
-	if len(each) == 0 || l == nil || h.Databases == nil {
+	if len(each) == 0 || l == nil {
 		return carry, nil
 	}
 	star := each[0]
-	names, err := h.Databases(ctx, *l, pw, star.Port)
-	if err != nil {
-		return nil, fmt.Errorf("listing the databases PgBouncer's * reaches on port %d: %w", star.Port, err)
+	names := listed
+	if names == nil || star.Port != l.Port {
+		if h.Databases == nil {
+			return carry, nil
+		}
+		var err error
+		if names, err = h.Databases(ctx, *l, pw, star.Port); err != nil {
+			return nil, fmt.Errorf("listing the databases PgBouncer's * reaches on port %d: %w", star.Port, err)
+		}
 	}
 	for _, n := range names {
 		if named[n] {
@@ -394,31 +409,49 @@ func (h dbproxyHost) bouncerCutover(ctx context.Context, op tunnel.DBProxyOp) (s
 }
 
 // stopBouncer asks PgBouncer to finish its transactions and stop, and waits
-// for its port to come free.
+// for it to be gone; a transaction still running after bouncerGrace is cut
+// off. Whatever fails starts PgBouncer again, so it never stays down.
 func (h dbproxyHost) stopBouncer(ctx context.Context, unit string, port int) error {
+	err := h.stopBouncerOnce(ctx, unit, port)
+	if err == nil {
+		return nil
+	}
+	if serr := h.Systemctl(context.WithoutCancel(ctx), "start", unit); serr != nil {
+		return fmt.Errorf("%w; starting PgBouncer again also failed: %v", err, serr)
+	}
+	return fmt.Errorf("%w; PgBouncer was started again and serves as before", err)
+}
+
+func (h dbproxyHost) stopBouncerOnce(ctx context.Context, unit string, port int) error {
 	// SIGINT is PgBouncer's safe shutdown: it takes no new client and stops
 	// once every transaction in flight has finished.
 	if err := h.Systemctl(ctx, "kill", "--signal=SIGINT", unit); err != nil {
 		return fmt.Errorf("could not ask PgBouncer to stop: %w", err)
 	}
-	if h.awaitFree(ctx, port, 30*time.Second) {
-		return h.Systemctl(ctx, "stop", unit)
+	if !h.awaitBouncerGone(ctx, unit, port, bouncerGrace) {
+		// A transaction still runs. Debian's unit stops PgBouncer with
+		// SIGINT too, so systemctl stop would wait on it for 90 seconds and
+		// the agent's call gave up first: SIGTERM is PgBouncer's immediate
+		// shutdown, which ends those clients' connections.
+		if err := h.Systemctl(ctx, "kill", "--signal=SIGTERM", unit); err != nil {
+			return fmt.Errorf("could not stop PgBouncer: %w", err)
+		}
+		if !h.awaitBouncerGone(ctx, unit, port, 10*time.Second) {
+			return fmt.Errorf("PgBouncer did not stop, and port %d stayed in use", port)
+		}
 	}
-	if err := h.Systemctl(ctx, "stop", unit); err != nil {
-		return err
-	}
-	if !h.awaitFree(ctx, port, 10*time.Second) {
-		_ = h.Systemctl(context.WithoutCancel(ctx), "start", unit)
-		return fmt.Errorf("port %d stayed in use after PgBouncer stopped; PgBouncer was started again", port)
-	}
-	return nil
+	return h.Systemctl(ctx, "stop", unit)
 }
 
-// awaitFree waits for a port to be free to listen on.
-func (h dbproxyHost) awaitFree(ctx context.Context, port int, d time.Duration) bool {
+// bouncerGrace is how long PgBouncer is given to finish its transactions.
+var bouncerGrace = 30 * time.Second
+
+// awaitBouncerGone waits for PgBouncer's port to be free and its unit to
+// have stopped.
+func (h dbproxyHost) awaitBouncerGone(ctx context.Context, unit string, port int, d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {
-		if h.Free(port) {
+		if h.Free(port) && (h.UnitState == nil || !h.bouncerActive(ctx, unit)) {
 			return true
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
@@ -429,6 +462,11 @@ func (h dbproxyHost) awaitFree(ctx context.Context, port int, d time.Duration) b
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+func (h dbproxyHost) bouncerActive(ctx context.Context, unit string) bool {
+	active, _ := h.UnitState(ctx, unit)
+	return active
 }
 
 // hubMove starts the pool on from again on to, with socket, then removes
@@ -490,6 +528,9 @@ func (h dbproxyHost) hubMove(ctx context.Context, from, to int, socket, group st
 	if socket != "" && h.SocketAnswers != nil && !h.SocketAnswers(socket) {
 		return undo(fmt.Errorf("the pool started but does not answer on %s", socket))
 	}
+	if err := h.proveMovedLookup(ctx, c, secrets); err != nil {
+		return undo(err)
+	}
 	// The rehearsal is done with; a failure to remove it leaves a spare
 	// pool, not a broken one.
 	if err := h.hubDelete(ctx, from); err != nil {
@@ -497,6 +538,39 @@ func (h dbproxyHost) hubMove(ctx context.Context, from, to int, socket, group st
 	}
 	return nil
 }
+
+// proveMovedLookup signs in as c's lookup, as the pool will for every
+// application, now that PgBouncer has stopped. Its server connections take
+// a moment to close, and on a server at max_connections those are the only
+// free ones, so it tries for a while; if Postgres still has no connection
+// for the pool, applications could not sign in, and PgBouncer goes back.
+func (h dbproxyHost) proveMovedLookup(ctx context.Context, c hubConfig, secrets []byte) error {
+	if c.Lookup == nil || h.ProveLookup == nil {
+		return nil
+	}
+	var s hubSecrets
+	if err := json.Unmarshal(secrets, &s); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(lookupSettle)
+	for {
+		err := h.ProveLookup(ctx, *c.Lookup, s.Lookup)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("the pool cannot sign in to Postgres on port %d to check applications: %w", c.Lookup.Port, err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// lookupSettle bounds how long the cutover waits for Postgres to have a
+// connection for the pool's lookup.
+var lookupSettle = 20 * time.Second
 
 // watchCutover puts PgBouncer back if the pool on its port stops answering
 // within tunnel.PgBouncerWatchMinutes. The watch lives in this agent: an

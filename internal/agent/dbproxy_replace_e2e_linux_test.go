@@ -64,15 +64,20 @@ func TestReplacePgBouncerOnARealServer(t *testing.T) {
 		return exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() == nil
 	}
 
-	// Try it beside PgBouncer first, then stop the trial.
-	do(tunnel.DBProxyOp{Op: tunnel.PgBouncerRehearse, Bouncer: config, Port: 16432})
-	for _, db := range databases {
-		if got := e2eQuery(t, "127.0.0.1", 16432, db, "SELECT current_database()"); got != db {
-			t.Errorf("rehearsal: %s answered as %q", db, got)
+	// Try it beside PgBouncer first, then stop the trial. With
+	// ARGUS_E2E_FULL, PgBouncer holds every connection Postgres has for
+	// anyone but a superuser, so nothing can sign in beside it: Replace
+	// itself must still work.
+	if os.Getenv("ARGUS_E2E_FULL") == "" {
+		do(tunnel.DBProxyOp{Op: tunnel.PgBouncerRehearse, Bouncer: config, Port: 16432})
+		for _, db := range databases {
+			if got := e2eQuery(t, "127.0.0.1", 16432, db, "SELECT current_database()"); got != db {
+				t.Errorf("rehearsal: %s answered as %q", db, got)
+			}
 		}
+		reach("PgBouncer during the rehearsal", 6432)
+		do(tunnel.DBProxyOp{Op: tunnel.DBProxyDelete, Port: 16432})
 	}
-	reach("PgBouncer during the rehearsal", 6432)
-	do(tunnel.DBProxyOp{Op: tunnel.DBProxyDelete, Port: 16432})
 
 	// Replace now: the one button.
 	do(tunnel.DBProxyOp{Op: tunnel.PgBouncerReplace, Bouncer: config, Port: 16432})

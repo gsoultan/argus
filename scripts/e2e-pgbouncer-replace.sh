@@ -6,7 +6,10 @@
 # proxy in-process as root and cannot see what this does.
 #
 #   scripts/e2e-pgbouncer-replace.sh        # needs docker with --privileged
+#   scripts/e2e-pgbouncer-replace.sh full   # Postgres at max_connections,
+#                                           # every slot held by PgBouncer
 set -eu
+full=${1:-}
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'docker rm -f argus-e2e-pgb >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -18,7 +21,7 @@ RUN apt-get update -qq && apt-get install -y -qq systemd systemd-sysv postgresql
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 EOF
-docker build -q -t argus-e2e-pgb "$work" >/dev/null
+docker image inspect argus-e2e-pgb >/dev/null 2>&1 || docker build -q -t argus-e2e-pgb "$work" >/dev/null
 
 CGO_ENABLED=0 go build -o "$work/argus-agent" ./cmd/argus-agent
 CGO_ENABLED=0 go test -c -o "$work/agent.test" ./internal/agent/
@@ -27,7 +30,7 @@ CGO_ENABLED=0 go test -c -o "$work/agent.test" ./internal/agent/
 {
 	echo '#!/bin/sh'
 	printf 'exec systemd-run --wait --pipe --quiet --collect --unit=argus-e2e '
-	printf -- '--setenv=ARGUS_E2E_PGBOUNCER=/etc/pgbouncer/pgbouncer.ini "--setenv=ARGUS_E2E_DATABASES=Athena_etl_db shop" '
+	printf -- '--setenv=ARGUS_E2E_PGBOUNCER=/etc/pgbouncer/pgbouncer.ini "--setenv=ARGUS_E2E_DATABASES=Athena_etl_db shop" --setenv=ARGUS_E2E_FULL=%s ' "$full"
 	awk '/^\[Service\]/{s=1;next} /^\[/{s=0} s && /^[A-Z]/ && !/^(Type|ExecStart|Restart|RestartSec|TimeoutStopSec|EnvironmentFile|RuntimeDirectoryPreserve)=/ {printf "\"--property=%s\" ", $0}' packaging/systemd/argus-agent.service
 	echo '/usr/local/bin/agent.test -test.run "^TestReplacePgBouncerOnARealServer$" -test.v -test.count=1'
 } >"$work/run-e2e.sh"
@@ -55,4 +58,19 @@ chown postgres:postgres /etc/pgbouncer/userlist.txt
 chmod 0640 /etc/pgbouncer/userlist.txt
 sed -i "s/^\[databases\]/[databases]\n* = host=127.0.0.1 port=5432/; s/^auth_type = md5/auth_type = scram-sha-256/" /etc/pgbouncer/pgbouncer.ini
 systemctl restart pgbouncer
+if [ -n "'"$full"'" ]; then
+	# 9 connections for anyone but a superuser.
+	su postgres -c "psql -q -c \"ALTER SYSTEM SET max_connections = 12\" -c \"ALTER SYSTEM SET superuser_reserved_connections = 3\""
+	systemctl restart postgresql
+	# Nine clients each idle in a transaction through PgBouncer: its server
+	# connections take every slot that is not a superuser'"'"'s, and close
+	# when PgBouncer stops, as a busy PgBouncer'"'"'s do.
+	for i in 1 2 3 4 5 6 7 8 9; do
+		(echo "BEGIN; SELECT 1;"; sleep 3600) | PGPASSWORD=apppw setsid psql -q -h 127.0.0.1 -p 6432 -U app -d shop >/dev/null 2>&1 &
+	done
+	sleep 3
+	if PGPASSWORD=apppw psql -h 127.0.0.1 -p 5432 -U app -d shop -tAc "select 1" >/dev/null 2>&1; then
+		echo "Postgres is not full" >&2; exit 1
+	fi
+fi
 /usr/local/bin/run-e2e.sh'

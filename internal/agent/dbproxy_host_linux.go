@@ -63,7 +63,7 @@ type dbproxyHost struct {
 	Databases func(ctx context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error)
 	// OwnLookup makes Argus's own lookup role on the Postgres at port, for
 	// replacing a PgBouncer with no lookup role named, and returns its password.
-	OwnLookup func(ctx context.Context, port int, apps []string, all bool) (tunnel.DBProxyLookup, string, error)
+	OwnLookup func(ctx context.Context, port int, apps []string, all bool) (ownLookupMade, error)
 	// SocketDir is the first usable of dirs and its group; nil looks.
 	SocketDir func(dirs []string) (string, string, error)
 	// SocketAnswers says something listens on a unix socket.
