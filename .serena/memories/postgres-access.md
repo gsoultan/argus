@@ -470,6 +470,14 @@ Windows poller, so the runtime is `//go:build linux`).
   with auth_query/trust every non-superuser login role (`bouncerApps`).
   Without that the lookup answers for nobody and every app is refused after
   the cutover. Superusers are never answered for.
+- Postgres at max_connections: only superuser slots are free while
+  PgBouncer runs. pool-lookup (as postgres) also returns the databases, so
+  "*" is expanded without the lookup role connecting; rehearse does not
+  prove the own lookup; the cutover proves it after PgBouncer stops
+  (`proveMovedLookup`, `lookupSettle`), else PgBouncer goes back.
+- Debian's pgbouncer.service has KillSignal=SIGINT: `systemctl stop` waits on
+  open transactions. stopBouncer sends SIGINT, after `bouncerGrace` SIGTERM,
+  and restarts PgBouncer on any failure.
 - systemctl runs with SYSTEMCTL_SKIP_SYSV=1: Debian's pgbouncer has a SysV
   script, and disable would run update-rc.d (read only in the sandbox).
 - `scripts/e2e-pgbouncer-replace.sh`: the whole Replace under real systemd

@@ -419,12 +419,17 @@ Postgres's own local socket.
      answers for them: every name in its `auth_file`, and with an
      `auth_query` every login role that is not a superuser. Superusers are
      never looked up, so one that signed in through PgBouncer cannot sign
-     in through the pool;
+     in through the pool. The databases a `*` reaches are listed in the same
+     step, as postgres: on a server at `max_connections` only a superuser's
+     reserved connection is free while PgBouncer holds the rest;
   2. starts the pool on port 16432 beside PgBouncer, with PgBouncer's pool
      sizes, and checks it;
   3. asks PgBouncer to finish its transactions and stop (SIGINT, its safe
-     shutdown);
-  4. moves the pool onto PgBouncer's port and socket and checks it there.
+     shutdown), and after 30 seconds stops it at once (SIGTERM), ending any
+     transaction still open;
+  4. moves the pool onto PgBouncer's port and socket and checks it there,
+     including that it can sign in to Postgres to check applications, once
+     PgBouncer's own connections are closed.
 
   If any step fails PgBouncer starts again and the pool is removed, and for
   15 minutes after, the agent puts PgBouncer back by itself if the pool

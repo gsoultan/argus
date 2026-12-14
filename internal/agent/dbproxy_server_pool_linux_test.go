@@ -386,9 +386,13 @@ func TestOwnLookupMakesARoleThatCanLookUp(t *testing.T) {
 	admin := DSNAdmin(func(db string) string { v := *u; v.Path = "/" + db; return v.String() })
 	make := ownLookup(admin, func(int) string { return "/unused" })
 	for range 2 {
-		l, pw, err := make(t.Context(), mustPort(u.Host), nil, false)
+		made, err := make(t.Context(), mustPort(u.Host), nil, false)
 		if err != nil {
 			t.Fatal(err)
+		}
+		l, pw := made.Lookup, made.Password
+		if !slices.Contains(made.Databases, "postgres") {
+			t.Errorf("databases listed as postgres: %v", made.Databases)
 		}
 		if err := proveLookup(t.Context(), l, pw); err != nil {
 			t.Fatal(err)

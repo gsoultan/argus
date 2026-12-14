@@ -56,6 +56,9 @@ func ownLookupSQL(verifier string, apps []string, all bool) string {
 	return strings.Join(ownLookupStatements(verifier, apps, all), ";\n") + ";\n"
 }
 
+// ownLookupDatabasesSQL lists the databases applications can connect to.
+const ownLookupDatabasesSQL = `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname`
+
 // pgPoolLookup is the pg-admin pool-lookup operation: Argus's own lookup
 // role, with req.Verifier as its password. Only a SCRAM verifier is taken.
 func pgPoolLookup(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGAdminResult {
@@ -65,5 +68,17 @@ func pgPoolLookup(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) 
 	if err := execAll(ctx, conn, ownLookupStatements(req.Verifier, req.Apps, req.AllApps)...); err != nil {
 		return PGAdminResult{Error: err.Error()}
 	}
-	return PGAdminResult{OK: true}
+	// The databases a "*" reaches are listed here too, as postgres: on a
+	// server at max_connections only a superuser's reserved slot is free,
+	// and the lookup role was refused it ("remaining connection slots are
+	// reserved for roles with the SUPERUSER attribute").
+	res := pgRead(ctx, conn, ownLookupDatabasesSQL, nil)
+	if res.Err != nil {
+		return PGAdminResult{Error: res.Err.Error()}
+	}
+	out := PGAdminResult{OK: true, Databases: []string{}}
+	for _, row := range res.Rows {
+		out.Databases = append(out.Databases, string(row[0]))
+	}
+	return out
 }

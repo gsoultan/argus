@@ -409,6 +409,12 @@ func (h dbproxyHost) hubRoute(ctx context.Context, op tunnel.DBProxyOp, pw strin
 
 // hubLookup sets or clears the proxy's lookup, proving a new one first.
 func (h dbproxyHost) hubLookup(ctx context.Context, op tunnel.DBProxyOp, pw string) (string, error) {
+	return h.hubSetLookup(ctx, op, pw, true)
+}
+
+// hubSetLookup is hubLookup, proving a lookup it sets by signing in as it
+// only with prove.
+func (h dbproxyHost) hubSetLookup(ctx context.Context, op tunnel.DBProxyOp, pw string, prove bool) (string, error) {
 	old, err := readHubConfig(h.path(op.Port, ".json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("no database proxy listens on port %d", op.Port)
@@ -421,7 +427,7 @@ func (h dbproxyHost) hubLookup(ctx context.Context, op tunnel.DBProxyOp, pw stri
 		return "", err
 	}
 	next, ns := old, secrets
-	prove := func() error { return nil }
+	check := func() error { return nil }
 	if op.Op == tunnel.DBProxyLookupClear {
 		if old.anyUser() {
 			return "", errors.New("a database on this proxy takes any user and is checked through the lookup; change or remove it first")
@@ -433,9 +439,11 @@ func (h dbproxyHost) hubLookup(ctx context.Context, op tunnel.DBProxyOp, pw stri
 		}
 		l := *op.Lookup
 		next.Lookup, ns.Lookup = &l, pw
-		prove = func() error { return h.ProveLookup(ctx, l, pw) }
+		if prove {
+			check = func() error { return h.ProveLookup(ctx, l, pw) }
+		}
 	}
-	return h.hubCommit(ctx, old, next, secrets, ns, nil, nil, prove, nil)
+	return h.hubCommit(ctx, old, next, secrets, ns, nil, nil, check, nil)
 }
 
 // hubCommit proves next, writes it, and has the proxy take it; anything
