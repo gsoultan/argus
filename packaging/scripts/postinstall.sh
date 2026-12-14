@@ -19,7 +19,9 @@ if ! getent group argus-secrets >/dev/null 2>&1; then
     groupadd --system argus-secrets
 fi
 
-install -d -o root -g argus -m 0750 /etc/argus
+# Others may pass through, not list: a pool's unit runs as a DynamicUser and
+# reads its own config in /etc/argus/dbproxy. Every file here keeps its mode.
+install -d -o root -g argus -m 0751 /etc/argus
 install -d -o root -g argus -m 0750 /etc/argus/tls
 install -d -o root -g argus -m 0750 /etc/argus/ssh
 install -d -o argus -g argus -m 0700 /var/lib/argus

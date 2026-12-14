@@ -245,8 +245,12 @@ func listenStats(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the stats socket: %w", err)
 	}
-	// The service's own account and root (the agent) only.
-	if err := os.Chmod(path, 0o600); err != nil {
+	// The service's runtime directory is 0700, its own account's: that is
+	// what keeps others out. The socket itself is open, because the agent
+	// is root without CAP_DAC_OVERRIDE (packaging/systemd/argus-agent.service):
+	// it may pass through the directory but would be refused a 0600 socket
+	// it does not own.
+	if err := os.Chmod(path, 0o666); err != nil {
 		ln.Close()
 		return nil, err
 	}

@@ -63,7 +63,7 @@ type dbproxyHost struct {
 	Databases func(ctx context.Context, l tunnel.DBProxyLookup, pw string, port int) ([]string, error)
 	// OwnLookup makes Argus's own lookup role on the Postgres at port, for
 	// replacing a PgBouncer with no lookup role named, and returns its password.
-	OwnLookup func(ctx context.Context, port int) (tunnel.DBProxyLookup, string, error)
+	OwnLookup func(ctx context.Context, port int, apps []string, all bool) (tunnel.DBProxyLookup, string, error)
 	// SocketDir is the first usable of dirs and its group; nil looks.
 	SocketDir func(dirs []string) (string, string, error)
 	// SocketAnswers says something listens on a unix socket.
@@ -77,6 +77,8 @@ type dbproxyHost struct {
 	// sandbox has /etc read only, so on a server it is the dbproxy-file
 	// helper (dbproxy_files_linux.go); nil changes them here, for tests.
 	Files func(ctx context.Context, op dbproxyFileOp) error
+	// Journal is what unit wrote since then, its own words first, or "".
+	Journal func(ctx context.Context, unit string, since time.Time) string
 }
 
 // dbproxyConfig is <port>.json.
@@ -539,11 +541,18 @@ func defaultDBProxyHost(executable string) (dbproxyHost, poolingRefusal) {
 	h := dbproxyHost{Root: "/", Runtime: "/run", Executable: executable, SignIn: pgSignIn, Free: portFree, Holder: portHolder,
 		Prove: proveServer, Push: pushHubSecrets, Files: dbproxyFileHelper(executable),
 		ProveLookup: proveLookup, Databases: lookupDatabases, OwnLookup: ownLookup(helperAdmin(PostgresConfig{Helper: executable}), localSocketDir), SocketAnswers: socketAnswers,
-		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState,
+		Bouncers: func() []pgBouncerSeen { return pgLocator{root: "/"}.locate().Bouncers }, UnitOf: unitOfPid, UnitState: unitState, Journal: unitJournal,
 		Systemctl: func(ctx context.Context, args ...string) error {
 			cctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-			out, err := exec.CommandContext(cctx, "systemctl", args...).CombinedOutput()
+			cmd := exec.CommandContext(cctx, "systemctl", args...)
+			// Debian's pgbouncer also ships a SysV script, and enable or
+			// disable would then run update-rc.d, which writes /etc/rc*.d:
+			// read only in the agent's sandbox, so Keep the pool failed. The
+			// native unit is what systemd starts; the SysV links are ignored
+			// beside it.
+			cmd.Env = append(os.Environ(), "SYSTEMCTL_SKIP_SYSV=1")
+			out, err := cmd.CombinedOutput()
 			if err != nil {
 				return fmt.Errorf("systemctl %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 			}

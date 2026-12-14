@@ -414,7 +414,12 @@ Postgres's own local socket.
      sandbox cannot change user) and signs in over the local socket:
      Argus's lookup function in the `postgres` database and a
      login role `argus_pool_lookup` in `argus_pgbouncer`, with a new random
-     password of which only the SCRAM verifier reaches Postgres;
+     password of which only the SCRAM verifier reaches Postgres. The
+     roles PgBouncer let in are added to `argus_pool_apps`, so the lookup
+     answers for them: every name in its `auth_file`, and with an
+     `auth_query` every login role that is not a superuser. Superusers are
+     never looked up, so one that signed in through PgBouncer cannot sign
+     in through the pool;
   2. starts the pool on port 16432 beside PgBouncer, with PgBouncer's pool
      sizes, and checks it;
   3. asks PgBouncer to finish its transactions and stop (SIGINT, its safe

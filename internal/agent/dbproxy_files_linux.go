@@ -79,7 +79,13 @@ func dbproxyPathAllowed(op dbproxyFileOp) error {
 func applyDBProxyFileOp(op dbproxyFileOp) error {
 	switch op.Op {
 	case "mkdir":
-		return os.MkdirAll(op.Path, 0o755)
+		if err := os.MkdirAll(op.Path, 0o755); err != nil {
+			return err
+		}
+		if filepath.Base(op.Path) == filepath.Base(dbproxyEtcDir) {
+			return traversable(filepath.Dir(op.Path))
+		}
+		return nil
 	case "remove":
 		if err := os.Remove(op.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -92,6 +98,23 @@ func applyDBProxyFileOp(op dbproxyFileOp) error {
 		return writeExact(op.Path, []byte(op.Body), op.Mode)
 	}
 	return fmt.Errorf("unknown file operation %q", op.Op)
+}
+
+// traversable lets every account pass through dir, /etc/argus, to the
+// proxies' files in it. The package installs it 0750 root:argus, and a
+// proxy's unit runs as a DynamicUser outside that group: it could not open
+// its own config, exited, and never made its stats socket. Passing through
+// is all that is added: nobody new may list dir or read the other files in
+// it, each of which keeps its own mode.
+func traversable(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o001 != 0 {
+		return nil
+	}
+	return os.Chmod(dir, fi.Mode().Perm()|0o001)
 }
 
 // RunDBProxyFile is `argus-agent dbproxy-file`: one dbproxyFileOp on stdin,
