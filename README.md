@@ -425,7 +425,7 @@ Postgres's own local socket.
   2. starts the pool on port 16432 beside PgBouncer, with PgBouncer's pool
      sizes, and checks it;
   3. asks PgBouncer to finish its transactions and stop (SIGINT, its safe
-     shutdown), and after 30 seconds stops it at once (SIGTERM), ending any
+     shutdown), and after 30 seconds stops it at once (SIGTERM, then SIGKILL), ending any
      transaction still open;
   4. moves the pool onto PgBouncer's port and socket and checks it there,
      including that it can sign in to Postgres to check applications, once

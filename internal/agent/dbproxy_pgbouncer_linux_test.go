@@ -29,8 +29,10 @@ type bouncerHost struct {
 	// failStart makes a pool's restart start nothing.
 	failStart bool
 	// busy is a transaction PgBouncer waits for: SIGINT, its safe
-	// shutdown, and Debian's stop do not end it.
-	busy bool
+	// shutdown, and Debian's stop do not end it. stopping is PgBouncer
+	// 1.23 and later in that safe shutdown: it has closed its port and told
+	// systemd it is stopping (deactivating), but it still runs.
+	busy, stopping bool
 }
 
 func newBouncerHost(t *testing.T) *bouncerHost {
@@ -83,7 +85,18 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 	h.Free = func(port int) bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		return port != 6432 || !b.up
+		return port != 6432 || !b.up || b.stopping
+	}
+	h.ActiveState = func(context.Context, string) string {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		switch {
+		case b.stopping:
+			return "deactivating"
+		case b.up:
+			return "active"
+		}
+		return "inactive"
 	}
 	h.Systemctl = func(_ context.Context, args ...string) error {
 		b.mu.Lock()
@@ -95,8 +108,9 @@ func newBouncerHost(t *testing.T) *bouncerHost {
 			if args[0] == "stop" {
 				return errors.New("systemctl stop pgbouncer.service: timed out")
 			}
+			b.stopping = true
 		case unit == "pgbouncer.service" && (args[0] == "kill" || args[0] == "stop"):
-			b.up, b.busy = false, false
+			b.up, b.busy, b.stopping = false, false, false
 		case unit == "pgbouncer.service" && args[0] == "start":
 			b.up = true
 		case args[0] == "restart" && !b.failStart:
@@ -487,7 +501,11 @@ func TestBouncerReplaceThatFailsLeavesPgBouncer(t *testing.T) {
 // A client in a long transaction kept PgBouncer's safe shutdown waiting,
 // and Debian's unit stops PgBouncer with SIGINT too: systemctl stop waited
 // past the agent's minute and the replace failed with PgBouncer still
-// stopping. After the grace PgBouncer is now stopped at once.
+// stopping. PgBouncer 1.24 closes its port and tells systemd it is stopping
+// as soon as it gets SIGINT, which Argus took for stopped: Replace failed
+// with "systemctl stop pgbouncer.service: " on a real server. Now Argus
+// waits for the unit to be inactive, and after the grace stops PgBouncer
+// at once.
 func TestBouncerReplaceCutsOffALongTransaction(t *testing.T) {
 	b := newBouncerHost(t)
 	b.busy = true
