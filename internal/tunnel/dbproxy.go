@@ -288,6 +288,31 @@ type PgBouncerFound struct {
 	// the agent stops watching that pool, if it still is.
 	Replaced   int    `json:"replaced,omitempty"`
 	WatchUntil string `json:"watchUntil,omitempty"`
+	// Progress is the rehearsal, replacement or cutover running now, or
+	// the last one for a while after it ended, step by step.
+	Progress *PgBouncerProgress `json:"progress,omitempty"`
+}
+
+// PgBouncerProgress is a replacement as it runs.
+type PgBouncerProgress struct {
+	Op    string          `json:"op"`
+	Steps []PgBouncerStep `json:"steps"`
+	// Started and Finished are RFC 3339; Finished is empty while it runs.
+	// Error is why it failed.
+	Started  string `json:"started"`
+	Finished string `json:"finished,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// PgBouncerStep is one step of a replacement.
+type PgBouncerStep struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	// State is waiting, running, done, skipped or failed.
+	State string `json:"state"`
+	// Detail is what the step is doing now, or what it found.
+	Detail  string `json:"detail,omitempty"`
+	Started string `json:"started,omitempty"`
 }
 
 // CarryEachDatabase is a PgBouncer "*" line a pool carries as every

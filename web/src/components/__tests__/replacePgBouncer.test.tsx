@@ -17,12 +17,14 @@ vi.mock('~/lib/live', async (orig) => ({
 }))
 
 let current: DBProxyAnswer
+let answer: (() => DBProxyAnswer) | null = null
 const sent: DBProxyRequest[] = []
 vi.mock('~/lib/dbProxyApi', async (orig) => ({
   ...(await orig<typeof import('~/lib/dbProxyApi')>()),
   dbProxies: async () => current,
   changeDBProxy: async (_: string, req: DBProxyRequest) => {
     sent.push(req)
+    if (answer) return answer()
     return { state: 'ok', result: { ...current.result!, ok: true } } satisfies DBProxyAnswer
   },
 }))
@@ -45,7 +47,7 @@ const ok = (proxies: DBProxy[], pgbouncers: PgBouncerFound[]): DBProxyAnswer =>
 const asset = assets.find((a) => a.protocol !== 'rdp')!
 
 describe('Replacing PgBouncer', () => {
-  beforeEach(() => { sent.length = 0 })
+  beforeEach(() => { sent.length = 0; answer = null })
 
   // Replacing used to need PgBouncer's auth_user and its password, and failed
   // until a lookup function had been set up elsewhere. Now one button asks
@@ -88,6 +90,49 @@ describe('Replacing PgBouncer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Roll back to PgBouncer…' }))
     fireEvent.click(screen.getByRole('button', { name: 'Roll back' }))
     await waitFor(() => expect(sent[1]).toEqual({ op: 'pgbouncer.rollback', bouncer: bouncer.config }))
+  })
+})
+
+// Replace now showed only a spinner on its button for up to two minutes, so
+// a wait for PgBouncer's open transactions looked like a hang. Each step is
+// shown as the agent reports it, with a bar and the time taken.
+describe('Progress while replacing', () => {
+  beforeEach(() => { sent.length = 0; answer = null })
+  const started = new Date(Date.now() - 12_000).toISOString()
+  const steps = (stop: 'running' | 'failed') => [
+    { id: 'lookup', text: 'Set up Argus’s sign-in check in Postgres', state: 'done' as const },
+    { id: 'beside', text: 'Start the pool beside PgBouncer', state: 'done' as const },
+    { id: 'stop', text: 'Let PgBouncer finish its queries and stop', state: stop, started, detail: 'pgbouncer.service, waiting up to 30s for open transactions' },
+    { id: 'move', text: 'Move the pool onto PgBouncer’s port', state: 'waiting' as const },
+    { id: 'check', text: 'Check the pool can sign in to Postgres', state: 'waiting' as const },
+  ]
+
+  it('shows each step, a bar and the time while a replacement runs', async () => {
+    current = ok([], [{ ...bouncer, progress: { op: 'pgbouncer.replace', started, steps: steps('running') } }])
+    ui(<DBProxyTab asset={asset} />)
+    const panel = await screen.findByTestId('replace-progress')
+    expect(panel).toHaveTextContent('Replacing PgBouncer…')
+    expect(within(panel).getByTestId('replace-step-beside')).toHaveAttribute('data-state', 'done')
+    expect(within(panel).getByTestId('replace-step-stop')).toHaveAttribute('data-state', 'running')
+    expect(within(panel).getByTestId('replace-step-stop')).toHaveTextContent('waiting up to 30s for open transactions')
+    expect(within(panel).getByTestId('replace-step-move')).toHaveAttribute('data-state', 'waiting')
+    expect(within(panel).getByLabelText('50% done')).toBeInTheDocument()
+    expect(within(panel).getByTestId('replace-elapsed')).toHaveTextContent(/1\d s/)
+    expect(screen.queryByRole('button', { name: 'Replace PgBouncer…' })).not.toBeInTheDocument()
+  })
+
+  it('shows the step that failed after Replace now', async () => {
+    current = ok([], [bouncer])
+    answer = () => {
+      current = ok([], [{ ...bouncer, progress: { op: 'pgbouncer.replace', started, finished: new Date().toISOString(), error: 'boom', steps: steps('failed') } }])
+      return { state: 'ok', result: { ...current.result!, ok: false, error: 'PgBouncer did not stop' } }
+    }
+    ui(<DBProxyTab asset={asset} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace PgBouncer…' }))
+    fireEvent.click(within(screen.getByTestId('replace-confirm')).getByRole('button', { name: 'Replace now' }))
+    expect(await screen.findByText('PgBouncer did not stop')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('replace-progress')).toHaveTextContent('Replacing stopped'), { timeout: 4000 })
+    expect(screen.getByTestId('replace-step-stop')).toHaveAttribute('data-state', 'failed')
   })
 })
 

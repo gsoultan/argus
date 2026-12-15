@@ -139,6 +139,7 @@ func (h dbproxyHost) bouncersFound(ctx context.Context) []tunnel.PgBouncerFound 
 			f.WatchUntil = w.until.UTC().Format(time.RFC3339)
 		}
 		bouncerWatchMu.Unlock()
+		f.Progress = progressOf(b.Config)
 		out = append(out, f)
 	}
 	return out
@@ -203,6 +204,10 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 	// password set as postgres, so nothing proves it here by signing in.
 	var listed []string
 	own := false
+	progress := progressFrom(ctx)
+	if op.Lookup != nil {
+		progress.step(stepLookup, "as "+op.Lookup.Role)
+	}
 	if op.Lookup == nil {
 		// No role named: Argus makes its own, so nobody has to know
 		// PgBouncer's auth_user or its password.
@@ -214,6 +219,7 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 			return errors.New("PgBouncer sends no database to this server's Postgres, so the pool would have nothing to serve")
 		}
 		apps, all := bouncerApps(b)
+		progress.step(stepLookup, fmt.Sprintf("role %s, as the postgres user, on port %d", tunnel.DBProxyOwnLookupRole, port))
 		made, err := h.OwnLookup(ctx, port, apps, all)
 		if err != nil {
 			return err
@@ -230,6 +236,7 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 	if len(carry) > tunnel.DBProxyMaxRoutes {
 		return fmt.Errorf("PgBouncer serves %d databases here; a pool holds at most %d", len(carry), tunnel.DBProxyMaxRoutes)
 	}
+	progress.step(stepBeside, fmt.Sprintf("port %d, %d databases", op.Port, len(carry)))
 	create := tunnel.DBProxyOp{Op: tunnel.DBProxyCreate, Port: op.Port, MaxClients: op.MaxClients}
 	if err := h.hubCreate(ctx, create, by); err != nil {
 		return err
@@ -247,7 +254,8 @@ func (h dbproxyHost) bouncerRehearse(ctx context.Context, op tunnel.DBProxyOp, b
 	if _, err := h.hubSetLookup(ctx, set, pw, !own); err != nil {
 		return undo(err)
 	}
-	for _, d := range carry {
+	for i, d := range carry {
+		progress.detail(fmt.Sprintf("port %d: %s (%d of %d)", op.Port, d.Name, i+1, len(carry)))
 		route := tunnel.DBProxyRoute{Name: d.Name, Host: "127.0.0.1", Port: d.Port, Database: cmpOr(d.DBName, d.Name),
 			AnyUser: true, MaxConns: bouncerPoolSize(b, d.Name)}
 		if b.PoolMode == "session" || b.DatabasePools[d.Name]["pool_mode"] == "session" {
@@ -304,6 +312,10 @@ func (h dbproxyHost) bouncerReplace(ctx context.Context, op tunnel.DBProxyOp, by
 			return "", err
 		}
 		started = true
+	} else {
+		why := fmt.Sprintf("already running beside PgBouncer on port %d", op.Port)
+		progressFrom(ctx).skip(stepLookup, why)
+		progressFrom(ctx).skip(stepBeside, why)
 	}
 	applied, err := h.bouncerCutover(ctx, tunnel.DBProxyOp{Op: tunnel.PgBouncerCutover, Bouncer: op.Bouncer, Port: op.Port})
 	if err != nil && started {
@@ -397,6 +409,7 @@ func (h dbproxyHost) bouncerCutover(ctx context.Context, op tunnel.DBProxyOp) (s
 		}
 	}
 
+	progressFrom(ctx).step(stepStop, fmt.Sprintf("%s, waiting up to %s for open transactions", unit, bouncerGrace))
 	if err := h.stopBouncer(ctx, unit, b.Port); err != nil {
 		return "", err
 	}
@@ -436,10 +449,12 @@ func (h dbproxyHost) stopBouncerOnce(ctx context.Context, unit string, port int)
 		// the agent's call gave up first. SIGTERM ends it at once: before
 		// 1.23 it is PgBouncer's immediate shutdown, and from 1.23 a second
 		// signal during a shutdown is. It ends those clients' connections.
+		progressFrom(ctx).detail(fmt.Sprintf("a transaction was still open after %s: stopping PgBouncer now", bouncerGrace))
 		if err := h.Systemctl(ctx, "kill", "--signal=SIGTERM", unit); err != nil {
 			return fmt.Errorf("could not stop PgBouncer: %w", err)
 		}
 		if !h.awaitBouncerGone(ctx, unit, port, 10*time.Second) {
+			progressFrom(ctx).detail("PgBouncer did not stop: ending its process")
 			if err := h.Systemctl(ctx, "kill", "--signal=SIGKILL", unit); err != nil {
 				return fmt.Errorf("could not stop PgBouncer: %w", err)
 			}
@@ -515,6 +530,7 @@ func (h dbproxyHost) hubMove(ctx context.Context, from, to int, socket, group st
 	if err != nil {
 		return err
 	}
+	progressFrom(ctx).step(stepMove, fmt.Sprintf("port %d%s", to, map[bool]string{true: " and " + socket}[socket != ""]))
 	next := c
 	next.Port, next.Listen = to, net.JoinHostPort("", strconv.Itoa(to))
 	next.Socket, next.SocketGroup = socket, group
@@ -562,6 +578,11 @@ func (h dbproxyHost) hubMove(ctx context.Context, from, to int, socket, group st
 	}
 	if socket != "" && h.SocketAnswers != nil && !h.SocketAnswers(socket) {
 		return undo(fmt.Errorf("the pool started but does not answer on %s", socket))
+	}
+	if c.Lookup != nil {
+		progressFrom(ctx).step(stepCheck, fmt.Sprintf("as %s on port %d, once PgBouncer’s connections have closed", c.Lookup.Role, c.Lookup.Port))
+	} else {
+		progressFrom(ctx).skip(stepCheck, "the pool has no lookup to check")
 	}
 	if err := h.proveMovedLookup(ctx, c, secrets); err != nil {
 		return undo(err)

@@ -431,6 +431,12 @@ Postgres's own local socket.
      including that it can sign in to Postgres to check applications, once
      PgBouncer's own connections are closed.
 
+  While it runs, the card shows these steps as the agent reports them:
+  which are done, the one running with what it waits on and for how long,
+  a progress bar and the time taken. The console reads them from the pool
+  list every 1.5 seconds; the agent keeps them for ten minutes after the
+  run ends, so a failure shows the step that failed and why.
+
   If any step fails PgBouncer starts again and the pool is removed, and for
   15 minutes after, the agent puts PgBouncer back by itself if the pool
   stops answering (an agent restart ends that watch). **Try it beside
