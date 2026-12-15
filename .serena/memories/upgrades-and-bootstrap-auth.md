@@ -123,6 +123,34 @@ Traps found in the drill: the helper must date what it writes to
 "failed" over the helper's own result. And the new agent must watch the file
 (`Updater.Watch`), or "done" reaches the console only at the next heartbeat.
 
+### Taking an update back (2026-12)
+
+Cancel works only before `restarting`; after that the install finishes or
+goes back on its own. Enforced at both ends: `CancelAgentUpdate` refuses with
+`*ErrUpdatePastReturn` (409, says why) when `agents.update_status` for that
+`update_id` says `restarting`, and the card shows no Cancel then. A cancel
+that raced the agent into `restarting` is shown as "finishing" (`Winding`),
+and one not yet acted on as "stopping".
+
+Three ways a cancel used to be lost, all on full disks:
+- `Handle(nil)` only cancelled a goroutine in this process. A
+  `downloading`/`waiting` left in update.json by an earlier agent process
+  (restart, crash) had none, so it stayed under way forever. Now it is
+  marked cancelled.
+- `Status()`/`Watch()` took any update.json as the helper's word. A file a
+  full disk kept from being replaced (an older state, or another update's
+  outcome) then replaced the live state, the card lost track of the request
+  and offered Cancel for an update already installing. Only the same `id`
+  in `restarting` or a finished state is taken (`fromHelper`).
+- The `restarting` state was written best-effort before launching the
+  helper. Unwritten, the agent the helper started read the old `waiting`
+  and ran the same update again. It must now be written durably first, or
+  the update fails with `retry` and nothing launched.
+
+`roomToUpdate` refuses before downloading when the state dir has under 4x
+the binary + 32 MiB free, or the binary's dir under 1x + 32 MiB
+(`noRoomError`, `retry`, so automatic updates ask again once there is room).
+
 ### Windows (2026-11)
 
 `update_windows.go` (platform: `check`/`restartCheck` need elevated + running

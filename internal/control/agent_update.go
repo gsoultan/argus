@@ -258,28 +258,58 @@ func (s *Store) requestAgent(ctx context.Context, hostname, version string, now,
 	return r, err
 }
 
-// CancelAgentUpdate takes back hostname's update or restart request. The
-// agent stops if it has not begun restarting. It returns the request it took
-// back, nil when there was none.
+// ErrUpdatePastReturn is a cancel that came after the agent began
+// restarting: the install is under way and finishes, or goes back on its own.
+type ErrUpdatePastReturn struct {
+	Restart bool
+	Version string
+}
+
+func (e *ErrUpdatePastReturn) Error() string {
+	if e.Restart {
+		return "the agent has already begun restarting and cannot be stopped half way; it is " +
+			"checked once it is back, and the result shows here"
+	}
+	return "the agent has already begun installing " + e.Version + " and cannot be stopped " +
+		"half way, which would leave neither version working; it finishes, and if " + e.Version +
+		" does not come up it goes back to the version it ran on its own"
+}
+
+// CancelAgentUpdate takes back hostname's update or restart request. It
+// returns the request it took back, nil when there was none, and
+// *ErrUpdatePastReturn when the agent has said it began restarting for it:
+// taking that one back would only stop the console listening for how it
+// ends, while the agent carries on.
 func (s *Store) CancelAgentUpdate(ctx context.Context, hostname string) (*AgentUpdateRequest, error) {
-	var r AgentUpdateRequest
+	var (
+		r     AgentUpdateRequest
+		state string
+	)
 	err := s.db(ctx).QueryRow(ctx, `
 		WITH old AS (
-			SELECT id, update_id, update_version, update_restart
-			  FROM agent_credentials
-			 WHERE lower(hostname) = lower($1) AND revoked_at IS NULL AND update_id IS NOT NULL
-			   FOR UPDATE)
-		UPDATE agent_credentials c SET update_id = NULL, update_version = NULL,
-		       update_now = false, update_restart = false, update_requested_at = NULL,
-		       update_requested_by = NULL
-		  FROM old WHERE c.id = old.id
-		RETURNING old.update_id, old.update_version, old.update_restart`,
-		hostname).Scan(&r.ID, &r.Version, &r.Restart)
+			SELECT c.id, c.update_id, c.update_version, c.update_restart,
+			       COALESCE((SELECT g.update_status->>'state' FROM agents g
+			                  WHERE lower(g.hostname) = lower(c.hostname)
+			                    AND g.update_status->>'id' = c.update_id), '') AS state
+			  FROM agent_credentials c
+			 WHERE lower(c.hostname) = lower($1) AND c.revoked_at IS NULL AND c.update_id IS NOT NULL
+			   FOR UPDATE OF c),
+		taken AS (
+			UPDATE agent_credentials c SET update_id = NULL, update_version = NULL,
+			       update_now = false, update_restart = false, update_requested_at = NULL,
+			       update_requested_by = NULL
+			  FROM old WHERE c.id = old.id AND old.state <> 'restarting'
+			RETURNING c.id)
+		SELECT old.update_id, old.update_version, old.update_restart, old.state FROM old`,
+		hostname).Scan(&r.ID, &r.Version, &r.Restart, &state)
 	if errors.Is(err, caduceus.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if state == "restarting" {
+		return nil, &ErrUpdatePastReturn{Restart: r.Restart, Version: r.Version}
 	}
 	return &r, nil
 }
@@ -591,6 +621,11 @@ func (a *API) deleteAssetAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cancelled, err := a.store.CancelAgentUpdate(r.Context(), agentHost)
+	var past *ErrUpdatePastReturn
+	if errors.As(err, &past) {
+		writeErr(w, http.StatusConflict, past.Error())
+		return
+	}
 	if err != nil {
 		a.fail(w, "agent update", err)
 		return
@@ -608,8 +643,8 @@ func (a *API) deleteAssetAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		Severity:   "notice",
 		ActorEmail: sess.Email,
 		Target:     asset.Hostname,
-		Detail: "Took back " + what + " on " + asset.Hostname + ". If the agent had " +
-			"already begun restarting, it finishes.",
+		Detail: "Took back " + what + " on " + asset.Hostname + ", before the agent began " +
+			"restarting. It stops at its next check-in and changes nothing.",
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 }
