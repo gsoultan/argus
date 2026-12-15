@@ -1057,6 +1057,17 @@ server, and the agent's log says why. Interactive sessions were already signed
 runs and reboots, release upgrades, agent updates, personal accounts and their
 sudo and SSH keys, direct SSH, log cleanup, disk growing, uninstall.
 
+When `signed-orders.json` cannot be written, most often because the disk is
+full, the agent still acts on a reply whose signature checks out, keeps the
+record in memory (where it refuses unsigned and replayed replies as before),
+and writes it again on the next heartbeat. Earlier agents refused every reply
+then, so a full disk stopped the log cleanup that would have freed it. The
+agent also keeps 64 MB in `reserve.bin` in its state directory and deletes it
+when the disk has less than 32 MB free, so logins (whose recordings need room),
+orders and a cleanup can still run; it takes the space back once the disk has
+1 GB free again. A server whose agent turns replies down says why on its Logs
+tab.
+
 What TLS 1.3 turns away is anything that cannot speak it to argus-control:
 
 - curl on OpenSSL older than 1.1.1 (CentOS/RHEL 7, Ubuntu 16.04, Debian 9)

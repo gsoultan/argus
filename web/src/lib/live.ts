@@ -3126,6 +3126,12 @@ export interface LogsView {
   reason: string
   scanning: boolean
   scanAsked: boolean
+  /** When the scan asked for was asked; absent from an older control plane. */
+  scanAskedAt?: string | null
+  /** The scan asked for went unanswered for 15 minutes, and may be asked again. */
+  scanLate?: boolean
+  /** Why the server's agent is not acting on what Argus sends it, "" when it is. */
+  ordersRefused?: string
   report: LogReport | null
   previews: LogPreview[]
   rule: LogCleanupRule

@@ -43,9 +43,14 @@ type OrderGate struct {
 	Host     string
 	Now      func() time.Time
 
+	// write keeps the state; nil is writePrivate. A var for tests.
+	write func(path string, b []byte) error
+
 	mu     sync.Mutex
 	loaded bool
 	state  signedOrdersState
+	// unsaved is why the state in memory is not on disk yet, "" when it is.
+	unsaved string
 }
 
 type signedOrdersState struct {
@@ -112,13 +117,34 @@ func (g *OrderGate) Accept(signature string, body []byte) (bool, error) {
 	if o.IssuedAt.After(next.Last) {
 		next.Last = o.IssuedAt
 	}
-	// Kept before acting: a switch this agent forgets on a restart is one a
-	// party on the link could turn back.
-	if err := g.save(next); err != nil {
-		return false, fmt.Errorf("cannot record the signed reply, so it was not acted on: %w", err)
-	}
+	// Kept before acting, when it can be: a switch this agent forgets on a
+	// restart is one a party on the link could turn back.
+	//
+	// When it cannot -- above all a full disk -- the reply is still acted
+	// on. It verified, so nothing here is taken on trust, and the state is
+	// kept in memory, where it refuses unsigned and replayed replies as
+	// before. Refusing instead protected nothing (an agent that cannot
+	// record the switch had not recorded it before this reply either) and
+	// cost everything: a server whose disk filled up refused every order,
+	// including the log cleanup that would have freed it, and the console
+	// showed the cleanup and the scan waiting forever. Each later reply
+	// tries to write the state again; MaxOrdersAge bounds what a restart
+	// before then could replay.
 	g.state = next
+	if err := g.save(next); err != nil {
+		g.unsaved = err.Error()
+	} else {
+		g.unsaved = ""
+	}
 	return true, nil
+}
+
+// Unsaved says why what the gate has accepted is only in memory, "" when it
+// is on disk too.
+func (g *OrderGate) Unsaved() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.unsaved
 }
 
 func (g *OrderGate) path() string { return filepath.Join(g.StateDir, SignedOrdersFile) }
@@ -144,6 +170,9 @@ func (g *OrderGate) save(s signedOrdersState) error {
 	b, err := json.Marshal(s)
 	if err != nil {
 		return err
+	}
+	if g.write != nil {
+		return g.write(g.path(), b)
 	}
 	return writePrivate(g.path(), b)
 }

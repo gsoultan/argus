@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -135,7 +137,7 @@ func TestLogsDaemonStartsACleanupOnceAndSettlesALostOne(t *testing.T) {
 		t.Fatal("nothing changed")
 	}
 	b := l.Beat()
-	if b.Run.State != RunInterrupted || !strings.Contains(b.Run.Message, "stopped before it finished") {
+	if b.Run.State != RunInterrupted || !strings.Contains(b.Run.Message, "ended before it started cleaning") {
 		t.Errorf("run = %+v", b.Run)
 	}
 	// And a scan is asked for, to show what is still there.
@@ -203,5 +205,124 @@ func TestLogsScanSoonScansOnceOutOfTurn(t *testing.T) {
 	l.maybeScan(context.Background())
 	if fp.scans != first+1 {
 		t.Error("an out-of-turn scan ran twice")
+	}
+}
+
+// fullStateDir makes dir unwritable as a stand-in for a full disk: a file
+// where the logs folder should be, and the run file a folder.
+func fullStateDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, logsDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, logsRunFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// On a full disk the daemon could not write the cleanup's plan, so the
+// cleanup that would have freed the disk failed with "cannot prepare the
+// cleanup". The plan and the status go to the runtime folder instead, and
+// the cleanup starts.
+func TestLogsCleanupStartsOnAFullDisk(t *testing.T) {
+	dir, spare := t.TempDir(), t.TempDir()
+	fullStateDir(t, dir)
+	fp := &fakeLogPlatform{}
+	now := time.Now()
+	l := &Logs{StateDir: dir, RuntimeDir: spare, Log: slog.Default(), platform: fp, now: func() time.Time { return now }}
+	req := &LogCleanRequest{ID: "run-0000000a", Actions: []LogAction{{Kind: LogActJournal, KeepDays: 28}}}
+	l.Handle(context.Background(), &LogOrders{Scan: true, Run: req})
+	if len(fp.launched) != 1 {
+		t.Fatalf("not started on a full disk: %+v", l.Beat().Run)
+	}
+	if !strings.HasPrefix(fp.launched[0], spare) {
+		t.Errorf("plan at %s, not in the runtime folder", fp.launched[0])
+	}
+	var plan LogPlan
+	b, err := os.ReadFile(fp.launched[0])
+	if err != nil || json.Unmarshal(b, &plan) != nil || plan.RuntimeDir != spare {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	if st, ok := readLogRun(dir, spare); !ok || st.ID != req.ID || st.State != RunStarting {
+		t.Errorf("status not kept on a full disk: %+v", st)
+	}
+	// The helper writes how it goes the same way, and the daemon follows.
+	c := &LogCleaner{Plan: plan, Now: func() time.Time { return now.Add(5 * time.Second) }}
+	c.st = LogRunStatus{ID: req.ID, State: RunRunning, Step: "journal", Unit: plan.Unit, StartedAt: now}
+	c.save()
+	now = now.Add(10 * time.Second)
+	if !l.followRun() {
+		t.Fatal("the daemon did not see the helper's step")
+	}
+	if r := l.Beat().Run; r.State != RunRunning || r.Step != "journal" {
+		t.Errorf("run = %+v", r)
+	}
+}
+
+// A cleanup whose status never reached the disk (or whose helper died
+// before writing one) stayed "starting" for ever: followRun gave up when
+// the file did not hold the run, and every scan and later cleanup waited
+// behind it. It is settled once its helper is gone.
+func TestLogsSettlesACleanupThatNeverWroteItsStatus(t *testing.T) {
+	dir := t.TempDir()
+	fp := &fakeLogPlatform{}
+	now := time.Now()
+	l := &Logs{StateDir: dir, Log: slog.Default(), platform: fp, now: func() time.Time { return now }}
+	l.Handle(context.Background(), &LogOrders{Scan: true,
+		Run: &LogCleanRequest{ID: "run-0000000b", Actions: []LogAction{{Kind: LogActJournal, KeepDays: 28}}}})
+	// An older run's file is what is on disk: this one's was never written.
+	old := LogRunStatus{ID: "run-00000001", State: RunDone, At: now.Add(-time.Hour)}
+	if err := os.WriteFile(filepath.Join(dir, logsRunFile), mustJSON(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp.running = false
+	now = now.Add(time.Minute)
+	if !l.followRun() {
+		t.Fatal("a cleanup with no status and no helper was not settled")
+	}
+	r := l.Beat().Run
+	if r.ID != "run-0000000b" || r.State != RunInterrupted || !strings.Contains(r.Message, "before it started cleaning") {
+		t.Errorf("run = %+v", r)
+	}
+	l.maybeScan(context.Background())
+	if fp.scans == 0 {
+		t.Error("scans are still held back")
+	}
+}
+
+// A helper that is still there but never finishes is not followed for
+// ever either.
+func TestLogsSettlesACleanupPastItsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	fp := &fakeLogPlatform{}
+	now := time.Now()
+	l := &Logs{StateDir: dir, Log: slog.Default(), platform: fp, now: func() time.Time { return now }}
+	l.Handle(context.Background(), &LogOrders{Scan: true,
+		Run: &LogCleanRequest{ID: "run-0000000c", Actions: []LogAction{{Kind: LogActJournal, KeepDays: 28}}}})
+	now = now.Add(time.Hour)
+	l.followRun()
+	if r := l.Beat().Run; r.Finished() {
+		t.Fatalf("settled a cleanup still inside its hour: %+v", r)
+	}
+	now = now.Add(logRunDeadline)
+	if !l.followRun() {
+		t.Fatal("nothing changed past the deadline")
+	}
+	if r := l.Beat().Run; r.State != RunInterrupted || !strings.Contains(r.Message, "did not finish within") {
+		t.Errorf("run = %+v", r)
+	}
+}
+
+// Why the agent did not act on the last reply rides the logs beat, so the
+// console can say why a scan or a cleanup has not started.
+func TestLogsBeatSaysWhyOrdersWereRefused(t *testing.T) {
+	l := &Logs{StateDir: t.TempDir(), Log: slog.Default(), platform: &fakeLogPlatform{}, now: time.Now}
+	l.OrdersRefused("they were issued more than 5m0s ago; check this host's clock")
+	if b := l.Beat(); !strings.Contains(b.OrdersRefused, "clock") {
+		t.Errorf("beat = %+v", b)
+	}
+	l.OrdersRefused("")
+	if b := l.Beat(); b.OrdersRefused != "" {
+		t.Errorf("still refused: %+v", b)
 	}
 }

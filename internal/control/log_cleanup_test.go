@@ -422,3 +422,62 @@ func alertCountTitled(t *testing.T, s *Store, title string) int {
 	}
 	return n
 }
+
+// A server whose agent stops acting on orders (on a full disk it could not
+// record them) left a cleanup "Starting" and a scan "Scanning…" for days.
+// Both now end: the scan is late and can be asked again, the cleanup is
+// interrupted with the agent's own reason.
+func TestLogCleanupAndScanDoNotWaitForEver(t *testing.T) {
+	e := logsAPI(t)
+	asset, cred := e.server(t)
+	rep := logTestReport(time.Now().UTC())
+	e.beat(t, cred, asset.Hostname, &LogBeat{Supported: true, Report: &rep})
+	v := e.view(t, asset)
+
+	w := do(t, e.h, http.MethodPost, "/api/v1/assets/"+asset.ID+"/logs/scan", "admin-token", "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("scan: %d %s", w.Code, w.Body)
+	}
+	var first map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &first)
+	run := e.ask(t, asset, "admin-token", `{"items":["rotated"],"confirm":"`+v.Confirm+`"}`, http.StatusAccepted)
+
+	// The agent gets both, and acts on neither.
+	why := "cannot record the signed reply, so it was not acted on: no space left on device"
+	if o := e.beat(t, cred, asset.Hostname, &LogBeat{Supported: true, OrdersRefused: why}); o.Run == nil || o.ScanID == "" {
+		t.Fatalf("orders = %+v", o)
+	}
+	if v := e.view(t, asset); !v.ScanAsked || v.ScanLate || v.OrdersRefused != why {
+		t.Fatalf("view = asked %v late %v refused %q", v.ScanAsked, v.ScanLate, v.OrdersRefused)
+	}
+
+	// Sixteen minutes on.
+	ctx := context.Background()
+	if _, err := e.s.pool.Exec(ctx, `UPDATE agents SET logs_scan_at = now() - interval '16 minutes'
+		WHERE lower(hostname) = lower($1)`, asset.Hostname); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.pool.Exec(ctx, `UPDATE log_cleanup_runs SET sent_at = now() - interval '16 minutes'
+		WHERE id::text = $1`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	v = e.view(t, asset)
+	if !v.ScanLate {
+		t.Error("a scan unanswered for 16 minutes is not late")
+	}
+	got := e.run(t, run.ID)
+	if got.State != RunInterrupted || !strings.Contains(got.Message, "never started it") ||
+		!strings.Contains(got.Message, "no space left on device") {
+		t.Errorf("run = %s: %s", got.State, got.Message)
+	}
+	// Asking again asks anew.
+	w = do(t, e.h, http.MethodPost, "/api/v1/assets/"+asset.ID+"/logs/scan", "admin-token", "")
+	var again map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &again)
+	if again["scanId"] == "" || again["scanId"] == first["scanId"] {
+		t.Errorf("a late scan was not asked anew: %v then %v", first, again)
+	}
+	if v := e.view(t, asset); v.ScanLate {
+		t.Error("still late once asked again")
+	}
+}

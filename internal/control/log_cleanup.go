@@ -230,13 +230,26 @@ type LogBeat struct {
 	ScanID    string        `json:"scan_id,omitempty"`
 	Scanning  bool          `json:"scanning,omitempty"`
 	Run       *LogRunStatus `json:"run,omitempty"`
+	// OrdersRefused is why the agent did not act on its last heartbeat
+	// reply; nothing asked of it starts until it does.
+	OrdersRefused string `json:"orders_refused,omitempty"`
 }
 
 type logsState struct {
-	Supported bool   `json:"supported"`
-	Reason    string `json:"reason,omitempty"`
-	Scanning  bool   `json:"scanning,omitempty"`
+	Supported     bool   `json:"supported"`
+	Reason        string `json:"reason,omitempty"`
+	Scanning      bool   `json:"scanning,omitempty"`
+	OrdersRefused string `json:"orders_refused,omitempty"`
 }
+
+// logScanLate is how long a scan asked for may go unanswered before the
+// console says so and lets it be asked again. The agent scans within 30
+// seconds of being asked, and a scan is stopped after ten minutes.
+const logScanLate = 15 * time.Minute
+
+// logRunUnstarted is how long the server may hold a cleanup it was sent
+// without saying it started, while it has no other cleanup going.
+const logRunUnstarted = 15 * time.Minute
 
 // LogCleanRequest is a cleanup as the agent reads it.
 type LogCleanRequest struct {
@@ -777,7 +790,8 @@ func (r LogReport) fullDisk(percent int) (LogDisk, bool) {
 // recordLogBeat keeps what the agent said about logs. It returns the
 // report it replaced when b carries a new one.
 func (s *Store) recordLogBeat(ctx context.Context, host string, b LogBeat) (*LogReport, error) {
-	st, err := json.Marshal(logsState{Supported: b.Supported, Reason: clip(b.Reason, 500), Scanning: b.Scanning})
+	st, err := json.Marshal(logsState{Supported: b.Supported, Reason: clip(b.Reason, 500), Scanning: b.Scanning,
+		OrdersRefused: clip(b.OrdersRefused, 500)})
 	if err != nil {
 		return nil, err
 	}
@@ -820,19 +834,33 @@ func (s *Store) recordLogBeat(ctx context.Context, host string, b LogBeat) (*Log
 	return &p, nil
 }
 
-// logReportFor reads what host's agent last reported.
+// logReportFor reads what host's agent last reported, and whether a scan
+// is asked for.
 func (s *Store) logReportFor(ctx context.Context, host string) (*LogReport, *logsState, bool, error) {
+	r, st, at, err := s.logReportAsked(ctx, host)
+	return r, st, at != nil, err
+}
+
+// logReportAsked is logReportFor, with when the scan asked for was asked.
+func (s *Store) logReportAsked(ctx context.Context, host string) (*LogReport, *logsState, *time.Time, error) {
 	var (
 		rb, sb []byte
 		scan   *string
+		at     *time.Time
 	)
-	err := s.db(ctx).QueryRow(ctx, `SELECT logs, logs_state, logs_scan_id FROM agents WHERE lower(hostname) = lower($1)`,
-		host).Scan(&rb, &sb, &scan)
+	err := s.db(ctx).QueryRow(ctx, `SELECT logs, logs_state, logs_scan_id, logs_scan_at FROM agents
+		WHERE lower(hostname) = lower($1)`, host).Scan(&rb, &sb, &scan, &at)
 	if errors.Is(err, caduceus.ErrNoRows) {
-		return nil, nil, false, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, err
+	}
+	if scan == nil {
+		at = nil
+	} else if at == nil {
+		now := time.Now()
+		at = &now
 	}
 	var (
 		r  *LogReport
@@ -850,7 +878,7 @@ func (s *Store) logReportFor(ctx context.Context, host string) (*LogReport, *log
 			st = nil
 		}
 	}
-	return r, st, scan != nil, nil
+	return r, st, at, nil
 }
 
 func (s *Store) logScanAsked(ctx context.Context, host string) (string, error) {
@@ -1176,6 +1204,37 @@ func (s *Store) expireStaleLogRuns(ctx context.Context, host string) ([]LogClean
 	if err != nil {
 		return nil, err
 	}
+	out, err := collectLogRuns(rows)
+	if err != nil {
+		return nil, err
+	}
+	// Sent and never started, with nothing else going on the server: the
+	// server is not acting on what it is sent. Once, this waited for ever
+	// ("Starting" for days on a server whose full disk made the agent
+	// refuse every order); it ends with the agent's own reason when it
+	// gave one.
+	rows, err = s.db(ctx).Query(ctx, `
+		UPDATE log_cleanup_runs r SET state = 'interrupted', step = 'stale', finished_at = now(), updated_at = now(),
+		       message = 'the server was sent this cleanup ' || $2::int || ' minutes ago and never started it' ||
+		                 COALESCE(': it is not acting on what Argus sends it, because ' ||
+		                          NULLIF((SELECT a.logs_state->>'orders_refused' FROM agents a
+		                                   WHERE lower(a.hostname) = lower(r.hostname)), ''),
+		                          '; nothing was removed. Check that its agent is running and can write to its disk')
+		 WHERE r.state = 'queued' AND r.sent_at IS NOT NULL AND r.started_at IS NULL
+		   AND r.sent_at < now() - make_interval(mins => $2::int)
+		   AND ($1 = '' OR lower(r.hostname) = lower($1))
+		   AND NOT EXISTS (SELECT 1 FROM log_cleanup_runs o WHERE lower(o.hostname) = lower(r.hostname)
+		                    AND o.id <> r.id AND o.state = 'running')
+		RETURNING `+logRunCols, host, int(logRunUnstarted/time.Minute))
+	if err != nil {
+		return nil, err
+	}
+	more, err := collectLogRuns(rows)
+	return append(out, more...), err
+}
+
+// collectLogRuns reads the runs a statement returned.
+func collectLogRuns(rows *caduceus.Rows) ([]LogCleanupRun, error) {
 	defer rows.Close()
 	var out []LogCleanupRun
 	for rows.Next() {
@@ -1192,17 +1251,24 @@ func (s *Store) expireStaleLogRuns(ctx context.Context, host string) ([]LogClean
 
 // LogsView is a server's Logs tab.
 type LogsView struct {
-	Hostname  string          `json:"hostname"`
-	Enrolled  bool            `json:"enrolled"`
-	Reported  bool            `json:"reported"`
-	Supported bool            `json:"supported"`
-	Reason    string          `json:"reason"`
-	Scanning  bool            `json:"scanning"`
-	ScanAsked bool            `json:"scanAsked"`
-	Report    *LogReport      `json:"report"`
-	Previews  []LogPreview    `json:"previews"`
-	Rule      LogCleanupRule  `json:"rule"`
-	Runs      []LogCleanupRun `json:"runs"`
+	Hostname  string `json:"hostname"`
+	Enrolled  bool   `json:"enrolled"`
+	Reported  bool   `json:"reported"`
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason"`
+	Scanning  bool   `json:"scanning"`
+	ScanAsked bool   `json:"scanAsked"`
+	// ScanAskedAt is when the scan asked for was asked; ScanLate says it
+	// has gone unanswered past logScanLate, and may be asked again.
+	ScanAskedAt *time.Time `json:"scanAskedAt"`
+	ScanLate    bool       `json:"scanLate"`
+	// OrdersRefused is why the server's agent is not acting on what Argus
+	// sends it, "" when it is.
+	OrdersRefused string          `json:"ordersRefused"`
+	Report        *LogReport      `json:"report"`
+	Previews      []LogPreview    `json:"previews"`
+	Rule          LogCleanupRule  `json:"rule"`
+	Runs          []LogCleanupRun `json:"runs"`
 	// Confirm is what an admin types to clean: the server's short name.
 	Confirm string `json:"confirm"`
 }

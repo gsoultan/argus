@@ -273,14 +273,18 @@ func (a *API) logsFor(ctx context.Context, asset Asset) (logTarget, error) {
 		return t, err
 	}
 	v.Enrolled = n > 0
-	report, st, asked, err := a.store.logReportFor(ctx, agent)
+	report, st, askedAt, err := a.store.logReportAsked(ctx, agent)
 	if err != nil {
 		return t, err
 	}
 	if st != nil {
 		v.Reported, v.Supported, v.Reason, v.Scanning = true, st.Supported, st.Reason, st.Scanning
+		v.OrdersRefused = st.OrdersRefused
 	}
-	v.Report, v.ScanAsked = report, asked
+	v.Report, v.ScanAsked, v.ScanAskedAt = report, askedAt != nil, askedAt
+	// A scan nobody answered is said to be late, and can be asked again:
+	// "Scanning…" with no end was all the console showed before.
+	v.ScanLate = askedAt != nil && !v.Scanning && time.Since(*askedAt) > logScanLate
 	policy, err := a.store.LogCleanupPolicy(ctx)
 	if err != nil {
 		return t, err
@@ -369,9 +373,12 @@ func (a *API) postAssetLogsScan(w http.ResponseWriter, r *http.Request) {
 	}
 	var id string
 	err = a.store.db(r.Context()).QueryRow(r.Context(), `
-		UPDATE agents SET logs_scan_id = COALESCE(logs_scan_id, gen_random_uuid()::text),
-		       logs_scan_at = COALESCE(logs_scan_at, now())
-		 WHERE lower(hostname) = lower($1) RETURNING logs_scan_id`, t.agent).Scan(&id)
+		UPDATE agents SET
+		       logs_scan_id = CASE WHEN logs_scan_id IS NULL OR logs_scan_at < now() - make_interval(mins => $2::int)
+		                           THEN gen_random_uuid()::text ELSE logs_scan_id END,
+		       logs_scan_at = CASE WHEN logs_scan_id IS NULL OR logs_scan_at < now() - make_interval(mins => $2::int)
+		                           THEN now() ELSE logs_scan_at END
+		 WHERE lower(hostname) = lower($1) RETURNING logs_scan_id`, t.agent, int(logScanLate/time.Minute)).Scan(&id)
 	if err != nil {
 		a.fail(w, "log scan", err)
 		return

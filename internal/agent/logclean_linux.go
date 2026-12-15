@@ -42,22 +42,24 @@ func (p *linuxLogs) supported() string {
 // scan runs `argus-agent logs-scan` outside the agent's sandbox, which
 // cannot see other processes' open files, and reads the report it prints.
 func (p *linuxLogs) scan(ctx context.Context, req LogScanRequest) (LogReport, error) {
-	dir := filepath.Join(p.stateDir, logsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return LogReport{}, err
-	}
-	reqPath := filepath.Join(dir, "scan.json")
-	if err := writeFileAtomic(reqPath, mustJSON(req), 0o600); err != nil {
-		return LogReport{}, err
-	}
+	// The request goes on standard input (--pipe passes it through), not a
+	// file: on a full disk the file could not be written, and the scan that
+	// shows what fills the disk failed with it.
 	cmd := exec.CommandContext(ctx, "systemd-run", "--pipe", "--wait", "--quiet", "--collect",
-		"--service-type=exec", "--description=Argus log scan", p.executable, "logs-scan", "--req", reqPath)
+		"--service-type=exec", "--description=Argus log scan", p.executable, "logs-scan", "--req", "-")
+	cmd.Stdin = bytes.NewReader(mustJSON(req))
+	// The scan's unit holds the pipes; without a bound, a timeout that
+	// killed systemd-run still waited on them for as long as the scan ran.
+	cmd.WaitDelay = 5 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
+		}
+		if ctx.Err() != nil {
+			return LogReport{}, fmt.Errorf("the scan took longer than %s and was stopped", logScanTimeout)
 		}
 		return LogReport{}, fmt.Errorf("scanning the logs failed: %s", tail([]byte(msg), 400))
 	}
