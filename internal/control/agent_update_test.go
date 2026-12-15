@@ -205,6 +205,61 @@ func TestAgentUpdateCanBeTakenBack(t *testing.T) {
 	}
 }
 
+// Once the agent says it has begun restarting for the request, taking it
+// back is refused, and says why. It used to be accepted and reported as
+// cancelled -- "the agent stays on the version it runs" -- while the agent,
+// already installing, carried on to the new version; the console then
+// stopped listening for how it ended.
+func TestAgentUpdatePastRestartingCannotBeTakenBack(t *testing.T) {
+	s, h, _ := updateAPI(t)
+	asset, cred := enrolledAsset(t, s, h)
+	beatWith(t, h, cred, asset.Hostname, "1.0.0", `{"supported":true}`)
+	path := "/api/v1/assets/" + asset.ID + "/agent/update"
+	w := do(t, h, http.MethodPost, path, "admin-token", `{"version":"1.2.0"}`)
+	var req AgentUpdateRequest
+	_ = json.Unmarshal(w.Body.Bytes(), &req)
+
+	// The agent says it has begun installing.
+	beatWith(t, h, cred, asset.Hostname, "1.0.0",
+		`{"supported":true,"id":"`+req.ID+`","target":"1.2.0","state":"restarting","message":"installing 1.2.0"}`)
+	w = do(t, h, http.MethodDelete, path, "admin-token", "")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "cannot be stopped half way") {
+		t.Fatalf("cancel while restarting: %d %s", w.Code, w.Body)
+	}
+	if r := beatWith(t, h, cred, asset.Hostname, "1.0.0",
+		`{"supported":true,"id":"`+req.ID+`","target":"1.2.0","state":"restarting"}`); r["update"] == nil {
+		t.Fatal("the refused cancel took the request back anyway")
+	}
+	if e := lastAuditOn(t, s, asset.Hostname); e.Action == "agent.update_cancelled" {
+		t.Error("a cancel that did not happen was audited")
+	}
+
+	// The outcome is still heard and audited.
+	beatWith(t, h, cred, asset.Hostname, "1.2.0",
+		`{"supported":true,"id":"`+req.ID+`","target":"1.2.0","state":"done","message":"updated"}`)
+	if e := lastAuditOn(t, s, asset.Hostname); e.Action != "agent.updated" {
+		t.Errorf("audit = %s", e.Action)
+	}
+}
+
+// A status about another request -- a restart that went before -- does not
+// stand in the way of taking this one back.
+func TestAgentUpdateIsTakenBackWhileTheAgentWaits(t *testing.T) {
+	s, h, _ := updateAPI(t)
+	asset, cred := enrolledAsset(t, s, h)
+	beatWith(t, h, cred, asset.Hostname, "1.0.0",
+		`{"supported":true,"id":"earlier","state":"restarting"}`)
+	path := "/api/v1/assets/" + asset.ID + "/agent/update"
+	w := do(t, h, http.MethodPost, path, "admin-token", `{"version":"1.2.0"}`)
+	var req AgentUpdateRequest
+	_ = json.Unmarshal(w.Body.Bytes(), &req)
+	beatWith(t, h, cred, asset.Hostname, "1.0.0",
+		`{"supported":true,"id":"`+req.ID+`","target":"1.2.0","state":"waiting","sessions":1}`)
+	if w := do(t, h, http.MethodDelete, path, "admin-token", ""); w.Code != http.StatusOK {
+		t.Fatalf("cancel while waiting: %d %s", w.Code, w.Body)
+	}
+}
+
 // A restart rides the heartbeat as an update does, marked as a restart on
 // the version the agent runs, and is audited as a restart when it finishes.
 func TestAgentRestartRidesTheHeartbeatAndIsAuditedAsARestart(t *testing.T) {

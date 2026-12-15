@@ -92,6 +92,14 @@ export function AgentUpdateCard({ asset, canEdit, bare = false }: {
         )}
 
         {live && <UpdateSteps view={v} status={pickedUp ? st : null} />}
+        {live && pickedUp && st?.state === 'restarting' && (
+          <Text size={FS.body} c="dimmed" lh={1.5}>
+            {restarting
+              ? 'This can no longer be cancelled: the agent is restarting. The result shows here once it is back.'
+              : `This can no longer be cancelled: the agent is installing ${st.target ?? v.request?.version}. Stopping half way would leave neither version working; if it does not come up, the agent goes back to ${st.from ?? v.agentVersion} on its own.`}
+          </Text>
+        )}
+        {!live && st?.state && st.id && <Winding status={st} />}
         {!live && st?.state && st.id && stillTrue(st, v.agentVersion) && <LastUpdate status={st} />}
 
         {canEdit && live && (
@@ -224,6 +232,37 @@ function UpdateSteps({ view, status }: { view: AgentUpdateView; status: AgentUpd
 function stillTrue(st: AgentUpdateStatus, running: string) {
   if (st.restart) return st.from === running
   return st.state === 'done' ? st.target === running : st.from === running
+}
+
+/**
+ * An update or restart taken back that the agent has not finished with yet:
+ * one still downloading or waiting stops at the agent's next check-in, and
+ * one that had already begun restarting before the cancel reached it goes on
+ * to its end. Without this the card showed nothing at all in between.
+ */
+function Winding({ status }: { status: AgentUpdateStatus }) {
+  const what = status.restart ? 'restart' : 'update'
+  if (status.state === 'downloading' || status.state === 'waiting') {
+    return (
+      <Alert color="slate" title={`Stopping the ${what}`} p="xs">
+        <Text size={FS.body} lh={1.5}>
+          Taken back. The agent stops at its next check-in, within 30 seconds, and nothing on the server changes.
+        </Text>
+      </Alert>
+    )
+  }
+  if (status.state === 'restarting') {
+    return (
+      <Alert color="amber" title={`The ${what} is finishing`} p="xs">
+        <Text size={FS.body} lh={1.5}>
+          {status.restart
+            ? 'The agent had already begun restarting, which cannot be stopped half way. The result shows here once it is back.'
+            : `The agent had already begun installing ${status.target}, which cannot be stopped half way. If it does not come up, the agent goes back to ${status.from} on its own; the result shows here.`}
+        </Text>
+      </Alert>
+    )
+  }
+  return null
 }
 
 /** How the last update went, as the agent reported it. */

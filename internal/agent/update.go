@@ -297,7 +297,7 @@ func (u *Updater) Status() UpdateStatus {
 	if u.status.State == UpdateRestarting && u.running == "" {
 		// The helper writes the outcome; this agent may be the new version
 		// it is checking, or the old one put back.
-		if s, ok := u.readFile(); ok {
+		if s, ok := u.readFile(); ok && u.fromHelper(s) {
 			u.status = s
 		}
 		if u.status.State == UpdateRestarting && time.Since(u.status.At) > helperLost {
@@ -332,9 +332,22 @@ func (u *Updater) Handle(ctx context.Context, req *UpdateRequest) {
 	if req == nil {
 		// Taken back while it could still be. Once the restart has begun it
 		// finishes: stopping half way is worse than either end.
-		if u.running != "" && (u.status.State == UpdateDownloading || u.status.State == UpdateWaiting) {
-			u.cancel()
+		if u.status.State != UpdateDownloading && u.status.State != UpdateWaiting {
+			return
 		}
+		if u.running != "" {
+			u.cancel()
+			return
+		}
+		// Nothing here is carrying it out: the agent that was restarted,
+		// crashed or was stopped part way through a download or a wait.
+		// Nothing was changed, and without this the update read as under
+		// way for good, with nothing left that a cancel could stop.
+		s := u.status
+		s.State, s.Sessions = UpdateCancelled, 0
+		s.Message = "taken back in the console before it started"
+		u.setLocked(s)
+		u.Log.Info("update: "+s.Message, "target", s.Target)
 		return
 	}
 	if u.running == req.ID {
@@ -438,6 +451,10 @@ func (u *Updater) run(ctx context.Context, req UpdateRequest) {
 			finish(UpdateCancelled, "taken back in the console before it started")
 			return
 		}
+		// One that changed nothing for want of room is asked again once
+		// there is room, rather than held back.
+		var room *noRoomError
+		st.Retry = errors.As(err, &room)
 		finish(UpdateFailed, err.Error())
 		return
 	}
@@ -482,6 +499,21 @@ func (u *Updater) run(ctx context.Context, req UpdateRequest) {
 		st.Message += fmt.Sprintf("; ending %d open session(s) as asked", open)
 	}
 	// Written before the helper starts: it takes over the file from here.
+	// One that cannot be written (a full disk) is not started at all. The
+	// helper could not say how it went either, and the agent it restarts
+	// would read the last state that was written -- downloading or waiting
+	// -- and begin the same update over again, with nothing in the console
+	// left to stop it.
+	st.At = time.Now().UTC()
+	if err := WriteUpdateStatus(u.StateDir, st); err != nil {
+		if u.Hold != nil {
+			u.Hold(false)
+		}
+		st.Retry = true
+		finish(UpdateFailed, "could not record that the update was starting ("+err.Error()+
+			"); nothing was changed. Free some space on this server and update it again")
+		return
+	}
 	u.mu.Lock()
 	u.running = ""
 	u.setLocked(st)
@@ -534,7 +566,8 @@ func (u *Updater) Watch(ctx context.Context) {
 		waiting := u.status.State == UpdateRestarting && u.running == ""
 		var changed bool
 		if waiting {
-			if s, ok := u.readFile(); ok && (s.State != u.status.State || s.Message != u.status.Message) {
+			if s, ok := u.readFile(); ok && u.fromHelper(s) &&
+				(s.State != u.status.State || s.Message != u.status.Message) {
 				u.status, changed = s, true
 			}
 		}
@@ -554,6 +587,15 @@ func (u *Updater) Restarting() bool {
 	defer u.mu.Unlock()
 	return u.status.State == UpdateRestarting && u.running == "" &&
 		time.Since(u.status.At) < helperLost
+}
+
+// fromHelper reports whether s, read from update.json, is the helper's
+// account of the update under way: the same request, in a state only the
+// helper writes. Anything else is an older file -- one a full disk kept this
+// agent from replacing -- and taking it would put back a state the update
+// has left, or another update's outcome in place of this one's.
+func (u *Updater) fromHelper(s UpdateStatus) bool {
+	return s.ID == u.status.ID && (s.State == UpdateRestarting || s.Finished())
 }
 
 func (u *Updater) nowAsked() bool {
@@ -642,6 +684,10 @@ func (u *Updater) prepare(ctx context.Context, req UpdateRequest) (UpdatePlan, e
 		return UpdatePlan{}, err
 	}
 
+	if err := u.roomToUpdate(dir); err != nil {
+		return UpdatePlan{}, err
+	}
+
 	plan := UpdatePlan{
 		ID: req.ID, From: u.Version, Target: req.Version, Format: u.platform.format(),
 		Executable: u.Executable, Unit: u.Unit, StateDir: u.StateDir, Marker: u.Marker,
@@ -677,6 +723,51 @@ func (u *Updater) prepare(ctx context.Context, req UpdateRequest) (UpdatePlan, e
 		return UpdatePlan{}, fmt.Errorf("cannot keep a copy of the running agent: %w", err)
 	}
 	return plan, ctx.Err()
+}
+
+// noRoomError is an update that did not start for want of disk space.
+type noRoomError struct {
+	dir        string
+	free, need int64
+}
+
+func (e *noRoomError) Error() string {
+	return fmt.Sprintf("the disk holding %s has %s free, and the update needs about %s to download "+
+		"the new version and keep a way back; nothing was changed. Free some space on this server "+
+		"and update it again", e.dir, humanBytes(e.free), humanBytes(e.need))
+}
+
+// roomToUpdate refuses an update the disk has no room for, before anything
+// is downloaded. On a full disk the download failed part way at best; at
+// worst it fitted in the blocks kept for root, and the install, the
+// rollback and the update's own record of how it went then failed one after
+// another while logins waited on the restart.
+//
+// What it needs, under dir: the new package and the running version's (each
+// smaller than the binary they hold), a copy of the running binary to go
+// back to, and the helper's copy of it -- four binaries -- with some to
+// spare. Beside the binary: room for the new one, which the package manager
+// writes before it replaces the old.
+func (u *Updater) roomToUpdate(dir string) error {
+	fi, err := os.Stat(u.Executable)
+	if err != nil {
+		return nil // nothing to measure against; the copy below says why
+	}
+	const spare = 32 << 20
+	size := fi.Size()
+	for _, c := range []struct {
+		dir  string
+		need int64
+	}{
+		{dir, 4*size + spare},
+		{filepath.Dir(u.Executable), size + spare},
+	} {
+		free, total := diskSpace(c.dir)
+		if total > 0 && free < c.need {
+			return &noRoomError{dir: c.dir, free: free, need: c.need}
+		}
+	}
+	return nil
 }
 
 // prepareRestart is the plan for a restart: nothing to download, and
