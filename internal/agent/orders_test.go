@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -126,5 +127,52 @@ func TestAnUnreadableSwitchCountsAsOn(t *testing.T) {
 	g := &OrderGate{StateDir: dir, Host: "web-01"}
 	if take, _ := g.Accept("", gateBody); take {
 		t.Fatal("an unsigned reply was acted on with the switch file unreadable")
+	}
+}
+
+// A full disk used to make the gate refuse every signed reply, because it
+// could not write signed-orders.json before acting. The agent then ignored
+// the log cleanup that would have freed the disk, and the console showed
+// the cleanup "Starting" and the scan "Scanning…" for days. A reply that
+// verifies is acted on when the state cannot be written; the state is kept
+// in memory, so replays and unsigned replies are still refused.
+func TestAFullDiskDoesNotStopOrders(t *testing.T) {
+	dir := t.TempDir()
+	k := gateKey(t, dir)
+	full := true
+	g := &OrderGate{StateDir: dir, Host: "web-01", write: func(path string, b []byte) error {
+		if full {
+			return syscall.ENOSPC
+		}
+		return writePrivate(path, b)
+	}}
+	now := time.Now()
+	first := gateSign(t, k, "web-01", now.Add(-time.Minute))
+	if take, err := g.Accept(first, gateBody); !take {
+		t.Fatalf("a signed reply was refused because the disk is full: %v", err)
+	}
+	if g.Unsaved() == "" {
+		t.Error("the gate does not say its state is only in memory")
+	}
+	if take, _ := g.Accept("", gateBody); take {
+		t.Fatal("an unsigned reply was acted on after a signed one, with the disk full")
+	}
+	if take, _ := g.Accept(gateSign(t, k, "web-01", now), gateBody); !take {
+		t.Fatal("a newer signed reply was refused with the disk full")
+	}
+	if take, _ := g.Accept(first, gateBody); take {
+		t.Fatal("an older signed reply was replayed with the disk full")
+	}
+	// Space comes back: the next reply writes the state.
+	full = false
+	if take, _ := g.Accept(gateSign(t, k, "web-01", now.Add(time.Second)), gateBody); !take {
+		t.Fatal("refused once the disk had room")
+	}
+	if g.Unsaved() != "" {
+		t.Errorf("still says unsaved once written: %s", g.Unsaved())
+	}
+	again := &OrderGate{StateDir: dir, Host: "web-01"}
+	if take, _ := again.Accept("", gateBody); take {
+		t.Fatal("the switch was not written once the disk had room")
 	}
 }

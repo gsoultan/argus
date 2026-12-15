@@ -44,6 +44,9 @@ var SecretStateFiles = []string{
 	"posture.json",
 	"facts.json",
 	"applications.json",
+	// Not secret, but 64 MB of the server's disk kept for a full one:
+	// nothing to keep once the agent is gone.
+	ReserveFile,
 }
 
 // SASPolicyMarker is the file, in the state directory, that says this agent

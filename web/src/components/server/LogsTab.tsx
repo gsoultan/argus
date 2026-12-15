@@ -25,6 +25,7 @@ import { meQuery } from '~/lib/queries'
 import { FS, INK, SP } from '~/theme'
 import { TimeLeft } from '~/components/TimeLeft'
 import { expectFromRuns } from '~/lib/eta'
+import { elapsed, RunSteps, type RunStep } from '~/components/server/RunSteps'
 import type { Asset } from '~/types/domain'
 
 /**
@@ -75,7 +76,8 @@ export function LogsTab({ asset, canEdit }: { asset: Asset; canEdit: boolean }) 
         </Card>
       ) : (
         <>
-          {active && <ActiveRun run={active} canEdit={canEdit} expectedMs={expectFromRuns(active, v.runs, (x) => x.plannedBytes || undefined)} />}
+          {v.ordersRefused && <NotActing why={v.ordersRefused} />}
+          {active && <ActiveRun run={active} view={v} canEdit={canEdit} expectedMs={expectFromRuns(active, v.runs, (x) => x.plannedBytes || undefined)} />}
           <Disks view={v} assetId={asset.id} canEdit={canEdit} />
           {v.report && <Items view={v} assetId={asset.id} canEdit={canEdit} busy={Boolean(active)} />}
           {v.report && v.report.open.length > 0 && (
@@ -165,7 +167,9 @@ const PICKED_FIRST = new Set(['journal', 'rotated', 'winlogs', 'iis'])
 function Disks({ view: v, assetId, canEdit }: { view: LogsView; assetId: string; canEdit: boolean }) {
   const scan = useScanLogs(assetId)
   const r = v.report
-  const looking = v.scanning || v.scanAsked
+  // A scan nobody answered for 15 minutes is late, not still going: the
+  // button comes back, and the steps say where it stopped.
+  const looking = (v.scanning || v.scanAsked) && !v.scanLate
   const disks = useMemo(() => {
     if (!r) return []
     // The disks logs are on, fullest first; the fullest of all if none.
@@ -179,9 +183,10 @@ function Disks({ view: v, assetId, canEdit }: { view: LogsView; assetId: string;
         failure: 'Could not ask the server to scan',
         success: ['Scanning', "The agent looks at its logs' sizes at its next check-in."],
       })}>
-      {looking ? 'Scanning…' : 'Scan now'}
+      {looking ? 'Scanning…' : v.scanLate ? 'Scan again' : 'Scan now'}
     </Button>
   )
+  const steps = (v.scanAsked || v.scanning) && <ScanSteps view={v} />
 
   if (!r) {
     return (
@@ -192,6 +197,7 @@ function Disks({ view: v, assetId, canEdit }: { view: LogsView; assetId: string;
           </Text>
           {scanButton}
         </Group>
+        {steps && <Box mt="sm">{steps}</Box>}
       </Card>
     )
   }
@@ -210,8 +216,52 @@ function Disks({ view: v, assetId, canEdit }: { view: LogsView; assetId: string;
               </Group>
             ) : undefined} />
         ))}
+        {steps}
       </Stack>
     </Card>
+  )
+}
+
+/**
+ * A scan asked for, step by step: asked, picked up at the server's next
+ * check-in, scanning, in. Before, the button said "Scanning…" and nothing
+ * else, for days when the server never answered.
+ */
+export function ScanSteps({ view: v }: { view: LogsView }) {
+  const asked = v.scanAskedAt ?? null
+  const waited = asked ? Math.max(0, Math.round((Date.now() - Date.parse(asked)) / 1000)) : 0
+  const refused = v.ordersRefused ? `The server is not acting on what Argus sends it: ${inSentence(v.ordersRefused)}.` : ''
+  const pickup: RunStep = v.scanning
+    ? { id: 'pickup', text: 'The server picked it up', state: 'done' }
+    : v.scanLate
+      ? {
+          id: 'pickup', text: 'The server picks it up at its next check-in', state: 'failed',
+          detail: `No answer in ${elapsed(waited)}. ${refused || 'Check that its agent is running: journalctl -u argus-agent on the server.'} Scan again to ask anew.`,
+        }
+      : refused
+        ? { id: 'pickup', text: 'The server picks it up at its next check-in', state: 'failed', detail: refused }
+        : { id: 'pickup', text: 'The server picks it up at its next check-in, within 30 seconds', state: 'running', since: asked }
+  const steps: RunStep[] = [
+    { id: 'asked', text: asked ? `Asked ${relTime(asked)}` : 'Asked', state: 'done' },
+    pickup,
+    {
+      id: 'scan', text: "Reading the logs' names, sizes and dates", state: v.scanning ? 'running' : 'waiting',
+      detail: v.scanning ? 'At most 10 minutes; a scan that takes longer is stopped and says so.' : undefined,
+    },
+    { id: 'in', text: 'The new figures appear here', state: 'waiting' },
+  ]
+  return <RunSteps steps={steps} testId="scan-steps" />
+}
+
+/** The server's agent turned down what Argus sent it: nothing asked here starts until it does not. */
+function NotActing({ why }: { why: string }) {
+  return (
+    <Alert color="rose" icon={<IconAlertTriangle size={16} />} title="This server is not acting on what Argus sends it">
+      <Text size={FS.body} lh={1.5}>
+        Its agent turned down Argus&apos;s last instructions: {inSentence(why)}. A scan or cleanup asked for here does not
+        start until it takes them again. Its agent&apos;s log says more: journalctl -u argus-agent on the server.
+      </Text>
+    </Alert>
   )
 }
 
@@ -649,25 +699,73 @@ function who(r: LogRun): string {
   return r.trigger === 'automatic' ? `Automatic${r.reason ? ` · ${r.reason}` : ''}` : r.requestedBy
 }
 
-function ActiveRun({ run: r, canEdit, expectedMs }: { run: LogRun; canEdit: boolean; expectedMs: number | null }) {
+function ActiveRun({ run: r, view: v, canEdit, expectedMs }: { run: LogRun; view: LogsView; canEdit: boolean; expectedMs: number | null }) {
   return (
     <SectionCard title="Cleanup" icon={IconFileText} badge={<LogRunState state={r.state} />}
       description={`${who(r)} · ${r.summary} · asked ${relTime(r.requestedAt)}`}
       action={<RunActions run={r} canEdit={canEdit} />}>
-      <Group gap={SP.cozy} wrap="nowrap">
-        {r.state === 'running' && <Loader size={14} />}
-        <Text size={FS.body} c="dimmed" lh={1.5}>
-          {r.state === 'awaiting_approval' ? 'Another admin approves this cleanup before the server is asked to start it.'
-            : r.state === 'queued' ? 'Asked. The server starts at its next check-in, within 30 seconds.'
-              : r.message || `Cleaning about ${bytes(r.plannedBytes)}. The server checks each file again before it goes.`}
-        </Text>
+      <Stack gap="sm">
         {r.state === 'running' && (
-          <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs} fraction={r.plannedBytes > 0 && r.freed > 0 ? Math.min(0.99, r.freed / r.plannedBytes) : null}
-            unknown="No cleanup has finished on this server yet, so there is nothing to go by." />
+          <Group gap={SP.cozy} wrap="nowrap">
+            <Text size={FS.body} c="dimmed" lh={1.5}>
+              Cleaning about {bytes(r.plannedBytes)}{r.freed > 0 ? `, ${bytes(r.freed)} so far` : ''}. The server checks each file again before it goes.
+            </Text>
+            <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs} fraction={r.plannedBytes > 0 && r.freed > 0 ? Math.min(0.99, r.freed / r.plannedBytes) : null}
+              unknown="No cleanup has finished on this server yet, so there is nothing to go by." />
+          </Group>
         )}
-      </Group>
+        <RunSteps steps={cleanupSteps(r, v)} testId="cleanup-steps" />
+      </Stack>
     </SectionCard>
   )
+}
+
+/**
+ * A cleanup's steps as far as the console knows them: asked, approved, sent
+ * at the server's check-in, started, each thing cleaned in turn, the scan
+ * after. A cleanup the server never started says so and why, rather than
+ * "Starting" for days.
+ */
+export function cleanupSteps(r: LogRun, v: Pick<LogsView, 'report' | 'ordersRefused'>, now = Date.now()): RunStep[] {
+  const steps: RunStep[] = [{ id: 'asked', text: `Asked ${relTime(r.requestedAt)}`, state: 'done' }]
+  if (r.state === 'awaiting_approval') {
+    steps.push({ id: 'approve', text: 'Another admin approves it', state: 'running', since: r.requestedAt })
+  } else if (r.decidedBy) {
+    steps.push({ id: 'approve', text: `Approved by ${r.decidedBy}`, state: 'done' })
+  }
+  const started = r.state === 'running' || Boolean(r.startedAt)
+  const refused = v.ordersRefused ? `The server is not acting on what Argus sends it: ${inSentence(v.ordersRefused)}.` : ''
+  if (r.state !== 'awaiting_approval') {
+    if (started) {
+      steps.push({ id: 'start', text: 'The server started it', state: 'done' })
+    } else if (r.sentAt) {
+      const waited = Math.max(0, Math.round((now - Date.parse(r.sentAt)) / 1000))
+      steps.push({
+        id: 'start', text: 'The server starts it', state: refused ? 'failed' : 'running', since: r.sentAt,
+        detail: refused || (waited > 120
+          ? `Sent ${elapsed(waited)} ago and not started yet. Argus stops waiting after 15 minutes and says why.`
+          : undefined),
+      })
+    } else {
+      steps.push({
+        id: 'start', text: 'Sent to the server at its next check-in, within 30 seconds', state: refused ? 'failed' : 'running',
+        since: r.decidedAt ?? r.requestedAt, detail: refused || undefined,
+      })
+    }
+  }
+  const title = (key: string) => v.report?.items.find((it) => it.key === key)?.title ?? key.replace(/^(active|path|container):/, '')
+  const at = r.items.indexOf(r.step)
+  const scanning = r.step === 'scanning'
+  r.items.forEach((key, i) => {
+    const state: RunStep['state'] = !started ? 'waiting'
+      : scanning || (at >= 0 && i < at) ? 'done'
+        : i === at ? 'running'
+          : at < 0 && r.state === 'running' && i === 0 && r.step === 'cleaning' ? 'running'
+            : 'waiting'
+    steps.push({ id: `item-${key}`, text: `Clean ${title(key)}`, state })
+  })
+  steps.push({ id: 'rescan', text: 'Scan again, to show what is left', state: scanning ? 'running' : 'waiting' })
+  return steps
 }
 
 function RunActions({ run: r, canEdit }: { run: LogRun; canEdit: boolean }) {

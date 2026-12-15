@@ -52,6 +52,26 @@ and 256 MB. Settings can add protected paths, never remove these.
   `active_over_mb` is set. Live logs are truncated keeping the tail
   (`active_keep_mb`, default 100), never deleted.
 
+## Nothing waits for ever (2026-12)
+
+- A full disk once made the agent refuse every heartbeat reply: the order
+  gate (`orders.go`) could not write `signed-orders.json` and treated that as
+  a refusal. The cleanup stayed `queued` ("Starting") and the asked scan
+  "Scanning…" for days, and logins failed too (no room for the recording).
+  Now: the gate acts on a verified reply and keeps its state in memory when
+  it cannot write; `reserve.go` holds 64 MB (`reserve.bin`) and deletes it
+  under 32 MB free; the cleanup's plan and status fall back to the runtime
+  folder (`/run/argus/logs/`, `writeSpare`, `saveLogRun`/`readLogRun`); the
+  scan's request goes on stdin (`--req -`).
+- Agent: `followRun` settles a cleanup whose status never reached disk once
+  its unit is gone, and any cleanup past `logRunDeadline` (70 min). A run
+  left unfinished held back every scan and later cleanup.
+- Control: a scan unanswered for 15 min is `scanLate` and asking again makes
+  a new id; a run `queued` and sent 15 min ago, never started, with nothing
+  else running there, ends `interrupted`/`stale` with the agent's reason. The
+  agent reports why it refused a reply as `logs.orders_refused` (kept in
+  `logs_state`, no migration); the tab shows it and the steps (`RunSteps`).
+
 ## Things that bit
 
 - storm's column builder has no date type: `auto_day` is TEXT `YYYY-MM-DD`.

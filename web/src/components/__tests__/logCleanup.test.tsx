@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanable, cleanSays, diskFilling, diskPercent, LogsTab, manifestCsv, mountOf } from '~/components/server/LogsTab'
+import { cleanable, cleanSays, cleanupSteps, diskFilling, diskPercent, LogsTab, manifestCsv, mountOf } from '~/components/server/LogsTab'
 import { LogCleanupSettings } from '~/components/LogCleanupSettings'
 import type { LogCleanupPolicy, LogRun, LogsView } from '~/lib/live'
 import { theme } from '~/theme'
@@ -223,6 +223,63 @@ describe('LogsTab', () => {
     expect(screen.getByText('4 GB → 100 MB')).toBeTruthy()
     expect(screen.getByText('1 file skipped')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Download CSV' })).toBeTruthy()
+  })
+})
+
+// A server that stopped acting on what Argus sent it (its full disk made
+// the agent refuse every order) showed "Scanning…" and a cleanup "Starting"
+// for days, with nothing to say why or what to do. Each now shows its steps,
+// where it stopped, and why.
+describe('a scan or cleanup the server does not answer', () => {
+  const why = 'cannot record the signed reply, so it was not acted on: no space left on device'
+
+  it('says a late scan is late, why, and lets it be asked again', async () => {
+    const asked = new Date(Date.now() - 20 * 60_000).toISOString()
+    live.assetLogs.mockResolvedValue(view({ scanAsked: true, scanAskedAt: asked, scanLate: true, ordersRefused: why }))
+    live.scanLogs.mockResolvedValue({ scanId: 's2' })
+    renderWith(<LogsTab asset={asset} canEdit />)
+    const again = await screen.findByRole('button', { name: 'Scan again' })
+    expect((again as HTMLButtonElement).disabled).toBe(false)
+    const pickup = screen.getByTestId('scan-steps-pickup')
+    expect(pickup.getAttribute('data-state')).toBe('failed')
+    expect(within(pickup).getByText(/No answer in 20 min/)).toBeTruthy()
+    expect(within(pickup).getByText(/no space left on device/)).toBeTruthy()
+    expect(screen.getByText('This server is not acting on what Argus sends it')).toBeTruthy()
+    fireEvent.click(again)
+    await waitFor(() => expect(live.scanLogs).toHaveBeenCalled())
+  })
+
+  it('shows a scan going as steps, not only a spinner', async () => {
+    live.assetLogs.mockResolvedValue(view({ scanAsked: true, scanAskedAt: new Date().toISOString(), scanning: true }))
+    renderWith(<LogsTab asset={asset} canEdit />)
+    expect((await screen.findByRole('button', { name: 'Scanning…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('scan-steps-pickup').getAttribute('data-state')).toBe('done')
+    expect(screen.getByTestId('scan-steps-scan').getAttribute('data-state')).toBe('running')
+  })
+
+  it('says why a cleanup sent to the server has not started', async () => {
+    const r = runOf({ state: 'queued', sentAt: new Date(Date.now() - 5 * 60_000).toISOString(), items: ['journal', 'rotated'] })
+    live.assetLogs.mockResolvedValue(view({ runs: [r], ordersRefused: why }))
+    renderWith(<LogsTab asset={asset} canEdit />)
+    const start = await screen.findByTestId('cleanup-steps-start')
+    expect(start.getAttribute('data-state')).toBe('failed')
+    expect(within(start).getByText(/no space left on device/)).toBeTruthy()
+    expect(screen.getByTestId('cleanup-steps-item-journal').getAttribute('data-state')).toBe('waiting')
+  })
+
+  it('follows a cleanup item by item', () => {
+    const r = runOf({ state: 'running', startedAt: new Date().toISOString(), sentAt: new Date().toISOString(),
+      items: ['journal', 'rotated', 'active:/var/log/nginx/access.log'], step: 'rotated' })
+    const steps = cleanupSteps(r, view())
+    const state = (id: string) => steps.find((s) => s.id === id)?.state
+    expect(state('start')).toBe('done')
+    expect(state('item-journal')).toBe('done')
+    expect(state('item-rotated')).toBe('running')
+    expect(state('item-active:/var/log/nginx/access.log')).toBe('waiting')
+    expect(steps.find((s) => s.id === 'item-rotated')?.text).toBe('Clean Rotated logs')
+    const scanning = cleanupSteps({ ...r, step: 'scanning' }, view())
+    expect(scanning.filter((s) => s.id.startsWith('item-')).every((s) => s.state === 'done')).toBe(true)
+    expect(scanning.at(-1)?.state).toBe('running')
   })
 })
 

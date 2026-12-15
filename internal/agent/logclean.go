@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -307,7 +308,10 @@ type LogScanRequest struct {
 type LogPlan struct {
 	LogCleanRequest
 	StateDir string `json:"state_dir"`
-	Unit     string `json:"unit"`
+	// RuntimeDir is where the helper says how it goes when StateDir cannot
+	// be written: the agent's runtime folder, in memory (logRunSpare).
+	RuntimeDir string `json:"runtime_dir,omitempty"`
+	Unit       string `json:"unit"`
 }
 
 const (
@@ -319,6 +323,11 @@ const (
 	logScanRetry    = 30 * time.Minute
 	logScanTimeout  = 10 * time.Minute
 	logCleanTimeout = time.Hour
+	// logRunDeadline is the longest the daemon follows a cleanup: the
+	// helper's own hour, and time for it to say how it ended. A cleanup
+	// still unfinished then is settled as interrupted, so it cannot hold
+	// back scans and later cleanups for ever.
+	logRunDeadline = logCleanTimeout + 10*time.Minute
 )
 
 // logPlatform is the part of log cleanup that depends on the host.
@@ -345,6 +354,11 @@ type Logs struct {
 	// space, above all) is read again elsewhere too.
 	RunEnded func()
 
+	// RuntimeDir is the agent's runtime folder (/run/argus), in memory. A
+	// cleanup's plan and status go there when StateDir cannot be written:
+	// a full disk is when a cleanup is needed most. "" is none.
+	RuntimeDir string
+
 	platform logPlatform
 	now      func() time.Time
 
@@ -361,6 +375,7 @@ type Logs struct {
 	run        LogRunStatus
 	loaded     bool
 	lastChange time.Time
+	refused    string
 }
 
 // NewLogs builds the daemon's half for this host. executable is the agent
@@ -369,7 +384,29 @@ func NewLogs(stateDir, executable string, log *slog.Logger) *Logs {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Logs{StateDir: stateDir, Log: log, platform: hostLogPlatform(executable, stateDir), now: time.Now}
+	return &Logs{StateDir: stateDir, Log: log, RuntimeDir: runtimeDir(),
+		platform: hostLogPlatform(executable, stateDir), now: time.Now}
+}
+
+// runtimeDir is the agent's runtime folder: systemd's RUNTIME_DIRECTORY
+// (RuntimeDirectory=argus in the unit), or /run/argus. "" off Linux.
+func runtimeDir() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	if d, _, _ := strings.Cut(os.Getenv("RUNTIME_DIRECTORY"), ":"); d != "" {
+		return d
+	}
+	return "/run/argus"
+}
+
+// OrdersRefused says why the agent did not act on the control plane's last
+// reply, "" when it did. It rides the logs part of the heartbeat, so the
+// console can say why a scan or a cleanup it asked for has not started.
+func (l *Logs) OrdersRefused(why string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refused = why
 }
 
 // LogBeat is what rides the heartbeat.
@@ -380,6 +417,9 @@ type LogBeat struct {
 	ScanID    string        `json:"scan_id,omitempty"`
 	Scanning  bool          `json:"scanning,omitempty"`
 	Run       *LogRunStatus `json:"run,omitempty"`
+	// OrdersRefused is why the agent's last heartbeat reply was not acted
+	// on: nothing the console asked for starts until it is.
+	OrdersRefused string `json:"orders_refused,omitempty"`
 }
 
 // Beat is what to put on the next heartbeat.
@@ -387,7 +427,7 @@ func (l *Logs) Beat() LogBeat {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.loadLocked()
-	b := LogBeat{Scanning: l.scanning, ScanID: l.scanDone}
+	b := LogBeat{Scanning: l.scanning, ScanID: l.scanDone, OrdersRefused: l.refused}
 	if reason := l.platform.supported(); reason != "" {
 		b.Reason = reason
 	} else {
@@ -466,19 +506,16 @@ func (l *Logs) startLocked(ctx context.Context, req LogCleanRequest) {
 		fail(err.Error())
 		return
 	}
-	dir := filepath.Join(l.StateDir, logsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		fail("cannot prepare the cleanup: " + err.Error())
-		return
-	}
 	short := strings.ReplaceAll(req.ID, "-", "")
 	if len(short) > 12 {
 		short = short[:12]
 	}
 	unit := "argus-logclean-" + short
-	planPath := filepath.Join(dir, "plan-"+req.ID+".json")
-	if err := writeFileAtomic(planPath, mustJSON(LogPlan{LogCleanRequest: req, StateDir: l.StateDir, Unit: unit}),
-		0o600); err != nil {
+	// The plan goes to the runtime folder when the disk is full: the
+	// cleanup is what frees it.
+	planPath, err := writeSpare(l.StateDir, l.RuntimeDir, "plan-"+req.ID+".json",
+		mustJSON(LogPlan{LogCleanRequest: req, StateDir: l.StateDir, RuntimeDir: l.RuntimeDir, Unit: unit}))
+	if err != nil {
 		fail("cannot prepare the cleanup: " + err.Error())
 		return
 	}
@@ -546,10 +583,72 @@ var eventLogNames = map[string]bool{"Application": true, "System": true, "Securi
 
 func (l *Logs) setRunLocked(st LogRunStatus) {
 	l.run = st
-	if err := writeFileAtomic(filepath.Join(l.StateDir, logsRunFile), mustJSON(st), 0o600); err != nil {
+	if err := saveLogRun(l.StateDir, l.RuntimeDir, st); err != nil {
 		l.Log.Error("logs: cannot keep the cleanup's state", "error", err)
 	}
 	l.lastChange = l.now()
+}
+
+// writeSpare writes a helper's file under stateDir, or under spare when
+// stateDir cannot take it (a full disk), and returns where it went.
+func writeSpare(stateDir, spare, name string, b []byte) (string, error) {
+	p := filepath.Join(stateDir, logsDir, name)
+	err := writeFileAtomic(p, b, 0o600)
+	if err == nil || spare == "" {
+		return p, err
+	}
+	q := filepath.Join(spare, logsDir, name)
+	if err2 := writeFileAtomic(q, b, 0o600); err2 != nil {
+		return p, err
+	}
+	return q, nil
+}
+
+// saveLogRun keeps a cleanup's status in the state folder, or in the
+// runtime folder when the state folder cannot be written. The daemon reads
+// whichever is newer (readLogRun), so a cleanup on a full disk is followed
+// from its first step, not lost until it has freed some room.
+func saveLogRun(stateDir, spare string, st LogRunStatus) error {
+	b := mustJSON(st)
+	err := writeFileAtomic(filepath.Join(stateDir, logsRunFile), b, 0o600)
+	if spare == "" {
+		return err
+	}
+	q := filepath.Join(spare, logsDir, logsRunFile)
+	if err == nil {
+		_ = os.Remove(q)
+		return nil
+	}
+	if err2 := writeFileAtomic(q, b, 0o600); err2 != nil {
+		return err
+	}
+	return nil
+}
+
+// readLogRun reads the newest status saveLogRun kept.
+func readLogRun(stateDir, spare string) (LogRunStatus, bool) {
+	var (
+		best LogRunStatus
+		ok   bool
+	)
+	paths := []string{filepath.Join(stateDir, logsRunFile)}
+	if spare != "" {
+		paths = append(paths, filepath.Join(spare, logsDir, logsRunFile))
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var st LogRunStatus
+		if json.Unmarshal(b, &st) != nil || st.ID == "" {
+			continue
+		}
+		if !ok || st.At.After(best.At) {
+			best, ok = st, true
+		}
+	}
+	return best, ok
 }
 
 // loadLocked reads what an earlier agent left.
@@ -558,11 +657,8 @@ func (l *Logs) loadLocked() {
 		return
 	}
 	l.loaded = true
-	if b, err := os.ReadFile(filepath.Join(l.StateDir, logsRunFile)); err == nil {
-		var st LogRunStatus
-		if json.Unmarshal(b, &st) == nil {
-			l.run = st
-		}
+	if st, ok := readLogRun(l.StateDir, l.RuntimeDir); ok {
+		l.run = st
 	}
 	if b, err := os.ReadFile(filepath.Join(l.StateDir, logsReportFile)); err == nil {
 		var r LogReport
@@ -620,7 +716,13 @@ func (l *Logs) changed() {
 }
 
 // followRun reads the cleanup's state from the helper's file, and settles
-// one whose helper is gone. It reports whether anything changed.
+// one whose helper is gone, or that has gone on past logRunDeadline. It
+// reports whether anything changed.
+//
+// Every way a cleanup can stop being heard from ends it here. One that
+// stayed unfinished for ever held back every scan after it (maybeScan does
+// not scan during a cleanup) and every later cleanup (startLocked waits for
+// it), and the console showed both waiting with no end.
 func (l *Logs) followRun() bool {
 	l.mu.Lock()
 	l.loadLocked()
@@ -629,23 +731,16 @@ func (l *Logs) followRun() bool {
 	if cur.ID == "" || cur.Finished() {
 		return false
 	}
-	b, err := os.ReadFile(filepath.Join(l.StateDir, logsRunFile))
-	if err != nil {
-		return false
+	disk, ok := readLogRun(l.StateDir, l.RuntimeDir)
+	if !ok || disk.ID != cur.ID {
+		// The helper has not written yet, or nothing could be written: go
+		// by what the daemon knows.
+		disk = cur
 	}
-	var disk LogRunStatus
-	if json.Unmarshal(b, &disk) != nil || disk.ID != cur.ID {
-		return false
-	}
-	if !disk.Finished() && disk.Unit != "" && !l.platform.active(disk.Unit) &&
-		l.now().Sub(disk.StartedAt) > 10*time.Second {
-		now := l.now().UTC()
-		disk.State, disk.Step, disk.At, disk.FinishedAt = RunInterrupted, "", now, now
-		disk.Message = "the cleanup stopped before it finished; what it removed is listed, the rest is still there"
-		if disk.BootID != "" && disk.BootID != l.platform.bootID() {
-			disk.Message = "the server restarted during the cleanup; what it removed is listed, the rest is still there"
-		}
-		if err := writeFileAtomic(filepath.Join(l.StateDir, logsRunFile), mustJSON(disk), 0o600); err != nil {
+	now := l.now().UTC()
+	if why := l.settle(disk, now); why != "" {
+		disk.State, disk.Step, disk.Message, disk.At, disk.FinishedAt = RunInterrupted, "", why, now, now
+		if err := saveLogRun(l.StateDir, l.RuntimeDir, disk); err != nil {
 			l.Log.Error("logs: cannot keep the cleanup's state", "error", err)
 		}
 		l.mu.Lock()
@@ -653,7 +748,7 @@ func (l *Logs) followRun() bool {
 			l.scanID = "after-" + disk.ID
 		}
 		l.mu.Unlock()
-		l.Log.Warn("logs: cleanup settled without its helper", "id", disk.ID)
+		l.Log.Warn("logs: cleanup settled without its helper", "id", disk.ID, "why", why)
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -676,6 +771,28 @@ func (l *Logs) followRun() bool {
 		}
 	}
 	return true
+}
+
+// settle says why an unfinished cleanup is over, or "" while it goes on.
+func (l *Logs) settle(st LogRunStatus, now time.Time) string {
+	if st.Finished() {
+		return ""
+	}
+	if !st.StartedAt.IsZero() && now.Sub(st.StartedAt) > logRunDeadline {
+		return fmt.Sprintf("the cleanup did not finish within %s, so Argus stopped waiting for it; "+
+			"what it removed is listed, and a scan shows what is still there", logRunDeadline.Round(time.Minute))
+	}
+	if st.Unit == "" || l.platform.active(st.Unit) || now.Sub(st.StartedAt) <= 10*time.Second {
+		return ""
+	}
+	if st.BootID != "" && st.BootID != l.platform.bootID() {
+		return "the server restarted during the cleanup; what it removed is listed, the rest is still there"
+	}
+	if st.State == RunStarting {
+		return "the cleanup's helper ended before it started cleaning; nothing was removed. " +
+			"The agent's log (journalctl -u argus-agent) says why"
+	}
+	return "the cleanup stopped before it finished; what it removed is listed, the rest is still there"
 }
 
 // maybeScan scans when the console asked for it now, or when it is time.

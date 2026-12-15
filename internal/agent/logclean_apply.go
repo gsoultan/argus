@@ -84,11 +84,8 @@ func (c *LogCleaner) Clean(ctx context.Context) LogRunStatus {
 	c.st = LogRunStatus{ID: c.Plan.ID, State: RunRunning, Step: "cleaning", Unit: c.Plan.Unit,
 		BootID: readBootID(), StartedAt: now, At: now}
 	// The daemon's copy says when it started; keep that.
-	if b, err := os.ReadFile(filepath.Join(c.Plan.StateDir, logsRunFile)); err == nil {
-		var prev LogRunStatus
-		if json.Unmarshal(b, &prev) == nil && prev.ID == c.Plan.ID && !prev.StartedAt.IsZero() {
-			c.st.StartedAt, c.st.BootID = prev.StartedAt, prev.BootID
-		}
+	if prev, ok := readLogRun(c.Plan.StateDir, c.Plan.RuntimeDir); ok && prev.ID == c.Plan.ID && !prev.StartedAt.IsZero() {
+		c.st.StartedAt, c.st.BootID = prev.StartedAt, prev.BootID
 	}
 	c.save()
 	if err := validLogRequest(c.Plan.LogCleanRequest); err != nil {
@@ -352,7 +349,9 @@ func (c *LogCleaner) finish(state, msg string) LogRunStatus {
 
 func (c *LogCleaner) save() {
 	c.st.At = c.Now().UTC()
-	if err := writeFileAtomic(filepath.Join(c.Plan.StateDir, logsRunFile), mustJSON(c.st), 0o600); err != nil {
+	// On a full disk the first steps go to the runtime folder; once a file
+	// is gone there is room again.
+	if err := saveLogRun(c.Plan.StateDir, c.Plan.RuntimeDir, c.st); err != nil {
 		c.Log.Error("logs: cannot write the cleanup's state", "error", err)
 	}
 }
@@ -395,7 +394,7 @@ func hasString(list []string, s string) bool {
 // stdout.
 func RunLogsScan(reqPath string, stdout io.Writer) int {
 	var req LogScanRequest
-	if b, err := os.ReadFile(reqPath); err != nil || json.Unmarshal(b, &req) != nil {
+	if b, err := readRequest(reqPath); err != nil || json.Unmarshal(b, &req) != nil {
 		fmt.Fprintln(os.Stderr, "logs-scan: the request cannot be read")
 		return 2
 	}
@@ -410,4 +409,14 @@ func RunLogsScan(reqPath string, stdout io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// readRequest reads a helper's request from path, or from standard input
+// when path is "-": the daemon hands the scan its request that way, so a
+// full disk cannot stop the scan that would show what fills it.
+func readRequest(path string) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+	}
+	return os.ReadFile(path)
 }

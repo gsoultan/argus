@@ -849,6 +849,7 @@ func runDaemon(args []string) int {
 	// Which replies are acted on: signed ones only, once this agent has had
 	// one from its control plane. See internal/agent/orders.go.
 	orderGate := &agent.OrderGate{StateDir: *stateDir}
+	gateUnsaved := ""
 	// Usage rides about one heartbeat a minute: often enough for the
 	// server page to be current, and half the writes of every beat.
 	var (
@@ -945,6 +946,18 @@ func runDaemon(args []string) int {
 			if take, gerr := orderGate.Accept(reply.Signature, reply.Body); !take {
 				log.Error("heartbeat: the control plane's reply was not acted on", "error", gerr)
 				ok = false
+				// Said on the next heartbeat, so the console can tell why
+				// what it asked for has not started.
+				logs.OrdersRefused(gerr.Error())
+			} else {
+				logs.OrdersRefused("")
+			}
+			if u := orderGate.Unsaved(); u != gateUnsaved {
+				if u != "" {
+					log.Warn("heartbeat: cannot record the signed reply on disk; it is acted on and kept in memory",
+						"error", u)
+				}
+				gateUnsaved = u
 			}
 		}
 		// The recovery key is learned only from a reply the gate accepted,
@@ -1197,6 +1210,9 @@ func runDaemon(args []string) int {
 		}
 	}
 	go agent.Supervise(ctx, log, "log cleanup", logs.Watch)
+	// Space kept back for a full disk, given up when it fills, so logins,
+	// orders and a cleanup still have room (reserve.go).
+	go agent.Supervise(ctx, log, "space kept for a full disk", agent.NewReserve(*stateDir, log).Watch)
 	disks.Changed = func() {
 		if rep.Enabled() {
 			heartbeat()
