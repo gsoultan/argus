@@ -10,9 +10,15 @@ nothing typed into a cell is ever SQL.
 An UPDATE is keyed on the primary key and only applies while the row still
 holds the values it was shown with (IS NOT DISTINCT FROM, so NULL compares
 too). If someone changed the row since, it updates nothing, and the save
-stops and says so instead of overwriting their change.
+stops and says so instead of overwriting their change. A long value is
+compared by its SHA-256 rather than sent back whole: every statement is
+recorded in full in one line of the session's recording, and a long JSON
+document sent twice, once as the new value and once as the one it replaces,
+would not fit in it.
 */
 
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { ident, type Cell, type Col } from '~/lib/resultView'
 
 /** One column of the table being edited, as pg_attribute describes it. */
@@ -114,6 +120,33 @@ export interface Stmt {
 const cast = (n: number, type: string) => `CAST($${n} AS ${type})`
 
 /**
+ * Longer than this, a shown value is checked by its hash. Only text, JSON,
+ * XML, bytea and arrays get this long, and for those the cast to text is
+ * the same text the grid was sent; the short types whose cast is not
+ * (boolean, inet) keep the cast-through-the-type comparison.
+ */
+export const HASHED_CHECK = 4096
+
+/** SHA-256 of a value's UTF-8 bytes, in hex, as Postgres's sha256() gives it. */
+export function textHash(v: string): string {
+  return bytesToHex(sha256(utf8ToBytes(v)))
+}
+
+/** Postgres's SHA-256 of a text expression, in hex. */
+const sqlHash = (expr: string) => `encode(sha256(convert_to(${expr}, 'UTF8')), 'hex')`
+
+const long = (v: Cell): v is string => v !== null && v.length > HASHED_CHECK
+
+/**
+ * The condition that a column still holds `shown`. `push` adds a parameter
+ * and returns its number.
+ */
+function stillHolds(column: string, type: string, shown: Cell, push: (v: Cell) => number): string {
+  if (long(shown)) return `${sqlHash(`${column}::text`)} = $${push(textHash(shown))}`
+  return `${column}::text IS NOT DISTINCT FROM ${cast(push(shown), type)}::text`
+}
+
+/**
  * The UPDATE for one changed row. `changed` maps a result column to its new
  * value; `original` is the row as the grid was given it.
  */
@@ -135,10 +168,8 @@ export function updateStmt(t: EditTarget, cols: Col[], pkCols: number[], origina
   // at all; the shown value goes through the column's type first, so both
   // sides take the same cast to text (boolean's is `true`, not the `t` the
   // grid was sent, and inet's adds the mask).
-  for (const i of changed.keys()) {
-    params.push(original[i] ?? null)
-    cond.push(`${ident(cols[i]!.name)}::text IS NOT DISTINCT FROM ${cast(params.length, typeOf(i))}::text`)
-  }
+  // A long value is compared by its hash: see HASHED_CHECK.
+  for (const i of changed.keys()) cond.push(stillHolds(ident(cols[i]!.name), typeOf(i), original[i] ?? null, (v) => params.push(v)))
   const key = pkCols.map((i) => `${cols[i]!.name} ${original[i]}`).join(', ')
   return {
     sql: `UPDATE ${t.table}\nSET ${set.join(',\n    ')}\nWHERE ${cond.join('\n  AND ')}\nRETURNING *`,
@@ -394,8 +425,11 @@ export function groupUpdateStmt(g: EditGroup, cols: Col[], original: Cell[], cha
   for (const i of g.pkCols) cond.push(`${ident(cols[i]!.name)} = ${cast(params.push(original[i] ?? null), typeOf(i))}`)
   for (const i of changed.keys()) {
     const k = g.keys.get(i)
-    if (k) cond.push(`${ident(k.column.name)}::jsonb #>> CAST(${p(formatArray(k.path))} AS text[]) IS NOT DISTINCT FROM CAST(${p(original[i] ?? null)} AS text)`)
-    else cond.push(`${ident(cols[i]!.name)}::text IS NOT DISTINCT FROM ${cast(params.push(original[i] ?? null), typeOf(i))}::text`)
+    const shown = original[i] ?? null
+    if (k) {
+      const at = `${ident(k.column.name)}::jsonb #>> CAST(${p(formatArray(k.path))} AS text[])`
+      cond.push(long(shown) ? `${sqlHash(at)} = ${p(textHash(shown))}` : `${at} IS NOT DISTINCT FROM CAST(${p(shown)} AS text)`)
+    } else cond.push(stillHolds(ident(cols[i]!.name), typeOf(i), shown, (v) => params.push(v)))
   }
   const key = g.pkCols.map((i) => `${cols[i]!.name} ${original[i]}`).join(', ')
   return {

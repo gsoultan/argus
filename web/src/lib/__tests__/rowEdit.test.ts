@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
-  editable, editorKind, formatArray, insertStmt, parseArray, parseTarget, sourceTable, updateStmt, type EditTarget,
+  HASHED_CHECK, editable, editorKind, formatArray, insertStmt, parseArray, parseTarget, sourceTable, textHash, updateStmt, type EditTarget,
 } from '~/lib/rowEdit'
 import type { Col } from '~/lib/resultView'
 
@@ -64,6 +65,33 @@ describe('statements', () => {
       + 'RETURNING *')
     expect(s.params).toEqual(['paid', null, '7', 'new', '{"a":1}'])
     expect(s.label).toBe('Change 2 values in the row with id 7')
+  })
+
+  it('checks a long value by its hash, so a long document fits the recording', () => {
+    // Saving a 160 KB jsonb document used to send it twice, as the new
+    // value and as the one it replaced; with JSON's escaping the statement
+    // passed the 256 KB a recording line can hold, and nothing was saved.
+    const doc = (n: string) => JSON.stringify(Array.from({ length: 2500 }, (_, i) => ({ name: `${n}_${i}`, when: 'a.B == "c" && d', salience: 100 })))
+    const before = doc('old')
+    const after = doc('new')
+    expect(before.length).toBeGreaterThan(100_000)
+    const s = updateStmt(target, cols, [0], ['7', 'new', before], new Map([[2, after]]))
+    expect(s.sql).toBe(
+      'UPDATE public.orders\n'
+      + 'SET meta = CAST($1 AS jsonb)\n'
+      + 'WHERE id = CAST($2 AS integer)\n'
+      + `  AND encode(sha256(convert_to(meta::text, 'UTF8')), 'hex') = $3\n`
+      + 'RETURNING *')
+    expect(s.params).toEqual([after, '7', textHash(before)])
+    expect(JSON.stringify(s).length).toBeLessThan(after.length * 1.3 + 4096)
+    // A short value keeps the comparison through the column's type.
+    expect(updateStmt(target, cols, [0], ['7', 't', '{}'], new Map([[1, 'f']])).sql).toContain('"Status"::text IS NOT DISTINCT FROM CAST($3 AS text)::text')
+  })
+
+  it('hashes as Postgres does: SHA-256 of the UTF-8 bytes, in hex', () => {
+    expect(textHash('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+    expect(textHash('{"é": "日本"}')).toBe(createHash('sha256').update('{"é": "日本"}', 'utf8').digest('hex'))
+    expect(HASHED_CHECK).toBe(4096)
   })
 
   it('inserts what was given and leaves the rest to Postgres', () => {

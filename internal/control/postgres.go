@@ -517,9 +517,9 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 				b, _ = json.Marshal(req)
 			}
 			if len(b) > tunnel.MaxFrame {
-				// Cannot happen once the text fits a recording line, which
-				// carries more than the request does. Were it to, writing it
-				// would fail and leave the session deaf to the browser.
+				// The statement's text fits, but its values may not: a long
+				// value sent with the request is more than a frame. Writing
+				// it would fail and leave the session deaf to the browser.
 				ans, _ := json.Marshal(tunnel.PGAnswer{ID: reqID(m.Req), Type: "error", Error: tunnel.ErrRecordTooLong.Error()})
 				_ = sendJSON(pgBrowserMessage{Type: "ans", Ans: ans})
 				continue
