@@ -104,13 +104,22 @@ func (g *OrderGate) Accept(signature string, body []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !g.state.Last.IsZero() && o.IssuedAt.Before(g.state.Last.Add(-tunnel.OrdersSkew)) {
-		return false, tunnel.ErrOrders{Reason: fmt.Sprintf(
-			"they were issued at %s, before the last ones acted on (%s): a reply replayed",
-			o.IssuedAt.Format(time.RFC3339), g.state.Last.Format(time.RFC3339))}
+	next := g.state
+	if aheadOfClock(next.Last, now) {
+		// The mark was stamped by a clock hours ahead of this one: no reply
+		// VerifyOrders passes today could carry it. Agents before that check
+		// accepted such a reply, and then refused every honest one after it
+		// as replayed -- including the update that would have fixed them --
+		// until real time caught up, hours later. The mark is dropped
+		// instead. Since stays, so unsigned replies are still refused, and
+		// VerifyOrders still refuses anything older than MaxOrdersAge: the
+		// window is the one a restart before the state was written leaves.
+		next.Last = time.Time{}
+	}
+	if !next.Last.IsZero() && o.IssuedAt.Before(next.Last.Add(-tunnel.OrdersSkew)) {
+		return false, tunnel.ErrOrders{Reason: replayReason(o.IssuedAt, next.Last, now)}
 	}
 
-	next := g.state
 	if next.Since.IsZero() {
 		next.Since = now.UTC()
 	}
@@ -137,6 +146,27 @@ func (g *OrderGate) Accept(signature string, body []byte) (bool, error) {
 		g.unsaved = ""
 	}
 	return true, nil
+}
+
+// aheadOfClock reports whether last, an issue time this gate acted on, is
+// further ahead of the agent's clock than any reply VerifyOrders accepts.
+func aheadOfClock(last, now time.Time) bool {
+	return !last.IsZero() && last.Sub(now) > tunnel.MaxOrdersAge
+}
+
+// replayReason says why a reply issued at issued is refused when the last
+// acted on was last. A mark ahead of this host's clock is not a replay
+// anyone sent: a clock moved, and it clears by itself once now passes it.
+func replayReason(issued, last, now time.Time) string {
+	if last.After(now.Add(tunnel.OrdersSkew)) {
+		return fmt.Sprintf("they were issued at %s, before the last ones acted on (%s), "+
+			"which were stamped ahead of this host's clock (%s): a clock was wrong, not a "+
+			"reply replayed. Orders are taken again from about %s",
+			issued.Format(time.RFC3339), last.Format(time.RFC3339),
+			now.UTC().Format(time.RFC3339), last.Add(-tunnel.OrdersSkew).Format(time.RFC3339))
+	}
+	return fmt.Sprintf("they were issued at %s, before the last ones acted on (%s): a reply replayed",
+		issued.Format(time.RFC3339), last.Format(time.RFC3339))
 }
 
 // Unsaved says why what the gate has accepted is only in memory, "" when it

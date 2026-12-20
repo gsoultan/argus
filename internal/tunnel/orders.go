@@ -90,8 +90,8 @@ type ErrOrders struct{ Reason string }
 
 func (e ErrOrders) Error() string { return "heartbeat orders refused: " + e.Reason }
 
-// VerifyOrders checks token against key, host and body, and that it is no
-// older than MaxOrdersAge by now. It does not check order against earlier
+// VerifyOrders checks token against key, host and body, and that it was
+// issued no more than MaxOrdersAge before or after now. It does not check order against earlier
 // replies; the caller holds that.
 func VerifyOrders(key ed25519.PublicKey, host, token string, body []byte, now time.Time) (Orders, error) {
 	if len(key) != ed25519.PublicKeySize {
@@ -123,6 +123,17 @@ func VerifyOrders(key ed25519.PublicKey, host, token string, body []byte, now ti
 	if now.Sub(o.IssuedAt) > MaxOrdersAge {
 		return Orders{}, ErrOrders{fmt.Sprintf("they were issued at %s, more than %s ago; "+
 			"check this host's clock if this repeats", o.IssuedAt.Format(time.RFC3339), MaxOrdersAge)}
+	}
+	// The other side of the same bound. A reply stamped far ahead is not a
+	// threat in itself, but the agent remembers the newest issue time it
+	// acted on and refuses anything before it: one reply from a control
+	// plane whose clock had jumped hours ahead used to leave an agent
+	// refusing every honest reply after it, as "replayed", until real time
+	// caught up with the bad stamp.
+	if o.IssuedAt.Sub(now) > MaxOrdersAge {
+		return Orders{}, ErrOrders{fmt.Sprintf("they were issued at %s, more than %s ahead of "+
+			"this host's clock (%s); the control plane's clock or this host's is wrong",
+			o.IssuedAt.Format(time.RFC3339), MaxOrdersAge, now.UTC().Format(time.RFC3339))}
 	}
 	return o, nil
 }

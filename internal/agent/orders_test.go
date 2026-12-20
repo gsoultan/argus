@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -174,5 +175,75 @@ func TestAFullDiskDoesNotStopOrders(t *testing.T) {
 	again := &OrderGate{StateDir: dir, Host: "web-01"}
 	if take, _ := again.Accept("", gateBody); take {
 		t.Fatal("the switch was not written once the disk had room")
+	}
+}
+
+// One reply stamped hours ahead -- a control plane whose clock had jumped --
+// used to become the mark every later reply was checked against. Every honest
+// reply after it was refused as "a reply replayed", the update that would have
+// fixed the agent included, and the console showed cleanups and scans waiting
+// until real time caught up with the bad stamp. Such a reply is refused now,
+// and a mark already that far ahead is dropped.
+func TestAClockFarAheadDoesNotLockTheAgentOut(t *testing.T) {
+	dir := t.TempDir()
+	k := gateKey(t, dir)
+	now := time.Now()
+	g := &OrderGate{StateDir: dir, Host: "web-01", Now: func() time.Time { return now }}
+	if take, err := g.Accept(gateSign(t, k, "web-01", now), gateBody); !take {
+		t.Fatalf("refused the control plane's own signed reply: %v", err)
+	}
+	ahead := now.Add(5*time.Hour + 38*time.Minute)
+	if take, _ := g.Accept(gateSign(t, k, "web-01", ahead), gateBody); take {
+		t.Fatal("a reply stamped hours ahead of this host's clock was acted on")
+	}
+	if take, err := g.Accept(gateSign(t, k, "web-01", now.Add(time.Second)), gateBody); !take {
+		t.Fatalf("an honest reply was refused after one stamped far ahead: %v", err)
+	}
+}
+
+func TestAMarkLeftFarAheadIsDropped(t *testing.T) {
+	dir := t.TempDir()
+	k := gateKey(t, dir)
+	now := time.Now()
+	// What an agent before the check above wrote.
+	stuck := `{"since":"2026-01-01T00:00:00Z","last":"` +
+		now.Add(5*time.Hour+38*time.Minute).UTC().Format(time.RFC3339) + `"}`
+	if err := os.WriteFile(filepath.Join(dir, SignedOrdersFile), []byte(stuck), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := &OrderGate{StateDir: dir, Host: "web-01", Now: func() time.Time { return now }}
+	if take, err := g.Accept(gateSign(t, k, "web-01", now), gateBody); !take {
+		t.Fatalf("still refused with the mark hours ahead: %v", err)
+	}
+	// Still locked, and replays are refused against the new mark.
+	if take, _ := g.Accept("", gateBody); take {
+		t.Fatal("dropping the mark let an unsigned reply through")
+	}
+	if take, _ := g.Accept(gateSign(t, k, "web-01", now.Add(-10*time.Minute)), gateBody); take {
+		t.Fatal("an older reply was acted on after the mark was dropped")
+	}
+	again := &OrderGate{StateDir: dir, Host: "web-01", Now: func() time.Time { return now }}
+	if take, err := again.Accept(gateSign(t, k, "web-01", now.Add(time.Second)), gateBody); !take {
+		t.Fatalf("the dropped mark came back after a restart: %v", err)
+	}
+}
+
+// A mark ahead by less than MaxOrdersAge is kept -- it could be an honest
+// control plane a little ahead -- but the refusal says a clock moved, not that
+// someone replayed a reply, and when it clears.
+func TestAMarkSlightlyAheadSaysItIsAClock(t *testing.T) {
+	dir := t.TempDir()
+	k := gateKey(t, dir)
+	now := time.Now()
+	g := &OrderGate{StateDir: dir, Host: "web-01", Now: func() time.Time { return now }}
+	if take, err := g.Accept(gateSign(t, k, "web-01", now.Add(20*time.Minute)), gateBody); !take {
+		t.Fatalf("refused a control plane 20 minutes ahead: %v", err)
+	}
+	_, err := g.Accept(gateSign(t, k, "web-01", now), gateBody)
+	if err == nil {
+		t.Fatal("a reply before the mark was acted on")
+	}
+	if !strings.Contains(err.Error(), "a clock was wrong") {
+		t.Errorf("the refusal blames a replay, not the clock: %v", err)
 	}
 }

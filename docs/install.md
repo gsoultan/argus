@@ -1068,6 +1068,24 @@ orders and a cleanup can still run; it takes the space back once the disk has
 1 GB free again. A server whose agent turns replies down says why on its Logs
 tab.
 
+A signed reply must be stamped within an hour of the server's own clock, either
+way. The agent refuses anything stamped earlier than the last reply it acted on,
+so a single reply from a control plane whose clock had jumped hours ahead used
+to leave it refusing every honest reply after that as "a reply replayed" (the
+agent update that would have fixed it included) until real time caught up.
+Such a reply is now refused for the clock, and a record already more than an
+hour ahead is dropped on the next good reply. An agent stuck that way from
+before needs its record cleared once by hand, since it cannot take the update
+that fixes it:
+
+```bash
+sudo systemctl stop argus-agent
+sudo sed -i 's/"last":"[^"]*"/"last":"0001-01-01T00:00:00Z"/' /var/lib/argus/signed-orders.json
+sudo systemctl start argus-agent
+```
+
+That keeps the switch to signed replies on; only the stale mark goes.
+
 What TLS 1.3 turns away is anything that cannot speak it to argus-control:
 
 - curl on OpenSSL older than 1.1.1 (CentOS/RHEL 7, Ubuntu 16.04, Debian 9)
