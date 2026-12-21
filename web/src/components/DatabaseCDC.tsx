@@ -443,19 +443,23 @@ function TimeoutChoice({ n, slot, loop, dba, onOpenSql }: {
             <Text size={FS.body} fw={600}>{n} · {loop ? 'Give the reader time to catch up' : 'If it keeps reconnecting: give it more time'}</Text>
             <Text size={FS.meta} c="dimmed">
               {loop
-                ? 'It most likely takes the quiet of a catch-up for a dead connection and reconnects before it gets through. Raise wal_sender_timeout for its role, then restart it once:'
-                : 'A reader that takes the quiet of a catch-up for a dead connection reconnects and starts over. Raise wal_sender_timeout for its role before that happens:'}
+                ? `It most likely takes the quiet of a catch-up for a dead connection and reconnects before it gets through. Raise wal_sender_timeout for its role, then restart it once${sql ? ':' : '.'}`
+                : `A reader that takes the quiet of a catch-up for a dead connection reconnects and starts over. Raise wal_sender_timeout for its role before that happens${sql ? ':' : '.'}`}
             </Text>
-            <Code block mt={6} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{sql}</Code>
+            {sql && <Code block mt={6} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{sql}</Code>}
             <Text size={FS.meta} c="dimmed" mt={6}>
-              Refused with permission denied (42501)? Only a superuser or someone with admin on the role may alter it. The reader can ask for the same itself, in its connection string:
+              {sql
+                ? 'Refused with permission denied (42501)? Only a superuser or someone with admin on the role may alter it. The reader can ask for the same itself, in its connection string:'
+                // No reader is connected, so its role cannot be seen, and a
+                // statement naming a stand-in would only be refused.
+                : 'Which role it connects as shows once it is connected; until then, the reader can ask for the time itself, in its connection string:'}
             </Text>
             <Code block mt={6} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{`${opt.url}
 ${opt.kv}`}</Code>
             <Text size={FS.micro} c="dimmed" mt={6}>{timeout} is twice the time the catch-up needs. Reset it once the reader has caught up.</Text>
             <Group gap={6} mt="xs">
-              {onOpenSql && dba && <Button size="compact-xs" variant="default" onClick={() => onOpenSql(sql, 'wal_sender_timeout')}>Open in editor</Button>}
-              <CopyButton value={sql}>{({ copied, copy }) => <Button size="compact-xs" variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy SQL'}</Button>}</CopyButton>
+              {sql && onOpenSql && dba && <Button size="compact-xs" variant="default" onClick={() => onOpenSql(sql, 'wal_sender_timeout')}>Open in editor</Button>}
+              {sql && <CopyButton value={sql}>{({ copied, copy }) => <Button size="compact-xs" variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy SQL'}</Button>}</CopyButton>}
               <CopyButton value={opt.url}>{({ copied, copy }) => <Button size="compact-xs" variant="default" onClick={copy}>{copied ? 'Copied' : 'Copy option'}</Button>}</CopyButton>
             </Group>
           </Box>

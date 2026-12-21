@@ -56,7 +56,9 @@ describe('analysis of a real server', () => {
     const f = analyzeClickHouse(real).findings.find((x) => x.id === 'ch-small-inserts')
     expect(f).toBeDefined()
     expect(f!.evidence[0]).toContain('items: 41 parts for 43 rows')
-    expect(f!.sql).toContain('OPTIMIZE TABLE items')
+    expect(f!.sql).toBe('OPTIMIZE TABLE items')
+    // The statement used to carry ALTER USER app, a user no server has.
+    expect(f!.fix).toContain('ALTER USER')
   })
   it('says nothing serious about a healthy disk and memory', () => {
     const r = analyzeClickHouse(real)

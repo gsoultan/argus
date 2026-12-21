@@ -75,6 +75,35 @@ describe('Performance', () => {
     ui(<PerformancePanel {...base} collect={collect} admin={fakeAdmin().admin} level="read" onOpenSql={() => {}} />)
     expect(await screen.findByText(/Postgres refused this: permission denied/)).toBeInTheDocument()
   })
+  // Temporary files with no pg_stat_statements to say whose: the work_mem fix
+  // used to name app_role, which Postgres refused (42704, role does not
+  // exist). Now it names no role until one of the server's is picked.
+  it('makes the person pick a real role before the work_mem fix opens', async () => {
+    const spilling = [...overview]
+    spilling[8] = '5000'
+    spilling[9] = String(30 * 1024 ** 3)
+    spilling[13] = '0'
+    const collect: Collect = async (sql) => {
+      if (sql.includes('pg_stat_database d')) return { cols: [], rows: [spilling] }
+      if (sql.includes('FROM pg_roles WHERE rolcanlogin')) return { cols: [], rows: [['app', '0'], ['reports', '0']] }
+      return { cols: [], rows: [] }
+    }
+    const open = vi.fn()
+    ui(<PerformancePanel {...base} viaPooler={false} collect={collect} admin={fakeAdmin().admin} level="owner" onOpenSql={open} />)
+    const card = (await screen.findByText('Sorts and hashes spill to disk')).closest('.mantine-Paper-root') as HTMLElement
+    const openBtn = within(card).getByRole('button', { name: 'Open in editor' })
+    expect(openBtn).toBeDisabled()
+    fireEvent.click(within(card).getByRole('button', { name: 'Show statement' }))
+    expect(within(card).getByText('Pick a role first.')).toBeInTheDocument()
+
+    fireEvent.click(within(card).getByRole('combobox', { name: 'Role' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'reports', hidden: true }))
+    expect(openBtn).toBeEnabled()
+    fireEvent.click(openBtn)
+    expect(String(open.mock.calls[0]![0])).toMatch(/^ALTER ROLE reports IN DATABASE shop SET work_mem = '64MB';/)
+    expect(String(open.mock.calls[0]![0])).not.toContain('app_role')
+  })
+
   // track_io_timing off: its fix is ALTER SYSTEM, which the DBA role may not
   // run. At DBA it is applied through the helper as postgres; below, it is not offered.
   it('applies a settings fix as postgres at DBA only', async () => {

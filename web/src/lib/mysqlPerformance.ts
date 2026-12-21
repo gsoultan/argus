@@ -372,7 +372,9 @@ export function analyzeMySQL(p: MySQLPerf): MyReport {
       fix: cols.length
         ? `The queries filter on ${cols.join(', ')}. EXPLAIN one; if it shows type ALL for ${t}, an index on ${cols.length > 1 ? 'those columns' : 'that column'} turns the scan into a lookup. On InnoDB, ALGORITHM=INPLACE, LOCK=NONE builds it while writes go on.`
         : 'EXPLAIN the queries above and index the columns they filter or join on.',
-      sql: `ALTER TABLE ${myIdent(t)} ADD INDEX (${cols.length ? cols.map(myIdent).join(', ') : '`column_name`'}), ALGORITHM=INPLACE, LOCK=NONE;`,
+      // Without the columns there is no index to write: EXPLAIN a query on
+      // it instead, rather than a stand-in column the server would refuse.
+      sql: cols.length ? `ALTER TABLE ${myIdent(t)} ADD INDEX (${cols.map(myIdent).join(', ')}), ALGORITHM=INPLACE, LOCK=NONE;` : explainDigest(list[0]!),
     })
   }
 
