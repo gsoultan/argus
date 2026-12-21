@@ -207,6 +207,9 @@ type ControlUpdateView struct {
 	Sessions      ControlUpdateSessions `json:"sessions"`
 	Update        *controlupdate.Status `json:"update"`
 	HelperLate    bool                  `json:"helperLate,omitempty"`
+	// Clock is this control plane's own clock against its reference; nil
+	// when it is not checked (clock_reference: off).
+	Clock *ControlClock `json:"clock,omitempty"`
 }
 
 func (a *API) updateSessions() ControlUpdateSessions {
@@ -230,7 +233,7 @@ func (a *API) updateSessions() ControlUpdateSessions {
 }
 
 func (a *API) controlUpdateView(ctx context.Context) ControlUpdateView {
-	v := ControlUpdateView{Running: a.Version, Sessions: a.updateSessions()}
+	v := ControlUpdateView{Running: a.Version, Sessions: a.updateSessions(), Clock: a.ClockRef.Status()}
 	v.Hostname, _ = os.Hostname()
 	u := a.Updates
 	if u == nil {

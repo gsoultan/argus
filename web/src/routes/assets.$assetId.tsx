@@ -229,7 +229,8 @@ function AssetDetail() {
 
       <PageBody>
         <HostKeyChanged asset={asset} />
-        {tab === 'overview' && <OverviewTab asset={asset} sessions={sessions} onTab={setTab} canFreeSpace={seesUpdates && isConfigured()} />}
+        {tab === 'overview' && <OverviewTab asset={asset} sessions={sessions} onTab={setTab} canFreeSpace={seesUpdates && isConfigured()}
+          clock={seesUpdates && isConfigured() && asset.kind !== 'android' ? { canEdit } : undefined} />}
         {tab === 'metrics' && seesUpdates && (
           <MetricsTab asset={asset} />
         )}

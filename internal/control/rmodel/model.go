@@ -123,6 +123,13 @@ type Agent struct {
 	// an automatic release upgrade's wait counts from (migration 129).
 	ReleaseOffered   *string
 	ReleaseOfferedAt *time.Time
+	// Clock is the server's clock as its agent last reported it;
+	// ClockOffsetMs how far off it was at ClockAt, and ClockVsControl that
+	// the offset is against the control plane's clock only (migration 140).
+	Clock          *storm.JSON
+	ClockOffsetMs  *int64
+	ClockVsControl bool
+	ClockAt        *time.Time
 }
 
 func (m *Agent) Schema(t *storm.Table) {
@@ -142,6 +149,7 @@ func (m *Agent) Schema(t *storm.Table) {
 	t.Col(&m.FirstSeenAt).Default("now()")
 	t.Col(&m.ExecTracing).Default("false")
 	t.Col(&m.ExecReason).Default("''::text")
+	t.Col(&m.ClockVsControl).Default("false")
 	t.Index(storm.Desc(&m.LastSeenAt)).Where("(matched_asset = false) AND (enrollment_state = 'unreviewed'::text)").Named("agents_unreviewed_idx")
 	t.Index(&m.Hostname).Where("exec_tracing").Named("agents_exec_tracing_idx")
 	t.CheckNamed("agents_vpn_check", "((vpn IS NULL) OR (octet_length((vpn)::text) <= 400000))")
@@ -1761,6 +1769,7 @@ func All() []any {
 		&AssetAssignment{},
 		&AssetTeamAssignment{},
 		&AuditEvent{},
+		&ClockSync{},
 		&CloudAccount{},
 		&CloudAccess{},
 		&CloudBudget{},
@@ -2206,6 +2215,40 @@ func (m *LogCleanupRule) Schema(t *storm.Table) {
 	t.CheckNamed("log_cleanup_rules_journal_max_mb_check", "(journal_max_mb >= 256) AND (journal_max_mb <= 1048576)")
 	t.CheckNamed("log_cleanup_rules_active_over_mb_check", "(active_over_mb = 0) OR ((active_over_mb >= 100) AND (active_over_mb <= 1048576))")
 	t.CheckNamed("log_cleanup_rules_active_keep_mb_check", "(active_keep_mb >= 0) AND (active_keep_mb <= 256)")
+}
+
+// ClockSync is table clock_syncs: putting one server's clock right
+// (migration 140).
+type ClockSync struct {
+	ID            [16]byte
+	Hostname      string
+	AssetHostname string
+	State         string
+	Auto          bool
+	Reason        string
+	RequestedBy   string
+	RequestedAt   time.Time
+	DecidedBy     *string
+	DecidedAt     *time.Time
+	SentAt        *time.Time
+	FinishedAt    *time.Time
+	UpdatedAt     time.Time
+	Message       string
+	Commands      storm.JSON
+}
+
+func (m *ClockSync) Schema(t *storm.Table) {
+	t.PrimaryKey(&m.ID)
+	t.Col(&m.ID).Default("gen_random_uuid()")
+	t.Col(&m.Auto).Default("false")
+	t.Col(&m.Reason).Default("''::text")
+	t.Col(&m.RequestedAt).Default("now()")
+	t.Col(&m.UpdatedAt).Default("now()")
+	t.Col(&m.Message).Default("''::text")
+	t.Col(&m.Commands).Default("'[]'::jsonb")
+	t.CheckNamed("clock_syncs_state_check", "state = ANY (ARRAY['awaiting_approval'::text, 'queued'::text, 'running'::text, 'done'::text, 'failed'::text, 'cancelled'::text, 'denied'::text])")
+	t.Index(storm.Lower(&m.Hostname), storm.Desc(&m.RequestedAt)).Named("clock_syncs_host")
+	t.Index(storm.Lower(&m.Hostname)).Unique().Where("state = ANY (ARRAY['awaiting_approval'::text, 'queued'::text, 'running'::text])").Named("clock_syncs_one_active")
 }
 
 // PackageRun is table package_runs: an operating system update run on one

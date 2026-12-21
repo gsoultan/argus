@@ -109,6 +109,12 @@ function Versions({ v, busy }: { v: ControlUpdateView; busy: boolean }) {
           ? <>Could not check for releases: {v.checkFailure}</>
           : v.checkedAt ? <>Checked for releases {relTime(v.checkedAt)}.</> : <>Release checks are off.</>}
       </Text>
+      {v.clock && (
+        <Text size={FS.meta} c={v.clock.off ? 'rose' : 'dimmed'} data-testid="control-clock">
+          {v.clock.words}
+          {v.clock.off && ' Servers are judged against the right time, and Argus puts this server\'s clock right as it does any other\'s.'}
+        </Text>
+      )}
     </SectionCard>
   )
 }

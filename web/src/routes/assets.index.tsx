@@ -28,6 +28,9 @@ import { FS, SP } from '~/theme'
  */
 // Loaded only once there are agents to show, so the first visit to a
 // console with no enrolled servers (and every non-admin) skips its code.
+const ClockFleetCard = lazy(() =>
+  import('~/components/ClockCard').then((m) => ({ default: m.ClockFleetCard })),
+)
 const AgentFleetCard = lazy(() =>
   import('~/components/AgentFleet').then((m) => ({ default: m.AgentFleetCard })),
 )
@@ -104,6 +107,11 @@ function Servers() {
       <PageBody>
         {admin && <WaitingServers />}
         {whole && <Agents canEdit={admin} />}
+        {whole && isConfigured() && (
+          <Suspense fallback={null}>
+            <ClockFleetCard canEdit={admin} />
+          </Suspense>
+        )}
         {whole && isConfigured() && (
           <Suspense fallback={null}>
             <PackageFleetCard canEdit={admin} />

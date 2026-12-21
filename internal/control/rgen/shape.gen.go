@@ -82,6 +82,10 @@ func _assertAgentShape(m m0.Agent) {
 		m.FirewallBeat,
 		m.ReleaseOffered,
 		m.ReleaseOfferedAt,
+		m.Clock,
+		m.ClockOffsetMs,
+		m.ClockVsControl,
+		m.ClockAt,
 	}
 }
 
@@ -454,6 +458,29 @@ func _assertCheckViewerShape(m m0.CheckViewer) {
 		m.CanOperate,
 		m.GrantedBy,
 		m.GrantedAt,
+	}
+}
+
+// _assertClockSyncShape fails to compile if m0.ClockSync gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertClockSyncShape(m m0.ClockSync) {
+	type shape m0.ClockSync
+	_ = shape{
+		m.ID,
+		m.Hostname,
+		m.AssetHostname,
+		m.State,
+		m.Auto,
+		m.Reason,
+		m.RequestedBy,
+		m.RequestedAt,
+		m.DecidedBy,
+		m.DecidedAt,
+		m.SentAt,
+		m.FinishedAt,
+		m.UpdatedAt,
+		m.Message,
+		m.Commands,
 	}
 }
 
