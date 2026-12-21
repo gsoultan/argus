@@ -58,8 +58,35 @@ type ReleaseWatcher struct {
 	mu      sync.Mutex
 	latest  *AgentRelease
 	control *AgentRelease // the newest with control plane packages
+	// checked is when the last check finished, as time.Now gives it: with
+	// its monotonic reading, so how long ago it was does not depend on the
+	// wall clock, which a control plane running hours fast and then put right
+	// moves under it. See checkedAt.
 	checked time.Time
 	failure string
+}
+
+// checkedAt is when the last check finished, placed by how long ago it ran
+// rather than by the wall-clock reading taken then, so a clock put right
+// since does not show it hours in the future. Zero before the first check.
+// Called with mu held.
+func (w *ReleaseWatcher) checkedAt() time.Time {
+	if w.checked.IsZero() {
+		return time.Time{}
+	}
+	now := time.Now()
+	return now.Add(-max(now.Sub(w.checked), 0)).UTC()
+}
+
+// fresh reports whether the last check finished within gap. One stamped in
+// the future is not fresh: that is a clock that was wrong, not a check that
+// just ran.
+func (w *ReleaseWatcher) fresh(gap time.Duration) bool {
+	if w.checked.IsZero() {
+		return false
+	}
+	ago := time.Since(w.checked)
+	return ago >= 0 && ago < gap
 }
 
 // LatestControl is the newest release with control plane packages, for the
@@ -85,10 +112,10 @@ func (w *ReleaseWatcher) Latest() (*AgentRelease, time.Time, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.latest == nil {
-		return nil, w.checked, w.failure
+		return nil, w.checkedAt(), w.failure
 	}
 	r := *w.latest
-	return &r, w.checked, w.failure
+	return &r, w.checkedAt(), w.failure
 }
 
 // Run checks now and then every Every until ctx ends.
@@ -122,7 +149,7 @@ func (w *ReleaseWatcher) Check(ctx context.Context) error {
 	r, c, err := w.fetch(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.checked = time.Now().UTC()
+	w.checked = time.Now()
 	if err != nil {
 		w.failure = err.Error()
 		return err
@@ -147,12 +174,14 @@ const manualCheckGap = 15 * time.Second
 
 // CheckNow is Check for someone who asked from the console: it asks again
 // unless a check finished within manualCheckGap, and concurrent asks share
-// one request. It returns that check's failure, if any.
+// one request. It returns that check's failure, if any. A last check stamped
+// in the future never counts as recent, so a clock that ran fast cannot stop
+// the button from asking.
 func (w *ReleaseWatcher) CheckNow(ctx context.Context) error {
 	w.asking.Lock()
 	defer w.asking.Unlock()
 	w.mu.Lock()
-	recent, failure := !w.checked.IsZero() && time.Since(w.checked) < manualCheckGap, w.failure
+	recent, failure := w.fresh(manualCheckGap), w.failure
 	w.mu.Unlock()
 	if recent {
 		if failure != "" {

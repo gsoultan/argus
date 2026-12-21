@@ -544,7 +544,11 @@ agents whichever is newer: that release or its own version. A release with no
 agent packages (a build that failed) is skipped. If the check fails, for
 example with no internet access, agents are offered the control plane's own
 version. To turn the check off, set `agent_release_check: false` in
-`control.yaml`.
+`control.yaml`. **Check for updates** on the **Global** page asks GitHub at
+once instead of waiting for the next check (a check from the last 15 seconds is
+reused). How long ago a check ran is measured on the control plane's monotonic
+clock, so a wall clock that ran hours fast and was then put right can neither
+stop the button from asking nor show the last check in the future.
 
 A new server added with the console's one-line install gets the same version.
 If the control plane knows of no release, or that release has no package for

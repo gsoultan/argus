@@ -347,3 +347,49 @@ func TestControlUpdateCheckRoute(t *testing.T) {
 		t.Errorf("checks off = %d %s", code, body)
 	}
 }
+
+// A control plane whose clock ran hours fast stamped its last release check
+// in the future. Once the clock was put right, CheckNow measured that stamp
+// against the wall clock, found it "less than manualCheckGap ago" (the
+// difference was negative), and reused it: "Check for updates" asked nothing
+// for hours, the page said "Checked for releases 6h from now", and a release
+// published in between (v1.9.5) stayed invisible until the next six-hourly
+// check.
+func TestReleaseCheckNowAsksWhenTheLastCheckIsInTheFuture(t *testing.T) {
+	var asked atomic.Int32
+	w := &ReleaseWatcher{API: controlReleases(t, "0.9.5", &asked).URL}
+	// What the old Check left: a wall-clock stamp (UTC drops the monotonic
+	// reading) taken while the clock was hours ahead.
+	w.checked = time.Now().UTC().Add(5*time.Hour + 38*time.Minute)
+	w.control = &AgentRelease{Version: "0.9.4"}
+	if err := w.CheckNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("asked %d times with the last check stamped in the future, want 1", n)
+	}
+	if c := w.LatestControl(); c == nil || c.Version != "0.9.5" {
+		t.Fatalf("newest control release %+v, want 0.9.5", c)
+	}
+	if _, at, _ := w.Latest(); at.After(time.Now()) {
+		t.Fatalf("checked at %v, after now: the page would say the check is in the future", at)
+	}
+}
+
+// When the check is reported, it is placed by how long ago it ran (the
+// monotonic clock), not by the wall-clock reading taken then, so a clock put
+// right since does not show it hours in the future or the past.
+func TestReleaseLatestReportsTheCheckByElapsedTime(t *testing.T) {
+	var asked atomic.Int32
+	w := &ReleaseWatcher{API: controlReleases(t, "0.9.5", &asked).URL}
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_, at, _ := w.Latest()
+	if at.Location() != time.UTC {
+		t.Errorf("checked at %v, want UTC", at)
+	}
+	if d := time.Since(at); d < 0 || d > time.Minute {
+		t.Errorf("checked %v ago, want just now", d)
+	}
+}
