@@ -9,6 +9,11 @@ import { COLUMN_SQL, myDialect, msDialect, pgDialect, pickColumns, type IxDialec
 import type { IxChanges } from '~/components/indexes/IndexesPage'
 import type { Collect, RunSteps } from '~/components/DatabaseAdmin'
 import type { IxTable } from '~/lib/indexes/model'
+import type { OwnerIx } from '~/components/indexes/IndexForms'
+import { ownerCreate, ownerDrop } from '~/lib/indexes/owner'
+import { useRunMaint } from '~/lib/maintApi'
+import { notifyOk } from '~/lib/notify'
+import type { Database } from '~/types/domain'
 
 /*
 The Indexes page for Postgres and MySQL: read with ordinary recorded
@@ -19,6 +24,40 @@ mysql.perf for how often each index is read. A fix goes to a query tab.
 export interface SqlIndexesProps extends AdminPanelProps {
   engine: 'postgres' | 'mysql'
   focus?: IxFocus | null
+  /** The database entry, for asking Argus to change an index as the table's owner. */
+  database?: Database
+}
+
+/**
+ * Postgres at DBA: a new index or a drop sent as a maintenance run that
+ * Argus runs as the table's owner (internal/tunnel/maint_index.go), for a
+ * table the DBA's role does not own.
+ */
+export function useOwnerIndexes(database: Database | undefined, level: string, createWaits: boolean): OwnerIx | undefined {
+  const run = useRunMaint()
+  if (!database || database.engine !== 'postgres' || level !== 'dba') return undefined
+  const sent = (state: string, statement: string) => notifyOk(state === 'waiting' ? 'Sent to approvers' : 'Sent to Argus',
+    state === 'waiting'
+      ? `Argus runs it as the table owner once someone else approves it in Approvals. Follow it under Maintenance: ${statement}`
+      : `Argus is running it as the table owner. Follow it under Maintenance: ${statement}`)
+  const send = async (v: Parameters<typeof run.mutateAsync>[0]) => {
+    try {
+      const r = await run.mutateAsync(v)
+      sent(r.state, r.statement)
+      return null
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e)
+    }
+  }
+  return {
+    createWaits,
+    create: async (t, s) => {
+      const o = ownerCreate(t, s)
+      if (!o.options || !o.target) return o.why ?? 'Argus cannot build this index as the owner'
+      return send({ id: database.id, kind: 'pg.create_index', target: o.target, options: o.options })
+    },
+    drop: async (t, i) => send({ id: database.id, kind: 'pg.drop_index', target: ownerDrop(t, i).target }),
+  }
 }
 
 export function useIndexReport<R = IxReport>(read: () => Promise<R>) {
@@ -66,7 +105,9 @@ export function useChanges(engine: 'postgres' | 'mysql' | 'mssql', collect: Coll
 }
 
 export function SqlIndexes(p: SqlIndexesProps) {
-  const changes = useChanges(p.engine, p.collect, p.runSteps, !!p.writesNeedApproval)
+  const base = useChanges(p.engine, p.collect, p.runSteps, !!p.writesNeedApproval)
+  const owner = useOwnerIndexes(p.engine === 'postgres' ? p.database : undefined, p.level, !!p.writesNeedApproval)
+  const changes = base && owner ? { ...base, owner } : base
   const dba = p.level === 'dba'
   const { report, error, busy, asOf, refresh } = useIndexReport(() => p.engine === 'postgres'
     ? readPgIndexes(p.collect)
@@ -75,7 +116,7 @@ export function SqlIndexes(p: SqlIndexesProps) {
     <IndexesPage report={report} error={error} busy={busy} asOf={asOf} onRefresh={() => void refresh()} narrow={p.narrow} onBack={p.onBack}
       focus={p.focus} onOpenFix={p.onOpenSql} fixLabel="Open in Query" changes={changes}
       blurb={p.engine === 'postgres'
-        ? 'Every index in this database, table by table: what it covers, its size, how often it is read, and what to change. Changes run as your role and are recorded.'
+        ? 'Every index in this database, table by table: what it covers, its size, how often it is read, and what to change. Changes run as your role and are recorded; at DBA, Argus can also create or drop one as the table’s owner, after approval.'
         : 'Every index in this database, table by table: its columns, size and, at DBA, how often it is read. Changes run as your user and are recorded.'} />
   )
 }

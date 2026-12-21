@@ -123,6 +123,13 @@ func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 			return out(j.fail("checking", errors.New(why)))
 		}
 	}
+	if g.Kind == tunnel.MaintPGCreateIndex {
+		// How big the index will be is not known before it is built; it
+		// must at least not eat into the disk's reserve.
+		if why := maintRoomFor(maintSize{DataDir: before.DataDir}, g.MinFreeBytes, "building the index"); why != "" {
+			return out(j.fail("checking", errors.New(why)))
+		}
+	}
 
 	// 2. The statement, with the progress view read beside it.
 	j.progress("running", "", -1)
@@ -159,8 +166,9 @@ wait:
 		}
 	}
 
-	// 3. A rebuild that did not finish leaves its copy behind.
-	if g.Kind == tunnel.MaintPGReindex && (!ran.OK || cancelled) {
+	// 3. A rebuild, build or drop that did not finish leaves an invalid
+	// index behind.
+	if maintLeavesInvalid(g.Kind) && (!ran.OK || cancelled) {
 		var dropped []string
 		j.progress("cleaning up", "", -1)
 		if err := helper("maint-cleanup", before.Invalid, &dropped); err == nil {
@@ -175,7 +183,7 @@ wait:
 		return out(tunnel.BackupResult{Stage: "cancelled", Error: "cancelled", ServerVersion: strconv.Itoa(before.VersionNum)})
 	}
 	if !ran.OK {
-		return out(j.fail("running", errors.New(maintError(ran.Error))))
+		return out(j.fail("running", errors.New(maintError(g.Kind, ran.Error))))
 	}
 
 	// 4. What it is after.
@@ -222,11 +230,19 @@ func maintRoomFor(s maintSize, floor int64, what string) string {
 	return ""
 }
 
+// maintLeavesInvalid says a kind that stops part way can leave an invalid
+// index, which the job drops afterwards.
+func maintLeavesInvalid(kind string) bool {
+	return kind == tunnel.MaintPGReindex || kind == tunnel.MaintPGCreateIndex || kind == tunnel.MaintPGDropIndex
+}
+
 // maintError words what Postgres said for the console.
-func maintError(e string) string {
+func maintError(kind, e string) string {
 	switch {
 	case strings.Contains(e, "lock timeout"), strings.Contains(e, "canceling statement due to lock timeout"):
 		return "it waited longer than its lock limit for a lock another session holds, and gave up rather than make every query queue behind it: " + e
+	case kind == tunnel.MaintPGCreateIndex && strings.Contains(e, "could not create unique index"):
+		return "the table already has rows with the same key, so it cannot have a unique index on it; what the build left was dropped: " + e
 	case strings.Contains(e, "could not create unique index"):
 		return "the rebuilt index found duplicate rows, so the table already breaks its unique rule; the old index is still in place: " + e
 	}
@@ -306,6 +322,16 @@ func maintRun(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) err
 			return err
 		}
 	}
+	if g.Kind == tunnel.MaintPGCreateIndex {
+		if err := maintCanCreate(ctx, conn, g.Target); err != nil {
+			return err
+		}
+	}
+	if g.Kind == tunnel.MaintPGDropIndex {
+		if err := maintCanDrop(ctx, conn, g.Target); err != nil {
+			return err
+		}
+	}
 	steps := []string{
 		"SET application_name = " + tunnel.PGLiteral(tunnel.MaintRunTag(g.RunID)),
 		"SET lock_timeout = " + strconv.Itoa(lock),
@@ -336,6 +362,55 @@ func maintStillInvalid(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintT
 	return nil
 }
 
+// maintCanCreate refuses a build Postgres would refuse, or one that would
+// fail late, before it starts, in words that say what to do.
+func maintCanCreate(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget) error {
+	r, err := row(ctx, conn, `SELECT c.relkind::text,
+		(SELECT i.relkind::text || coalesce((SELECT CASE WHEN x.indisvalid THEN 'v' ELSE 'x' END FROM pg_index x WHERE x.indexrelid = i.oid), '')
+		   FROM pg_class i WHERE i.relnamespace = c.relnamespace AND i.relname = $3)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`,
+		t.Schema, t.Table, t.Index)
+	switch {
+	case err != nil:
+		return err
+	case r == nil:
+		return fmt.Errorf("%s.%s is not in this database (dropped or renamed since it was picked?)", t.Schema, t.Table)
+	}
+	switch kind, taken := string(r[0]), string(r[1]); {
+	case kind == "p":
+		return fmt.Errorf("%s.%s is partitioned, and Postgres cannot build an index on a partitioned table without blocking writes; create it on each partition", t.Schema, t.Table)
+	case kind != "r" && kind != "m":
+		return fmt.Errorf("%s.%s is not a table, so it cannot be indexed", t.Schema, t.Table)
+	case r[1] == nil:
+	case taken == "ix":
+		return fmt.Errorf("an invalid index named %s is already there, left by a build that did not finish; drop it first (Drop invalid index), then create this one", t.Index)
+	default:
+		return fmt.Errorf("%s already exists in %s; choose another name", t.Index, t.Schema)
+	}
+	return nil
+}
+
+// maintCanDrop refuses to drop an index that a constraint stands on, or
+// one Postgres cannot drop concurrently.
+func maintCanDrop(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget) error {
+	r, err := row(ctx, conn, `SELECT c.relkind::text,
+		(SELECT string_agg(k.conname, ', ' ORDER BY k.conname) FROM pg_constraint k WHERE k.conindid = c.oid)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`, t.Schema, t.Index)
+	switch {
+	case err != nil:
+		return err
+	case r == nil:
+		return fmt.Errorf("%s is not in this database any more", t)
+	case string(r[0]) == "I":
+		return fmt.Errorf("%s is a partitioned table's index, which Postgres cannot drop without blocking writes", t)
+	case string(r[0]) != "i":
+		return fmt.Errorf("%s is not an index", t)
+	case r[1] != nil:
+		return fmt.Errorf("%s backs the constraint %s; Argus will not drop it from under the constraint. Drop the constraint instead, if you mean to", t, string(r[1]))
+	}
+	return nil
+}
+
 // maintSizeOf measures the target: an index's size, the indexes of a table
 // being rebuilt, a table with its indexes and TOAST, or the database.
 func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) (maintSize, error) {
@@ -353,6 +428,13 @@ func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) 
 	t := g.Target
 	var size [][]byte
 	switch {
+	case g.Kind == tunnel.MaintPGCreateIndex:
+		// The table must be there; the index is not yet, and measures 0
+		// until it is.
+		size, err = row(ctx, conn, `SELECT coalesce((SELECT pg_relation_size(i.oid) FROM pg_class i
+			WHERE i.relnamespace = c.relnamespace AND i.relname = $3 AND i.relkind IN ('i', 'I')), 0)
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'm', 'p')`, t.Schema, t.Table, t.Index)
 	case t.Index != "":
 		size, err = row(ctx, conn, `SELECT pg_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('i', 'I')`, t.Schema, t.Index)
@@ -373,7 +455,7 @@ func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) 
 	}
 	s.Bytes, _ = strconv.ParseInt(string(size[0]), 10, 64)
 	switch g.Kind {
-	case tunnel.MaintPGReindex:
+	case tunnel.MaintPGReindex, tunnel.MaintPGCreateIndex, tunnel.MaintPGDropIndex:
 		s.Invalid, err = maintInvalid(ctx, conn, t)
 	case tunnel.MaintPGAutovacuum:
 		s.Options, err = maintOptions(ctx, conn, t)
@@ -439,14 +521,32 @@ func maintInvalid(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget
 // maintCleanup drops the invalid copies a concurrent rebuild of the target
 // left: invalid, named as REINDEX CONCURRENTLY names its copies, and not
 // among those that were invalid before the run (keep).
+//
+// For a build or a drop of an index it is that index, under its own name:
+// a concurrent build that fails leaves it invalid, and so can a concurrent
+// drop that is stopped after it marked it so. Either way the invalid index
+// serves no query and costs every write, so it goes; the drop was what was
+// approved, and the build is withdrawn.
 func maintCleanup(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint, keep []string) ([]string, error) {
 	now, err := maintInvalid(ctx, conn, g.Target)
 	if err != nil {
 		return nil, err
 	}
+	target := ""
+	if g.Kind == tunnel.MaintPGCreateIndex || g.Kind == tunnel.MaintPGDropIndex {
+		r, err := row(ctx, conn, `SELECT quote_ident($1) || '.' || quote_ident($2)`, g.Target.Schema, g.Target.Index)
+		if err != nil || r == nil {
+			return nil, fmt.Errorf("could not name the index to clean up: %v", err)
+		}
+		target = string(r[0])
+	}
 	dropped := []string{}
 	for _, name := range now {
-		if slices.Contains(keep, name) || !isConcurrentCopy(name) {
+		ours := isConcurrentCopy(name)
+		if target != "" {
+			ours = name == target
+		}
+		if slices.Contains(keep, name) || !ours {
 			continue
 		}
 		// Like the rebuild, a concurrent drop waits for older transactions

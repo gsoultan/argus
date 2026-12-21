@@ -6,7 +6,7 @@ import {
 import {
   IconAlertTriangle, IconArrowLeft, IconCircleCheck, IconCode, IconDots, IconInfoCircle, IconPlus, IconRefresh, IconSearch,
 } from '@tabler/icons-react'
-import { DropReview, IndexForm, RenameForm, Review, type RunIx } from '~/components/indexes/IndexForms'
+import { DropReview, IndexForm, RenameForm, Review, type OwnerIx, type RunIx } from '~/components/indexes/IndexForms'
 import { dropRefusal, specOf, type IxAction, type IxDialect, type IxSpec, type PickColumn } from '~/lib/indexes/statements'
 import { FS, INK, SP } from '~/theme'
 import { PanelFrame } from '~/components/DatabaseAdmin'
@@ -33,6 +33,8 @@ export interface IxChanges {
   loadColumns?: (t: IxTable) => Promise<PickColumn[] | string>
   run: RunIx
   needsApproval: boolean
+  /** Postgres at DBA: Argus can make a new index or a drop as the table's owner. */
+  owner?: OwnerIx
 }
 
 type Dialog =
@@ -163,7 +165,7 @@ export function IndexesPage(p: IndexesPageProps) {
       onBackToList={narrow ? () => setListOnPhone(true) : undefined} open={setDialog} />
   ) : null
   const ch = p.changes
-  const common = ch ? { dialect: ch.dialect, needsApproval: ch.needsApproval, onRun: ch.run, onDone: done, onClose: () => setDialog(null), onOpenFix: p.onOpenFix, fixLabel: p.fixLabel, narrow } : null
+  const common = ch ? { dialect: ch.dialect, needsApproval: ch.needsApproval, onRun: ch.run, onDone: done, onClose: () => setDialog(null), onOpenFix: p.onOpenFix, fixLabel: p.fixLabel, narrow, owner: ch.owner } : null
   const dialogs = ch && common && dialog ? (
     dialog.kind === 'new' ? <IndexForm {...common} t={dialog.t} initial={dialog.initial} loadColumns={ch.loadColumns} />
     : dialog.kind === 'edit' ? <IndexForm {...common} t={dialog.t} editing={dialog.i} loadColumns={ch.loadColumns} />

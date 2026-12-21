@@ -218,7 +218,7 @@ func TestMaintCancelledRebuildStopsAndCleansUp(t *testing.T) {
 }
 
 func TestMaintErrorExplainsALockTimeout(t *testing.T) {
-	if got := maintError("canceling statement due to lock timeout"); !strings.Contains(got, "lock limit") {
+	if got := maintError(tunnel.MaintPGVacuumFull, "canceling statement due to lock timeout"); !strings.Contains(got, "lock limit") {
 		t.Fatalf("a lock timeout is not explained: %s", got)
 	}
 }

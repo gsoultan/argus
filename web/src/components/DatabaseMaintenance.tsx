@@ -12,7 +12,7 @@ import { absTime, bytes, relTime } from '~/components/primitives'
 import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  AUTOVACUUM_OPTIONS, KIND_WORDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
+  AUTOVACUUM_OPTIONS, KIND_WORDS, OWNER_INDEX_KINDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
   maintenanceQuery, chOptions, msOptions, myOptions, rdOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
   useCancelMaint, useDeletePlan, useRunMaint, useSavePlan, useSurveyMaint, windowWords,
   type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintPlan, type MaintPlanSpec, type MaintRun, type MaintTarget, type MaintView,
@@ -137,7 +137,7 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
         </Tabs>
       )}
       {asked && data && (
-        <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds} seed={formSeed} refusal={refusal}
+        <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds.filter((x) => !OWNER_INDEX_KINDS.includes(x.kind))} seed={formSeed} refusal={refusal}
           nextWindow={data.nextWindow} server={data.server} onClose={close}
           onStarted={started} />
       )}
@@ -806,6 +806,7 @@ function approvalWhy(weight: MaintKind['weight'], kind: MaintKindName, dbname: s
   if (weight === 'locks') return 'it locks a table, which always waits for someone else'
   if (weight === 'drops') return 'it drops an index, which always waits for someone else'
   if (kind === 'pg.autovacuum') return `${dbname} is a database whose changes wait for someone else, and this changes a table’s settings`
+  if (kind === 'pg.create_index') return `${dbname} is a database whose changes wait for someone else, and this adds an index`
   return `${dbname} is a database whose changes wait for someone else, and this is heavy work on it`
 }
 
@@ -904,13 +905,17 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
         {r.state === 'done' && r.stage !== 'paused' && <Text size={FS.meta} c={INK.verified}>Finished {r.finishedAt ? relTime(r.finishedAt) : ''}{saved ? ` · ${saved}` : ''}.</Text>}
         {r.error && r.state !== 'done' && <Text size={FS.meta} c={r.state === 'failed' || r.state === 'denied' ? INK.denied : 'dimmed'}>{r.error}</Text>}
         {r.cleanedUp.length > 0 && (
-          <Text size={FS.meta}>Dropped what the stopped rebuild left: <Text span ff="monospace" size={FS.meta}>{r.cleanedUp.join(', ')}</Text>.</Text>
+          <Text size={FS.meta}>
+            {r.kind === 'pg.create_index' ? 'Dropped the invalid index the unfinished build left: ' : r.kind === 'pg.drop_index' ? 'Finished dropping the index the stopped drop had left invalid: ' : 'Dropped what the stopped rebuild left: '}
+            <Text span ff="monospace" size={FS.meta}>{r.cleanedUp.join(', ')}</Text>.
+          </Text>
         )}
         {r.cleanupError && <Text size={FS.meta} c={INK.denied}>Could not drop what it left: {r.cleanupError}</Text>}
         <Stack gap={2}>
           <Text size={FS.micro} c="dimmed">{r.planId || r.requestedBy.startsWith('plan ') ? 'Started by' : 'Asked by'} {r.requestedBy} · {relTime(r.createdAt)}</Text>
           {r.windowEnd && r.state !== 'scheduled' && <Text size={FS.micro} c="dimmed">In the window that closed or closes {relTime(r.windowEnd)}</Text>}
-          {r.decidedBy && <Text size={FS.micro} c="dimmed">Decided by {r.decidedBy}</Text>}
+          {r.decidedBy && <Text size={FS.micro} c="dimmed">{r.state === 'denied' ? 'Denied' : 'Approved'} by {r.decidedBy}</Text>}
+          {OWNER_INDEX_KINDS.includes(r.kind) && <Text size={FS.micro} c="dimmed">Run by Argus as the server’s admin account, not as {r.requestedBy}’s role</Text>}
           {r.cancelledBy && <Text size={FS.micro} c="dimmed">Cancelled by {r.cancelledBy}</Text>}
           {r.startedAt && <Text size={FS.micro} c="dimmed">Started {relTime(r.startedAt)}{r.finishedAt ? ` · ended ${relTime(r.finishedAt)}` : ''}</Text>}
           <Text size={FS.micro} c="dimmed">Each step is in the audit log under db.maint.</Text>

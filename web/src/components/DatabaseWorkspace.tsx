@@ -1732,7 +1732,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
             onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />
         )}
         {view === 'query' && panel === 'indexes' && (dialect === 'postgres' || dialect === 'mysql') && (
-          <SqlIndexes {...adminProps} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} focus={ixFocus} />
+          <SqlIndexes {...adminProps} engine={dialect === 'mysql' ? 'mysql' : 'postgres'} focus={ixFocus} database={database} />
         )}
         {view === 'query' && panel === 'partitions' && <SqlPartitions {...adminProps} engine={dialect} statementLimitS={database.policy?.statementTimeoutS} />}
         {view === 'query' && dialect === 'mssql' && panel in MSSQL_PANELS && (() => {
