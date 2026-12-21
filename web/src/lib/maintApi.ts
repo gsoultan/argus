@@ -22,7 +22,7 @@ import { get, isConfigured, post, send } from '~/lib/live'
 import type { DBEngine, DBLabel } from '~/types/domain'
 
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
-  | 'pg.create_index' | 'pg.drop_index'
+  | 'pg.create_index' | 'pg.drop_index' | 'pg.as_owner'
   | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
   | 'my.analyze' | 'my.histogram' | 'my.optimize' | 'my.rebuild_offline' | 'my.check'
   | 'mo.validate' | 'mo.plan_cache_clear' | 'mo.compact' | 'mo.compact_primary' | 'mo.rebuild_index'
@@ -31,7 +31,12 @@ export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reind
 export type MaintWeight = 'light' | 'heavy' | 'locks' | 'drops'
 export type MaintState = 'waiting' | 'scheduled' | 'queued' | 'running' | 'cancelling' | 'done' | 'failed' | 'cancelled' | 'denied' | 'interrupted' | 'skipped'
 
-export interface MaintTarget { schema?: string; table?: string; index?: string }
+export interface MaintTarget {
+  schema?: string; table?: string; index?: string
+  /** For pg.as_owner: what the statement runs as the owner of, a relation (schema and table), a schema, or a role. */
+  object?: 'relation' | 'schema' | 'role'
+  role?: string
+}
 
 /** What the agent last saw the statement doing, from the engine's progress views. */
 export interface MaintProgress {
@@ -73,6 +78,8 @@ export interface MaintRun {
   planVersion?: number
   windowStart?: string
   windowEnd?: string
+  /** For pg.as_owner: the owner the statement ran as. */
+  ranAs?: string
   createdAt: string
   startedAt?: string
   finishedAt?: string
@@ -162,6 +169,9 @@ export interface MaintView {
   planRules?: PlanRule[]
 }
 
+/** A run read back without making it (check: true). */
+export interface MaintCheck { statement: string; target: MaintTarget; weight: MaintWeight; waits: boolean }
+
 const maintPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}/maintenance`
 
 /** The calls; an object so tests can stub one. */
@@ -174,6 +184,9 @@ export const maintCalls = {
     send<MaintPlan>('PUT', `${maintPath(id)}/plans/${encodeURIComponent(plan)}`, spec),
   deletePlan: (id: string, plan: string): Promise<unknown> => send('DELETE', `${maintPath(id)}/plans/${encodeURIComponent(plan)}`),
   survey: (id: string): Promise<{ surveying: boolean }> => post(`${maintPath(id)}/survey`, {}),
+  /** Reads a run back without making it: the statement, its target and whether it would wait. */
+  check: (id: string, input: { kind: MaintKindName; target?: MaintTarget; options?: Record<string, string> }): Promise<MaintCheck> =>
+    post<MaintCheck>(`${maintPath(id)}/runs`, { ...input, check: true }),
   cancel: (id: string, run: string): Promise<MaintRun> =>
     post<MaintRun>(`${maintPath(id)}/runs/${encodeURIComponent(run)}/cancel`, {}),
 }
@@ -299,6 +312,7 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'pg.vacuum_full': { label: 'VACUUM FULL', what: 'Rewrites the table and its indexes into new files and gives the empty space back to the disk. Nobody can read or write the table while it runs, and it needs room for the copy.', target: 'one-table' },
   'pg.drop_invalid': { label: 'Drop invalid index', what: 'Drops an index Postgres marks invalid (DROP INDEX CONCURRENTLY): one a failed or cancelled build left, which costs every write and serves no read. Argus checks it is still invalid first.', target: 'index' },
   'pg.create_index': { label: 'Create index as the owner', what: 'Builds a new index CONCURRENTLY as the server’s admin account, so it works on a table your role does not own. Reads and writes go on; a build that fails or is cancelled is dropped again.', target: 'one-table' },
+  'pg.as_owner': { label: 'Run as the owner', what: 'Runs one statement only an object’s owner may run (ALTER TABLE, COMMENT, GRANT, a policy or trigger, ALTER ROLE … SET) as that owner, after someone else approves it. Asked for from a query tab, where Postgres refused it.', target: 'none' },
   'pg.drop_index': { label: 'Drop index as the owner', what: 'Drops an index CONCURRENTLY as the server’s admin account, so it works on a table your role does not own. Refused for an index a constraint stands on.', target: 'index' },
   'pg.autovacuum': { label: 'Autovacuum settings', what: 'Sets how soon autovacuum visits one table (ALTER TABLE … SET). Takes a brief lock; the run keeps the old settings so it can be undone.', target: 'one-table' },
   'ms.stats': { label: 'Update statistics', what: 'Refreshes the statistics SQL Server chooses plans from, for a table or one of its statistics. Reads a sample unless told to read every row; blocks nothing.', target: 'ms-table' },
@@ -335,6 +349,21 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
  * the Indexes page, which has the column picker, rather than from Run.
  */
 export const OWNER_INDEX_KINDS: MaintKindName[] = ['pg.create_index', 'pg.drop_index']
+
+/** Every kind Argus runs as someone else's role; none is offered under Run. */
+export const OWNER_KINDS: MaintKindName[] = [...OWNER_INDEX_KINDS, 'pg.as_owner']
+
+/** What a pg.as_owner run acts as the owner of, as a person reads it. */
+export function ownerOf(t: MaintTarget): string {
+  if (t.object === 'role') return `role ${t.role ?? ''}`
+  if (t.object === 'schema') return `schema ${t.schema ?? ''}`
+  return `${t.schema ?? 'public'}.${t.table ?? ''}`
+}
+
+/** Who a pg.as_owner run acts as: "the owner of public.orders", or for ALTER ROLE … SET "the role app itself". */
+export function actsAs(t: MaintTarget): string {
+  return t.object === 'role' ? `the role ${t.role ?? ''} itself` : `the owner of ${ownerOf(t)}`
+}
 
 /** The engine a kind is for, as the control plane names it. */
 export const kindEngine = (k: MaintKindName) =>

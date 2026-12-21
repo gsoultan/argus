@@ -73,6 +73,7 @@ const (
 // them.
 var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGReindex,
 	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid, MaintPGCreateIndex, MaintPGDropIndex,
+	MaintPGAsOwner,
 	MaintMSStats, MaintMSReorganize, MaintMSRebuild, MaintMSResume, MaintMSAbort, MaintMSCheckDB,
 	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline,
 	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline,
@@ -93,6 +94,13 @@ func MaintWeight(kind string) string {
 		return MaintHeavy
 	case MaintPGDropIndex:
 		return MaintDrops
+	case MaintPGAsOwner:
+		// Most of what only an owner may do (ALTER TABLE, a trigger, a
+		// policy) takes a lock that holds up the table's readers while it
+		// waits; the lock timeout keeps that short. Like everything that
+		// locks a table, and since Argus acts as someone else's role, it
+		// waits for someone else to approve it everywhere.
+		return MaintLocks
 	case MaintPGAutovacuum:
 		// A settings change: one brief lock, but it changes how the table
 		// is looked after, so the control plane asks for approval where
@@ -121,7 +129,9 @@ func MaintWeight(kind string) string {
 // MaintIsChange says a kind changes the database's definition rather than
 // only working on its data, so it waits for approval wherever changes do,
 // whatever its weight.
-func MaintIsChange(kind string) bool { return kind == MaintPGAutovacuum || kind == MaintPGCreateIndex }
+func MaintIsChange(kind string) bool {
+	return kind == MaintPGAutovacuum || kind == MaintPGCreateIndex
+}
 
 // MaintAutovacuumOptions are the table settings a pg.autovacuum run may
 // set, each with its range. A value of "" resets the setting to the
@@ -167,11 +177,20 @@ type MaintTarget struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table,omitempty"`
 	Index  string `json:"index,omitempty"`
+	// Object is, for a pg.as_owner run, what it acts as the owner of:
+	// OwnerOfRelation (Schema and Table), OwnerOfSchema (Schema) or
+	// OwnerOfRole (Role). Other kinds leave it and Role empty.
+	Object string `json:"object,omitempty"`
+	Role   string `json:"role,omitempty"`
 }
 
 // String is the target as a person reads it.
 func (t MaintTarget) String() string {
 	switch {
+	case t.Object == OwnerOfRole:
+		return "role " + t.Role
+	case t.Object == OwnerOfSchema:
+		return "schema " + t.Schema
 	case t.Index != "" && t.Table != "":
 		return t.Schema + "." + t.Table + " (" + t.Index + ")"
 	case t.Index != "":
@@ -278,6 +297,12 @@ func MaintText(kind string, t MaintTarget, opts map[string]string) (string, erro
 	case EnginePostgres:
 		if kind == MaintPGCreateIndex || kind == MaintPGDropIndex {
 			return pgIndexText(kind, t, opts)
+		}
+		if kind == MaintPGAsOwner {
+			return pgOwnerText(t, opts)
+		}
+		if t.Object != "" || t.Role != "" {
+			return "", fmt.Errorf("%s names no owner's object", kind)
 		}
 		if len(opts) > 0 && kind != MaintPGAutovacuum {
 			return "", fmt.Errorf("%s takes no options", kind)
@@ -463,4 +488,6 @@ type MaintResult struct {
 	// Paused says a resumable SQL Server rebuild was paused rather than
 	// stopped: what it built is kept, and ms.resume carries on from there.
 	Paused bool `json:"paused,omitempty"`
+	// RanAs is, for pg.as_owner, the owner the statement ran as.
+	RanAs string `json:"ranAs,omitempty"`
 }

@@ -133,3 +133,111 @@ func TestMaintIndexChangesWaitForApprovalAndNameBothPeople(t *testing.T) {
 		t.Fatalf("an old agent's refusal: %q", failed.Error)
 	}
 }
+
+// A statement only an owner may run is proposed as typed. The control
+// plane reads whose it is from the statement itself, whatever target the
+// request names, waits for approval where changes do, and records who it
+// ran as beside who asked and who approved.
+func TestMaintAsOwnerReadsItsTargetFromTheStatement(t *testing.T) {
+	a, s, h, admin := enrollAPI(t)
+	ctx := context.Background()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	a.Tunnels = &TunnelHub{GrantKey: key}
+	f := &maintAgent{t: t, pub: pub}
+	a.openAgent = f.open
+	approver, _ := newAccount(t, s, "approver")
+	a.UserTokens["approver-token"] = approver
+	asset, _ := enrolledAsset(t, s, h)
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_credentials SET tunnel_seen_at = now() WHERE lower(hostname) = lower($1)`, asset.Hostname); err != nil {
+		t.Fatal(err)
+	}
+	db, err := s.CreateDatabase(ctx, Database{AssetID: asset.ID, Engine: "postgres", Host: "/var/run/postgresql",
+		Port: 5432, Name: "shop", Label: "production"}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/databases/" + db.ID + "/maintenance/runs"
+
+	for _, bad := range []string{
+		`{"kind":"pg.as_owner","options":{"sql":"ALTER TABLE orders ADD note text; DROP TABLE orders"}}`,
+		`{"kind":"pg.as_owner","options":{"sql":"UPDATE orders SET total = 0"}}`,
+		`{"kind":"pg.as_owner","options":{"sql":"ALTER TABLE orders ADD note text","extra":"1"}}`,
+	} {
+		if w := do(t, h, http.MethodPost, base, "admin-token", bad); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s, want refused", bad, w.Code, w.Body)
+		}
+	}
+
+	// A check reads back what would run, as whose owner, and that it
+	// would wait, and makes nothing.
+	cw := do(t, h, http.MethodPost, base, "admin-token", `{"kind":"pg.as_owner","check":true,"options":{"sql":"GRANT USAGE ON SCHEMA shop TO reporting"}}`)
+	var check struct {
+		Statement string             `json:"statement"`
+		Target    tunnel.MaintTarget `json:"target"`
+		Waits     bool               `json:"waits"`
+	}
+	_ = json.Unmarshal(cw.Body.Bytes(), &check)
+	if cw.Code != http.StatusOK || check.Target != (tunnel.MaintTarget{Object: tunnel.OwnerOfSchema, Schema: "shop"}) || !check.Waits ||
+		check.Statement != "GRANT USAGE ON SCHEMA shop TO reporting" {
+		t.Fatalf("check: %d %s", cw.Code, cw.Body)
+	}
+	if runs, _ := s.MaintRuns(ctx, db.ID, nil, 10); len(runs) != 0 {
+		t.Fatalf("a check made a run: %+v", runs)
+	}
+
+	// The request names a role to act as; the statement is on a table, and
+	// the table's owner is who it runs as.
+	body := `{"kind":"pg.as_owner","target":{"schema":"shop","object":"role","role":"postgres"},` +
+		`"options":{"sql":"ALTER TABLE orders ADD COLUMN note text;"},"reason":"notes on orders"}`
+	w := do(t, h, http.MethodPost, base, "admin-token", body)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	var run MaintRun
+	_ = json.Unmarshal(w.Body.Bytes(), &run)
+	wantTarget := tunnel.MaintTarget{Object: tunnel.OwnerOfRelation, Schema: "shop", Table: "orders"}
+	if run.State != "waiting" || run.RequestID == nil || run.Target != wantTarget || run.Statement != "ALTER TABLE orders ADD COLUMN note text" {
+		t.Fatalf("a production change as the owner: %+v", run)
+	}
+	req, _, err := s.Request(ctx, *run.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req.Justification, "(run by Argus as the owner of shop.orders)") || !strings.Contains(req.Justification, "notes on orders") {
+		t.Fatalf("the approver reads %q", req.Justification)
+	}
+	if len(f.seen()) != 0 {
+		t.Fatalf("something ran before it was approved: %v", f.seen())
+	}
+	if w := do(t, h, http.MethodPost, "/api/v1/requests/"+*run.RequestID+"/decision", "approver-token", `{"decision":"approved"}`); w.Code != http.StatusOK {
+		t.Fatalf("decide: %d %s", w.Code, w.Body)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r, err := s.MaintRun(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.State == "done" {
+			if r.RanAs != "shop_app" {
+				t.Fatalf("the record of how it ended: %+v", r)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run stayed %s (%s)", r.State, r.Error)
+		}
+	}
+	events, err := s.AuditEvents(ctx, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := false
+	for _, ev := range events {
+		if ev.Action == "db.maint_done" && strings.Contains(ev.Detail, "Ran as shop_app, the owner of shop.orders. Asked by "+admin+", approved by "+approver+".") {
+			ended = true
+		}
+	}
+	if !ended {
+		t.Fatal("the audit record of the run does not say who it ran as, who asked and who approved")
+	}
+}

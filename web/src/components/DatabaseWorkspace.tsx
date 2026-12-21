@@ -1800,6 +1800,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
               <ResultsGrid result={result} narrow={narrow} collect={collect}
                 level={level} canAsk={Boolean(access.approvable || onAskForAccess)}
                 admin={dialect === 'postgres' && level === 'dba' ? admin : undefined}
+                databaseId={dialect === 'postgres' && level === 'dba' ? database.id : undefined}
                 onAddToQuery={(text, params) => { const k = openTab({ sql: text, params }); if (k) setView('query') }}
                 edit={level && level !== 'read' ? { allowed: true, busy: running !== null, inTransaction: txOpen.current, cut: result?.cut, save: saveEdits } : undefined}
                 onRows={(rows) => setResults((prev) => {
