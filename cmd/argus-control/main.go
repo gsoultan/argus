@@ -94,6 +94,12 @@ type config struct {
 	// newest release, to offer agents a version newer than its own. On
 	// unless set to false.
 	AgentReleaseCheck *bool `yaml:"agent_release_check,omitempty"`
+	// ClockReference is a URL the control plane asks, every half hour, for
+	// the time (its Date header), to know whether its own clock is right
+	// and so judge every server's clock against the right time. Empty is
+	// the GitHub API; "off" asks nothing, and servers are then set against
+	// this control plane's clock only, which is never acted on alone.
+	ClockReference string `yaml:"clock_reference,omitempty"`
 	// AgentReleasesAPI is where that list of releases is read, in the shape
 	// GitHub's releases API answers. Empty is the project's GitHub releases,
 	// and is not asked when agent_releases_url names a mirror: set this as
@@ -638,6 +644,10 @@ func serve(sig context.Context, loc configLocation) (retErr error) {
 		(cfg.AgentReleasesURL == "" || cfg.AgentReleasesAPI != "") {
 		api.Releases = &control.ReleaseWatcher{API: cfg.AgentReleasesAPI, Log: log}
 		go api.Releases.Run(ctx)
+	}
+	if ref := strings.TrimSpace(cfg.ClockReference); ref != "off" {
+		api.ClockRef = &control.ClockReference{URL: ref, Log: log}
+		go api.ClockRef.Run(ctx)
 	}
 	api.Backups = &control.ControlBackups{StateDir: filepath.Join(loc.dataDir(), "backup")}
 	api.Updates = &control.ControlUpdater{

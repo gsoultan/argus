@@ -186,6 +186,11 @@ type API struct {
 	// Releases finds the newest agent release, so the console can offer a
 	// version newer than its own. Nil offers only Version.
 	Releases *ReleaseWatcher
+	// ClockRef sets this control plane's own clock against a reference on
+	// the internet, so a server's clock is judged against the right time
+	// whichever clock is wrong (clocks.go). nil sets servers against this
+	// control plane's clock only, and never acts on that alone.
+	ClockRef *ClockReference
 	// Updates is this control plane updating itself from the console; nil
 	// says it is not set up. See control_update.go.
 	Updates *ControlUpdater
@@ -558,6 +563,7 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	a.registerSoftwareRoutes(mux)
 	a.registerLogonsRoutes(mux)
 	a.registerHostnameRoutes(mux)
+	a.registerClockRoutes(mux)
 	a.registerConnectRuleRoutes(mux)
 	a.registerUpdatesWaitingRoutes(mux)
 	a.registerResourcesRoutes(mux)
@@ -1159,6 +1165,7 @@ func (a *API) postSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) postHeartbeat(w http.ResponseWriter, r *http.Request) {
+	received := time.Now()
 	var in struct {
 		Hostname       string `json:"hostname"`
 		Version        string `json:"version"`
@@ -1208,6 +1215,9 @@ func (a *API) postHeartbeat(w http.ResponseWriter, r *http.Request) {
 		// it reported and no longer has is ended at once. Absent from an
 		// agent older than it.
 		Recording *AgentRecording `json:"recording"`
+		// Clock is the server's clock and how it is kept. Absent from an
+		// agent older than clock beats.
+		Clock *tunnel.ClockBeat `json:"clock"`
 	}
 	if err := decodeReport(r, &in, a.log, "report/heartbeat"); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1347,6 +1357,11 @@ func (a *API) postHeartbeat(w http.ResponseWriter, r *http.Request) {
 		// The server's own firewall, likewise.
 		if o := a.heartbeatFirewall(r.Context(), in.Hostname, in.Firewall); o != nil {
 			reply["firewall"] = o
+		}
+		// The server's clock, likewise.
+		if o := a.heartbeatClock(r.Context(), in.Hostname, in.Clock,
+			r.Header.Get(tunnel.AgentTimeHeader), received); o != nil {
+			reply["clock"] = o
 		}
 	}
 	if errors.Is(err, ErrAgentUnmatched) {

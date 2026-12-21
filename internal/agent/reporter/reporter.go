@@ -185,6 +185,9 @@ type HeartbeatReply struct {
 	// firewall, and whether a person kept one. Absent from a control plane
 	// older than firewall changes: the agent then changes nothing.
 	Firewall json.RawMessage `json:"firewall"`
+	// Clock is a sync of the server's clock the console asks for. Absent
+	// from a control plane older than clock syncs: the clock is left alone.
+	Clock json.RawMessage `json:"clock"`
 	// KeepRecordingsHours is how long the console wants this host to keep a
 	// recording once the control plane has stored it; 0 is for ever. Nil from
 	// a control plane older than the setting: the agent keeps its own default.
@@ -480,6 +483,11 @@ func (c *Client) sendRaw(ctx context.Context, path string, body []byte) ([]byte,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	// This host's clock as the heartbeat leaves, for the control plane to
+	// set against its own. Only here, on a heartbeat sent live: one
+	// replayed from the spool carries an old body and no such header, so
+	// it is never read as a clock that is behind.
+	req.Header.Set(tunnel.AgentTimeHeader, time.Now().UTC().Format(time.RFC3339Nano))
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, nil, err

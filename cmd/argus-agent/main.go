@@ -180,6 +180,11 @@ func main() {
 		// planned or changed from the console, with /etc/hosts and
 		// cloud-init kept in step. See internal/agent/hostname.go.
 		os.Exit(agent.RunHostname(os.Stdin, os.Stdout))
+	case "clock-sync":
+		// Run by the daemon outside its sandbox (ProtectClock): turns
+		// network time on and steps the clock from the time servers. See
+		// internal/agent/clock.go.
+		os.Exit(agent.RunClockSync(os.Stdin, os.Stdout))
 	case "firewall-read":
 		// Run by the daemon outside its sandbox: the whole firewall, read
 		// only, for the server page's Firewall tab.
@@ -397,6 +402,7 @@ func runDaemon(args []string) int {
 	wgnets.Avoid = agent.ControlAddrs(*controlURL)
 	// The server's own firewall: the same, from the same binary.
 	hostfw := agent.NewHostFirewalls(*stateDir, exe, log)
+	clocks := agent.NewClocks(exe, log)
 	hostfw.Always = agent.FirewallAlways(agent.ControlAddrs(*controlURL))
 	updater.Marker = agent.UpdateMarkerPath(*socket)
 	var (
@@ -896,6 +902,7 @@ func runDaemon(args []string) int {
 		spaceBeat := space.Beat()
 		wgBeat := wgnets.Beat()
 		fwBeat := hostfw.Beat()
+		clockBeat := clocks.Beat()
 		reply, ok := rep.HeartbeatWithReply(ctx, map[string]any{
 			"hostname":        hostname,
 			"version":         version,
@@ -919,6 +926,9 @@ func runDaemon(args []string) int {
 			"space":             spaceBeat,
 			"wgnet":             wgBeat,
 			"firewall":          fwBeat,
+			// The server's clock and how it is kept, set against the
+			// control plane's own on arrival.
+			"clock": clockBeat,
 			// Every session recorded here now, so the console ends one
 			// this agent reported and no longer has.
 			"recording": col.Recording(),
@@ -1056,6 +1066,16 @@ func runDaemon(args []string) int {
 				}
 			}
 			hostfw.Handle(ctx, fwOrders)
+			clocks.Delivered(clockBeat)
+			var clockOrders *tunnel.ClockOrders
+			if len(reply.Clock) > 0 && string(reply.Clock) != "null" {
+				clockOrders = &tunnel.ClockOrders{}
+				if err := json.Unmarshal(reply.Clock, clockOrders); err != nil {
+					log.Error("clock: cannot read the console's orders", "error", err)
+					clockOrders = nil
+				}
+			}
+			clocks.Handle(ctx, clockOrders)
 		}
 		// An update is acted on only when the reply arrived: silence from
 		// the control plane neither starts one nor takes one back.

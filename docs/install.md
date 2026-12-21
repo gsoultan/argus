@@ -637,6 +637,60 @@ ends when the agent restarts; reconnect once the server shows connected again.
 SSH logins stay connected, and logins that arrive during the restart wait a
 few seconds for it rather than being refused.
 
+### Server clocks
+
+Argus checks every server's clock, the control plane's own server included,
+and puts a wrong one right. A clock hours off breaks more than timestamps: a
+control plane whose clock ran fast once signed heartbeat replies its agents
+then refused, and stamped a release check in the future that hid a new
+release.
+
+**How it is checked.** Every heartbeat carries the server's time and what the
+operating system says about keeping it: whether network time is on, whether
+the clock is synchronised, and which service keeps it (chrony,
+systemd-timesyncd, ntpd, Windows Time, macOS's timed). The control plane sets
+that time against its own, and every half hour sets its own against the `Date`
+that `clock_reference` answers with (the GitHub API unless set). A server's
+offset is therefore against the right time, whichever of the two clocks is
+wrong. With `clock_reference: off`, or when the reference cannot be reached,
+servers are set against the control plane's clock only. A difference is shown
+but never acted on alone, because the control plane's clock may be the wrong
+one. A heartbeat replayed from an agent's spool after an outage is not read as
+a clock that is behind.
+
+**What is shown.** **Servers** gets a **Clocks** card whenever a clock is
+wrong or a sync is waiting. Each server's **Overview** shows its clock, and
+**Global** says whether the control plane's own clock agrees with the
+reference.
+
+**How it is put right.** A sync turns on the server's network time service
+and steps the clock from the time servers it is already configured with:
+
+- Linux: `timedatectl set-ntp true`, then `chronyc makestep` where chrony
+  keeps time, or a restart of systemd-timesyncd. It runs as `argus-agent
+  clock-sync` in a unit of its own, since the agent's sandbox keeps it away
+  from the clock. A server with no time service is told to install chrony.
+- Windows: the Windows Time service is set to start automatically and
+  started, then `w32tm /resync /force`. A server with no time source is
+  pointed at `time.windows.com`.
+- macOS: `systemsetup -setusingnetworktime on`, then `sntp -sS` against its
+  time server.
+
+A sync never sets the time Argus thinks it is, so one asked for by mistake
+leaves a correct clock as it was.
+
+Argus asks for a sync on its own when network time is off, when the clock is
+not synchronised, or when it is more than 30 seconds from the right time. It
+does this at most once a day per server. An admin or owner can ask at any time
+with **Put it right** or **Sync now**. Both follow the approval policy for
+**Growing disks, cleaning logs, fixing clocks**: a Production server's sync
+waits for an admin to approve it. A sync Argus asks for itself was asked by
+nobody, so it goes straight through only where the policy lets anyone act. Every
+request, approval, denial and result is in the audit log
+(`server.clock_sync_requested`, `server.clock_sync_approved`,
+`server.clock_sync_denied`, `server.clock_synced`,
+`server.clock_sync_failed`).
+
 ### Android devices
 
 An Android device is managed by the Argus app on it, not by a package: the

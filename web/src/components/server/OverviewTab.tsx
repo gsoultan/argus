@@ -12,6 +12,7 @@ import { HostKeyUnpinned } from '~/components/server/hostKey'
 import { LoginAccounts } from '~/components/server/layout'
 import { SystemCard, systemQuery } from '~/components/server/SystemCard'
 import { CloudCard } from '~/components/server/CloudCard'
+import { ServerClockCard } from '~/components/ClockCard'
 import { SuggestionBanner } from '~/components/cloud/Suggestion'
 import type { ServerTab } from '~/components/server/tabs'
 import { directSshLabel } from '~/lib/directSsh'
@@ -25,13 +26,15 @@ const WEEK = 7 * 24 * 60 * 60 * 1000
  * Whether this server is all right, at a glance: four facts, what the
  * machine is and how busy it is, the last few sessions and the essentials. Each tile opens the tab that owns its detail.
  */
-export function OverviewTab({ asset, sessions, onTab, canFreeSpace = false }: {
+export function OverviewTab({ asset, sessions, onTab, canFreeSpace = false, clock }: {
   asset: Asset
   /** This server's sessions, newest first; undefined while loading. */
   sessions: Session[] | undefined
   onTab: (t: ServerTab) => void
   /** Whether a filling disk links to the Logs tab. */
   canFreeSpace?: boolean
+  /** Whether the server's clock shows, and whether it can be put right here. */
+  clock?: { canEdit: boolean }
 }) {
   const navigate = useNavigate()
   const { data: people } = useQuery(assignmentsQuery(asset.id))
@@ -94,6 +97,8 @@ export function OverviewTab({ asset, sessions, onTab, canFreeSpace = false }: {
       </SimpleGrid>
 
       <SystemCard asset={asset} onTab={onTab} canFreeSpace={canFreeSpace} />
+
+      {clock && <ServerClockCard assetId={asset.id} canEdit={clock.canEdit} />}
 
       <CloudCard asset={asset} />
 

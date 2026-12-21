@@ -28,6 +28,9 @@ import {
   cancelAgentUpdate as liveCancelAgentUpdate,
   requestAgentRestart as liveRequestAgentRestart,
   agentFleet as liveAgentFleet,
+  clocks as liveClocks,
+  syncClock as liveSyncClock,
+  decideClockSync as liveDecideClockSync,
   updateAgentFleet as liveUpdateAgentFleet,
   setAgentAutoUpdate as liveSetAgentAutoUpdate,
   databaseBackups as liveDatabaseBackups,
@@ -874,6 +877,34 @@ export function useSetAgentAutoUpdate() {
     onSettled: () => void qc.invalidateQueries({ queryKey: ['agent-fleet'] }),
   })
 }
+/* ── Server clocks ───────────────────────────────────────────────────────── */
+
+/** Every server's clock, or one server's when assetId is given. */
+export const clocksQuery = (assetId?: string) =>
+  queryOptions({
+    queryKey: ['clocks', assetId ?? ''] as const,
+    queryFn: () => liveClocks(assetId),
+    enabled: isConfigured(),
+    refetchInterval: (q) =>
+      q.state.data?.servers.some((s) => s.sync && ['queued', 'running'].includes(s.sync.state)) ? 5_000 : 60_000,
+  })
+
+export function useSyncClock() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (assetId: string) => liveSyncClock(assetId),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['clocks'] }),
+  })
+}
+
+export function useDecideClockSync() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, approve }: { id: string; approve: boolean }) => liveDecideClockSync(id, approve),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['clocks'] }),
+  })
+}
+
 /* ── Database backups ───────────────────────────────────────────────────── */
 
 export const backupqk = {

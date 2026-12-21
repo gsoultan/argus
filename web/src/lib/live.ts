@@ -2426,6 +2426,88 @@ export interface ControlUpdateView {
   sessions: { held: number; ending: number; terminals: number; desktops: number; databases: number }
   update: ControlUpdateStatus | null
   helperLate?: boolean
+  /** This control plane's own clock; absent when it is not checked. */
+  clock?: ControlClock
+}
+
+/* ── Server clocks ───────────────────────────────────────────────────────── */
+
+/** What an agent says about its server's clock (tunnel.ClockBeat). */
+export interface ClockBeat {
+  now: string
+  ntp?: boolean
+  synced?: boolean
+  service?: string
+  source?: string
+  reason?: string
+  canSync: boolean
+}
+
+/** One sync of a server's clock: network time turned on and the clock stepped. */
+export interface ClockSync {
+  id: string
+  hostname: string
+  assetHostname: string
+  state: 'awaiting_approval' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'denied'
+  auto: boolean
+  reason: string
+  requestedBy: string
+  requestedAt: string
+  decidedBy?: string
+  decidedAt?: string
+  sentAt?: string
+  finishedAt?: string
+  message: string
+  commands: string[]
+}
+
+export type ClockState = 'ok' | 'off' | 'unsynced' | 'unknown' | 'stale' | 'none'
+
+export interface ServerClock {
+  assetId: string
+  hostname: string
+  alias?: string
+  agent: string
+  controlHost: boolean
+  production: boolean
+  beat: ClockBeat | null
+  /** How far the clock is from the right time, ahead when positive. */
+  offsetMs: number | null
+  /** The offset is against the control plane's clock only: its own could not be checked. */
+  vsControl: boolean
+  at: string | null
+  state: ClockState
+  words: string
+  sync: ClockSync | null
+}
+
+/** This control plane's own clock, against its reference on the internet. */
+export interface ControlClock {
+  reference: string
+  offsetMs: number | null
+  checkedAt: string | null
+  failure?: string
+  off: boolean
+  words: string
+}
+
+export interface ClocksView {
+  control: ControlClock | null
+  servers: ServerClock[]
+  wrong: number
+}
+
+export async function clocks(assetId?: string): Promise<ClocksView> {
+  return get<ClocksView>('/api/v1/clocks' + (assetId ? `?asset=${encodeURIComponent(assetId)}` : ''))
+}
+
+/** Asks for a server's clock to be put right: network time on, clock stepped. */
+export async function syncClock(assetId: string): Promise<ClockSync> {
+  return send<ClockSync>('POST', `/api/v1/assets/${encodeURIComponent(assetId)}/clock/sync`)
+}
+
+export async function decideClockSync(id: string, approve: boolean): Promise<ClockSync> {
+  return send<ClockSync>('POST', `/api/v1/clock-syncs/${encodeURIComponent(id)}/${approve ? 'approve' : 'deny'}`)
 }
 
 export async function controlUpdate(): Promise<ControlUpdateView> {
