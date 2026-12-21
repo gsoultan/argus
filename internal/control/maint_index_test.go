@@ -93,25 +93,32 @@ func TestMaintIndexChangesWaitForApprovalAndNameBothPeople(t *testing.T) {
 	}
 
 	// The audit chain: asked by the DBA, approved by someone else, and an
-	// ending that names both.
-	events, err := s.AuditEvents(ctx, 50, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// ending that names both. The run reads done before its audit entry is
+	// written, so the ending is waited for rather than read once: reading it
+	// once failed on CI when the entry landed a moment later.
 	var asked, approved, ended bool
-	for _, ev := range events {
-		switch {
-		case ev.Action == "db.maint_requested" && ev.ActorEmail == admin && strings.Contains(ev.Detail, want):
-			asked = true
-		case ev.Action == "db.maint_approved" && ev.ActorEmail == approver && strings.Contains(ev.Detail, "asked by "+admin):
-			approved = true
-		case ev.Action == "db.maint_done" && strings.Contains(ev.Detail, want) &&
-			strings.Contains(ev.Detail, "Asked by "+admin+", approved by "+approver+"."):
-			ended = true
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		events, err := s.AuditEvents(ctx, 50, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !asked || !approved || !ended {
-		t.Fatalf("audit: asked %v, approved %v, ended naming both %v", asked, approved, ended)
+		for _, ev := range events {
+			switch {
+			case ev.Action == "db.maint_requested" && ev.ActorEmail == admin && strings.Contains(ev.Detail, want):
+				asked = true
+			case ev.Action == "db.maint_approved" && ev.ActorEmail == approver && strings.Contains(ev.Detail, "asked by "+admin):
+				approved = true
+			case ev.Action == "db.maint_done" && strings.Contains(ev.Detail, want) &&
+				strings.Contains(ev.Detail, "Asked by "+admin+", approved by "+approver+"."):
+				ended = true
+			}
+		}
+		if asked && approved && ended {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("audit: asked %v, approved %v, ended naming both %v", asked, approved, ended)
+		}
 	}
 
 	// A drop waits even on staging.
