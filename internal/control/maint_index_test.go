@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -227,17 +228,22 @@ func TestMaintAsOwnerReadsItsTargetFromTheStatement(t *testing.T) {
 			t.Fatalf("run stayed %s (%s)", r.State, r.Error)
 		}
 	}
-	events, err := s.AuditEvents(ctx, 50, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ended := false
-	for _, ev := range events {
-		if ev.Action == "db.maint_done" && strings.Contains(ev.Detail, "Ran as shop_app, the owner of shop.orders. Asked by "+admin+", approved by "+approver+".") {
-			ended = true
+	// finishMaint records the run as done before it writes the audit entry,
+	// so the entry can land a moment after the state this loop saw: wait for
+	// it rather than reading once, which failed on a busy CI runner.
+	want := "Ran as shop_app, the owner of shop.orders. Asked by " + admin + ", approved by " + approver + "."
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		events, err := s.AuditEvents(ctx, 50, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !ended {
-		t.Fatal("the audit record of the run does not say who it ran as, who asked and who approved")
+		if slices.ContainsFunc(events, func(ev AuditEvent) bool {
+			return ev.Action == "db.maint_done" && strings.Contains(ev.Detail, want)
+		}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the audit record of the run does not say who it ran as, who asked and who approved")
+		}
 	}
 }
