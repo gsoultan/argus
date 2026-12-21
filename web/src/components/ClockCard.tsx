@@ -6,7 +6,7 @@ import { SectionCard } from '~/components/page'
 import { absTime, relTime } from '~/components/primitives'
 import type { ClockState, ClockSync, ServerClock } from '~/lib/live'
 import { notifyOk, run } from '~/lib/notify'
-import { clocksQuery, useDecideClockSync, useSyncClock } from '~/lib/queries'
+import { clocksQuery, useDecideClockSync, useSyncClock } from '~/lib/clocks'
 import { FS, SP } from '~/theme'
 
 /**

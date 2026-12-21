@@ -22,8 +22,13 @@ const live = vi.hoisted(() => ({
 vi.mock('~/lib/live', async (orig) => ({
   ...(await orig<typeof import('~/lib/live')>()),
   isConfigured: () => true,
-  ...live,
 }))
+
+vi.mock('~/lib/clocks', async (orig) => {
+  const real = await orig<typeof import('~/lib/clocks')>()
+  Object.assign(real.clocksApi, live)
+  return real
+})
 
 vi.mock('~/components/links', () => ({
   AnchorLink: ({ children }: { children: ReactNode }) => <a href="/assets">{children}</a>,

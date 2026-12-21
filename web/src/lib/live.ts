@@ -2497,19 +2497,6 @@ export interface ClocksView {
   wrong: number
 }
 
-export async function clocks(assetId?: string): Promise<ClocksView> {
-  return get<ClocksView>('/api/v1/clocks' + (assetId ? `?asset=${encodeURIComponent(assetId)}` : ''))
-}
-
-/** Asks for a server's clock to be put right: network time on, clock stepped. */
-export async function syncClock(assetId: string): Promise<ClockSync> {
-  return send<ClockSync>('POST', `/api/v1/assets/${encodeURIComponent(assetId)}/clock/sync`)
-}
-
-export async function decideClockSync(id: string, approve: boolean): Promise<ClockSync> {
-  return send<ClockSync>('POST', `/api/v1/clock-syncs/${encodeURIComponent(id)}/${approve ? 'approve' : 'deny'}`)
-}
-
 export async function controlUpdate(): Promise<ControlUpdateView> {
   return get<ControlUpdateView>('/api/v1/platform/update')
 }
