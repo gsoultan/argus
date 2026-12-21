@@ -61,6 +61,8 @@ type MaintRun struct {
 	Options      map[string]string `json:"options,omitempty"`
 	Undo         map[string]string `json:"undo,omitempty"`
 	CleanupError string            `json:"cleanupError,omitempty"`
+	// RanAs is, for pg.as_owner, the owner the statement ran as.
+	RanAs string `json:"ranAs,omitempty"`
 	// PlanID and PlanVersion are the plan that started it; WindowStart and
 	// WindowEnd the window it ran in, or the one a scheduled run waits for.
 	PlanID      *string    `json:"planId,omitempty"`
@@ -93,7 +95,7 @@ var (
 
 const maintCols = `id::text, database_id::text, kind, target, statement, weight, state, stage, error, requested_by,
 	request_id::text, decided_by, cancelled_by, progress, bytes_before, bytes_after, cleaned_up, cleanup_error,
-	created_at, started_at, finished_at, updated_at, options, undo, plan_id::text, plan_version, window_start, window_end`
+	created_at, started_at, finished_at, updated_at, options, undo, plan_id::text, plan_version, window_start, window_end, ran_as`
 
 func scanMaintRun(row rowScanner) (MaintRun, error) {
 	var (
@@ -103,7 +105,7 @@ func scanMaintRun(row rowScanner) (MaintRun, error) {
 	err := row.Scan(&r.ID, &r.DatabaseID, &r.Kind, &target, &r.Statement, &r.Weight, &r.State, &r.Stage, &r.Error,
 		&r.RequestedBy, &r.RequestID, &r.DecidedBy, &r.CancelledBy, &progress, &r.BytesBefore, &r.BytesAfter,
 		&cleaned, &r.CleanupError, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt, &options, &undo,
-		&r.PlanID, &r.PlanVersion, &r.WindowStart, &r.WindowEnd)
+		&r.PlanID, &r.PlanVersion, &r.WindowStart, &r.WindowEnd, &r.RanAs)
 	if err != nil {
 		return r, err
 	}
@@ -255,9 +257,9 @@ func (s *Store) MaintRunProgress(ctx context.Context, id, stage string, p *tunne
 // FinishMaintRun records how a run ended.
 func (s *Store) FinishMaintRun(ctx context.Context, id, state, stage, errText string, m *tunnel.MaintResult) error {
 	var before, after int64
-	cleaned, cleanupErr := []byte("[]"), ""
+	cleaned, cleanupErr, ranAs := []byte("[]"), "", ""
 	if m != nil {
-		before, after, cleanupErr = m.BytesBefore, m.BytesAfter, m.CleanupError
+		before, after, cleanupErr, ranAs = m.BytesBefore, m.BytesAfter, m.CleanupError, m.RanAs
 		if len(m.CleanedUp) > 0 {
 			cleaned, _ = json.Marshal(m.CleanedUp)
 		}
@@ -271,9 +273,9 @@ func (s *Store) FinishMaintRun(ctx context.Context, id, state, stage, errText st
 	}
 	_, err := s.db(ctx).Exec(ctx, `UPDATE db_maint_runs SET state = $2, stage = $3, error = $4,
 		bytes_before = $5, bytes_after = $6, cleaned_up = $7::jsonb, cleanup_error = $8,
-		undo = $9::jsonb, finished_at = now(), updated_at = now()
+		undo = $9::jsonb, ran_as = $10, finished_at = now(), updated_at = now()
 		WHERE id = $1::uuid AND state IN ('queued', 'running', 'cancelling')`,
-		id, state, stage, errText, before, after, string(cleaned), cleanupErr, undo)
+		id, state, stage, errText, before, after, string(cleaned), cleanupErr, undo, ranAs)
 	return err
 }
 

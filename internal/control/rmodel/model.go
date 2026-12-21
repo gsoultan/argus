@@ -4016,6 +4016,8 @@ type DbMaintRun struct {
 	PlanVersion *int32
 	WindowStart *time.Time
 	WindowEnd   *time.Time
+	// The owner a pg.as_owner statement ran as (migration 139).
+	RanAs string
 }
 
 func (m *DbMaintRun) Schema(t *storm.Table) {
@@ -4029,6 +4031,7 @@ func (m *DbMaintRun) Schema(t *storm.Table) {
 	t.Col(&m.CleanedUp).Default("'[]'::jsonb")
 	t.Col(&m.CleanupError).Default("''::text")
 	t.Col(&m.Options).Default("'{}'::jsonb")
+	t.Col(&m.RanAs).Default("''::text")
 	t.Col(&m.Plan).ConstraintName("db_maint_runs_plan_id_fkey")
 	t.Col(&m.Plan).OnDelete(storm.SetNull)
 	t.CheckNamed("db_maint_runs_state_check", "state = ANY (ARRAY['waiting'::text, 'scheduled'::text, 'queued'::text, 'running'::text, 'cancelling'::text, 'done'::text, 'failed'::text, 'cancelled'::text, 'denied'::text, 'interrupted'::text, 'skipped'::text])")

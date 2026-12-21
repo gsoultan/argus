@@ -221,3 +221,30 @@ from before these kinds fails with `unknown maintenance kind`, which
 (`OWNER_INDEX_KINDS`); the Indexes page's New index and Drop have *Run as*
 (`OwnerIx`, `useOwnerIndexes` in SqlIndexes, Postgres at DBA), and a
 "must be owner" refusal offers it.
+
+**Any owner-only statement, as the owner (2026-12).** Kind `pg.as_owner`
+(`internal/tunnel/maint_owner.go`, agent `internal/agent/maint_owner.go`):
+weight `locks`, not `MaintIsChange`, so it always waits for someone else (Argus
+acts as another role). Option `sql` is the statement as typed;
+`ParseOwnerStatement` reads which object's owner it needs (relation, schema, or
+for `ALTER ROLE … SET/RESET` the role itself) from a fixed set of forms and
+refuses the rest with what to do instead; the target is always derived from
+the statement (`postMaintRun` overwrites whatever the request named, keeping
+only `target.schema` as the schema an unqualified name is looked for in,
+default `public`), and `MaintText` refuses a target that is not what the
+statement names. `MaintTarget` gained `object`/`role` for this kind only. The
+agent reads the owner (`maintOwner`) at `maint-size` and again at
+`maint-run`, refuses superusers, `pg_` / built-in roles, members of
+`pg_read/write_server_files` or `pg_execute_server_program`, and
+`argus-managed` roles; then `SET search_path` (relation targets), `SET ROLE
+owner`, runs the statement via `pgRead` (extended protocol: one statement
+only), `RESET ROLE`. The design point is `SET ROLE`, not superuser: Postgres
+checks the statement as the owner's (an index needs CREATE on the schema, a
+superuser-only setting is refused). `maint-run` returns the owner in `Data`;
+`MaintResult.RanAs` → column `db_maint_runs.ran_as` (migration 139) → audit
+"Ran as X, the owner of Y." before `maintWho`. `POST …/maintenance/runs` with
+`check: true` returns `{statement, target, weight, waits}` and makes nothing.
+Console: `AskAsOwner` under a 42501 in ResultsGrid at DBA on Postgres when
+`mayRunAsOwner(sql)` (a verb prefilter only; the control plane's check is the
+authority), and for `ALTER ROLE … SET` instead of "whoever runs this
+Postgres". Not offered under Run (`OWNER_KINDS`).

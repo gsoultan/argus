@@ -1117,6 +1117,7 @@ func _assertDbMaintRunShape(m m0.DbMaintRun) {
 		m.PlanVersion,
 		m.WindowStart,
 		m.WindowEnd,
+		m.RanAs,
 	}
 }
 

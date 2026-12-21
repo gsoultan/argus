@@ -20,6 +20,8 @@ import { ApplySettingsButton } from '~/components/ApplySettings'
 import { systemSettings } from '~/lib/pgSettings'
 import { isAlterRole, roleAlter } from '~/lib/pgRoleAlter'
 import { ApplyRoleButton } from '~/components/ApplyRoleChange'
+import { AskAsOwner } from '~/components/AskAsOwner'
+import { mayRunAsOwner } from '~/lib/asOwner'
 import {
   deleteStmt, duplicateValues, editable, editableGroups, editorKind, groupUpdateStmt, insertStmt, jsonKeyHints, updateStmt,
   type EditGroup, type Stmt, type TableColumn,
@@ -290,11 +292,13 @@ export function refusedNote(level?: string, canAsk?: boolean): string {
   }
 }
 
-export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRows, level, canAsk, admin }: {
+export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRows, level, canAsk, admin, databaseId }: {
   result: GridResult | null
   narrow: boolean
   /** At DBA on Postgres: server settings refused here can be applied as the postgres account. */
   admin?: Admin
+  /** With admin: the database, so a statement only an owner may run can be asked for as the owner. */
+  databaseId?: string
   /** The session's access level and whether more can be asked for, for what a permission error says. */
   level?: string
   canAsk?: boolean
@@ -750,11 +754,24 @@ export function ResultsGrid({ result, narrow, collect, onAddToQuery, edit, onRow
                 </>
               )
               if (admin && isAlterRole(result.sql)) return (
-                <Text size={FS.meta} mt={4}>
-                  Nothing was changed. Your DBA role can only change roles it was given admin rights on, and this one was made by someone
-                  else. Roles &amp; access changes a role’s login, attributes, password, connection limit, expiry and name as the server’s
-                  postgres account; anything else, such as ALTER ROLE … SET, has to be run by whoever runs this Postgres.
-                </Text>
+                <>
+                  <Text size={FS.meta} mt={4}>
+                    Nothing was changed. Your DBA role can only change roles it was given admin rights on, and this one was made by someone
+                    else. Roles &amp; access changes a role’s login, attributes, password, connection limit, expiry and name as the server’s
+                    postgres account. ALTER ROLE … SET or RESET Argus can run as the role itself, which may set its own defaults, once
+                    someone else approves it; anything else has to be run by whoever runs this Postgres.
+                  </Text>
+                  {databaseId && result.sql && <AskAsOwner databaseId={databaseId} sql={result.sql} />}
+                </>
+              )
+              if (admin && databaseId && result.sql && mayRunAsOwner(result.sql)) return (
+                <>
+                  <Text size={FS.meta} mt={4}>
+                    Nothing was changed. Only the owner of what this changes may do it, and your DBA role is not its owner. Argus can run it
+                    as the owner, with the owner’s rights and no more, once someone else approves it.
+                  </Text>
+                  <AskAsOwner databaseId={databaseId} sql={result.sql} />
+                </>
               )
               return <Text size={FS.meta} mt={4}>{refusedNote(level, canAsk)}</Text>
             })()}
