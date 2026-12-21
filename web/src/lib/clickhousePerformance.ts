@@ -226,8 +226,8 @@ export function analyzeClickHouse(p: ClickHousePerf): CHReport {
         ...tiny.slice(0, 3).map((t) => `${t.name}: ${count(t.parts)} parts for ${count(t.rows)} rows, about ${count(t.rows / t.parts)} rows per part.`),
         ...inserts.slice(0, 2).map((q) => `${count(q.calls)} inserts in the last day wrote ${count(q.writtenRows / Math.max(1, q.calls))} rows each.`),
       ],
-      fix: 'Batch inserts in the application, or turn on async_insert (and wait_for_async_insert) for its user, so the server collects small inserts into one part.',
-      sql: `-- For the application's user (it needs ALTER USER):\n-- ALTER USER app SETTINGS async_insert = 1, wait_for_async_insert = 1\nOPTIMIZE TABLE ${chIdent(tiny[0]!.name)}`,
+      fix: 'Batch inserts in the application, or turn on async_insert for the user it inserts as (ALTER USER, with SETTINGS async_insert = 1, wait_for_async_insert = 1), so the server collects small inserts into one part. Merging the parts there are now:',
+      sql: `OPTIMIZE TABLE ${chIdent(tiny[0]!.name)}`,
       target: { table: tiny[0]!.name },
     })
   }

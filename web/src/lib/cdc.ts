@@ -141,10 +141,11 @@ export function trendWords(s: CDCSlot): string {
   return 'steady'
 }
 
-/** The statement that gives a reader's role a longer wal_sender_timeout. */
-export function timeoutSQL(role: string | undefined, timeout: string): string {
-  // With no role known the placeholder stays invalid SQL, so it cannot run by mistake.
-  const r = !role ? '<reader role>' : /^[a-z_][a-z0-9_]*$/.test(role) ? role : `"${role.replaceAll('"', '""')}"`
+/** The statement that gives a reader's role a longer wal_sender_timeout;
+ *  none when the role is not known, rather than one naming a made-up role. */
+export function timeoutSQL(role: string | undefined, timeout: string): string | undefined {
+  if (!role) return undefined
+  const r = /^[a-z_][a-z0-9_]*$/.test(role) ? role : `"${role.replaceAll('"', '""')}"`
   return `ALTER ROLE ${r} SET wal_sender_timeout = '${timeout}';`
 }
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SummaryTiles } from '~/components/DatabaseShell'
 import {
-  ActionIcon, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, SegmentedControl, Stack, Table, Text, Tooltip,
+  ActionIcon, Badge, Box, Button, Code, Group, Loader, Paper, ScrollArea, SegmentedControl, Select, Stack, Table, Text, Tooltip,
 } from '@mantine/core'
 import { IconCode, IconListTree, IconPlayerPlay, IconTool, IconRefresh } from '@tabler/icons-react'
 import { FS, INK } from '~/theme'
@@ -77,6 +77,10 @@ async function gather(p: PerformancePanelProps): Promise<{ facts?: PgPerfFacts; 
   const indexes = await rows(PG_PERF_SQL.indexes, 300, parse.indexes)
   const foreignKeys = await rows(PG_PERF_SQL.foreignKeys, 100, parse.foreignKeys)
   const slots = overview.replica ? [] : await rows(PG_PERF_SQL.slots, 100, parse.slots)
+  // The roles a fix may name (work_mem), heaviest temporary-file writers
+  // first where pg_stat_statements can say.
+  let roles = statements ? await p.collect(PG_PERF_SQL.roles(true), 200) : null
+  if (!roles || roles.error) roles = await p.collect(PG_PERF_SQL.roles(false), 200)
   const cp = await rows(PG_PERF_SQL.checkpoints(overview.versionNum), 1, parse.checkpoints)
   // Below DBA the agent does not read PgBouncer (null). An agent too old
   // to know pooler.stats answers an error: then PgBouncer is left out
@@ -91,7 +95,7 @@ async function gather(p: PerformancePanelProps): Promise<{ facts?: PgPerfFacts; 
   return {
     facts: {
       database: p.database, overview, activity, clients, settings, statements, statementsError, tables, indexes,
-      foreignKeys, slots, checkpoints: cp[0], pooler, viaPooler: p.viaPooler,
+      foreignKeys, slots, roles: roles.error ? undefined : roles.rows.map(parse.roles), checkpoints: cp[0], pooler, viaPooler: p.viaPooler,
     },
   }
 }
@@ -185,7 +189,7 @@ export function FindingsList({ findings, narrow, onOpenSql, onRunMaint, counting
         </Paper>
       ) : (
         <Stack gap="xs">
-          {shown.map((f) => <FindingCard key={f.id} f={f} openLabel={openLabel} statement={statement} onOpen={() => onOpenSql(f.sql!, f.title.slice(0, 40))}
+          {shown.map((f) => <FindingCard key={f.id} f={f} openLabel={openLabel} statement={statement} onOpen={(sql) => onOpenSql(sql, f.title.slice(0, 40))}
             admin={admin} onApplied={onApplied} onShowIndexes={onShowIndexes}
             onRun={f.maint && onRunMaint ? () => onRunMaint(f.maint!) : undefined} />)}
         </Stack>
@@ -240,14 +244,18 @@ function Summary({ loaded, level }: { loaded: Loaded; level: AdminPanelProps['le
 }
 
 function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied, onShowIndexes, onRun }: {
-  f: Finding; onOpen: () => void; openLabel: string; statement: string; admin?: Admin; onApplied?: () => void
+  f: Finding; onOpen: (sql: string) => void; openLabel: string; statement: string; admin?: Admin; onApplied?: () => void
   onShowIndexes?: (target: { table: string; index?: string }) => void
   /** Runs its vacuum or analyze from Maintenance, with progress and a record. */
   onRun?: () => void
 }) {
   const show = f.target && onShowIndexes ? () => onShowIndexes(f.target!) : null
   const [showSql, setShowSql] = useState(false)
-  const settings = admin && f.sql ? systemSettings(f.sql) : null
+  // A fix that names something the facts do not settle is written only once
+  // the person picks it from what the server has.
+  const [picked, setPicked] = useState<string | null>(f.choose?.value ?? null)
+  const sql = f.choose ? (picked ? f.choose.sql(picked) : undefined) : f.sql
+  const settings = admin && sql ? systemSettings(sql) : null
   const sev = SEVERITY[f.severity]
   return (
     <Paper withBorder p="sm" radius="md" style={{ borderLeft: `3px solid var(--mantine-color-${sev.color}-6)` }}>
@@ -261,23 +269,31 @@ function FindingCard({ f, onOpen, openLabel, statement, admin, onApplied, onShow
         {f.evidence.map((e, i) => <Text key={i} component="li" size={FS.meta} c="dimmed" style={{ wordBreak: 'break-word' }}>{e}</Text>)}
       </Box>
       <Text size={FS.meta} mt={6}><b>What to change: </b>{f.fix}</Text>
-      {!f.sql && show && (
+      {!f.sql && !f.choose && show && (
         <Group gap="xs" mt={8}>
           <Button size="compact-xs" variant="default" leftSection={<IconListTree size={12} />} onClick={show}>Show in Indexes</Button>
         </Group>
       )}
-      {f.sql && (
+      {(f.sql || f.choose) && (
         <>
+          {f.choose && (
+            <Select size="xs" mt={8} maw={360} label={f.choose.label} placeholder={f.choose.placeholder} searchable
+              data={f.choose.options.map((o) => ({ value: o.value, label: o.note ? `${o.value} · ${o.note}` : o.value }))}
+              value={picked} onChange={setPicked} nothingFoundMessage="No such role on this server" />
+          )}
           <Group gap="xs" mt={8}>
             {show && <Button size="compact-xs" variant="default" leftSection={<IconListTree size={12} />} onClick={show}>Show in Indexes</Button>}
             <Button size="compact-xs" variant="default" leftSection={<IconCode size={12} />} onClick={() => setShowSql((v) => !v)}>
               {showSql ? `Hide ${statement}` : `Show ${statement}`}
             </Button>
             {onRun && <Button size="compact-xs" variant="light" leftSection={<IconTool size={12} />} onClick={onRun}>Run from Maintenance</Button>}
-            <Button size="compact-xs" variant={onRun ? 'default' : 'light'} leftSection={<IconPlayerPlay size={12} />} onClick={onOpen}>{openLabel}</Button>
+            <Button size="compact-xs" variant={onRun ? 'default' : 'light'} leftSection={<IconPlayerPlay size={12} />}
+              disabled={!sql} onClick={() => sql && onOpen(sql)}>{openLabel}</Button>
             {admin && settings && <ApplySettingsButton admin={admin} changes={settings} onDone={onApplied} />}
           </Group>
-          {showSql && <Code block mt={6} style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{f.sql}</Code>}
+          {showSql && (sql
+            ? <Code block mt={6} style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{sql}</Code>
+            : <Text size={FS.meta} c="dimmed" mt={6}>Pick a {f.choose?.label.toLowerCase()} first.</Text>)}
         </>
       )}
     </Paper>

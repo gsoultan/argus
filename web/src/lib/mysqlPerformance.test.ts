@@ -124,6 +124,12 @@ describe('statements', () => {
     const d = digests(perf({ digests: { cols: DIGEST_COLS, rows: [digest('SELECT * FROM `items` WHERE `id` = ?', 2_000_000, 0.2, { share: '0.4' })] } }))[0]!
     expect(diagnoseDigest(d).fixes.join(' ')).toMatch(/N\+1/)
   })
+  it('opens EXPLAIN, not an index on a stand-in column, when the query names none', () => {
+    // It used to offer ADD INDEX (`column_name`), a column no table has.
+    const p = perf({ digests: { cols: DIGEST_COLS, rows: [digest('SELECT * FROM `logs` ORDER BY `at` DESC LIMIT ?', 100, 50, { share: '0.1', SUM_NO_INDEX_USED: '100' })] } })
+    const f = analyzeMySQL(p).findings.find((x) => x.id === 'my-scan-logs')!
+    expect(f.sql).toBe('-- Put real values in place of each ? before running.\nEXPLAIN SELECT * FROM `logs` ORDER BY `at` DESC LIMIT ?')
+  })
   it('puts real values back before EXPLAIN', () => {
     const d = digests(real)[2]!
     expect(explainDigest(d)).toBe('-- Put real values in place of each ? before running.\nEXPLAIN SELECT COUNT ( * ) FROM `orders` WHERE `customer_id` = ?')

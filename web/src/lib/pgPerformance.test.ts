@@ -118,7 +118,77 @@ describe('statements', () => {
     })
     const r = analyzePostgres(f, NOW).findings.find((x) => x.id === 'no-statements')
     expect(r?.evidence).toContain('It is not in shared_preload_libraries.')
-    expect(r?.sql).toContain("'<current list>,pg_stat_statements'")
+    // It used to offer ALTER SYSTEM SET shared_preload_libraries =
+    // '<current list>,pg_stat_statements': run as-is, Postgres accepts it and
+    // then fails to start, looking for a library called "<current list>".
+    expect(r?.sql).not.toMatch(/^ALTER SYSTEM/m)
+    expect(r?.sql).not.toContain('<')
+    expect(r?.sql).toMatch(/^SHOW shared_preload_libraries;$/m)
+  })
+})
+
+describe('temporary files and work_mem', () => {
+  // 30 GB over the 24 days since the reset: past the 1 GB a day threshold.
+  const spilling = (over: Partial<PgPerfFacts> = {}) => {
+    const f = facts(over)
+    return facts({ ...over, overview: { ...f.overview, tempFiles: 5000, tempBytes: 30 * 1024 ** 3 } })
+  }
+  const temp = (f: PgPerfFacts) => analyzePostgres(f, NOW).findings.find((x) => x.id === 'temp-files')!
+
+  it('names the role whose statements wrote the most temporary files', () => {
+    const f = spilling({ roles: [{ name: 'reports', tempBlocks: 2_000_000 }, { name: 'Web App', tempBlocks: 10 }, { name: 'postgres', tempBlocks: 0 }] })
+    const r = temp(f)
+    expect(r.sql).toMatch(/^ALTER ROLE reports IN DATABASE shop SET work_mem = '64MB';/)
+    expect(r.evidence.join(' ')).toContain('run as reports (15.3 GB), Web App')
+    expect(r.choose?.value).toBe('reports')
+    expect(r.choose?.options.map((o) => o.value)).toEqual(['reports', 'Web App', 'postgres'])
+    expect(r.choose?.sql('Web App')).toMatch(/^ALTER ROLE "Web App" IN DATABASE shop/)
+  })
+  it('falls back to the roles of the statements it read', () => {
+    const r = temp(spilling({ statements: [stmt({ role: 'etl', tempWritten: 500 }), stmt({ role: 'app' })] }))
+    expect(r.sql).toMatch(/^ALTER ROLE etl IN DATABASE shop/)
+  })
+  it('suggests no role it cannot see, and asks for one of the server’s instead', () => {
+    // It used to offer ALTER ROLE app_role ..., a role that exists nowhere:
+    // Postgres refused it with 42704 (role "app_role" does not exist).
+    const r = temp(spilling({ statements: null, overview: { ...facts().overview, statements: false }, roles: [{ name: 'app', tempBlocks: 0 }, { name: 'reports', tempBlocks: 0 }] }))
+    expect(r.sql).toBeUndefined()
+    expect(r.choose?.value).toBeUndefined()
+    expect(r.choose?.options.map((o) => o.value)).toEqual(['app', 'reports'])
+    expect(r.evidence.join(' ')).toContain('cannot be seen')
+  })
+  it('without the roles read, offers only the ones it saw connected and its own login', () => {
+    const r = temp(spilling({ statements: null, clients: [{ application: 'web', address: 'local', role: 'web', count: 3, idle: 3, idleInTx: 0 }] }))
+    expect(r.choose?.options.map((o) => o.value)).toEqual(['web', 'app'])
+  })
+})
+
+describe('no statement names something made up', () => {
+  it('holds for every finding of a database with every problem', () => {
+    const big = {
+      schema: 'public', name: 'events', live: 400_000, dead: 300_000, seqScan: 188, seqRead: 25_000_000, idxScan: 1,
+      lastVacuum: '', lastAnalyze: '', modSinceAnalyze: 0, totalBytes: 80 * 1024 ** 2, heapBytes: 60 * 1024 ** 2, heapHit: 0, heapRead: 0,
+    }
+    const f = facts({
+      statements: null, statementsError: 'pg_stat_statements must be loaded via "shared_preload_libraries"',
+      tables: [big],
+      overview: { ...facts().overview, tempFiles: 5000, tempBytes: 30 * 1024 ** 3, statements: true, preload: '', preloadReadable: false, login: '' },
+    })
+    const all = analyzePostgres(f, NOW).findings
+    expect(all.map((x) => x.id)).toEqual(expect.arrayContaining(['temp-files', 'no-statements', 'seq-public.events']))
+    for (const x of all) expect(x.sql ?? '').not.toMatch(/app_role|column_name|<[a-z ]+>/)
+  })
+  it('opens no index on a stand-in column when the queries do not say which', () => {
+    const big = {
+      schema: 'public', name: 'events', live: 400_000, dead: 0, seqScan: 188, seqRead: 25_000_000, idxScan: 1,
+      lastVacuum: 'x', lastAnalyze: 'x', modSinceAnalyze: 0, totalBytes: 80 * 1024 ** 2, heapBytes: 60 * 1024 ** 2, heapHit: 0, heapRead: 0,
+    }
+    const r = analyzePostgres(facts({ tables: [big] }), NOW).findings.find((x) => x.id === 'seq-public.events')
+    expect(r?.sql).toBeUndefined()
+    expect(r?.target).toEqual({ table: 'public.events' })
+    const q = stmt({ query: 'select * from events order by at desc limit 10' })
+    const r2 = analyzePostgres(facts({ tables: [big], statements: [q] }), NOW).findings.find((x) => x.id === 'seq-public.events')
+    expect(r2?.sql).toBe('EXPLAIN\nselect * from events order by at desc limit 10')
   })
 })
 

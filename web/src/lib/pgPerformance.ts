@@ -37,6 +37,12 @@ export interface Finding {
   maint?: { kind: 'pg.vacuum' | 'pg.analyze'; target: { schema: string; table: string } }
   /** The table (and index) it is about, for the Indexes page. */
   target?: { table: string; index?: string }
+  /** A name the statement needs that the facts do not settle, such as the
+   *  role to give more work_mem. The card asks for it from these options,
+   *  all read from the server, and writes the statement only once one is
+   *  picked; sql is the statement for value, when there is one to suggest.
+   *  A statement never carries a made-up name the person has to edit. */
+  choose?: { label: string; placeholder: string; options: { value: string; note?: string }[]; value?: string; sql: (value: string) => string }
 }
 
 /* ── Facts ─────────────────────────────────────────────────────────────── */
@@ -138,6 +144,9 @@ export interface PgIndex {
   constraint: boolean
 }
 
+/** A role that can log in, and what its statements here wrote to temporary files (blocks). */
+export interface PgRole { name: string; tempBlocks: number }
+
 export interface PgForeignKey { table: string; name: string; columns: string; references: string }
 export interface PgSlot { name: string; active: boolean; retainedBytes: number }
 export interface PgCheckpoints { timed: number; requested: number }
@@ -175,6 +184,9 @@ export interface PgPerfFacts {
   indexes: PgIndex[]
   foreignKeys: PgForeignKey[]
   slots: PgSlot[]
+  /** The server's login roles, those whose statements here wrote the most
+   *  temporary files first. Undefined: not read. */
+  roles?: PgRole[]
   checkpoints?: PgCheckpoints
   /** null: not read (below DBA); undefined: not asked. */
   pooler?: PoolerStats | null
@@ -234,6 +246,17 @@ WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 ORDER BY s.total_${t} DESC LIMIT 25`
   },
 
+  /** Login roles, from pg_roles (which every role may read); with
+   *  pg_stat_statements, ordered by the temporary files their statements in
+   *  this database wrote. Settings are not inherited, so only a role that
+   *  logs in can be given work_mem. */
+  roles: (withStatements: boolean) => withStatements
+    ? `SELECT r.rolname, coalesce(t.blks, 0)::text FROM pg_roles r
+LEFT JOIN (SELECT userid, sum(temp_blks_written) AS blks FROM pg_stat_statements
+  WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) GROUP BY userid) t ON t.userid = r.oid
+WHERE r.rolcanlogin ORDER BY coalesce(t.blks, 0) DESC, r.rolname LIMIT 200`
+    : `SELECT rolname, '0' FROM pg_roles WHERE rolcanlogin ORDER BY rolname LIMIT 200`,
+
   tables: `SELECT t.schemaname, t.relname, t.n_live_tup::text, t.n_dead_tup::text, coalesce(t.seq_scan, 0)::text,
   coalesce(t.seq_tup_read, 0)::text, coalesce(t.idx_scan, 0)::text,
   coalesce(greatest(t.last_autovacuum, t.last_vacuum)::text, ''), coalesce(greatest(t.last_autoanalyze, t.last_analyze)::text, ''),
@@ -288,6 +311,7 @@ export const parse = {
   activity: (r: Row): PgActivityGroup => ({
     state: s(r[0]), waitType: s(r[1]), count: n(r[2]), longestTxS: n(r[3]), longestActiveS: n(r[4]), here: b(r[5]),
   }),
+  roles: (r: Row): PgRole => ({ name: s(r[0]), tempBlocks: n(r[1]) }),
   clients: (r: Row): PgClientGroup => ({
     application: s(r[0]), address: s(r[1]), role: s(r[2]), count: n(r[3]), idle: n(r[4]), idleInTx: n(r[5]),
   }),
@@ -408,6 +432,42 @@ export function explainFor(q: PgStatement, versionNum: number): string {
   if (versionNum >= 160000 && params) return `EXPLAIN (GENERIC_PLAN)\n${text}`
   if (params) return `-- Put real values in place of $1, $2 … before running.\nEXPLAIN\n${text}`
   return `EXPLAIN\n${text}`
+}
+
+/** Roles whose statements here wrote temporary files, most first, with the
+ *  blocks written. From the roles read for it, or else the statements. */
+function tempWriters(f: PgPerfFacts): [string, number][] {
+  const by = new Map<string, number>()
+  const add = (role: string, blocks: number) => { if (role && blocks > 0) by.set(role, (by.get(role) ?? 0) + blocks) }
+  if (f.roles) f.roles.forEach((r) => add(r.name, r.tempBlocks))
+  else (f.statements ?? []).forEach((q) => add(q.role, q.tempWritten))
+  return [...by].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+}
+
+/**
+ * The work_mem fix names a role, and only a real one: the role whose
+ * statements wrote the most temporary files, when that can be seen, with
+ * the server's other login roles to pick instead. When it cannot be seen,
+ * nothing is suggested and the card asks for one; a made-up name such as
+ * app_role is refused by Postgres (42704), or worse, matches a role that
+ * is not the one meant.
+ */
+function workMemFix(f: PgPerfFacts, writers: [string, number][]): Pick<Finding, 'sql' | 'choose'> {
+  const db = qi(f.database)
+  const sql = (role: string) => {
+    const wrote = writers.find(([r]) => r === role)
+    return `ALTER ROLE ${qi(role)} IN DATABASE ${db} SET work_mem = '64MB';${wrote ? `  -- its statements wrote ${bytes(wrote[1] * 8192)} of temporary files here` : ''}\n-- New sessions of the role get it; reconnect the application to pick it up.`
+  }
+  const known = f.roles ? f.roles.map((r) => r.name) : [...f.clients.map((c) => c.role), f.overview.login]
+  const seen = new Set<string>()
+  const options: { value: string; note?: string }[] = []
+  for (const [r, b] of writers) { seen.add(r); options.push({ value: r, note: `wrote ${bytes(b * 8192)} of temporary files here` }) }
+  for (const r of known) if (r && !seen.has(r)) { seen.add(r); options.push({ value: r }) }
+  const value = writers[0]?.[0]
+  return {
+    sql: value ? sql(value) : undefined,
+    choose: { label: 'Role', placeholder: 'Pick the role that runs the heavy reports', options, value, sql },
+  }
 }
 
 /** A large table read whole again and again: the missing-index signature. */
@@ -541,6 +601,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
   if (o.tempBytes > 0 && days > 0) {
     const perDay = o.tempBytes / Math.max(days, 1 / 24)
     if (perDay >= 1024 ** 3) {
+      const writers = tempWriters(f)
       add({
         id: 'temp-files', severity: perDay >= 50 * 1024 ** 3 ? 'high' : 'medium', area: 'memory',
         title: 'Sorts and hashes spill to disk',
@@ -548,9 +609,12 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
         evidence: [
           `${count(o.tempFiles)} temporary files, ${bytes(o.tempBytes)} in all (about ${bytes(perDay)} a day). ${counting}`,
           workMem ? `work_mem is ${bytes(settingBytes(workMem))}.` : '',
+          writers.length
+            ? `Written by statements run as ${writers.slice(0, 3).map(([r, b]) => `${r} (${bytes(b * 8192)})`).join(', ')}.`
+            : 'Which role writes them cannot be seen without pg_stat_statements, so pick the one that runs the heavy reports.',
         ].filter(Boolean),
         fix: 'Find the statements below that write temporary files. An index in the order they sort or group avoids the sort; otherwise raise work_mem for those roles or statements. Raising it for everyone multiplies by every connection and every sort in a plan.',
-        sql: `ALTER ROLE app_role IN DATABASE ${qi(f.database)} SET work_mem = '64MB';  -- the role that runs the heavy reports`,
+        ...workMemFix(f, writers),
       })
     }
   }
@@ -583,7 +647,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
     const notPreloaded = /shared_preload_libraries/i.test(f.statementsError ?? '')
     const libs = o.preload.split(',').map((x) => x.trim()).filter(Boolean)
     const loaded: boolean | null = notPreloaded ? false : o.preloadReadable ? libs.includes('pg_stat_statements') : null
-    const grant = `GRANT pg_read_all_settings TO ${o.login ? qi(o.login) : '<login>'};`
+    const grant = o.login ? `GRANT pg_read_all_settings TO ${qi(o.login)};` : ''
     add({
       id: 'no-statements', severity: 'medium', area: 'setup',
       title: 'Which queries are heavy cannot be seen yet',
@@ -592,7 +656,7 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
         ? `Reading pg_stat_statements failed: ${f.statementsError}`
         : o.statements ? 'pg_stat_statements is installed but could not be read.' : 'pg_stat_statements is not installed in this database.',
       loaded === null
-        ? `Whether it is in shared_preload_libraries cannot be seen: only a superuser or a member of pg_read_all_settings may read that setting, and ${o.login ? `the login ${o.login}` : 'this login'} is neither. A superuser can unlock it with ${grant}`
+        ? `Whether it is in shared_preload_libraries cannot be seen: only a superuser or a member of pg_read_all_settings may read that setting, and ${o.login ? `the login ${o.login}` : 'this login'} is neither.${grant ? ` A superuser can unlock it with ${grant}` : ''}`
         : loaded ? 'It is already in shared_preload_libraries.' : 'It is not in shared_preload_libraries.'],
       fix: loaded === null
         ? 'Ask a superuser to run SHOW shared_preload_libraries. If pg_stat_statements is listed, install it in this database (Extensions, or the statement below). If not, add it there, restart Postgres, then install it. Granting pg_read_all_settings to this login lets this page check by itself next time.'
@@ -600,13 +664,16 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
           ? 'Install it in this database (Extensions, or the statement below), then come back after the application has run for a while.'
           : 'Add it to shared_preload_libraries, restart Postgres, then install it in this database (Extensions, or the statements below).',
       sql: loaded === null
-        ? `-- As a superuser: lets this login read the setting.\n${grant}\n-- If SHOW shared_preload_libraries lists pg_stat_statements:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
+        ? `${grant ? `-- As a superuser: lets this login read the setting.\n${grant}\n` : ''}-- If SHOW shared_preload_libraries lists pg_stat_statements:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
         : loaded
           ? 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;'
           : o.preloadReadable
             ? `ALTER SYSTEM SET shared_preload_libraries = '${[...libs, 'pg_stat_statements'].join(',')}';\n-- restart Postgres, then:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
-            // The current list is hidden, and ALTER SYSTEM would replace it.
-            : `-- As a superuser, add pg_stat_statements to what SHOW shared_preload_libraries lists:\nALTER SYSTEM SET shared_preload_libraries = '<current list>,pg_stat_statements';\n-- restart Postgres, then:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`,
+            // The current list is hidden, and ALTER SYSTEM would replace it:
+            // a statement with a stand-in for it would set a library that
+            // does not exist, and Postgres would not start again. So it
+            // shows the list, and lets this login read it next time.
+            : `-- As a superuser. ALTER SYSTEM replaces the whole list, so set it to what this shows plus pg_stat_statements,\n-- restart Postgres, then CREATE EXTENSION pg_stat_statements in this database.\nSHOW shared_preload_libraries;${grant ? `\n-- Lets this login read the setting, so Argus writes the whole statement next time:\n${grant}` : ''}`,
     })
   } else {
     for (const q of f.statements.slice(0, 10)) {
@@ -654,9 +721,12 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
         fix: cols.length
           ? `The queries on ${name} filter on ${cols.map(qi).join(', ')}. Check one with Explain; if it shows a Seq Scan on ${name}, an index on ${cols.length > 1 ? 'those columns' : 'that column'} turns the scan into a lookup. CREATE INDEX CONCURRENTLY builds it while writes go on.`
           : `Find the queries on ${name} among the heavy ones and look at their plans; an index on the columns they filter or join on turns the scan into a lookup. Build it with CREATE INDEX CONCURRENTLY so writes go on.`,
+        // Without the columns, there is no index to write: Explain a query
+        // on it instead, which names what it filters on.
         sql: cols.length
           ? `-- Check first: Explain one of the queries above\nCREATE INDEX CONCURRENTLY ON ${name} (${cols.map(qi).join(', ')});`
-          : `-- Replace column_name with the column the queries filter on\nCREATE INDEX CONCURRENTLY ON ${name} (column_name);`,
+          : on[0] ? explainFor(on[0], o.versionNum) : undefined,
+        target: { table: `${t.schema}.${t.name}` },
       })
     }
     if (t.dead >= 10_000 && t.dead / Math.max(1, t.live) >= 0.2) {
