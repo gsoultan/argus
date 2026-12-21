@@ -207,6 +207,27 @@ Postgres's own local socket.
   index* when that name is a failed build's), and an index a constraint
   stands on. The audit log has who asked (`db.maint_requested`), who
   approved (`db.maint_approved`) and how it ended, naming both.
+- **Statements Argus runs as their object's owner (Postgres, DBA).** The
+  same holds beyond indexes: `ALTER TABLE`, `COMMENT ON`, `GRANT` and the
+  rest are the owner's, and `ALTER ROLE … SET` the role's own. When Postgres
+  refuses one in a query tab with 42501, a DBA can *Ask Argus to run it as
+  the owner*: the dialog shows the statement and whose owner it runs as, as
+  the control plane reads it (a check that makes nothing), and the request
+  goes as a maintenance run (`pg.as_owner`) that waits for someone else on
+  every database. The agent then runs it with `SET ROLE` to that owner (the
+  table's, the schema's, or for `ALTER ROLE … SET` the role itself), with a
+  lock timeout, over the extended protocol, which takes one statement only.
+  It never runs as a superuser: Postgres checks the statement as the
+  owner's, so a `DEFAULT` that reads a server file is refused as it would be
+  for the owner. The agent refuses an owner that is a superuser, one of
+  Postgres's own roles, one that may read or write the server's files or run
+  programs, and Argus's own roles. Accepted: `ALTER` of a table, view,
+  materialized view, sequence, index, foreign table or schema; `COMMENT ON`;
+  `GRANT`/`REVOKE` on one table, sequence or schema; `CREATE`/`DROP INDEX`
+  (partial and expression indexes included); `CREATE`/`ALTER`/`DROP POLICY`
+  or `TRIGGER`; `REFRESH MATERIALIZED VIEW`; and `ALTER ROLE … SET`/`RESET`.
+  The run and the audit log record who it ran as, beside who asked and who
+  approved.
 - **Maintenance plans and windows (Postgres, DBA).** A plan names the Due
   work it takes on (stale statistics, dead rows, freezing, bloated and
   invalid indexes) and a window: days, a start and a length, on the database

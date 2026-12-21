@@ -12,7 +12,7 @@ import { absTime, bytes, relTime } from '~/components/primitives'
 import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  AUTOVACUUM_OPTIONS, KIND_WORDS, OWNER_INDEX_KINDS, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
+  AUTOVACUUM_OPTIONS, KIND_WORDS, OWNER_INDEX_KINDS, OWNER_KINDS, actsAs, SEVERITY_WORDS, STATE_COLOR, STATE_WORDS, WEIGHT_WORDS, autovacuumOptions, changesWait, isActive, isOpen,
   maintenanceQuery, chOptions, msOptions, myOptions, rdOptions, optionWords, planChangeRefusal, planRefusal, planRuleLabel, planRulesFor, progressFraction, progressWords, runRefusal, savedWords, surveyRefusal, targetFor,
   useCancelMaint, useDeletePlan, useRunMaint, useSavePlan, useSurveyMaint, windowWords,
   type MaintAction, type MaintDue, type MaintKind, type MaintKindName, type MaintPlan, type MaintPlanSpec, type MaintRun, type MaintTarget, type MaintView,
@@ -137,7 +137,7 @@ export function MaintenancePanel({ database, level, narrow, seed, onSeedUsed }: 
         </Tabs>
       )}
       {asked && data && (
-        <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds.filter((x) => !OWNER_INDEX_KINDS.includes(x.kind))} seed={formSeed} refusal={refusal}
+        <RunForm key={JSON.stringify(formSeed ?? null)} database={database} kinds={data.kinds.filter((x) => !OWNER_KINDS.includes(x.kind))} seed={formSeed} refusal={refusal}
           nextWindow={data.nextWindow} server={data.server} onClose={close}
           onStarted={started} />
       )}
@@ -803,6 +803,7 @@ function approvalWhy(weight: MaintKind['weight'], kind: MaintKindName, dbname: s
   if (kind === 'ch.optimize_final') return 'it rewrites the whole table or partition, which always waits for someone else'
   if (kind === 'ch.kill_mutation') return 'it kills a mutation, which always waits for someone else'
   if (kind === 'ch.drop_detached') return 'it deletes detached parts, which always waits for someone else'
+  if (kind === 'pg.as_owner') return 'Argus runs it as another role, the owner of what it changes, which always waits for someone else'
   if (weight === 'locks') return 'it locks a table, which always waits for someone else'
   if (weight === 'drops') return 'it drops an index, which always waits for someone else'
   if (kind === 'pg.autovacuum') return `${dbname} is a database whose changes wait for someone else, and this changes a table’s settings`
@@ -916,6 +917,11 @@ export function RunDrawer({ database, run: r, level, narrow, refusal, onClose, o
           {r.windowEnd && r.state !== 'scheduled' && <Text size={FS.micro} c="dimmed">In the window that closed or closes {relTime(r.windowEnd)}</Text>}
           {r.decidedBy && <Text size={FS.micro} c="dimmed">{r.state === 'denied' ? 'Denied' : 'Approved'} by {r.decidedBy}</Text>}
           {OWNER_INDEX_KINDS.includes(r.kind) && <Text size={FS.micro} c="dimmed">Run by Argus as the server’s admin account, not as {r.requestedBy}’s role</Text>}
+          {r.kind === 'pg.as_owner' && (
+            <Text size={FS.micro} c="dimmed">
+              {!r.ranAs ? `Runs as ${actsAs(r.target)}` : r.target.object === 'role' ? `Ran as ${r.ranAs} itself` : `Ran as ${r.ranAs}, ${actsAs(r.target)}`}, not as {r.requestedBy}’s role
+            </Text>
+          )}
           {r.cancelledBy && <Text size={FS.micro} c="dimmed">Cancelled by {r.cancelledBy}</Text>}
           {r.startedAt && <Text size={FS.micro} c="dimmed">Started {relTime(r.startedAt)}{r.finishedAt ? ` · ended ${relTime(r.finishedAt)}` : ''}</Text>}
           <Text size={FS.micro} c="dimmed">Each step is in the audit log under db.maint.</Text>

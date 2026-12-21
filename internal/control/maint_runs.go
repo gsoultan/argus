@@ -53,6 +53,14 @@ func maintNeedsApproval(kind string, db Database) bool {
 	return false
 }
 
+// maintCheck is a run read back without making it.
+type maintCheck struct {
+	Statement string             `json:"statement"`
+	Target    tunnel.MaintTarget `json:"target"`
+	Weight    string             `json:"weight"`
+	Waits     bool               `json:"waits"`
+}
+
 // maintView is the Maintenance panel's read.
 type maintView struct {
 	Runs []MaintRun `json:"runs"`
@@ -188,6 +196,10 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 		// When is "now" (the default) or "window": the database's next
 		// maintenance window.
 		When string `json:"when"`
+		// Check reads the run back without making it: the statement, the
+		// target (for pg.as_owner, the object whose owner it runs as) and
+		// whether it would wait, for the console to show before it is sent.
+		Check bool `json:"check"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -198,12 +210,30 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 		writeErr(w, http.StatusBadRequest, "not a maintenance kind for "+engineName(db.Engine)+": "+in.Kind)
 		return
 	}
+	if in.Kind == tunnel.MaintPGAsOwner {
+		// The statement says whose it is; the console sends at most the
+		// schema a name it leaves to the search path is in.
+		s, err := tunnel.ParseOwnerStatement(in.Options[tunnel.MaintOwnerSQL])
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		schema := in.Target.Schema
+		if schema == "" {
+			schema = "public"
+		}
+		in.Target = s.OwnerTarget(schema)
+	}
 	stmt, err := tunnel.MaintText(in.Kind, in.Target, in.Options)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	wait := maintNeedsApproval(in.Kind, db)
+	if in.Check {
+		writeJSON(w, http.StatusOK, maintCheck{Statement: stmt, Target: in.Target, Weight: weight, Waits: wait})
+		return
+	}
 	var windowStart, windowEnd *time.Time
 	switch in.When {
 	case "", "now":
@@ -261,6 +291,9 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 	just := "Maintenance on " + db.Name + ": " + stmt
 	if windowStart != nil {
 		just = "Maintenance on " + db.Name + " in its next window: " + stmt
+	}
+	if in.Kind == tunnel.MaintPGAsOwner {
+		just += " (run by Argus as the owner of " + in.Target.String() + ")"
 	}
 	if reason != "" {
 		just += " — " + clip(reason, 500)
@@ -460,6 +493,9 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 	// Who asked and who approved, on the record of how it ended: the one
 	// entry a reconstruction of a schema change starts from.
 	who := maintWho(run)
+	if m := res.Maint; m != nil && m.RanAs != "" {
+		who = " Ran as " + m.RanAs + ", the owner of " + run.Target.String() + "." + who
+	}
 	switch state {
 	case "done":
 		detail := fmt.Sprintf("Finished maintenance on %s: %s (run %s).", db.Name, run.Statement, run.ID)

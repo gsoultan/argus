@@ -60,6 +60,8 @@ type maintSize struct {
 	// Options are the target table's storage settings now (reloptions, as
 	// key=value), read for pg.autovacuum so its run can be undone.
 	Options []string `json:"options,omitempty"`
+	// Owner is, for pg.as_owner, the role the statement will run as.
+	Owner string `json:"owner,omitempty"`
 }
 
 // maint runs the grant's one statement and reports how it went.
@@ -137,6 +139,7 @@ func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 	defer stopRun()
 	done := make(chan PGAdminResult, 1)
 	go func() { done <- j.cfg.Admin(runCtx, req("maint-run")) }()
+	res.RanAs = before.Owner
 
 	tick := time.NewTicker(maintSample)
 	defer tick.Stop()
@@ -181,6 +184,9 @@ wait:
 	if cancelled {
 		res.Cancelled = true
 		return out(tunnel.BackupResult{Stage: "cancelled", Error: "cancelled", ServerVersion: strconv.Itoa(before.VersionNum)})
+	}
+	if g.Kind == tunnel.MaintPGAsOwner && len(ran.Data) > 0 {
+		_ = json.Unmarshal(ran.Data, &res.RanAs)
 	}
 	if !ran.OK {
 		return out(j.fail("running", errors.New(maintError(g.Kind, ran.Error))))
@@ -280,6 +286,18 @@ func pgMaintOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 	case "maint-size":
 		data, err = maintSizeOf(ctx, conn, g)
 	case "maint-run":
+		if g.Kind == tunnel.MaintPGAsOwner {
+			stmt, _ := tunnel.MaintText(g.Kind, g.Target, g.Options)
+			var owner string
+			owner, err = maintRunAsOwner(ctx, conn, g, stmt)
+			if owner != "" {
+				// Who it ran as goes back even when it failed: the record
+				// says whose refusal it was.
+				b, _ := json.Marshal(owner)
+				return PGAdminResult{OK: err == nil, Error: errText(err), Version: version, Data: b}
+			}
+			break
+		}
 		err = maintRun(ctx, conn, g)
 	case "maint-progress":
 		data, err = maintProgressOf(ctx, conn, g)
@@ -426,6 +444,12 @@ func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) 
 	s.InRecovery, s.DataDir = string(v[1]) == "t", string(v[2])
 
 	t := g.Target
+	if g.Kind == tunnel.MaintPGAsOwner {
+		// Nothing to measure; who it will run as, and whether Argus will
+		// act as them, is checked before anything runs.
+		s.Owner, err = maintOwner(ctx, conn, t)
+		return s, err
+	}
 	var size [][]byte
 	switch {
 	case g.Kind == tunnel.MaintPGCreateIndex:

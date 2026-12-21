@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ResultsGrid, type GridResult } from '~/components/ResultsGrid'
 import type { Admin, AdminOp, Collected } from '~/components/DatabaseAdmin'
 import { renderWithProviders } from '~/test/render'
+import { maintCalls } from '~/lib/maintApi'
 
 /**
  * The results grid works on the rows it has: sort, filter, Copy as and the
@@ -150,13 +151,56 @@ describe('Results grid', () => {
     expect(await screen.findByText(/app changed as the postgres account/)).toBeInTheDocument()
   })
 
-  it('points a refused ALTER ROLE it cannot carry at what can', () => {
+  // ALTER ROLE … SET is not something Roles & access carries, and used to
+  // end at "has to be run by whoever runs this Postgres". Argus now runs it
+  // as the role itself, once someone else approves it.
+  it('offers a refused ALTER ROLE … SET as the role itself, not as postgres', () => {
     const refused: GridResult = { id: 6, sql: "ALTER ROLE app SET search_path = 'x'", cols: [], rows: [],
       error: { error: 'permission denied to alter role', code: '42501' } }
     const admin = (async () => ({})) as Admin
-    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} />)
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} databaseId="db-1" />)
     expect(screen.queryByRole('button', { name: /Change as postgres/ })).not.toBeInTheDocument()
-    expect(screen.getByText(/ALTER ROLE … SET, has to be run by whoever runs this Postgres/)).toBeInTheDocument()
+    expect(screen.getByText(/ALTER ROLE … SET or RESET Argus can run as the role itself/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Ask Argus to run it as the owner/ })).toBeInTheDocument()
+  })
+
+  // The reason pg.as_owner exists: an application's table belongs to the
+  // application's role, and a DBA's ALTER TABLE on it ended at "You already
+  // have DBA access", with nothing to do but find whoever runs Postgres.
+  it('asks for a refused ALTER TABLE to be run as the table\'s owner, showing what the approver will see', async () => {
+    const refused: GridResult = { id: 7, sql: 'ALTER TABLE orders ADD COLUMN note text', cols: [], rows: [],
+      error: { error: 'must be owner of table orders', code: '42501' } }
+    const check = vi.spyOn(maintCalls, 'check').mockResolvedValue({ statement: 'ALTER TABLE orders ADD COLUMN note text',
+      target: { object: 'relation', schema: 'public', table: 'orders' }, weight: 'locks', waits: true })
+    const sent = vi.spyOn(maintCalls, 'run').mockResolvedValue({ id: 'r1', databaseId: 'db-1', kind: 'pg.as_owner',
+      target: { object: 'relation', schema: 'public', table: 'orders' }, statement: 'ALTER TABLE orders ADD COLUMN note text', weight: 'locks',
+      state: 'waiting', requestedBy: 'dewi@corp.example', cleanedUp: [], createdAt: '', updatedAt: '' })
+    const admin = (async () => ({})) as Admin
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={admin} databaseId="db-1" />)
+    expect(screen.queryByText(/You already have DBA access/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Ask Argus to run it as the owner/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(check).toHaveBeenCalledWith('db-1', { kind: 'pg.as_owner', options: { sql: 'ALTER TABLE orders ADD COLUMN note text' } })
+    expect(within(dialog).getByText('public.orders')).toBeInTheDocument()
+    expect(within(dialog).getByText(/never as a superuser/)).toBeInTheDocument()
+    fireEvent.change(within(dialog).getByLabelText(/Why/), { target: { value: 'notes for support' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }))
+    await waitFor(() => expect(sent).toHaveBeenCalledWith('db-1', { kind: 'pg.as_owner',
+      target: { object: 'relation', schema: 'public', table: 'orders' }, options: { sql: 'ALTER TABLE orders ADD COLUMN note text' }, reason: 'notes for support' }))
+    expect(await screen.findByText(/once someone else approves it in Approvals/)).toBeInTheDocument()
+    check.mockRestore()
+    sent.mockRestore()
+  })
+
+  it('says why Argus will not run a statement as the owner, in the control plane\'s words', async () => {
+    const refused: GridResult = { id: 8, sql: 'GRANT SELECT ON ALL TABLES IN SCHEMA app TO reporting', cols: [], rows: [],
+      error: { error: 'permission denied for table orders', code: '42501' } }
+    const check = vi.spyOn(maintCalls, 'check').mockRejectedValue(new Error('ALL … IN SCHEMA can cover objects with different owners'))
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={(async () => ({})) as Admin} databaseId="db-1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Ask Argus to run it as the owner/ }))
+    expect(await screen.findByText(/Argus will not run this as the owner: ALL … IN SCHEMA can cover objects with different owners/)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    check.mockRestore()
   })
 
   it('does not offer it for anything but settings Argus may change', () => {
