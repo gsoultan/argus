@@ -67,9 +67,13 @@ type Row struct {
 	FirewallBeat     runtime.Null[runtime.JSON]
 	ReleaseOffered   runtime.Null[string]
 	ReleaseOfferedAt runtime.Null[time.Time]
+	Clock            runtime.Null[runtime.JSON]
+	ClockOffsetMs    runtime.Null[int64]
+	ClockVsControl   bool
+	ClockAt          runtime.Null[time.Time]
 }
 
-const nCols = 45
+const nCols = 49
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -86,9 +90,10 @@ type Query struct {
 	jsns                  [2]runtime.JSON
 	ns, nn, ntm, nbo, njs uint8
 
-	anyStr     [3][]string
-	anyI32     [3][]int32
-	nas, nai32 uint8
+	anyStr            [3][]string
+	anyI32            [3][]int32
+	anyI64            [3][]int64
+	nas, nai32, nai64 uint8
 
 	// Order terms, appended to the stream after the predicate tree.
 	otoks [4]runtime.Tok
@@ -189,6 +194,12 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.strs[:], &q.ns, r.ReleaseOffered.V)
 	case 44:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.ReleaseOfferedAt.V)
+	case 46:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ClockOffsetMs.V))
+	case 47:
+		ok = runtime.Stash(q.bools[:], &q.nbo, r.ClockVsControl)
+	case 48:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.ClockAt.V)
 	}
 	q.over = q.over || !ok
 }
@@ -328,6 +339,7 @@ type Pred struct {
 	jsn    runtime.JSON
 	anyStr []string
 	anyI32 []int32
+	anyI64 []int64
 }
 
 // b2i lets a bool ride in the numeric slot of a Pred.
@@ -389,6 +401,10 @@ var (
 	FirewallBeat     = NullJSONCol{42}
 	ReleaseOffered   = NullTextCol{43}
 	ReleaseOfferedAt = NullTimeCol{44}
+	Clock            = NullJSONCol{45}
+	ClockOffsetMs    = NullInt64Col{46}
+	ClockVsControl   = BoolCol{47}
+	ClockAt          = NullTimeCol{48}
 )
 
 // TextCol addresses a text column.
@@ -612,6 +628,31 @@ func (h NullTimeCol) Lte(v time.Time) Pred   { return Pred{col: h.c, op: runtime
 func (h NullTimeCol) IsNull() Pred           { return Pred{col: h.c, op: runtime.OpIsNull} }
 func (h NullTimeCol) IsNotNull() Pred        { return Pred{col: h.c, op: runtime.OpIsNotNull} }
 
+// NullInt64Col addresses a int8 column.
+type NullInt64Col struct{ c uint8 }
+
+func (h NullInt64Col) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h NullInt64Col) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h NullInt64Col) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h NullInt64Col) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h NullInt64Col) Eq(v int64) Pred    { return Pred{col: h.c, op: runtime.OpEq, num: int64(v)} }
+func (h NullInt64Col) NotEq(v int64) Pred { return Pred{col: h.c, op: runtime.OpNotEq, num: int64(v)} }
+func (h NullInt64Col) Gt(v int64) Pred    { return Pred{col: h.c, op: runtime.OpGt, num: int64(v)} }
+func (h NullInt64Col) Gte(v int64) Pred   { return Pred{col: h.c, op: runtime.OpGte, num: int64(v)} }
+func (h NullInt64Col) Lt(v int64) Pred    { return Pred{col: h.c, op: runtime.OpLt, num: int64(v)} }
+func (h NullInt64Col) Lte(v int64) Pred   { return Pred{col: h.c, op: runtime.OpLte, num: int64(v)} }
+func (h NullInt64Col) In(v ...int64) Pred {
+	return Pred{col: h.c, op: runtime.OpIn, anyI64: runtime.List(v)}
+}
+
+// NotIn is `<> ALL($1)`: a NULL in v matches no row, as NOT IN does.
+func (h NullInt64Col) NotIn(v ...int64) Pred {
+	return Pred{col: h.c, op: runtime.OpNotIn, anyI64: runtime.List(v)}
+}
+func (h NullInt64Col) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
+func (h NullInt64Col) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -730,22 +771,24 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42, 43:
+		case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42, 43, 45:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 3, 12:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
+		case 46:
+			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
 		}
 	default:
 		switch p.col {
 		case 0, 1, 7, 8, 9, 13, 14, 15, 19, 26, 31, 36, 43:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 2, 5, 16, 17, 27, 28, 32, 37, 44:
+		case 2, 5, 16, 17, 27, 28, 32, 37, 44, 48:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
-		case 3:
+		case 3, 46:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 4, 20, 21, 22, 23, 24, 25, 29, 30, 33, 34, 35, 39, 40, 41, 42:
+		case 4, 20, 21, 22, 23, 24, 25, 29, 30, 33, 34, 35, 39, 40, 41, 42, 45:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
-		case 6, 18, 38:
+		case 6, 18, 38, 47:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		}
 	}
@@ -1207,8 +1250,36 @@ func (q Query) ReleaseOfferedAtLt(v time.Time) Query    { return q.Where(Release
 func (q Query) ReleaseOfferedAtLte(v time.Time) Query   { return q.Where(ReleaseOfferedAt.Lte(v)) }
 func (q Query) ReleaseOfferedAtIsNull() Query           { return q.Where(ReleaseOfferedAt.IsNull()) }
 func (q Query) ReleaseOfferedAtIsNotNull() Query        { return q.Where(ReleaseOfferedAt.IsNotNull()) }
+func (q Query) ClockContains(v runtime.JSON) Query      { return q.Where(Clock.Contains(v)) }
+func (q Query) ClockContainedBy(v runtime.JSON) Query   { return q.Where(Clock.ContainedBy(v)) }
+func (q Query) ClockHasAnyKey(v ...string) Query        { return q.Where(Clock.HasAnyKey(v...)) }
+func (q Query) ClockHasAllKeys(v ...string) Query       { return q.Where(Clock.HasAllKeys(v...)) }
+func (q Query) ClockTextLikeAny(v ...string) Query      { return q.Where(Clock.TextLikeAny(v...)) }
+func (q Query) ClockIsNull() Query                      { return q.Where(Clock.IsNull()) }
+func (q Query) ClockIsNotNull() Query                   { return q.Where(Clock.IsNotNull()) }
+func (q Query) ClockIsEmpty() Query                     { return q.Where(Clock.IsEmpty()) }
+func (q Query) ClockOffsetMsEq(v int64) Query           { return q.Where(ClockOffsetMs.Eq(v)) }
+func (q Query) ClockOffsetMsNotEq(v int64) Query        { return q.Where(ClockOffsetMs.NotEq(v)) }
+func (q Query) ClockOffsetMsGt(v int64) Query           { return q.Where(ClockOffsetMs.Gt(v)) }
+func (q Query) ClockOffsetMsGte(v int64) Query          { return q.Where(ClockOffsetMs.Gte(v)) }
+func (q Query) ClockOffsetMsLt(v int64) Query           { return q.Where(ClockOffsetMs.Lt(v)) }
+func (q Query) ClockOffsetMsLte(v int64) Query          { return q.Where(ClockOffsetMs.Lte(v)) }
+func (q Query) ClockOffsetMsIn(v ...int64) Query        { return q.Where(ClockOffsetMs.In(v...)) }
+func (q Query) ClockOffsetMsNotIn(v ...int64) Query     { return q.Where(ClockOffsetMs.NotIn(v...)) }
+func (q Query) ClockOffsetMsIsNull() Query              { return q.Where(ClockOffsetMs.IsNull()) }
+func (q Query) ClockOffsetMsIsNotNull() Query           { return q.Where(ClockOffsetMs.IsNotNull()) }
+func (q Query) ClockVsControlEq(v bool) Query           { return q.Where(ClockVsControl.Eq(v)) }
+func (q Query) ClockVsControlNotEq(v bool) Query        { return q.Where(ClockVsControl.NotEq(v)) }
+func (q Query) ClockAtEq(v time.Time) Query             { return q.Where(ClockAt.Eq(v)) }
+func (q Query) ClockAtNotEq(v time.Time) Query          { return q.Where(ClockAt.NotEq(v)) }
+func (q Query) ClockAtGt(v time.Time) Query             { return q.Where(ClockAt.Gt(v)) }
+func (q Query) ClockAtGte(v time.Time) Query            { return q.Where(ClockAt.Gte(v)) }
+func (q Query) ClockAtLt(v time.Time) Query             { return q.Where(ClockAt.Lt(v)) }
+func (q Query) ClockAtLte(v time.Time) Query            { return q.Where(ClockAt.Lte(v)) }
+func (q Query) ClockAtIsNull() Query                    { return q.Where(ClockAt.IsNull()) }
+func (q Query) ClockAtIsNotNull() Query                 { return q.Where(ClockAt.IsNotNull()) }
 
-const selectPrefix = `SELECT "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at" FROM "agents"`
+const selectPrefix = `SELECT "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at", "clock", "clock_offset_ms", "clock_vs_control", "clock_at" FROM "agents"`
 const countPrefix = `SELECT count(*) FROM "agents"`
 const existsPrefix = `SELECT 1 FROM "agents"`
 const existsSuffix = ` LIMIT 1`
@@ -1288,6 +1359,10 @@ var orderTable = [nCols][4]string{
 	{"\"firewall_beat\"", "\"firewall_beat\" DESC", "\"firewall_beat\" ASC NULLS FIRST", "\"firewall_beat\" DESC NULLS LAST"},
 	{"\"release_offered\"", "\"release_offered\" DESC", "\"release_offered\" ASC NULLS FIRST", "\"release_offered\" DESC NULLS LAST"},
 	{"\"release_offered_at\"", "\"release_offered_at\" DESC", "\"release_offered_at\" ASC NULLS FIRST", "\"release_offered_at\" DESC NULLS LAST"},
+	{"\"clock\"", "\"clock\" DESC", "\"clock\" ASC NULLS FIRST", "\"clock\" DESC NULLS LAST"},
+	{"\"clock_offset_ms\"", "\"clock_offset_ms\" DESC", "\"clock_offset_ms\" ASC NULLS FIRST", "\"clock_offset_ms\" DESC NULLS LAST"},
+	{"\"clock_vs_control\"", "\"clock_vs_control\" DESC", "\"clock_vs_control\" ASC NULLS FIRST", "\"clock_vs_control\" DESC NULLS LAST"},
+	{"\"clock_at\"", "\"clock_at\" DESC", "\"clock_at\" ASC NULLS FIRST", "\"clock_at\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1338,6 +1413,10 @@ var identTable = [nCols]string{
 	"\"firewall_beat\"",
 	"\"release_offered\"",
 	"\"release_offered_at\"",
+	"\"clock\"",
+	"\"clock_offset_ms\"",
+	"\"clock_vs_control\"",
+	"\"clock_at\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1360,7 +1439,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [45][34]runtime.Frag{
+var fragTable = [49][34]runtime.Frag{
 	{ // hostname
 		runtime.OpEq:            {A: "\"hostname\" = $"},
 		runtime.OpNotEq:         {A: "\"hostname\" <> $"},
@@ -1871,6 +1950,42 @@ var fragTable = [45][34]runtime.Frag{
 		runtime.OpIsNull:    {A: "\"release_offered_at\" IS NULL"},
 		runtime.OpIsNotNull: {A: "\"release_offered_at\" IS NOT NULL"},
 	},
+	{ // clock
+		runtime.OpJSONContains:    {A: "\"clock\" @> $"},
+		runtime.OpJSONContainedBy: {A: "\"clock\" <@ $"},
+		runtime.OpHasAnyKey:       {A: "\"clock\" ?| $"},
+		runtime.OpHasAllKeys:      {A: "\"clock\" ?& $"},
+		runtime.OpJSONTextLikeAny: {A: "COALESCE(\"clock\"::text, '') LIKE ANY($", B: ")"},
+		runtime.OpIsNull:          {A: "\"clock\" IS NULL"},
+		runtime.OpIsNotNull:       {A: "\"clock\" IS NOT NULL"},
+		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"clock\"::text, '') IN ('', 'null', '[]', '{}')"},
+	},
+	{ // clock_offset_ms
+		runtime.OpEq:        {A: "\"clock_offset_ms\" = $"},
+		runtime.OpNotEq:     {A: "\"clock_offset_ms\" <> $"},
+		runtime.OpGt:        {A: "\"clock_offset_ms\" > $"},
+		runtime.OpGte:       {A: "\"clock_offset_ms\" >= $"},
+		runtime.OpLt:        {A: "\"clock_offset_ms\" < $"},
+		runtime.OpLte:       {A: "\"clock_offset_ms\" <= $"},
+		runtime.OpIn:        {A: "\"clock_offset_ms\" = ANY($", B: ")"},
+		runtime.OpNotIn:     {A: "\"clock_offset_ms\" <> ALL($", B: ")"},
+		runtime.OpIsNull:    {A: "\"clock_offset_ms\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"clock_offset_ms\" IS NOT NULL"},
+	},
+	{ // clock_vs_control
+		runtime.OpEq:    {A: "\"clock_vs_control\" = $"},
+		runtime.OpNotEq: {A: "\"clock_vs_control\" <> $"},
+	},
+	{ // clock_at
+		runtime.OpEq:        {A: "\"clock_at\" = $"},
+		runtime.OpNotEq:     {A: "\"clock_at\" <> $"},
+		runtime.OpGt:        {A: "\"clock_at\" > $"},
+		runtime.OpGte:       {A: "\"clock_at\" >= $"},
+		runtime.OpLt:        {A: "\"clock_at\" < $"},
+		runtime.OpLte:       {A: "\"clock_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"clock_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"clock_at\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1952,7 +2067,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\" FROM \"agents\""
+	distinctTail = ") \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\", \"clock\", \"clock_offset_ms\", \"clock_vs_control\", \"clock_at\" FROM \"agents\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -2203,6 +2318,19 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("release_offered_at", "timestamptz", 8, b)
 	}
 	r.ReleaseOfferedAt = runtime.Nullable(rv[44], runtime.Timestamptz)
+	r.Clock = runtime.NullJSON(rv[45], sl)
+	if b := rv[46]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("clock_offset_ms", "int8", 8, b)
+	}
+	r.ClockOffsetMs = runtime.Nullable(rv[46], runtime.Int8)
+	if len(rv[47]) != 1 {
+		return runtime.ShapeErr("clock_vs_control", "bool", 1, rv[47])
+	}
+	r.ClockVsControl = runtime.Bool(rv[47])
+	if b := rv[48]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("clock_at", "timestamptz", 8, b)
+	}
+	r.ClockAt = runtime.Nullable(rv[48], runtime.Timestamptz)
 	return decErr
 }
 
@@ -2215,6 +2343,7 @@ type binder struct {
 	jsns   [2]runtime.JSON
 	anyStr [3][]string
 	anyI32 [3][]int32
+	anyI64 [3][]int64
 	limit  int64
 	offset int64
 }
@@ -2234,6 +2363,7 @@ func putBinder(b *binder) {
 	clear(b.strs[:])
 	clear(b.anyStr[:])
 	clear(b.anyI32[:])
+	clear(b.anyI64[:])
 	binders.Put(b)
 }
 
@@ -2241,7 +2371,7 @@ func putBinder(b *binder) {
 // own copies. Count and Exists stop here: they have no LIMIT or OFFSET.
 func (q Query) bindPreds(b *binder) []any {
 	v := b.vals[:0]
-	var ns, nn, ntm, nbo, njs, nas, nai32 uint8
+	var ns, nn, ntm, nbo, njs, nas, nai32, nai64 uint8
 	for i := uint8(0); i < q.nt; i++ {
 		t := q.toks[i]
 		// A predicate's value or a keyset cursor's: both use the arenas.
@@ -2253,23 +2383,25 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42, 43:
+			case 0, 1, 4, 7, 8, 9, 10, 11, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 33, 34, 35, 36, 39, 40, 41, 42, 43, 45:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 3, 12:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
+			case 46:
+				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
 			}
 			continue
 		}
 		switch t.Col() {
 		case 0, 1, 7, 8, 9, 13, 14, 15, 19, 26, 31, 36, 43:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 2, 5, 16, 17, 27, 28, 32, 37, 44:
+		case 2, 5, 16, 17, 27, 28, 32, 37, 44, 48:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
-		case 3:
+		case 3, 46:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 4, 20, 21, 22, 23, 24, 25, 29, 30, 33, 34, 35, 39, 40, 41, 42:
+		case 4, 20, 21, 22, 23, 24, 25, 29, 30, 33, 34, 35, 39, 40, 41, 42, 45:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
-		case 6, 18, 38:
+		case 6, 18, 38, 47:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		}
 	}
@@ -2478,7 +2610,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "agents" ("hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45) RETURNING "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at"`
+const insertSQL = `INSERT INTO "agents" ("hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at", "clock", "clock_offset_ms", "clock_vs_control", "clock_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49) RETURNING "hostname", "version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at", "clock", "clock_offset_ms", "clock_vs_control", "clock_at"`
 
 const updatePrefix = `UPDATE "agents" SET `
 const deletePrefix = `DELETE FROM "agents"`
@@ -2530,9 +2662,13 @@ const (
 	dFirewallBeat     uint64 = 1 << 41
 	dReleaseOffered   uint64 = 1 << 42
 	dReleaseOfferedAt uint64 = 1 << 43
+	dClock            uint64 = 1 << 44
+	dClockOffsetMs    uint64 = 1 << 45
+	dClockVsControl   uint64 = 1 << 46
+	dClockAt          uint64 = 1 << 47
 )
 
-const nUpdatable = 44
+const nUpdatable = 48
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2580,6 +2716,10 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"firewall_beat\" = $", B: ""},      // firewall_beat
 	{A: "\"release_offered\" = $", B: ""},    // release_offered
 	{A: "\"release_offered_at\" = $", B: ""}, // release_offered_at
+	{A: "\"clock\" = $", B: ""},              // clock
+	{A: "\"clock_offset_ms\" = $", B: ""},    // clock_offset_ms
+	{A: "\"clock_vs_control\" = $", B: ""},   // clock_vs_control
+	{A: "\"clock_at\" = $", B: ""},           // clock_at
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2630,6 +2770,10 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                          // firewall_beat has no server-side form
 	{},                                          // release_offered has no server-side form
 	{A: "\"release_offered_at\" = now()", B: ""}, // release_offered_at = the database's clock
+	{}, // clock has no server-side form
+	{A: "\"clock_offset_ms\" = \"clock_offset_ms\" + 1", B: ""}, // clock_offset_ms = its own value plus one
+	{},                                 // clock_vs_control has no server-side form
+	{A: "\"clock_at\" = now()", B: ""}, // clock_at = the database's clock
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2682,6 +2826,10 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // firewall_beat cannot be added to
 	{}, // release_offered cannot be added to
 	{}, // release_offered_at cannot be added to
+	{}, // clock cannot be added to
+	{}, // clock_offset_ms cannot be added to
+	{}, // clock_vs_control cannot be added to
+	{}, // clock_at cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2738,9 +2886,13 @@ const (
 	iFirewallBeat     uint64 = 1 << 42
 	iReleaseOffered   uint64 = 1 << 43
 	iReleaseOfferedAt uint64 = 1 << 44
+	iClock            uint64 = 1 << 45
+	iClockOffsetMs    uint64 = 1 << 46
+	iClockVsControl   uint64 = 1 << 47
+	iClockAt          uint64 = 1 << 48
 )
 
-const nInsertable = 45
+const nInsertable = 49
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2789,6 +2941,10 @@ var insCols = [nInsertable]string{
 	"\"firewall_beat\"",
 	"\"release_offered\"",
 	"\"release_offered_at\"",
+	"\"clock\"",
+	"\"clock_offset_ms\"",
+	"\"clock_vs_control\"",
+	"\"clock_at\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2797,7 +2953,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"agents\""
-const insReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\""
+const insReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\", \"clock\", \"clock_offset_ms\", \"clock_vs_control\", \"clock_at\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2816,7 +2972,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\""
+const updReturning = " RETURNING \"hostname\", \"version\", \"last_seen_at\", \"active_sessions\", \"posture\", \"updated_at\", \"matched_asset\", \"fqdn\", \"machine_id\", \"os\", \"addresses\", \"accounts\", \"ssh_ports\", \"enrollment_state\", \"review_note\", \"reviewed_by\", \"reviewed_at\", \"first_seen_at\", \"exec_tracing\", \"exec_reason\", \"update_status\", \"applications\", \"system\", \"usage\", \"packages\", \"packages_state\", \"packages_check_id\", \"packages_check_at\", \"usage_at\", \"logs\", \"logs_state\", \"logs_scan_id\", \"logs_scan_at\", \"android_apps\", \"disks\", \"disks_state\", \"disks_scan_id\", \"disks_scan_at\", \"disks_rescan\", \"vpn\", \"wgnet_state\", \"firewall\", \"firewall_beat\", \"release_offered\", \"release_offered_at\", \"clock\", \"clock_offset_ms\", \"clock_vs_control\", \"clock_at\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -3436,6 +3592,66 @@ func (m *Mut) SetReleaseOfferedAtNull() {
 	m.expr &^= dReleaseOfferedAt
 }
 
+func (m *Mut) SetClock(v runtime.JSON) {
+	m.row.Clock = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	m.dirty |= dClock
+	m.expr &^= dClock
+}
+
+// SetClockNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetClockNull() {
+	m.row.Clock = runtime.Null[runtime.JSON]{}
+	m.dirty |= dClock
+	m.expr &^= dClock
+}
+
+func (m *Mut) SetClockOffsetMs(v int64) {
+	m.row.ClockOffsetMs = runtime.Null[int64]{V: v, Valid: true}
+	m.dirty |= dClockOffsetMs
+	m.expr &^= dClockOffsetMs
+}
+
+// IncClockOffsetMs adds one to the column's own value, in the database.
+func (m *Mut) IncClockOffsetMs() {
+	m.expr |= dClockOffsetMs
+	m.dirty &^= dClockOffsetMs
+}
+
+// SetClockOffsetMsNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetClockOffsetMsNull() {
+	m.row.ClockOffsetMs = runtime.Null[int64]{}
+	m.dirty |= dClockOffsetMs
+	m.expr &^= dClockOffsetMs
+}
+
+func (m *Mut) SetClockVsControl(v bool) {
+	m.row.ClockVsControl = v
+	m.dirty |= dClockVsControl
+	m.expr &^= dClockVsControl
+}
+
+func (m *Mut) SetClockAt(v time.Time) {
+	m.row.ClockAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dClockAt
+	m.expr &^= dClockAt
+}
+
+// SetClockAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetClockAtNow() {
+	m.expr |= dClockAt
+	m.dirty &^= dClockAt
+}
+
+// SetClockAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetClockAtNull() {
+	m.row.ClockAt = runtime.Null[time.Time]{}
+	m.dirty |= dClockAt
+	m.expr &^= dClockAt
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -3557,6 +3773,14 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.ReleaseOffered.Arg())
 		case 44:
 			args = append(args, n.row.ReleaseOfferedAt.Arg())
+		case 45:
+			args = append(args, n.row.Clock.Arg())
+		case 46:
+			args = append(args, n.row.ClockOffsetMs.Arg())
+		case 47:
+			args = append(args, n.row.ClockVsControl)
+		case 48:
+			args = append(args, n.row.ClockAt.Arg())
 		}
 	}
 	return args
@@ -4000,6 +4224,47 @@ func (n *Ins) SetReleaseOfferedAtNull() {
 	n.set |= iReleaseOfferedAt
 }
 
+func (n *Ins) SetClock(v runtime.JSON) {
+	n.row.Clock = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	n.set |= iClock
+}
+
+// SetClockNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetClockNull() {
+	n.row.Clock = runtime.Null[runtime.JSON]{}
+	n.set |= iClock
+}
+
+func (n *Ins) SetClockOffsetMs(v int64) {
+	n.row.ClockOffsetMs = runtime.Null[int64]{V: v, Valid: true}
+	n.set |= iClockOffsetMs
+}
+
+// SetClockOffsetMsNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetClockOffsetMsNull() {
+	n.row.ClockOffsetMs = runtime.Null[int64]{}
+	n.set |= iClockOffsetMs
+}
+
+func (n *Ins) SetClockVsControl(v bool) {
+	n.row.ClockVsControl = v
+	n.set |= iClockVsControl
+}
+
+func (n *Ins) SetClockAt(v time.Time) {
+	n.row.ClockAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iClockAt
+}
+
+// SetClockAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetClockAtNull() {
+	n.row.ClockAt = runtime.Null[time.Time]{}
+	n.set |= iClockAt
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -4035,7 +4300,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 44)
+	set := make([]string, 0, 48)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -4048,11 +4313,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48},
 }
 
 var assignNames = [1][]string{
-	{"version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at"},
+	{"version", "last_seen_at", "active_sessions", "posture", "updated_at", "matched_asset", "fqdn", "machine_id", "os", "addresses", "accounts", "ssh_ports", "enrollment_state", "review_note", "reviewed_by", "reviewed_at", "first_seen_at", "exec_tracing", "exec_reason", "update_status", "applications", "system", "usage", "packages", "packages_state", "packages_check_id", "packages_check_at", "usage_at", "logs", "logs_state", "logs_scan_id", "logs_scan_at", "android_apps", "disks", "disks_state", "disks_scan_id", "disks_scan_at", "disks_rescan", "vpn", "wgnet_state", "firewall", "firewall_beat", "release_offered", "release_offered_at", "clock", "clock_offset_ms", "clock_vs_control", "clock_at"},
 }
 
 // OnConflictHostname upserts on the unique index over (hostname).
@@ -4148,6 +4413,10 @@ var assignFor = map[string]string{
 	"firewall_beat":      "\"firewall_beat\" = EXCLUDED.\"firewall_beat\"",
 	"release_offered":    "\"release_offered\" = EXCLUDED.\"release_offered\"",
 	"release_offered_at": "\"release_offered_at\" = EXCLUDED.\"release_offered_at\"",
+	"clock":              "\"clock\" = EXCLUDED.\"clock\"",
+	"clock_offset_ms":    "\"clock_offset_ms\" = EXCLUDED.\"clock_offset_ms\"",
+	"clock_vs_control":   "\"clock_vs_control\" = EXCLUDED.\"clock_vs_control\"",
+	"clock_at":           "\"clock_at\" = EXCLUDED.\"clock_at\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -4235,7 +4504,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x1fffffffffff}
+		n := Ins{row: *r, set: 0x1ffffffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -4248,7 +4517,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 45)
+	args := make([]any, 0, 49)
 	args = append(args, r.Hostname)
 	args = append(args, r.Version)
 	args = append(args, r.LastSeenAt)
@@ -4294,6 +4563,10 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.FirewallBeat.Arg())
 	args = append(args, r.ReleaseOffered.Arg())
 	args = append(args, r.ReleaseOfferedAt.Arg())
+	args = append(args, r.Clock.Arg())
+	args = append(args, r.ClockOffsetMs.Arg())
+	args = append(args, r.ClockVsControl)
+	args = append(args, r.ClockAt.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -4365,13 +4638,17 @@ var copyCols = []string{
 	"firewall_beat",
 	"release_offered",
 	"release_offered_at",
+	"clock",
+	"clock_offset_ms",
+	"clock_vs_control",
+	"clock_at",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [45]any
+	buf  [49]any
 }
 
 func (s *rowSource) Next() bool {
@@ -4428,6 +4705,10 @@ func (s *rowSource) Values() []any {
 	s.buf[42] = r.FirewallBeat.Ptr()
 	s.buf[43] = r.ReleaseOffered.Ptr()
 	s.buf[44] = r.ReleaseOfferedAt.Ptr()
+	s.buf[45] = r.Clock.Ptr()
+	s.buf[46] = r.ClockOffsetMs.Ptr()
+	s.buf[47] = &r.ClockVsControl
+	s.buf[48] = r.ClockAt.Ptr()
 	return s.buf[:]
 }
 
@@ -4448,7 +4729,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 45)
+	args := make([]any, 0, 49)
 	args = append(args, r.Hostname)
 	args = append(args, r.Version)
 	args = append(args, r.LastSeenAt)
@@ -4494,6 +4775,10 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.FirewallBeat.Arg())
 	args = append(args, r.ReleaseOffered.Arg())
 	args = append(args, r.ReleaseOfferedAt.Arg())
+	args = append(args, r.Clock.Arg())
+	args = append(args, r.ClockOffsetMs.Arg())
+	args = append(args, r.ClockVsControl)
+	args = append(args, r.ClockAt.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -4821,6 +5106,14 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.ReleaseOffered.Arg())
 		case 43:
 			args = append(args, m.row.ReleaseOfferedAt.Arg())
+		case 44:
+			args = append(args, m.row.Clock.Arg())
+		case 45:
+			args = append(args, m.row.ClockOffsetMs.Arg())
+		case 46:
+			args = append(args, m.row.ClockVsControl)
+		case 47:
+			args = append(args, m.row.ClockAt.Arg())
 		}
 	}
 	return args
