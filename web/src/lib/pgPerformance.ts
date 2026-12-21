@@ -39,6 +39,9 @@ export interface Finding {
   target?: { table: string; index?: string }
 }
 
+/** At DBA, Extensions does the whole of pg_stat_statements' setup. */
+export const EXTENSIONS_DOES_IT = 'At DBA, Extensions › pg_stat_statements › Install (or Finish setup) does all of it for you: it adds the library to shared_preload_libraries, keeping what is there, restarts Postgres when you choose to, and installs it here.'
+
 /* ── Facts ─────────────────────────────────────────────────────────────── */
 
 export interface PgOverview {
@@ -594,11 +597,12 @@ export function analyzePostgres(f: PgPerfFacts, now = new Date()): PerfReport {
       loaded === null
         ? `Whether it is in shared_preload_libraries cannot be seen: only a superuser or a member of pg_read_all_settings may read that setting, and ${o.login ? `the login ${o.login}` : 'this login'} is neither. A superuser can unlock it with ${grant}`
         : loaded ? 'It is already in shared_preload_libraries.' : 'It is not in shared_preload_libraries.'],
-      fix: loaded === null
+      fix: (loaded === null
         ? 'Ask a superuser to run SHOW shared_preload_libraries. If pg_stat_statements is listed, install it in this database (Extensions, or the statement below). If not, add it there, restart Postgres, then install it. Granting pg_read_all_settings to this login lets this page check by itself next time.'
         : loaded
           ? 'Install it in this database (Extensions, or the statement below), then come back after the application has run for a while.'
-          : 'Add it to shared_preload_libraries, restart Postgres, then install it in this database (Extensions, or the statements below).',
+          : 'Add it to shared_preload_libraries, restart Postgres, then install it in this database (Extensions, or the statements below).')
+        + ` ${EXTENSIONS_DOES_IT}`,
       sql: loaded === null
         ? `-- As a superuser: lets this login read the setting.\n${grant}\n-- If SHOW shared_preload_libraries lists pg_stat_statements:\nCREATE EXTENSION IF NOT EXISTS pg_stat_statements;`
         : loaded

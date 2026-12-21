@@ -235,6 +235,30 @@ left-bar entries, *Extensions* and *Replication*, in
   `SET (slot_name = NONE)` first or `DROP` fails trying to reach it;
   `PublisherGone` does that and the form says the slot is then theirs.
 
+### Extensions loaded at start (2026-12)
+
+`extension.setup` (`tunnel/pgpreload.go`, agent `pgpreload.go` +
+`pgpreload_helper.go`): pg_stat_statements used to stop at CREATE EXTENSION,
+so it looked installed while every read failed "must be loaded via
+shared_preload_libraries". Now, for an extension on `pgPreloadLibraries`
+(pg_stat_statements, pg_cron, timescaledb, citus, pgaudit, …) the helper adds
+its library to shared_preload_libraries with ALTER SYSTEM (one literal per
+entry, keeping what the config files already list, citus first) and reloads;
+the agent restarts the postmaster's systemd unit (as for network.set) only
+when the person chose "restart now"; then the helper runs CREATE EXTENSION
+(after the restart: timescaledb/pg_cron refuse before). Local, unpooled
+Postgres only. One `admin` line, text from `PGExtensionSetupText` (names the
+step, not the server's list, so control plane and agent agree), recorded
+before anything runs; `pgExtensionSetupGate` asks approval of that text where
+changes wait, and an approval without RESTART does not cover one with it.
+settings.set still never touches shared_preload_libraries: this path writes
+only a listed library the server has available. `extension.list` carries
+`preload`/`listed`/`loaded`; the console says "waiting for a restart" or "not
+loaded" and offers Finish setup, never just "installed". A restart ends the
+session's own connection (no reconnect: the password is single-use); the
+console says to reopen. DBA level now also holds pg_read_all_settings, so
+Performance can read the setting itself. DB test needs ARGUS_TEST_PG_RESTART.
+
 ### Changing what exists (2026-11, second PR)
 
 Lists read `pg_publication` / `pg_subscription` whole, so anything made

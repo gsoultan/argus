@@ -369,6 +369,9 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminSettingsSet {
 		return a.pgSettingsGate(ctx, email, db, req)
 	}
+	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminExtensionSetup {
+		return a.pgExtensionSetupGate(ctx, email, db, req)
+	}
 	if req.Op == "admin" && req.Admin != nil && (req.Admin.Kind == tunnel.AdminSlotDrop || req.Admin.Kind == tunnel.AdminSlotCreate) {
 		return a.pgSlotGate(ctx, email, db, req)
 	}
@@ -617,6 +620,41 @@ func (a *API) pgSettingsGate(ctx context.Context, email string, db Database, req
 			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
 		}
 		a.log.Error("checking a settings change approval failed", "database", db.Name, "email", email, "error", err)
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
+	}
+	return nil
+}
+
+// pgExtensionSetupGate decides whether an extension setup may pass: it
+// changes shared_preload_libraries and may restart Postgres, so where the
+// database's changes wait for approval it waits too, for its own text.
+func (a *API) pgExtensionSetupGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+	op := req.Admin
+	if op.Preview {
+		return nil
+	}
+	text, err := tunnel.PGExtensionSetupText(op)
+	if err != nil {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
+	}
+	if !db.WritesNeedApproval() {
+		req.Approval = ""
+		return nil
+	}
+	if req.Approval == "" {
+		why := ": setting up an extension that loads at start runs once someone else approves it"
+		if op.Restart {
+			why = ": setting up an extension and restarting Postgres runs once someone else approves it"
+		}
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
+			Error: db.Name + approvalWhy(db) + why, Approve: text}
+	}
+	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
+		var why errNoApproval
+		if errors.As(err, &why) {
+			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
+		}
+		a.log.Error("checking an extension setup approval failed", "database", db.Name, "email", email, "error", err)
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
 	}
 	return nil

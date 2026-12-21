@@ -447,9 +447,12 @@ func pgEnsureLevels(ctx context.Context, conn *caduceus.Conn, database, level st
 	if d, ok := names[tunnel.LevelDBA]; ok {
 		// A DBA holds every level with ADMIN OPTION, so they can give an
 		// application's own role a level, or take it back, from the console.
-		// Nothing below DBA can change who holds what.
+		// Nothing below DBA can change who holds what. pg_read_all_stats
+		// shows every role's statements in pg_stat_statements and
+		// pg_stat_activity; pg_read_all_settings shows settings such as
+		// shared_preload_libraries, which Performance checks.
 		fmt.Fprintf(&b, "GRANT %s, %s, %s TO %s WITH ADMIN OPTION;\n"+
-			"GRANT pg_signal_backend, pg_read_all_stats TO %s;\n",
+			"GRANT pg_signal_backend, pg_read_all_stats, pg_read_all_settings TO %s;\n",
 			pgx(names[tunnel.LevelRead]), pgx(names[tunnel.LevelWrite]), pgx(names[tunnel.LevelOwner]), pgx(d), pgx(d))
 	}
 	// The trash is no one's to read or change: it is reached through its
