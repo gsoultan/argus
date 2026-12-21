@@ -1168,6 +1168,9 @@ func (s *pgSession) adminOp(ctx context.Context, req tunnel.PGRequest) error {
 	if op.Kind == tunnel.AdminPoolerStats {
 		return s.poolerStats(ctx, req)
 	}
+	if op.Kind == tunnel.AdminExtensionSetup {
+		return s.extensionSetup(ctx, req)
+	}
 	if tunnel.PoolingKind(op.Kind) {
 		return s.pooling(ctx, req)
 	}

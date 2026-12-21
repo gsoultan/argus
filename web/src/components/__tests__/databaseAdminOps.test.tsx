@@ -71,6 +71,43 @@ describe('Extensions panel', () => {
     expect(ops.at(-1)).toMatchObject({ kind: 'extension.create', name: 'hstore', preview: true })
   })
 
+  it('installs pg_stat_statements through the full setup, and asks before restarting Postgres', async () => {
+    const ops: AdminOp[] = []
+    const admin = (async (op: AdminOp) => {
+      ops.push(op)
+      if (op.kind === 'extension.list') {
+        return { data: [{ name: 'pg_stat_statements', defaultVersion: '1.10', versions: ['1.10'], preload: 'pg_stat_statements', comment: 'track statistics' }] }
+      }
+      const preload = { library: 'pg_stat_statements', running: ['auto_explain'], configured: ['auto_explain'], loaded: false, listed: false, clients: 4 }
+      if (op.preview) return { data: { sql: op.restart ? '-- with RESTART POSTGRES' : '-- setup', preload, service: 'postgresql@16-main.service' } }
+      return { data: { sql: '', preload: { ...preload, running: ['auto_explain', 'pg_stat_statements'], loaded: true, listed: true }, restarted: true, installed: true } }
+    }) as Admin
+    ui(<ExtensionsPanel {...base} admin={admin} level="dba" />)
+    await waitFor(() => expect(screen.getByText('loads at start')).toBeInTheDocument())
+    fireEvent.click(screen.getByText('Install'))
+    await waitFor(() => expect(screen.getByText('-- setup')).toBeInTheDocument())
+    expect(ops.at(-1)).toMatchObject({ kind: 'extension.setup', name: 'pg_stat_statements', preview: true })
+    expect(screen.getByText(/Keeps what is there: auto_explain/)).toBeInTheDocument()
+    // Nothing is chosen for the person: a restart ends every connection.
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+    expect(screen.getByText(/4 now, this session included/)).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText(/Restart Postgres now/))
+    await waitFor(() => expect(screen.getByText('-- with RESTART POSTGRES')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Set up and restart Postgres' }))
+    await waitFor(() => expect(screen.getByText(/pg_stat_statements works now/)).toBeInTheDocument())
+    expect(ops.find((o) => o.kind === 'extension.setup' && !o.preview)).toMatchObject({ restart: true, schema: 'public' })
+  })
+
+  it('says when an installed extension is waiting for a restart, and offers to finish', async () => {
+    const { admin } = fakeAdmin(() => [
+      { name: 'pg_stat_statements', installedVersion: '1.10', defaultVersion: '1.10', versions: ['1.10'], schema: 'public', preload: 'pg_stat_statements', listed: true },
+    ])
+    ui(<ExtensionsPanel {...base} admin={admin} level="dba" />)
+    await waitFor(() => expect(screen.getByText('waiting for a restart')).toBeInTheDocument())
+    expect(screen.getByText(/has not restarted since/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Finish setup' })).toBeInTheDocument()
+  })
+
   it('offers an update only when the server has a newer version', () => {
     expect(updateTarget({ name: 'a', installedVersion: '1.10', versions: ['1.9', '1.10', '1.11'] })).toBe('1.11')
     expect(updateTarget({ name: 'a', installedVersion: '1.11', versions: ['1.9', '1.10', '1.11'] })).toBeUndefined()

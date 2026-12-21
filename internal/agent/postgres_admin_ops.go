@@ -598,6 +598,13 @@ type PGExtension struct {
 	Trusted   bool   `json:"trusted,omitempty"`
 	Superuser bool   `json:"superuser,omitempty"`
 	Comment   string `json:"comment,omitempty"`
+	// Preload is the library the extension needs in
+	// shared_preload_libraries, "" for none. Loaded says Postgres loaded it
+	// at start, so the extension works; Listed says the settings name it, so
+	// it will after a restart.
+	Preload string `json:"preload,omitempty"`
+	Loaded  bool   `json:"loaded,omitempty"`
+	Listed  bool   `json:"listed,omitempty"`
 }
 
 // PGPublication is one row of publication.list.
@@ -661,6 +668,9 @@ func pgAdminOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 	}
 	if tunnel.PGRoleKind(op.Kind) {
 		return pgRoleOp(ctx, conn, req)
+	}
+	if op.Kind == tunnel.AdminExtensionSetup {
+		return pgPreloadHelper(ctx, conn, op)
 	}
 	built, err := buildAdminSQL(op, req.Owner)
 	if err != nil {
@@ -753,6 +763,23 @@ ORDER BY e.extname IS NULL, ae.name`
 			x.Versions = strings.Split(v, "\n")
 		}
 		out = append(out, x)
+	}
+	var now *PGPreload
+	for i := range out {
+		lib := tunnel.PGPreloadLibrary(out[i].Name)
+		if lib == "" {
+			continue
+		}
+		if now == nil {
+			p, err := preloadNow(ctx, conn, lib)
+			if err != nil {
+				return nil, err
+			}
+			now = &p
+		}
+		out[i].Preload = lib
+		out[i].Loaded = tunnel.PGPreloadHas(now.Running, lib)
+		out[i].Listed = tunnel.PGPreloadHas(now.Configured, lib)
 	}
 	return out, nil
 }
