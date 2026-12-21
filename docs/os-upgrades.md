@@ -238,7 +238,19 @@ RabbitMQ that is not ready for the new release: from 22.04 always, and to
 26.04 unless RabbitMQ is 3.13 with its feature flags enabled (26.04's 4.0
 cannot read older data; see [Ubuntu's guide](https://discourse.ubuntu.com/t/77271)).
 The agent checks this before the run and lists it as a blocker with the
-steps. On 24.04, **Prepare RabbitMQ…** takes them for you after the server's
+steps.
+
+From 22.04 the refusal does not depend on RabbitMQ's version or where it
+came from ([LP #2074309](https://bugs.launchpad.net/bugs/2074309)): any
+installed `rabbitmq-server` stops the upgrade. To keep RabbitMQ, enable its
+feature flags, back it up, and remove the package (remove, not purge: its
+data in `/var/lib/rabbitmq` and its configuration stay) for the upgrade,
+then install it again on 24.04. Jammy's own 3.9 is first stepped through
+Canonical's 3.10 and 3.11 PPAs, as the guide describes, and comes back as
+24.04's 3.12. A newer RabbitMQ, such as a 3.12 from RabbitMQ's own apt
+repository, skips those PPAs: its Erlang is removed with it, and both come
+back from that repository once its sources are pointed at noble, in the same
+series or the next one. The blocker names the source apt has it from. On 24.04, **Prepare RabbitMQ…** takes them for you after the server's
 name is typed: it refuses a node in a cluster (do those one node at a time,
 by hand), keeps the broker's definitions in `/var/lib/argus/packages/`,
 installs RabbitMQ 3.13 from `ppa:canonical-server/rabbitmq-3.13-noble` (the

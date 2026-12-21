@@ -169,4 +169,9 @@ func TestAnUpdateWithNoRoomSaysSoBeforeDownloading(t *testing.T) {
 	diskSpace = func(string) (int64, int64) { return 0, 0 }
 	u.Handle(context.Background(), &UpdateRequest{ID: "r2", Version: "1.1.0", URL: srv.URL})
 	waitState(t, u, UpdateRestarting)
+	// The run writes its plan into the state directory after it says
+	// restarting. Returning before the helper is launched left that write
+	// racing t.TempDir's cleanup, which on Windows failed the test with
+	// "The directory is not empty".
+	waitLaunched(t, plat, 1)
 }

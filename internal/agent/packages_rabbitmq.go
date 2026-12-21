@@ -24,6 +24,86 @@ func (c PackageChecker) rabbitMQBlocker(ctx context.Context, from, to string) st
 	return b
 }
 
+// rabbitMQJammyBug is why the upgrader from 22.04 refuses rabbitmq-server.
+const rabbitMQJammyBug = "https://bugs.launchpad.net/bugs/2074309"
+
+// rabbitMQFromJammy is the 22.04 blocker. 24.04's upgrader refuses any
+// server with rabbitmq-server installed, whatever its version or source
+// (LP #2074309), so stepping RabbitMQ up is not enough on its own: the
+// package has to be out of the way while Ubuntu upgrades. Canonical's
+// 3.10 and 3.11 PPAs are stepping stones for jammy's own 3.9 only. A 3.12
+// on 22.04 came from somewhere else, most often RabbitMQ's own apt
+// repository, whose packages (and Erlang) go back on from that repository
+// for noble afterwards.
+func rabbitMQFromJammy(upstream, host string) string {
+	from := ""
+	if host != "" && !ubuntuOrDebianHost(host) && !canonicalPPAHost(host) {
+		from = " from " + host
+	}
+	vendor := from != "" || compareVersions(upstream, "3.12") >= 0
+	if vendor && from == "" {
+		from = ", not from Ubuntu"
+	}
+	msg := "RabbitMQ " + upstream + " is installed" + from + ", and Ubuntu's upgrader refuses any 22.04 server " +
+		"with rabbitmq-server installed, whatever its version (" + rabbitMQJammyBug + "). To keep it: "
+	switch {
+	case vendor:
+		msg += "back it up (`sudo rabbitmqctl export_definitions /root/rabbitmq-definitions.json`, and a snapshot), " +
+			"run `sudo rabbitmqctl enable_feature_flag all`, then `sudo apt remove rabbitmq-server 'erlang-*'` " +
+			"(remove, not purge: its data in /var/lib/rabbitmq and its configuration stay), and Check now. " +
+			"After the upgrade, point RabbitMQ's and Erlang's apt sources in /etc/apt/sources.list.d from jammy " +
+			"to noble, `sudo apt update`, and install rabbitmq-server from them again, in the " +
+			minorSeries(upstream) + " series or the next one (RabbitMQ never skips a series), then run " +
+			"`sudo rabbitmqctl enable_feature_flag all`. Canonical's 3.10 and 3.11 PPAs are for Ubuntu's own " +
+			"3.9 and do not apply here"
+	default:
+		msg += "back it up first, then " + rabbitMQJammySteps(upstream) +
+			"`sudo apt remove rabbitmq-server` (remove, not purge: its data in /var/lib/rabbitmq and its " +
+			"configuration stay), and Check now. After the upgrade, `sudo apt install rabbitmq-server` brings " +
+			"24.04's 3.12, and the jammy PPAs can be removed from /etc/apt/sources.list.d. See " + rabbitMQGuide
+	}
+	return msg + ". If nothing uses RabbitMQ, remove it instead (sudo apt remove rabbitmq-server)"
+}
+
+// rabbitMQJammySteps are the guide's stepping stones from Ubuntu's 3.9 to
+// 3.11, as many as upstream still needs, each followed by its flags.
+func rabbitMQJammySteps(upstream string) string {
+	var steps string
+	for _, minor := range []string{"3.10", "3.11"} {
+		if compareVersions(upstream, minor) >= 0 {
+			continue
+		}
+		steps += "`sudo add-apt-repository ppa:canonical-server/rabbitmq-" + minor + "-jammy`, " +
+			"`sudo apt update && sudo apt upgrade` and `sudo rabbitmqctl enable_feature_flag all`, then "
+	}
+	if steps == "" {
+		steps = "`sudo rabbitmqctl enable_feature_flag all`, then "
+	}
+	return steps
+}
+
+// minorSeries is a version's major.minor: 3.12.12 is 3.12.
+func minorSeries(v string) string {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return v
+	}
+	return parts[0] + "." + parts[1]
+}
+
+// canonicalPPAHost reports whether host serves Launchpad PPAs, where
+// Canonical's RabbitMQ stepping stones live.
+func canonicalPPAHost(host string) bool {
+	h := strings.ToLower(host)
+	return h == "ppa.launchpadcontent.net" || h == "ppa.launchpad.net"
+}
+
+// rabbitMQSourceHost is the host apt would take rabbitmq-server from, ""
+// when no source offers it.
+func rabbitMQSourceHost(ctx context.Context, c PackageChecker) string {
+	return aptCandidateHosts(ctx, c.Run, []string{"rabbitmq-server"})["rabbitmq-server"]
+}
+
 // rabbitMQ is rabbitMQBlocker, and whether a run can prepare RabbitMQ
 // itself (applyPrepareRabbitMQ): only on 24.04 going to 26.04, where the
 // guide's steps are three and Argus can take them.
@@ -35,10 +115,7 @@ func (c PackageChecker) rabbitMQ(ctx context.Context, from, to string) (blocker 
 	upstream := debUpstream(version)
 	switch {
 	case versionIs(from, "22.04"):
-		return "RabbitMQ " + upstream + " is installed, and Ubuntu's upgrader will not move it to 24.04 by itself: " +
-			"step it through 3.10 and 3.11 from Canonical's PPAs (ppa:canonical-server/rabbitmq-3.10-jammy, then " +
-			"-3.11-jammy), running `sudo rabbitmqctl enable_feature_flag all` after each, as " + rabbitMQGuide +
-			" describes. Back it up first. If nothing uses RabbitMQ, remove it instead (sudo apt remove rabbitmq-server)", false
+		return rabbitMQFromJammy(upstream, rabbitMQSourceHost(ctx, c)), false
 	case !versionIs(to, "26.04"):
 		return "", false
 	case compareVersions(upstream, "3.13") < 0:
