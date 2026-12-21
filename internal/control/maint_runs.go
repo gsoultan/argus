@@ -380,6 +380,7 @@ func (a *API) maintDecided(ctx context.Context, requestID, decision, by, note st
 		a.auditDB(ctx, "db.maint_approved", "notice", by, db.Hostname,
 			fmt.Sprintf("Approved maintenance on %s, asked by %s: %s (run %s).", db.Name, run.RequestedBy, run.Statement, run.ID))
 		run.State = "queued"
+		run.DecidedBy = &by
 		a.startMaint(ctx, db, run)
 	case "denied":
 		if ok, _ := a.store.MoveMaintRun(ctx, run.ID, []string{"waiting"}, "denied", "approval", "denied by "+by+": "+note); ok {
@@ -446,7 +447,7 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 	case res.Maint != nil && res.Maint.Cancelled:
 		state, stage = "cancelled", "cancelled"
 	case !res.OK:
-		state, stage, why = "failed", res.Stage, res.Error
+		state, stage, why = "failed", res.Stage, maintAgentError(db, errors.New(res.Error))
 	}
 	if res.Maint != nil && res.Maint.Paused {
 		// A resumable rebuild kept what it built: the console offers to
@@ -456,6 +457,9 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 	if ferr := a.store.FinishMaintRun(ctx, run.ID, state, stage, why, res.Maint); ferr != nil {
 		a.log.Error("maintenance: could not record how a run ended", "run", run.ID, "error", ferr)
 	}
+	// Who asked and who approved, on the record of how it ended: the one
+	// entry a reconstruction of a schema change starts from.
+	who := maintWho(run)
 	switch state {
 	case "done":
 		detail := fmt.Sprintf("Finished maintenance on %s: %s (run %s).", db.Name, run.Statement, run.ID)
@@ -463,8 +467,10 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 			detail = fmt.Sprintf("Maintenance on %s reached its time limit and paused: %s (run %s). What it built is kept; Due offers to resume it.", db.Name, run.Statement, run.ID)
 		} else if m != nil && m.BytesBefore > 0 {
 			detail += fmt.Sprintf(" Size %d bytes before, %d after.", m.BytesBefore, m.BytesAfter)
+		} else if m != nil && run.Kind == tunnel.MaintPGCreateIndex && m.BytesAfter > 0 {
+			detail += fmt.Sprintf(" The new index is %d bytes.", m.BytesAfter)
 		}
-		a.auditDB(ctx, "db.maint_done", "info", run.RequestedBy, db.Hostname, detail)
+		a.auditDB(ctx, "db.maint_done", "info", run.RequestedBy, db.Hostname, detail+who)
 	case "cancelled":
 		detail := fmt.Sprintf("Maintenance on %s stopped by its cancel: %s (run %s).", db.Name, run.Statement, run.ID)
 		if m := res.Maint; m != nil && m.Paused {
@@ -476,11 +482,29 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 		if m := res.Maint; m != nil && m.CleanupError != "" {
 			detail += " Could not drop what it left: " + m.CleanupError
 		}
-		a.auditDB(ctx, "db.maint_stopped", "info", run.RequestedBy, db.Hostname, detail)
+		a.auditDB(ctx, "db.maint_stopped", "info", run.RequestedBy, db.Hostname, detail+who)
 	default:
-		a.auditDB(ctx, "db.maint_failed", "warning", run.RequestedBy, db.Hostname,
-			fmt.Sprintf("Maintenance on %s failed at %s: %s (run %s): %s", db.Name, stage, run.Statement, run.ID, why))
+		detail := fmt.Sprintf("Maintenance on %s failed at %s: %s (run %s): %s", db.Name, stage, run.Statement, run.ID, why)
+		if m := res.Maint; m != nil && len(m.CleanedUp) > 0 {
+			detail += " Dropped what it left: " + strings.Join(m.CleanedUp, ", ") + "."
+		}
+		if m := res.Maint; m != nil && m.CleanupError != "" {
+			detail += " Could not drop what it left: " + m.CleanupError
+		}
+		a.auditDB(ctx, "db.maint_failed", "warning", run.RequestedBy, db.Hostname, detail+who)
 	}
+}
+
+// maintWho is who asked for a run and who approved it, for its audit
+// entries.
+func maintWho(run MaintRun) string {
+	switch {
+	case run.DecidedBy != nil && *run.DecidedBy != "":
+		return fmt.Sprintf(" Asked by %s, approved by %s.", run.RequestedBy, *run.DecidedBy)
+	case run.RequestID != nil:
+		return fmt.Sprintf(" Asked by %s.", run.RequestedBy)
+	}
+	return fmt.Sprintf(" Asked by %s; it needed no approval.", run.RequestedBy)
 }
 
 // maintAgentError words a job that could not reach its agent, or that the
@@ -488,6 +512,9 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 func maintAgentError(db Database, err error) string {
 	if strings.Contains(err.Error(), `unknown backup job "maint`) {
 		return "the agent on " + db.Hostname + " is older than this control plane and does not run maintenance yet; update it from the server's page"
+	}
+	if strings.Contains(err.Error(), "unknown maintenance kind") {
+		return "the agent on " + db.Hostname + " is older than this control plane and does not run this kind of maintenance yet; update it from the server's page (" + err.Error() + ")"
 	}
 	return err.Error()
 }

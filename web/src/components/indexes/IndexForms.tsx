@@ -10,6 +10,7 @@ import type { Ix, IxTable } from '~/lib/indexes/model'
 import {
   overlaps, sameSpec, specOf, type IxDialect, type IxSpec, type PickColumn, type SpecColumn, type Step,
 } from '~/lib/indexes/statements'
+import { notOwner, ownerCreate, ownerCreateSQL, ownerDrop } from '~/lib/indexes/owner'
 
 /*
 The Indexes page's dialogs. New and Edit share one form: pick the table's
@@ -23,6 +24,18 @@ tab instead.
 
 export type RunIx = (steps: string[], cleanup?: string[]) => Promise<string | null>
 
+/**
+ * Asking Argus to make the change as the table's owner (lib/indexes/owner.ts):
+ * for a table the person's role does not own. Each returns an error, or null
+ * once the run is filed.
+ */
+export interface OwnerIx {
+  create: (t: IxTable, s: IxSpec) => Promise<string | null>
+  drop: (t: IxTable, i: Ix) => Promise<string | null>
+  /** A new index waits for an approver on this database; a drop always does. */
+  createWaits: boolean
+}
+
 interface Common {
   t: IxTable
   dialect: IxDialect
@@ -34,6 +47,33 @@ interface Common {
   /** Where onOpenFix puts the statements: "Open in Query". */
   fixLabel?: string
   narrow?: boolean
+  owner?: OwnerIx
+}
+
+const OWNER_NOTE = 'Argus runs it on the server as the admin account, so your role need not own the table. Recorded under Maintenance and in the audit log.'
+
+/** Who runs a change: the person's own role, or Argus as the table's owner. */
+function RunAs({ asOwner, onChange }: { asOwner: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <Group gap="xs" wrap="wrap">
+      <Text size={FS.micro} c="dimmed">Run as</Text>
+      <SegmentedControl size="xs" value={asOwner ? 'owner' : 'me'} onChange={(v) => onChange(v === 'owner')} aria-label="Run as"
+        data={[{ value: 'me', label: 'Your role' }, { value: 'owner', label: 'Argus, as the table owner' }]} />
+    </Group>
+  )
+}
+
+/** Postgres said the role does not own the table: offer the owner's way. */
+function NotOwnerHint({ error, onAsOwner }: { error: string | null; onAsOwner?: () => void }) {
+  if (!onAsOwner || !notOwner(error)) return null
+  return (
+    <Alert color="sky" variant="light" p="xs">
+      <Text size={FS.meta}>
+        Your role does not own this table, and Postgres lets only the owner change its indexes.{' '}
+        <Anchor component="button" size="sm" onClick={onAsOwner}>Ask Argus to do it as the owner</Anchor>: it runs after approval, as the server’s admin account.
+      </Text>
+    </Alert>
+  )
 }
 
 const mono = { fontFamily: 'var(--font-mono)' }
@@ -61,15 +101,19 @@ export function Steps({ steps, why }: { steps: Step[]; why?: string }) {
   )
 }
 
-function Footer({ steps, verb, needsApproval, busy, disabled, danger, onClose, onGo, onOpenFix, fixLabel = 'Open in Query', name }: {
+function Footer({ steps, verb, needsApproval, busy, disabled, danger, onClose, onGo, onOpenFix, fixLabel = 'Open in Query', name, note }: {
   steps: Step[]; verb: string; needsApproval: boolean; busy: boolean; disabled?: boolean; danger?: boolean
   onClose: () => void; onGo: () => void; onOpenFix?: (sql: string, name: string) => void; fixLabel?: string; name: string
+  /** Who runs it, when not the person: Argus as the owner. */
+  note?: string
 }) {
   const n = steps.length
   return (
     <Group justify="space-between" gap="sm" wrap="wrap" mt="sm">
       <Text size={FS.micro} c="dimmed" style={{ flex: 1, minWidth: 200 }}>
-        {n > 1 ? `${n} statements, run as you, recorded.` : 'Runs as you, recorded.'}{needsApproval ? ` Waits for approval like a typed statement${n > 1 ? ', one approval for all' : ''}.` : ''}
+        {note
+          ? `${note}${needsApproval ? ' Waits for someone else to approve it first.' : ''}`
+          : `${n > 1 ? `${n} statements, run as you, recorded.` : 'Runs as you, recorded.'}${needsApproval ? ` Waits for approval like a typed statement${n > 1 ? ', one approval for all' : ''}.` : ''}`}
       </Text>
       <Group gap="xs">
         {onOpenFix && n > 0 && <Button variant="subtle" size="sm" disabled={disabled} onClick={() => { onOpenFix(steps.map((s) => s.sql).join('\n'), name); onClose() }}>{fixLabel}</Button>}
@@ -115,6 +159,10 @@ export function IndexForm({ t, dialect, editing, initial, loadColumns, ...c }: C
   const [field, setField] = useState('')
   const [drag, setDrag] = useState<number | null>(null)
   const run = useRun(c.onRun, c.onDone, c.onClose)
+  // Only a new index: an edit is three steps, a rename and a drop, which
+  // stay the person's own.
+  const ownerWay = !editing && !dialect.mongo ? c.owner : undefined
+  const [asOwner, setAsOwner] = useState(false)
 
   useEffect(() => {
     let live = true
@@ -145,6 +193,9 @@ export function IndexForm({ t, dialect, editing, initial, loadColumns, ...c }: C
     : editing ? dialect.edit(t, editing, spec)
     : { steps: dialect.create(t, spec), why: '' }
   const unchanged = !!editing && sameSpec(specOf(editing, dialect.kinds), spec) && spec.name === editing.name
+  const owned = ownerWay && asOwner ? ownerCreate(t, spec) : null
+  const ownerSteps: Step[] = owned?.options && ready ? [{ title: 'Argus runs this as the server’s admin account', sql: ownerCreateSQL(t, spec) }] : []
+  const ownerRun = useRun(async () => (ownerWay ? ownerWay.create(t, spec) : 'not available'), c.onDone, c.onClose)
   const kind = dialect.kinds.find((k) => k.value === spec.kind)
   const title = editing ? `Edit ${editing.name}` : `New index on ${t.key}`
 
@@ -262,14 +313,21 @@ export function IndexForm({ t, dialect, editing, initial, loadColumns, ...c }: C
         {ready && !unchanged && (
           <Box>
             <Text size={FS.micro} c="dimmed" mb={4}>What runs · {plan.steps.length} {plan.steps.length === 1 ? 'statement' : 'statements'}</Text>
-            <Steps steps={plan.steps} why={plan.why} />
+            <Steps steps={asOwner && ownerWay ? ownerSteps : plan.steps} why={asOwner && ownerWay ? '' : plan.why} />
             {editing && plan.steps.length === 1 && plan.why && <Text size={FS.micro} c="dimmed" mt={4}>{plan.why}</Text>}
           </Box>
         )}
-        {run.error && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>It did not run: {run.error}</Text></Alert>}
-        <Footer steps={unchanged ? [] : plan.steps} verb={editing ? 'Change' : 'Create'} needsApproval={c.needsApproval} busy={run.busy}
-          disabled={!ready || unchanged} onClose={c.onClose} onOpenFix={c.onOpenFix} fixLabel={c.fixLabel} name={title}
-          onGo={() => void run.go(plan.steps, 'cleanup' in plan ? plan.cleanup : undefined)} />
+        {ownerWay && <RunAs asOwner={asOwner} onChange={(v) => { setAsOwner(v); run.setError(null); ownerRun.setError(null) }} />}
+        {owned?.why && ready && <Alert color="amber" variant="light" p="xs"><Text size={FS.meta}>{owned.why}.</Text></Alert>}
+        {run.error && !asOwner && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>It did not run: {run.error}</Text></Alert>}
+        {!asOwner && <NotOwnerHint error={run.error} onAsOwner={ownerWay ? () => { setAsOwner(true); run.setError(null) } : undefined} />}
+        {ownerRun.error && asOwner && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>Not sent: {ownerRun.error}</Text></Alert>}
+        {asOwner && ownerWay
+          ? <Footer steps={ownerSteps} verb="Create" needsApproval={ownerWay.createWaits} busy={ownerRun.busy} disabled={!ready || !owned?.options}
+              onClose={c.onClose} name={title} note={OWNER_NOTE} onGo={() => void ownerRun.go(ownerSteps)} />
+          : <Footer steps={unchanged ? [] : plan.steps} verb={editing ? 'Change' : 'Create'} needsApproval={c.needsApproval} busy={run.busy}
+              disabled={!ready || unchanged} onClose={c.onClose} onOpenFix={c.onOpenFix} fixLabel={c.fixLabel} name={title}
+              onGo={() => void run.go(plan.steps, 'cleanup' in plan ? plan.cleanup : undefined)} />}
       </Stack>
     </Modal>
   )
@@ -296,19 +354,26 @@ function Shape({ label, i, after }: { label: string; i: Ix; after?: boolean }) {
 // ---- Drop, rename, upkeep ----
 
 /** Any change shown as its statements before it runs. */
-export function Review({ title, intro, steps, verb, danger, extra, ...c }: Omit<Common, 'dialect'> & {
+export function Review({ title, intro, steps, verb, danger, extra, note, onAsOwner, ...c }: Omit<Common, 'dialect'> & {
   title: string; intro?: React.ReactNode; steps: Step[]; verb: string; danger?: boolean; extra?: React.ReactNode
+  /** Who runs it, when Argus does as the owner; then there is no query tab. */
+  note?: string
+  onAsOwner?: () => void
 }) {
   const run = useRun(c.onRun, c.onDone, c.onClose)
+  // Switching who runs it starts afresh: one way's error is not the other's.
+  const { setError } = run
+  useEffect(() => { setError(null) }, [note, setError])
   return (
     <Modal opened onClose={c.onClose} title={<Text fw={600}>{title}</Text>} size={c.narrow ? '100%' : 640} fullScreen={c.narrow} centered>
       <Stack gap="sm">
         {intro}
         {extra}
         <Steps steps={steps} />
-        {run.error && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>It did not run: {run.error}</Text></Alert>}
-        <Footer steps={steps} verb={verb} danger={danger} needsApproval={c.needsApproval} busy={run.busy}
-          onClose={c.onClose} onOpenFix={c.onOpenFix} fixLabel={c.fixLabel} name={title} onGo={() => void run.go(steps)} />
+        {run.error && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>{note ? 'Not sent' : 'It did not run'}: {run.error}</Text></Alert>}
+        <NotOwnerHint error={run.error} onAsOwner={onAsOwner} />
+        <Footer steps={steps} verb={verb} danger={danger} needsApproval={c.needsApproval} busy={run.busy} note={note}
+          onClose={c.onClose} onOpenFix={note ? undefined : c.onOpenFix} fixLabel={c.fixLabel} name={title} onGo={() => void run.go(steps)} />
       </Stack>
     </Modal>
   )
@@ -331,7 +396,16 @@ export function DropReview({ t, i, dialect, refusal, checks, onTry, ...c }: Comm
       )}
     </Stack>
   )
-  return <Review {...c} t={t} title={`Drop ${i.name}`} intro={intro} extra={checks} steps={refusal ? [] : dialect.drop(t, i)} verb="Drop" danger />
+  const [asOwner, setAsOwner] = useState(false)
+  const owner = dialect.engine === 'postgres' ? c.owner : undefined
+  const extra = <>{checks}{owner && !refusal && <RunAs asOwner={asOwner} onChange={setAsOwner} />}</>
+  if (owner && asOwner && !refusal) {
+    const d = ownerDrop(t, i)
+    return <Review {...c} t={t} title={`Drop ${i.name}`} intro={intro} extra={extra} verb="Drop" danger note={OWNER_NOTE}
+      steps={[{ title: 'Argus runs this as the server’s admin account', sql: d.sql }]} needsApproval onRun={() => owner.drop(t, i)} />
+  }
+  return <Review {...c} t={t} title={`Drop ${i.name}`} intro={intro} extra={extra} steps={refusal ? [] : dialect.drop(t, i)} verb="Drop" danger
+    onAsOwner={owner ? () => setAsOwner(true) : undefined} />
 }
 
 /** Rename: just the name, where the engine can. */

@@ -72,7 +72,7 @@ const (
 // MaintKinds are the kinds this build runs, in the order the console offers
 // them.
 var MaintKinds = []string{MaintPGAnalyze, MaintPGVacuum, MaintPGFreeze, MaintPGReindex,
-	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid,
+	MaintPGAutovacuum, MaintPGVacuumFull, MaintPGDropInvalid, MaintPGCreateIndex, MaintPGDropIndex,
 	MaintMSStats, MaintMSReorganize, MaintMSRebuild, MaintMSResume, MaintMSAbort, MaintMSCheckDB,
 	MaintMSHistory, MaintMSErrorLog, MaintMSRebuildOffline,
 	MaintMyAnalyze, MaintMyHistogram, MaintMyOptimize, MaintMyCheck, MaintMyRebuildOffline,
@@ -87,6 +87,12 @@ func MaintWeight(kind string) string {
 		return MaintLight
 	case MaintPGVacuum, MaintPGFreeze, MaintPGReindex:
 		return MaintHeavy
+	case MaintPGCreateIndex:
+		// Builds without blocking writes, but it is a change to the
+		// schema: it waits where the database's changes do.
+		return MaintHeavy
+	case MaintPGDropIndex:
+		return MaintDrops
 	case MaintPGAutovacuum:
 		// A settings change: one brief lock, but it changes how the table
 		// is looked after, so the control plane asks for approval where
@@ -115,7 +121,7 @@ func MaintWeight(kind string) string {
 // MaintIsChange says a kind changes the database's definition rather than
 // only working on its data, so it waits for approval wherever changes do,
 // whatever its weight.
-func MaintIsChange(kind string) bool { return kind == MaintPGAutovacuum }
+func MaintIsChange(kind string) bool { return kind == MaintPGAutovacuum || kind == MaintPGCreateIndex }
 
 // MaintAutovacuumOptions are the table settings a pg.autovacuum run may
 // set, each with its range. A value of "" resets the setting to the
@@ -270,6 +276,9 @@ func validRunID(id string) bool {
 func MaintText(kind string, t MaintTarget, opts map[string]string) (string, error) {
 	switch MaintEngine(kind) {
 	case EnginePostgres:
+		if kind == MaintPGCreateIndex || kind == MaintPGDropIndex {
+			return pgIndexText(kind, t, opts)
+		}
 		if len(opts) > 0 && kind != MaintPGAutovacuum {
 			return "", fmt.Errorf("%s takes no options", kind)
 		}

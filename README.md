@@ -187,6 +187,26 @@ Postgres's own local socket.
   Wraparound past 1.2 billion (critical past 1.6) and a sequence 80% used
   ring an alert for administrators, closed when a later survey no longer
   finds it. `pg_repack` is not offered yet.
+- **Index changes Argus makes as the table's owner (Postgres, DBA).**
+  Postgres lets only a table's owner index it, so a DBA whose role does not
+  own an application's table could not add or drop an index there. On the
+  *Indexes* page a DBA can choose *Run as: Argus, as the table owner* for a
+  new index or a drop (and is offered it when Postgres answers "must be
+  owner"). It goes as a maintenance run (`pg.create_index`,
+  `pg.drop_index`): a new index waits for an approver where the database's
+  changes do, a drop always; then the agent runs `CREATE INDEX
+  CONCURRENTLY` or `DROP INDEX CONCURRENTLY` as `postgres`, so the DBA's own
+  login never needs owner rights and the index belongs to the table's owner.
+  The statement is built from structured options (columns, direction,
+  `INCLUDE`, method, unique), never typed text: a partial or expression
+  index, whose `WHERE` or expression would run as the admin account, is
+  still made as the person's own role. A build that fails (duplicates under
+  a unique key) or is cancelled leaves an invalid index; the agent drops it,
+  and finishes a drop that was stopped after it marked the index invalid. It
+  refuses a partitioned table, a taken name (pointing at *Drop invalid
+  index* when that name is a failed build's), and an index a constraint
+  stands on. The audit log has who asked (`db.maint_requested`), who
+  approved (`db.maint_approved`) and how it ended, naming both.
 - **Maintenance plans and windows (Postgres, DBA).** A plan names the Due
   work it takes on (stale statistics, dead rows, freezing, bloated and
   invalid indexes) and a window: days, a start and a length, on the database

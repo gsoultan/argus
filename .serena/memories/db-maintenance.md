@@ -195,3 +195,29 @@ finished in the 7 days before, newest first, at most 200. Store only: no agent c
 `/databases/$dbId?panel=maintenance`), `maintFleetQuery` (key `maintenance-fleet`, invalidated by
 every maintenance mutation), `fleetDue`, `weekDays`, `windowsOn` in `maintApi.ts`; a Maintenance
 button on the Databases page for everyone.
+
+**Index changes as the owner (2026-12).** Kinds `pg.create_index` (heavy and
+`MaintIsChange`: waits where writes do) and `pg.drop_index` (drops: always
+waits), in `internal/tunnel/maint_index.go`. Why: Postgres lets only a table's
+owner index it, and the DBA level role owns only what it made or adopted from a
+superuser, so an application role's tables were out of reach; granting owner
+roles to DBAs would skip approval. The agent runs them as `postgres` like any
+maint run, so the index belongs to the table's owner. Options are structured
+(`columns` JSON `[{name,desc}]`, `include` JSON list, `method` from
+`MaintIndexMethods`, `unique`), parsed strictly; no WHERE and no expression key,
+since those would run a person's code as the admin account. Identifiers go
+through `PGIndexIdent` (bare unless upper case or a keyword), mirrored by
+`web/src/lib/indexes/owner.ts` for the preview; both tests hold the same texts.
+Agent pre-checks in `maintRun` (`maintCanCreate`: table exists, not
+partitioned, name free, or names *Drop invalid index* for a failed build's
+leftover; `maintCanDrop`: an index, not partitioned, no `pg_constraint.conindid`
+on it). Size: 0 before, the new index after. On failure or cancel the target
+index, if invalid now and not invalid before (`maint-size` lists them), is
+dropped concurrently: a failed build's leftover, or a stopped drop finished.
+`finishMaint` ends every audit detail with who asked and who approved
+(`maintWho`); `maintDecided` sets `run.DecidedBy` before starting. An agent
+from before these kinds fails with `unknown maintenance kind`, which
+`maintAgentError` turns into "update the agent". Console: not in the Run form
+(`OWNER_INDEX_KINDS`); the Indexes page's New index and Drop have *Run as*
+(`OwnerIx`, `useOwnerIndexes` in SqlIndexes, Postgres at DBA), and a
+"must be owner" refusal offers it.

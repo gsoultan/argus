@@ -689,6 +689,10 @@ findings, the Diagram and SQL Server's page open it at a table through
 mysql.perf / ms.indexes / Mongo perf at DBA). A fix only ever opens in a query
 tab or on the command line, never runs from the page. An index behind a key or
 constraint, or one disabled, invalid or TTL, is never offered for dropping.
+- On Postgres at DBA, New index and Drop can instead go to Argus as the table's
+  owner (maintenance kinds `pg.create_index`/`pg.drop_index`, approved, run as
+  `postgres`): for tables an application role owns, which the DBA level role
+  cannot index. See db-maintenance.md.
 - **PgBouncer** is admin op `pooler.stats` (`tunnel/pgperf.go`, read-only,
   not recorded, DBA only). The agent (`pgbouncer_stats.go`) picks the
   PgBouncer the entry's PoolPort (or Port) names, sends its tuning settings

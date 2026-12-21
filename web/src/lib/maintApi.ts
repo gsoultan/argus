@@ -22,6 +22,7 @@ import { get, isConfigured, post, send } from '~/lib/live'
 import type { DBEngine, DBLabel } from '~/types/domain'
 
 export type MaintKindName = 'pg.analyze' | 'pg.vacuum' | 'pg.freeze' | 'pg.reindex' | 'pg.vacuum_full' | 'pg.drop_invalid' | 'pg.autovacuum'
+  | 'pg.create_index' | 'pg.drop_index'
   | 'ms.stats' | 'ms.reorganize' | 'ms.rebuild' | 'ms.rebuild_offline' | 'ms.resume' | 'ms.abort' | 'ms.checkdb' | 'ms.history' | 'ms.errorlog'
   | 'my.analyze' | 'my.histogram' | 'my.optimize' | 'my.rebuild_offline' | 'my.check'
   | 'mo.validate' | 'mo.plan_cache_clear' | 'mo.compact' | 'mo.compact_primary' | 'mo.rebuild_index'
@@ -297,6 +298,8 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'pg.reindex': { label: 'Rebuild index', what: 'Builds a fresh copy of an index beside the old one and swaps them (REINDEX CONCURRENTLY). Reads and writes go on; it needs room for the copy.', target: 'index-or-table' },
   'pg.vacuum_full': { label: 'VACUUM FULL', what: 'Rewrites the table and its indexes into new files and gives the empty space back to the disk. Nobody can read or write the table while it runs, and it needs room for the copy.', target: 'one-table' },
   'pg.drop_invalid': { label: 'Drop invalid index', what: 'Drops an index Postgres marks invalid (DROP INDEX CONCURRENTLY): one a failed or cancelled build left, which costs every write and serves no read. Argus checks it is still invalid first.', target: 'index' },
+  'pg.create_index': { label: 'Create index as the owner', what: 'Builds a new index CONCURRENTLY as the server’s admin account, so it works on a table your role does not own. Reads and writes go on; a build that fails or is cancelled is dropped again.', target: 'one-table' },
+  'pg.drop_index': { label: 'Drop index as the owner', what: 'Drops an index CONCURRENTLY as the server’s admin account, so it works on a table your role does not own. Refused for an index a constraint stands on.', target: 'index' },
   'pg.autovacuum': { label: 'Autovacuum settings', what: 'Sets how soon autovacuum visits one table (ALTER TABLE … SET). Takes a brief lock; the run keeps the old settings so it can be undone.', target: 'one-table' },
   'ms.stats': { label: 'Update statistics', what: 'Refreshes the statistics SQL Server chooses plans from, for a table or one of its statistics. Reads a sample unless told to read every row; blocks nothing.', target: 'ms-table' },
   'ms.reorganize': { label: 'Reorganize index', what: 'Puts an index’s pages back in order in place, a page at a time. Always online; stopping it keeps what it has done.', target: 'ms-index-or-table' },
@@ -326,6 +329,12 @@ export const KIND_WORDS: Record<MaintKindName, { label: string; what: string; ta
   'rd.aof_rewrite': { label: 'Rewrite the append-only file', what: 'BGREWRITEAOF: writes the file again from what is in memory, in a child process, while the server goes on serving. Needs room for the new file; once started it cannot be stopped.', target: 'none' },
   'rd.defrag': { label: 'Defragment memory', what: 'Turns activedefrag on until the server finds nothing more to move, or the time limit, then off again. Values are moved in the main thread, within its CPU limits; a cancel turns it off at once.', target: 'none' },
 }
+
+/**
+ * Index changes Argus runs as the table's owner. They are asked for from
+ * the Indexes page, which has the column picker, rather than from Run.
+ */
+export const OWNER_INDEX_KINDS: MaintKindName[] = ['pg.create_index', 'pg.drop_index']
 
 /** The engine a kind is for, as the control plane names it. */
 export const kindEngine = (k: MaintKindName) =>

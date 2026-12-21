@@ -137,6 +137,42 @@ describe('Indexes page', () => {
       expect(run).toHaveBeenCalledWith(['DROP INDEX CONCURRENTLY public.orders_customer_idx;'], undefined)
     })
 
+    // The reason Argus makes index changes as the owner: an application's
+    // table belongs to its own role, so the DBA's role is refused, and the
+    // only way through used to be a superuser login.
+    it('offers Argus as the owner when Postgres says the role does not own the table, and sends the drop as a run', async () => {
+      const run = vi.fn(async () => 'must be owner of index orders_customer_idx')
+      const owner = { createWaits: true, create: vi.fn(async () => null as string | null), drop: vi.fn(async () => null as string | null) }
+      ui(<IndexesPage {...base} report={report} changes={{ ...changes(run), owner }} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Review drop' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ask to drop' }))
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Ask Argus to do it as the owner' }))
+      expect(within(dialog).getByText('DROP INDEX CONCURRENTLY public.orders_customer_idx')).toBeInTheDocument()
+      expect(within(dialog).getByText(/Argus runs it on the server as the admin account.*Waits for someone else to approve it first\./)).toBeInTheDocument()
+      expect(within(dialog).queryByRole('button', { name: 'Open in Query' })).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ask to drop' }))
+      await waitFor(() => expect(owner.drop).toHaveBeenCalledWith(expect.objectContaining({ name: 'orders' }), expect.objectContaining({ name: 'orders_customer_idx' })))
+    })
+
+    it('creates a new index as the owner, and refuses a partial one that way', async () => {
+      const owner = { createWaits: true, create: vi.fn(async () => null as string | null), drop: vi.fn(async () => null as string | null) }
+      const run = vi.fn(async () => null as string | null)
+      ui(<IndexesPage {...base} report={report} changes={{ ...changes(run), owner }} />)
+      fireEvent.click(screen.getByRole('button', { name: 'New index on orders' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.click(await within(dialog).findByText('status'))
+      fireEvent.click(within(dialog).getByText('Argus, as the table owner'))
+      expect(within(dialog).getByText('CREATE INDEX CONCURRENTLY orders_status_idx ON public.orders USING btree (status)')).toBeInTheDocument()
+      fireEvent.change(within(dialog).getByPlaceholderText("status <> 'done'"), { target: { value: "status <> 'done'" } })
+      expect(within(dialog).getByText(/does not build a partial index as the owner/)).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Ask to create' })).toBeDisabled()
+      fireEvent.change(within(dialog).getByPlaceholderText("status <> 'done'"), { target: { value: '' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Ask to create' }))
+      await waitFor(() => expect(owner.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'orders' }), expect.objectContaining({ name: 'orders_status_idx' })))
+      expect(run).not.toHaveBeenCalled()
+    })
+
     it('never offers to edit or drop a primary key', async () => {
       ui(<IndexesPage {...base} report={report} changes={changes()} focus={{ table: 'public.customers' }} />)
       expect(screen.getByRole('button', { name: 'Edit customers_pkey' })).toBeDisabled()
