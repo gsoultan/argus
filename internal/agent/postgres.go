@@ -1165,6 +1165,9 @@ func (s *pgSession) adminOp(ctx context.Context, req tunnel.PGRequest) error {
 	if op.Kind == tunnel.AdminNetwork || op.Kind == tunnel.AdminNetworkSet {
 		return s.network(ctx, req)
 	}
+	if op.Kind == tunnel.AdminHBA || op.Kind == tunnel.AdminHBASet {
+		return s.hba(ctx, req)
+	}
 	if op.Kind == tunnel.AdminPoolerStats {
 		return s.poolerStats(ctx, req)
 	}

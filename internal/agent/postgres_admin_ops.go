@@ -666,6 +666,9 @@ func pgAdminOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 	if op.Kind == tunnel.AdminNetwork || op.Kind == tunnel.AdminNetworkSet {
 		return pgNetworkHelper(ctx, conn, req)
 	}
+	if op.Kind == tunnel.AdminHBA || op.Kind == tunnel.AdminHBASet {
+		return pgHBAHelper(ctx, conn, req)
+	}
 	if tunnel.PGRoleKind(op.Kind) {
 		return pgRoleOp(ctx, conn, req)
 	}

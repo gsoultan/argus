@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gsoultan/caduceus"
 	"github.com/gsoultan/caduceus/wire"
 )
 
@@ -43,22 +44,36 @@ func pgAdminDial(ctx context.Context, req PGAdminRequest) PGAdminResult {
 	if user == "" {
 		user = "postgres"
 	}
-	cfg, err := wire.ParseConfig("")
-	if err != nil {
-		return PGAdminResult{Error: err.Error()}
+	connect := func(ctx context.Context) (*caduceus.Conn, error) {
+		cfg, err := wire.ParseConfig("")
+		if err != nil {
+			return nil, err
+		}
+		cfg.Host, cfg.Port, cfg.User, cfg.Database = req.Socket, uint16(req.Port), user, req.Database
+		cfg.TLSConfig, cfg.Fallbacks, cfg.Password = nil, nil, ""
+		cfg.RuntimeParams = map[string]string{"application_name": "argus-admin"}
+		// A socket on this server answers at once or not at all.
+		cfg.ConnectTimeout = 10 * time.Second
+		return pgConnectConfig(ctx, cfg)
 	}
-	cfg.Host, cfg.Port, cfg.User, cfg.Database = req.Socket, uint16(req.Port), user, req.Database
-	cfg.TLSConfig, cfg.Fallbacks, cfg.Password = nil, nil, ""
-	cfg.RuntimeParams = map[string]string{"application_name": "argus-admin"}
-	// A socket on this server answers at once or not at all.
-	cfg.ConnectTimeout = 10 * time.Second
-	conn, err := pgConnectConfig(ctx, cfg)
+	conn, err := connect(ctx)
 	if err != nil {
 		return PGAdminResult{Error: fmt.Sprintf("could not sign in to Postgres as %s over %s (port %s): %v",
 			user, req.Socket, strconv.Itoa(req.Port), err)}
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	return RunPGAdmin(ctx, conn, req)
+	return RunPGAdmin(withAdminDial(ctx, redial(connect)), conn, req)
+}
+
+// redial is a sign-in that is closed again at once: proof the way is open.
+func redial(connect func(context.Context) (*caduceus.Conn, error)) func(context.Context) error {
+	return func(ctx context.Context) error {
+		c, err := connect(ctx)
+		if err != nil {
+			return err
+		}
+		return c.Close(context.WithoutCancel(ctx))
+	}
 }
 
 // DSNAdmin provisions with a superuser connection string instead of the
@@ -70,6 +85,8 @@ func DSNAdmin(dsn func(database string) string) func(context.Context, PGAdminReq
 			return PGAdminResult{Error: err.Error()}
 		}
 		defer conn.Close(context.WithoutCancel(ctx))
-		return RunPGAdmin(ctx, conn, req)
+		return RunPGAdmin(withAdminDial(ctx, redial(func(ctx context.Context) (*caduceus.Conn, error) {
+			return pgConnect(ctx, dsn(req.Database))
+		})), conn, req)
 	}
 }

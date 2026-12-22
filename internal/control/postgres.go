@@ -452,6 +452,9 @@ func (a *API) relayPostgres(ctx context.Context, conn *websocket.Conn, email str
 					if network {
 						what = "changing which machines can connect is"
 					}
+					if req.Admin != nil && (req.Admin.Kind == tunnel.AdminHBA || req.Admin.Kind == tunnel.AdminHBASet) {
+						what = "reading and changing pg_hba.conf is"
+					}
 					if mysqlPerf || chPerf {
 						what = "reading the server's performance statistics is"
 					}
