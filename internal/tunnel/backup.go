@@ -309,6 +309,12 @@ type GrantBackup struct {
 	// Parts is the chain a physical restore or test reads, full first and
 	// ending with BackupID; each part carries its own key and hash.
 	Parts []GrantPart `json:"parts,omitempty"`
+	// Selection is what a selective dump holds (backup_selection.go);
+	// empty is the whole database.
+	Selection *BackupSelection `json:"selection,omitempty"`
+	// Keep is the archive entries a restore of a selective backup applies,
+	// in order, as the dump worked them out (pg_restore --use-list).
+	Keep []int `json:"keep,omitempty"`
 }
 
 // GrantPart is one backup of a physical chain a restore reads.
@@ -478,6 +484,13 @@ type BackupResult struct {
 	// SummariesOn says the dump turned WAL summaries on (Postgres) or put
 	// the database in the FULL recovery model (SQL Server).
 	SummariesOn bool `json:"summariesOn,omitempty"`
+	// Selected says a dump honoured the grant's selection, and Keep is
+	// what a restore of it applies. An agent that did not know about
+	// selections says neither, and the control plane fails the backup.
+	Selected bool  `json:"selected,omitempty"`
+	Keep     []int `json:"keep,omitempty"`
+	// Objects is what an objects job found.
+	Objects *DatabaseObjects `json:"objects,omitempty"`
 }
 
 // BackupCatalog is what a server can do.
@@ -553,7 +566,7 @@ func (b *GrantBackup) Validate() error {
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,
 		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster,
-		BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey:
+		BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey, BackupJobObjects:
 	default:
 		return fmt.Errorf("unknown backup job %q", b.Job)
 	}
@@ -650,6 +663,12 @@ func (b *GrantBackup) Validate() error {
 	}
 	if b.AdminUser != "" && !safeAccount.MatchString(b.AdminUser) {
 		return fmt.Errorf("not an account name: %q", b.AdminUser)
+	}
+	if b.Job == BackupJobObjects && b.Engine != "" && b.Engine != EnginePostgres {
+		return errors.New("picking what to back up is for Postgres, for now")
+	}
+	if err := b.validateSelection(); err != nil {
+		return err
 	}
 	switch b.Job {
 	case BackupJobReplicaPrimary, BackupJobReplicaClone:

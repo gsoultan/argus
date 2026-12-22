@@ -29,9 +29,10 @@ import {
   stopAtCheck, stopWindow, wholeServer,
 } from '~/components/BackupKinds'
 import { toLocalInput } from '~/components/DatabasePITR'
+import { SelectionBadge, SelectionPicker, describeSelection, selective } from '~/components/BackupSelection'
 import { FS, SP, INK } from '~/theme'
 import type {
-  BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
+  BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupSelection, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
   DatabaseBackup, DatabaseRestore, TestCheck,
 } from '~/types/domain'
 
@@ -334,14 +335,14 @@ function ScheduleLine({ s, database, admin, storage, targets }: {
       <Badge size="xs" variant="light" color={s.enabled ? 'teal' : 'slate'} radius="sm">{s.enabled ? 'Scheduled' : 'Not scheduled'}</Badge>
       {s.enabled ? (
         <Text size={FS.meta}>
-          <b>{describeSchedule(s)}</b> · keep the last {s.keepLast} · {where}
+          <b>{describeSchedule(s)}</b>{selective(s.selection) ? <> of <b>{describeSelection(s.selection)}</b></> : ''} · keep the last {s.keepLast} · {where}
           {s.testEvery !== 'off' && <> · <b>{describeTests(s)}</b></>}
         </Text>
       ) : (
         <Text size={FS.meta} c="dimmed">Nothing runs on its own{storage ? '' : '; there is no storage off the server, so backups can only stay on it'}.</Text>
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
-      {s.enabled && s.testEvery === 'off' && isPG(database) && (
+      {s.enabled && s.testEvery === 'off' && isPG(database) && !selective(s.selection) && (
         <Tooltip label="A backup that pg_restore can read may still not restore. A test restore proves it on this server, then drops the copy." withArrow multiline w={300}>
           <Badge size="xs" color="amber" variant="light" leftSection={<IconFlask size={10} />}>never test-restored on a schedule</Badge>
         </Tooltip>
@@ -735,6 +736,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
               <Stack gap={2}>
                 <KindBadge kind={kindOf(b)} />
                 {wholeServer(b) && <Text size={FS.micro} c="dimmed">whole server</Text>}
+                <SelectionBadge s={b.selection} />
               </Stack>
             </Table.Td>
             <Table.Td><StateBadge state={b.state} /></Table.Td>
@@ -755,7 +757,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                       <Menu.Target><ActionIcon variant="subtle" size="sm" aria-label="More"><IconDotsVertical size={14} /></ActionIcon></Menu.Target>
                       <Menu.Dropdown>
                         {isPG(database) && (
-                          <Menu.Item leftSection={<IconFlask size={14} />} disabled={Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
+                          <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
                             onClick={() => void onTest(b)}>
                             Test restore: restore a copy, check it, drop it
                           </Menu.Item>
@@ -801,6 +803,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const [target, setTarget] = useState<string | null>(null)
   const [kind, setKind] = useState<BackupKind>('full')
   const [server, setServer] = useState(false)
+  const [sel, setSel] = useState<BackupSelection | null>(null)
   const [guide, showGuide] = useDisclosure(false)
   const dflt = view?.schedule.destination ?? 'server'
   const tgt = target ?? firstTarget(view?.schedule.targetId, view)
@@ -818,12 +821,16 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const needsFull = ms ? 'Needs a full in SQL Server’s backup chain first; without one this run is a full.'
     : my ? 'Needs a full that kept its binary log position first; without one this run is a full.'
       : 'Needs a whole-server full first; without one this run is a full.'
-  const label = kind === 'full' ? 'Back up everything now'
+  const selWhy = !isPG(database) ? '' : kind !== 'full' ? 'Differentials and incrementals copy the whole server. Pick a full to back up part of the database.'
+    : format !== 'logical' ? 'A whole-server full holds everything. Choose This database below to pick.' : ''
+  const picked = isPG(database) && !selWhy && selective(sel) ? sel : null
+  const pickedNothing = isPG(database) && !selWhy && sel !== null && !picked
+  const label = picked ? `Back up ${describeSelection(picked)} now` : kind === 'full' ? 'Back up everything now'
     : base ? `Back up changes since ${absTime((kind === 'differential' ? base : base).startedAt)}` : 'Back up everything now (nothing to build on yet)'
   const submit = async () => {
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
-        kind, format, target: (dest || dflt) === 'server' ? '' : tgt })
+        kind, format, target: (dest || dflt) === 'server' ? '' : tgt, selection: picked })
       notifyOk('Backing up', isCH(database) ? `BACKUP DATABASE is running on ${database.hostname}. The list shows its progress.`
         : my ? `${kind === 'full' ? 'mysqldump' : 'mysqlbinlog'} is running on ${database.hostname}. The list shows its progress.`
         : ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
@@ -873,6 +880,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
             <Alert color="azure" variant="light" icon={<IconInfoCircle size={14} />} p="xs">
               You never put backups together yourself. To restore, you pick the moment to go back to, and Argus reads every backup that moment needs.
             </Alert>
+            {isPG(database) && <SelectionPicker databaseId={database.id} value={sel} onChange={setSel} disabledWhy={selWhy || undefined} open={opened} />}
           </>
         <Group align="flex-end" gap="md" grow>
           <TextInput label="Reason" placeholder="before the price import" value={reason} onChange={(e) => setReason(e.currentTarget.value)} maxLength={200}
@@ -902,7 +910,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
         </Box>
         <Group justify="space-between">
           <Group gap="xs">
-            <Button onClick={() => void submit()} loading={start.isPending}>{label}</Button>
+            <Button onClick={() => void submit()} loading={start.isPending} disabled={pickedNothing}>{label}</Button>
             <Button variant="default" onClick={onClose}>Cancel</Button>
           </Group>
           <Text size={FS.micro} c="dimmed">One backup at a time on {database.hostname}</Text>
@@ -972,7 +980,10 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const gone = chain.parts.filter((p) => !p.onServer && !p.onControl)
   const broken = chain.missing || gone.length > 0
   const dba = level === 'dba'
-  const [mode, setMode] = useState<'new' | 'replace'>('new')
+  const [modeSet, setMode] = useState<'new' | 'replace'>('new')
+  // A backup of part of the database restores into a new one only.
+  const part = selective(picked.selection)
+  const mode = part ? 'new' : modeSet
   const ms = isMS(database)
   const my = isMy(database)
   const ch = isCH(database)
@@ -1009,6 +1020,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
         <Text size={FS.micro} c="dimmed" mt={-6}>
           {bytes(picked.bytes)} · {startedBy(picked)}{picked.serverVersion ? ` · ${productOf(database)} ${picked.serverVersion}` : ''} · {picked.verified ? 'verified' : 'not verified'}
         </Text>
+        {part && <Group gap={6}><SelectionBadge s={picked.selection} /><Text size={FS.micro} c="dimmed">Restores what it holds, with whatever it needs, and nothing else.</Text></Group>}
         {span && (
           <Box>
             <Switch size="xs" checked={stopOn} label={`Stop at an exact moment inside this ${my ? 'binary ' : ''}log backup`}
@@ -1056,7 +1068,11 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
                   error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : ch ? 'up to 63 characters, no . / \\ or `, not a system database' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
               </Group>
             </Box>
-            {ch ? (
+            {part ? (
+              <Text size={FS.micro} c="dimmed">
+                This backup holds only {describeSelection(picked.selection)}, so it restores into a new database, never over {database.dbname}: a replace would drop everything it does not hold. Copy what you need across from the new database.
+              </Text>
+            ) : ch ? (
               <Text size={FS.micro} c="dimmed">
                 Replacing {database.dbname} is not offered for ClickHouse yet. Restore into a new database, check it, then point the application at it, or move tables across with EXCHANGE TABLES.
               </Text>
@@ -1194,6 +1210,13 @@ export function BackupSettings({ db }: { db: Database }) {
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
         </SectionCard>
+        {isPG(db) && (
+          <SectionCard title="What">
+            <SelectionPicker databaseId={db.id} value={s.selection ?? null} onChange={(v) => patch({ selection: v })}
+              disabledWhy={chainsOn(s) ? 'Differentials and incrementals copy the whole server. Turn them off to back up only part of the database.'
+                : s.testEvery !== 'off' ? 'Test restores check backups of the whole database. Turn them off to back up only part of it.' : undefined} />
+          </SectionCard>
+        )}
         {isPG(db) && <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} />}
         <SectionCard title="Keep">
           <Group align="flex-end" gap="md">
@@ -1224,7 +1247,7 @@ export function BackupSettings({ db }: { db: Database }) {
           )}
         </SectionCard>
         <Group>
-          <Button onClick={() => void save()} disabled={!dirty} loading={set.isPending}>Save</Button>
+          <Button onClick={() => void save()} disabled={!dirty || (s.selection != null && !selective(s.selection))} loading={set.isPending}>Save</Button>
           <Button variant="default" onClick={() => setForm(null)} disabled={!dirty}>Discard</Button>
         </Group>
       </Stack>
@@ -1281,6 +1304,7 @@ function pick(s: BackupSchedule) {
     testChecks: (s.testChecks ?? []).map((c) => ({ name: c.name, sql: c.sql })),
     diffEvery: s.diffEvery ?? 'off', diffHour: s.diffHour ?? 2, diffMinute: s.diffMinute ?? 0, diffWeekday: s.diffWeekday ?? 0,
     incrEvery: s.incrEvery ?? 'off', incrHour: s.incrHour ?? 2, incrMinute: s.incrMinute ?? 0, incrWeekday: s.incrWeekday ?? 0,
+    selection: selective(s.selection) ? s.selection : null,
   }
 }
 

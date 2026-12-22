@@ -361,3 +361,36 @@ file was purged.
   against a real share and bucket when `ARGUS_TEST_SMB`
   (`smb://user:pw@host:port/share/folder`) and `ARGUS_TEST_S3`
   (`http://key:secret@host:port/bucket`) are set.
+
+## Selective backups (2026-12)
+
+- A Postgres logical full can hold only some schemas (whole), tables and
+  functions: `tunnel.BackupSelection` on `GrantBackup.Selection`, stored in
+  `database_backups.selection` / `database_backup_schedules.selection`
+  (migration 143). Code: `tunnel/backup_selection.go`,
+  `agent/backup_selection.go`, console `BackupSelection.tsx`.
+- Picker listing: backup job `objects` → pg-admin `backup-objects` (schemas,
+  tables without partitions, functions as `quote_ident(name)(format_type,
+  ...)` under an empty search_path, which is how pg_dump's TOC names them).
+- Dump: pg-admin `backup-plan` resolves it: every touched schema is dumped
+  with `--schema`, and the relations of a schema not picked whole that are
+  not picked, not a partition/child of a picked table and not a sequence one
+  owns go in `--exclude-table`. Names are double-quoted patterns. FKs to
+  tables not in the backup are named (`DropFKs`) and reported in the note.
+- After the read-back (`pg_restore --list --verbose`), `keepList` computes
+  the entries a restore applies (stored as `keep_list`, sent back as
+  `GrantBackup.Keep`, written to a `--use-list` file): functions of a
+  partly picked schema that were not picked and that nothing kept depends on
+  are dropped, with their comments/ACLs, and so are the dropped FKs. Schema
+  names in the TOC are unquoted, so they are matched against the plan's.
+- Rules: Postgres logical fulls only; restore into a new database only
+  (replace refused by the route, `RunRestore` and `tunnel` Validate); test
+  restores skip them (`UntestedBackup`, `RunBackupTest`); a schedule with a
+  selection must have differentials, incrementals and tests off.
+- An agent that predates this dumps the whole database and does not set
+  `BackupResult.Selected`: the control plane fails the backup at stage
+  `selection` asking to update the agent.
+- Tests: agent `TestSelectiveBackupRestoresWhatWasPicked` (real Postgres:
+  partitions, trigger function, FK to an unpicked table, schema with a
+  space), `TestKeepList*`; control `TestSelectiveBackup*`,
+  `TestScheduledSelectiveBackups*`; web `backupSelection.test.tsx`.

@@ -223,9 +223,18 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	}
 	// A backup never waits behind a test restore.
 	a.makeWayForBackup(ctx, db)
-	target := plan.Target
+	target, sel := plan.Target, plan.Selection
 	plan = a.planBackup(ctx, db, plan)
 	plan.Target = target
+	if !sel.Empty() {
+		if !selectable(db.Engine, plan) {
+			return DatabaseBackup{}, ErrInvalidDatabase{errNotSelectable}
+		}
+		if err := sel.Validate(); err != nil {
+			return DatabaseBackup{}, ErrInvalidDatabase{err.Error()}
+		}
+		plan.Selection = sel.Normal()
+	}
 	row, err := a.store.StartBackupPlan(ctx, db.ID, by, reason, destination, plan)
 	if err != nil {
 		return row, err
@@ -271,7 +280,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	}
 	gb := tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
 		Destination: destination, PublicKey: tunnel.EncodeBackupPublicKey(priv.PublicKey()), Reason: reason,
-		MinFreeBytes: minFree}
+		MinFreeBytes: minFree, Selection: plan.Selection}
 	if tunnel.Chained(plan.Format) || plan.Kind != tunnel.BackupKindFull {
 		gb.Kind, gb.Format, gb.BaseID, gb.Summaries = plan.Kind, plan.Format, plan.BaseID, true
 		if db.Engine == tunnel.EngineMSSQL {
@@ -348,6 +357,17 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			res.Error = "cancelled"
 		}
 	}
+	// An agent from before selective backups dumps the whole database
+	// and does not say it honoured the selection: that is not the backup
+	// that was asked for.
+	if res.OK && !plan.Selection.Empty() && !res.Selected {
+		res = tunnel.BackupResult{Stage: "selection", Error: "the agent on " + db.Hostname +
+			" cannot back up part of a database; update it to the latest agent and try again"}
+		if storageKey != "" {
+			_ = files.Delete(ctx, storageKey)
+			storageKey = ""
+		}
+	}
 	if res.OK && destination != tunnel.BackupDestServer {
 		switch {
 		case storageKey == "":
@@ -387,6 +407,9 @@ func spoolRoom(dir string, n int64) error {
 // describeWhere is describePlan with a destination named.
 func (a *API) describeWhere(ctx context.Context, p BackupPlan, destination string) string {
 	out := describePlan(p, destination)
+	if !p.Selection.Empty() {
+		out += ", only " + p.Selection.Describe()
+	}
 	if destination != tunnel.BackupDestServer && p.Target != "" {
 		out += " to " + a.targetName(ctx, p.Target)
 	}
@@ -605,6 +628,14 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 			gr.RenameTo = strings.TrimLeft(gr.RenameTo, "0123456789")
 		}
 	}
+	if b.Selection != nil {
+		// A selective backup restores what it holds, into a new database
+		// only (a replace would drop everything it does not hold).
+		if r.Mode != tunnel.RestoreNew {
+			return fail("start", "a backup of part of a database restores into a new database only")
+		}
+		gb.Keep = b.keep
+	}
 	gb.Restore = &gr
 	grant, _, err := a.backupGrant(ctx, r.RequestedBy, db, gb)
 	if err != nil {
@@ -812,10 +843,17 @@ func (a *API) BackupSweep(ctx context.Context) {
 				plan = BackupPlan{Kind: kind, Format: tunnel.ChainFormat(db.Engine)}
 			}
 			plan.Target = s.TargetID
+			if kind == tunnel.BackupKindFull {
+				plan.Selection = s.Selection
+			}
 			go func(db Database, s BackupSchedule) {
 				if _, err := a.RunBackupPlan(context.WithoutCancel(ctx), db, by, "", s.Destination, plan); err != nil {
-					if errors.Is(err, ErrBackupRunning) {
+					var invalid ErrInvalidDatabase
+					switch {
+					case errors.Is(err, ErrBackupRunning):
 						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "skipped", "the previous run was still going")
+					case errors.As(err, &invalid):
+						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "failed", invalid.Reason)
 					}
 				}
 			}(db, s)
@@ -853,4 +891,39 @@ func fileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// errNotSelectable is why a selection was refused.
+const errNotSelectable = "picking what to back up is for full backups of one Postgres database, for now"
+
+// selectable says a backup of this kind can hold a selection: a Postgres
+// logical full.
+func selectable(engine string, p BackupPlan) bool {
+	p = p.normal()
+	return (engine == "" || engine == tunnel.EnginePostgres) && p.Kind == tunnel.BackupKindFull && p.Format == tunnel.BackupFormatLogical
+}
+
+// backupObjects asks the agent what the database holds, for the picker of a
+// selective backup.
+func (a *API) backupObjects(ctx context.Context, email string, db Database) (*tunnel.DatabaseObjects, error) {
+	grant, _, err := a.backupGrant(ctx, email, db, tunnel.GrantBackup{Job: tunnel.BackupJobObjects})
+	if err != nil {
+		return nil, err
+	}
+	st, _, err := a.openBackupStream(ctx, db, grant)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	res, err := backupFrames(st, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !res.OK {
+		return nil, errors.New(res.Error)
+	}
+	if res.Objects == nil {
+		return nil, errors.New("the agent on " + db.Hostname + " cannot list what a database holds; update it to the latest agent")
+	}
+	return res.Objects, nil
 }

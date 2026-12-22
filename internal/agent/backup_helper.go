@@ -74,6 +74,13 @@ type PGBackupRequest struct {
 	// of the chain being unpacked (backup_physical_helper.go).
 	Work string `json:"work,omitempty"`
 	Part int    `json:"part,omitempty"`
+	// Schemas and Exclude make dump a selective one; Keep makes restore
+	// apply only those entries of the archive; Verbose makes toc print
+	// what each entry depends on (backup_selection.go).
+	Schemas []string              `json:"schemas,omitempty"`
+	Exclude []tunnel.BackupObject `json:"exclude,omitempty"`
+	Keep    []int                 `json:"keep,omitempty"`
+	Verbose bool                  `json:"verbose,omitempty"`
 }
 
 // EncodePGBackupRequest and DecodePGBackupRequest carry it on the command line.
@@ -155,13 +162,21 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 		}
 		args := append([]string{"--format=custom", "--compress=" + dumpCompress(req.Method, req.Compression), "--verbose",
 			"--dbname=" + req.Database}, conn...)
+		if len(req.Exclude) > 0 && len(req.Schemas) == 0 {
+			return errors.New("a selective dump names its schemas")
+		}
+		args = append(args, selectionArgs(req.Schemas, req.Exclude)...)
 		return runTool(ctx, bin, args, nil, stdout, stderr)
 	case "toc":
 		bin, err := pgTool("pg_restore")
 		if err != nil {
 			return err
 		}
-		return runTool(ctx, bin, []string{"--list"}, stdin, stdout, stderr)
+		args := []string{"--list"}
+		if req.Verbose {
+			args = append(args, "--verbose")
+		}
+		return runTool(ctx, bin, args, stdin, stdout, stderr)
 	case "restore":
 		if !tunnel.ValidDBName.MatchString(req.Database) {
 			return errors.New("not a database name Argus will create")
@@ -186,6 +201,14 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 			return err
 		}
 		args := append([]string{"--format=custom", "--no-owner", "--verbose", "--dbname=" + req.Database}, conn...)
+		if len(req.Keep) > 0 {
+			list, err := writeKeepList(req.Keep)
+			if err != nil {
+				return fmt.Errorf("could not write the restore list: %w", err)
+			}
+			defer os.Remove(list)
+			args = append(args, "--use-list="+list)
+		}
 		if req.Low {
 			bin, args = lowPriority(bin, args)
 		}

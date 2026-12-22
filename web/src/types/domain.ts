@@ -1332,6 +1332,8 @@ export interface BackupSchedule {
   destination: BackupDestination
   /** The backup destination for the copy off the server; '' is the control plane's storage. */
   targetId?: string
+  /** Scheduled fulls hold only this (Postgres); absent is the whole database. */
+  selection?: BackupSelection | null
   keepLast: number
   /** 0 keeps by count only. */
   keepDays: number
@@ -1481,6 +1483,8 @@ export interface DatabaseBackup {
   chainId?: string
   /** Why it is not the kind that was asked for. */
   note?: string
+  /** A backup of part of the database: it restores into a new database only. */
+  selection?: BackupSelection | null
 }
 
 export type RestoreState = 'pending' | 'denied' | 'cancelled' | 'running' | 'done' | 'failed' | 'undone'
@@ -1956,3 +1960,24 @@ export type CDCView = CDCServer | CDCMSView | CDCLogView
 export const isMSCDC = (v: CDCView | undefined): v is CDCMSView => !!v && 'engine' in v && v.engine === 'mssql'
 export const isLogCDC = (v: CDCView | undefined): v is CDCLogView =>
   !!v && 'engine' in v && (v.engine === 'mysql' || v.engine === 'mongodb')
+
+/** A table, or a function named with its argument types: add(integer, integer). */
+export interface BackupObject {
+  schema: string
+  name: string
+}
+
+/** What a selective backup holds: whole schemas, tables and functions. */
+export interface BackupSelection {
+  schemas?: string[]
+  tables?: BackupObject[]
+  functions?: BackupObject[]
+}
+
+/** What a database holds, for picking what to back up. */
+export interface DatabaseObjects {
+  schemas: string[]
+  tables: BackupObject[]
+  functions: BackupObject[]
+  truncated?: boolean
+}

@@ -564,7 +564,14 @@ Postgres's own local socket.
   signing required). The control plane does the upload, so a destination's
   key or password never reaches a database server; it is sealed at rest and
   never shown again. Saving one writes, reads back and deletes a test file.
-  A destination that holds backups cannot be moved or deleted. There are
+  A destination that holds backups cannot be moved or deleted. A Postgres
+  full can hold only some of the database: whole schemas, tables (with their
+  data, indexes, constraints, triggers, partitions and the sequences they
+  own) and functions, picked from what the agent lists. A function a picked
+  table needs comes along; a foreign key to a table left out is dropped and
+  the backup says so. Such a backup restores into a new database only, is
+  not test-restored, and a schedule can take one when it runs fulls only.
+  There are
   three types. A *full* saves everything. A *differential* saves what changed
   since the last full. An *incremental* saves what changed since the backup
   before it. Every backup is a moment you can go back to: pick it and Argus
