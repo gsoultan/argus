@@ -122,9 +122,14 @@ export function readerName(app: string | undefined, slot: string, type: string, 
   return !a || a.toLowerCase() === tool.toLowerCase() ? tool : `${tool} (${a})`
 }
 
-export function readerWords(s: CDCSlot): { who: string; note: string } {
+export function readerWords(s: CDCSlot, opts: { besideName?: boolean } = {}): { who: string; note: string } {
   const where = s.readerHost || s.readerAddr || ''
-  const app = s.readerApp || s.readerAddr ? readerName(s.readerApp, s.name, s.type, s.plugin) : ''
+  // A subscription's table-copy worker reads as its own slot's name; where the
+  // name is already in the next column, saying it twice is all the row shows.
+  const sameAsSlot = opts.besideName && (s.readerApp ?? '').trim().toLowerCase() === s.name.toLowerCase()
+  const app = !(s.readerApp || s.readerAddr) ? ''
+    : sameAsSlot ? readerTool(s.readerApp, s.name, s.type, s.plugin) || s.name
+    : readerName(s.readerApp, s.name, s.type, s.plugin)
   const who = s.replica ? `Streaming replica${where ? ` ${where}` : ''}`
     : [app, where].filter(Boolean).join(' at ') || (s.lastReadAt ? 'a reader with no name' : 'Unknown, never seen reading')
   const note = s.replica ? 'made by Argus'
