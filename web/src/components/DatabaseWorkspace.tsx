@@ -10,7 +10,7 @@ import { useDisclosure, useMediaQuery } from '@mantine/hooks'
 import {
   IconChevronDown, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
-  IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory, IconTool,
+  IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconShieldLock, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory, IconTool,
   IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconLayoutColumns, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
@@ -34,6 +34,7 @@ import {
 import { ExtensionsPanel } from '~/components/DatabaseExtensions'
 import { RolesManager } from '~/components/DatabaseRoles'
 import { NetworkPanel } from '~/components/DatabaseNetwork'
+import { HBAPanel } from '~/components/DatabaseHBA'
 import { ReplicationPanel } from '~/components/DatabaseReplication'
 import { CDCPanel } from '~/components/DatabaseCDC'
 import { MSSQLCDCPanel } from '~/components/DatabaseCDCMSSQL'
@@ -174,7 +175,7 @@ interface PGAnswer {
   trash?: TrashItem[]
 }
 
-type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'backups' | 'trash' | 'changes'
+type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'hba' | 'backups' | 'trash' | 'changes'
   | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'partitions' | 'integrity' | 'jobs' | 'dbsettings' | 'events' | 'maintenance'
 type ManagePanel = Exclude<Panel, 'query'>
 
@@ -1761,6 +1762,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
           onOpenSlot={dialect === 'postgres' ? (name) => { setCdcSlot(name); setPanel('cdc') } : undefined}
           onOpenSql={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
         {view === 'query' && panel === 'network' && dialect !== 'clickhouse' && <NetworkPanel {...adminProps} assetId={database.assetId} engine={dialect} />}
+        {view === 'query' && panel === 'hba' && dialect === 'postgres' && <HBAPanel {...adminProps} />}
         {view === 'query' && panel === 'trash' && <TrashPanel collect={collect} level={level} narrow={narrow} />}
         {view === 'query' && panel === 'changes' && <ChangesPanel databaseId={database.id} narrow={Boolean(narrow)} />}
         {view === 'query' && panel === 'backups' && <BackupsPanel database={database} level={level} narrow={narrow} admin={Boolean(orgAdmin)} />}
@@ -2234,6 +2236,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and the servers replicating from it by GTID, failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'mysql' },
   { key: 'network', label: 'Network', icon: IconNetwork, hint: 'Which machines can connect: where it listens, pg_hba.conf on Postgres, and the server’s firewall', dba: true, group: 'dba' },
+  { key: 'hba', label: 'Sign-in rules', icon: IconShieldLock, hint: 'pg_hba.conf, rule by rule: who may sign in, from where and how; add, change, reorder and remove rules, then reload', dba: true, group: 'dba', only: 'postgres' },
 ]
 
 /** SQL Server's administration panels. Each runs as the admin login, so each is DBA's. */

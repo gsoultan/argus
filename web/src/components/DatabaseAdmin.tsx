@@ -87,6 +87,8 @@ export interface AdminOp {
   sources?: string[]
   confirm?: string
   restart?: boolean
+  /** hba.set: pg_hba.conf's rules as the file is to hold them, in order (see DatabaseHBA). */
+  hba?: { base: string; rules: { from?: number; text: string }[] }
   /** settings.set: server settings changed as the postgres account (lib/pgSettings). */
   settings?: { name: string; value?: string; reset?: boolean }[]
   /** Roles and privileges (see DatabaseRoles and internal/tunnel/pgroles.go). */
