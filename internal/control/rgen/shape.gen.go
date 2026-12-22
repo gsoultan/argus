@@ -280,6 +280,33 @@ func _assertAuditEventShape(m m0.AuditEvent) {
 	}
 }
 
+// _assertBackupTargetShape fails to compile if m0.BackupTarget gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertBackupTargetShape(m m0.BackupTarget) {
+	type shape m0.BackupTarget
+	_ = shape{
+		m.ID,
+		m.Name,
+		m.Kind,
+		m.Provider,
+		m.Endpoint,
+		m.Port,
+		m.Bucket,
+		m.Folder,
+		m.Region,
+		m.UseSsl,
+		m.AccessKey,
+		m.Domain,
+		m.SecretSealed,
+		m.CheckedAt,
+		m.CheckError,
+		m.CreatedBy,
+		m.CreatedAt,
+		m.UpdatedBy,
+		m.UpdatedAt,
+	}
+}
+
 // _assertCDCMSDBShape fails to compile if m0.CDCMSDB gains, loses, renames or
 // reorders a field. Regenerate: `storm generate`.
 func _assertCDCMSDBShape(m m0.CDCMSDB) {
@@ -846,6 +873,9 @@ func _assertDatabaseBackupShape(m m0.DatabaseBackup) {
 		m.BaseID,
 		m.ChainID,
 		m.Note,
+		m.Target,
+		m.Selection,
+		m.KeepList,
 	}
 }
 
@@ -884,6 +914,8 @@ func _assertDatabaseBackupScheduleShape(m m0.DatabaseBackupSchedule) {
 		m.IncrMinute,
 		m.IncrWeekday,
 		m.IncrNextAt,
+		m.Target,
+		m.Selection,
 	}
 }
 

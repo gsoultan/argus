@@ -1130,6 +1130,11 @@ type DatabaseBackupSchedule struct {
 	IncrMinute  int32
 	IncrWeekday int32
 	IncrNextAt  *time.Time
+	// Where the schedule sends its backups; nil is the control plane's
+	// storage (migration 142).
+	Target *BackupTarget
+	// What a full holds; nil is the whole database (migration 143).
+	Selection *storm.JSON
 }
 
 func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
@@ -1185,6 +1190,9 @@ func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
 	t.CheckNamed("database_backup_schedules_incr_hour_check", "(incr_hour >= 0) AND (incr_hour <= 23)")
 	t.CheckNamed("database_backup_schedules_incr_minute_check", "(incr_minute >= 0) AND (incr_minute <= 59)")
 	t.CheckNamed("database_backup_schedules_incr_weekday_check", "(incr_weekday >= 0) AND (incr_weekday <= 6)")
+	t.Col(&m.Target).ConstraintName("database_backup_schedules_target_id_fkey")
+	t.Col(&m.Target).OnDelete(storm.SetNull)
+	t.Col(&m.Target).NoIndex()
 }
 
 // DatabaseBackupTest is table database_backup_tests: one test restore of a
@@ -1272,6 +1280,13 @@ type DatabaseBackup struct {
 	BaseID  *[16]byte
 	ChainID *[16]byte
 	Note    string
+	// Where the control-side copy is kept; nil is the control plane's
+	// storage (migration 142).
+	Target *BackupTarget
+	// What was picked, and the archive entries a restore applies; nil is
+	// the whole database (migration 143).
+	Selection *storm.JSON
+	KeepList  *storm.JSON
 }
 
 func (m *DatabaseBackup) Schema(t *storm.Table) {
@@ -1312,6 +1327,52 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 		"kind = ANY (ARRAY['full'::text, 'differential'::text, 'incremental'::text])")
 	t.CheckNamed("database_backups_format_check", "format = ANY (ARRAY['logical'::text, 'physical'::text, 'native'::text])")
 	t.Index(&m.ChainID).Where("chain_id IS NOT NULL").Named("database_backups_chain_idx")
+	t.Col(&m.Target).ConstraintName("database_backups_target_id_fkey")
+	t.Col(&m.Target).OnDelete(storm.SetNull)
+	t.Index(&m.Target).Where("target_id IS NOT NULL").Named("database_backups_target")
+}
+
+// BackupTarget is table backup_targets: an organization's S3-compatible
+// bucket or SMB share that backups can be kept in (migration 142). The
+// secret is sealed and never returned.
+type BackupTarget struct {
+	ID           [16]byte
+	Name         string
+	Kind         string
+	Provider     string
+	Endpoint     string
+	Port         int32
+	Bucket       string
+	Folder       string
+	Region       string
+	UseSsl       bool
+	AccessKey    string
+	Domain       string
+	SecretSealed []byte
+	CheckedAt    *time.Time
+	CheckError   string
+	CreatedBy    string
+	CreatedAt    time.Time
+	UpdatedBy    string
+	UpdatedAt    time.Time
+}
+
+func (m *BackupTarget) Schema(t *storm.Table) {
+	t.Col(&m.ID).Default("gen_random_uuid()")
+	t.Col(&m.Provider).Default("''::text")
+	t.Col(&m.Port).Default("0")
+	t.Col(&m.Folder).Default("''::text")
+	t.Col(&m.Region).Default("''::text")
+	t.Col(&m.UseSsl).Default("true")
+	t.Col(&m.Domain).Default("''::text")
+	t.Col(&m.SecretSealed).NotNull()
+	t.Col(&m.CheckError).Default("''::text")
+	t.Col(&m.CreatedAt).Default("now()")
+	t.Col(&m.UpdatedAt).Default("now()")
+	t.CheckNamed("backup_targets_bucket_check", "(length(bucket) >= 1) AND (length(bucket) <= 255)")
+	t.CheckNamed("backup_targets_kind_check", "kind = ANY (ARRAY['s3'::text, 'smb'::text])")
+	t.CheckNamed("backup_targets_name_check", "(length(name) >= 1) AND (length(name) <= 80)")
+	t.Index(storm.Lower(&m.Name)).Unique().Named("backup_targets_name")
 }
 
 // DatabaseReplica is table database_replicas: a streaming replica of a
@@ -1785,6 +1846,7 @@ func All() []any {
 		&Database{},
 		&DatabaseAccessRule{},
 		&DatabaseAssignment{},
+		&BackupTarget{},
 		&DatabaseBackup{},
 		&DatabaseBackupSchedule{},
 		&DatabaseBackupTest{},
