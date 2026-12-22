@@ -16,6 +16,7 @@ import (
 	"github.com/gsoultan/argus/internal/control/rgen/asset"
 	"github.com/gsoultan/argus/internal/control/rgen/assetassignment"
 	"github.com/gsoultan/argus/internal/control/rgen/assetteamassignment"
+	"github.com/gsoultan/argus/internal/control/rgen/backuptarget"
 	"github.com/gsoultan/argus/internal/control/rgen/cdcmsdb"
 	"github.com/gsoultan/argus/internal/control/rgen/cdcserver"
 	"github.com/gsoultan/argus/internal/control/rgen/cdcslot"
@@ -94,109 +95,110 @@ var FlushOrder = map[string]int{
 	"approval_policy_settings":  3,
 	"assets":                    4,
 	"audit_events":              5,
-	"cdc_servers":               6,
-	"cdc_slots":                 7,
-	"check_groups":              8,
-	"checks":                    9,
-	"clock_syncs":               10,
-	"cloud_accounts":            11,
-	"cloud_budgets":             12,
-	"cloud_changes":             13,
-	"cloud_costs":               14,
-	"cloud_finding_keeps":       15,
-	"cloud_keep_running":        16,
-	"cloud_resources":           17,
-	"cloud_schedules":           18,
-	"cloudflare_accounts":       19,
-	"console_alert_prefs":       20,
-	"console_alerts":            21,
-	"databases":                 22,
-	"db_maint_plans":            23,
-	"db_maint_runs":             24,
-	"db_maint_survey":           25,
-	"direct_login_requests":     26,
-	"disk_grow_rules":           27,
-	"disk_grow_runs":            28,
-	"disk_space":                29,
-	"disk_space_history":        30,
-	"disk_space_runs":           31,
-	"firewall_policies":         32,
-	"firewall_policy_targets":   33,
-	"firewall_policy_versions":  34,
-	"firewall_rollouts":         35,
-	"firewall_servers":          36,
-	"gateway_policy":            37,
-	"host_key_pins":             38,
-	"ipsec_links":               39,
-	"log_cleanup_rules":         40,
-	"log_cleanup_runs":          41,
-	"package_runs":              42,
-	"package_update_rules":      43,
-	"pooler_history":            44,
-	"recording_policies":        45,
-	"recording_storages":        46,
-	"redeemed_tickets":          47,
-	"revoked_sessions":          48,
-	"saved_queries":             49,
-	"scale_groups":              50,
-	"schema_migrations":         51,
-	"secret_apps":               52,
-	"secret_read_requests":      53,
-	"secret_rules":              54,
-	"secrets_servers":           55,
-	"server_logins":             56,
-	"sessions":                  57,
-	"sign_in_devices":           58,
-	"software_files":            59,
-	"software_previews":         60,
-	"software_scripts":          61,
-	"teams":                     62,
-	"telegram_bots":             63,
-	"telegram_routes":           64,
-	"ui_preferences":            65,
-	"usage_history":             66,
-	"usage_hourly":              67,
-	"users":                     68,
-	"website_alert_settings":    69,
-	"website_checks":            70,
-	"website_outages":           71,
-	"website_rounds":            72,
-	"wg_networks":               73,
-	"wg_staff_devices":          74,
-	"wg_staff_grants":           75,
-	"wg_staff_modes":            76,
-	"access_requests":           77,
-	"agent_enrollment_tokens":   78,
-	"asset_assignments":         79,
-	"asset_team_assignments":    80,
-	"cdc_ms_dbs":                81,
-	"check_outages":             82,
-	"check_rounds":              83,
-	"check_viewers":             84,
-	"cloud_access":              85,
-	"cloud_schedule_runs":       86,
-	"console_alert_reads":       87,
-	"database_access_rules":     88,
-	"database_assignments":      89,
-	"database_backup_schedules": 90,
-	"database_backups":          91,
-	"database_changes":          92,
-	"database_clusters":         93,
-	"database_read_endpoints":   94,
-	"database_replicas":         95,
-	"database_restores":         96,
-	"database_statements":       97,
-	"firewall_changes":          98,
-	"recovery_codes":            99,
-	"scale_group_activity":      100,
-	"scale_group_members":       101,
-	"software_script_versions":  102,
-	"team_members":              103,
-	"wg_members":                104,
-	"agent_credentials":         105,
-	"database_backup_tests":     106,
-	"database_cluster_members":  107,
-	"database_statement_items":  108,
+	"backup_targets":            6,
+	"cdc_servers":               7,
+	"cdc_slots":                 8,
+	"check_groups":              9,
+	"checks":                    10,
+	"clock_syncs":               11,
+	"cloud_accounts":            12,
+	"cloud_budgets":             13,
+	"cloud_changes":             14,
+	"cloud_costs":               15,
+	"cloud_finding_keeps":       16,
+	"cloud_keep_running":        17,
+	"cloud_resources":           18,
+	"cloud_schedules":           19,
+	"cloudflare_accounts":       20,
+	"console_alert_prefs":       21,
+	"console_alerts":            22,
+	"databases":                 23,
+	"db_maint_plans":            24,
+	"db_maint_runs":             25,
+	"db_maint_survey":           26,
+	"direct_login_requests":     27,
+	"disk_grow_rules":           28,
+	"disk_grow_runs":            29,
+	"disk_space":                30,
+	"disk_space_history":        31,
+	"disk_space_runs":           32,
+	"firewall_policies":         33,
+	"firewall_policy_targets":   34,
+	"firewall_policy_versions":  35,
+	"firewall_rollouts":         36,
+	"firewall_servers":          37,
+	"gateway_policy":            38,
+	"host_key_pins":             39,
+	"ipsec_links":               40,
+	"log_cleanup_rules":         41,
+	"log_cleanup_runs":          42,
+	"package_runs":              43,
+	"package_update_rules":      44,
+	"pooler_history":            45,
+	"recording_policies":        46,
+	"recording_storages":        47,
+	"redeemed_tickets":          48,
+	"revoked_sessions":          49,
+	"saved_queries":             50,
+	"scale_groups":              51,
+	"schema_migrations":         52,
+	"secret_apps":               53,
+	"secret_read_requests":      54,
+	"secret_rules":              55,
+	"secrets_servers":           56,
+	"server_logins":             57,
+	"sessions":                  58,
+	"sign_in_devices":           59,
+	"software_files":            60,
+	"software_previews":         61,
+	"software_scripts":          62,
+	"teams":                     63,
+	"telegram_bots":             64,
+	"telegram_routes":           65,
+	"ui_preferences":            66,
+	"usage_history":             67,
+	"usage_hourly":              68,
+	"users":                     69,
+	"website_alert_settings":    70,
+	"website_checks":            71,
+	"website_outages":           72,
+	"website_rounds":            73,
+	"wg_networks":               74,
+	"wg_staff_devices":          75,
+	"wg_staff_grants":           76,
+	"wg_staff_modes":            77,
+	"access_requests":           78,
+	"agent_enrollment_tokens":   79,
+	"asset_assignments":         80,
+	"asset_team_assignments":    81,
+	"cdc_ms_dbs":                82,
+	"check_outages":             83,
+	"check_rounds":              84,
+	"check_viewers":             85,
+	"cloud_access":              86,
+	"cloud_schedule_runs":       87,
+	"console_alert_reads":       88,
+	"database_access_rules":     89,
+	"database_assignments":      90,
+	"database_backup_schedules": 91,
+	"database_backups":          92,
+	"database_changes":          93,
+	"database_clusters":         94,
+	"database_read_endpoints":   95,
+	"database_replicas":         96,
+	"database_restores":         97,
+	"database_statements":       98,
+	"firewall_changes":          99,
+	"recovery_codes":            100,
+	"scale_group_activity":      101,
+	"scale_group_members":       102,
+	"software_script_versions":  103,
+	"team_members":              104,
+	"wg_members":                105,
+	"agent_credentials":         106,
+	"database_backup_tests":     107,
+	"database_cluster_members":  108,
+	"database_statement_items":  109,
 }
 
 // NewUnit stages writes across this context and flushes them in foreign-key
@@ -3794,6 +3796,131 @@ func (p DatabaseBackupScheduleWithDatabaseQuery) All(ctx context.Context, ex run
 	return out, nil
 }
 
+// DatabaseBackupScheduleWithTargetRow is database_backup_schedules with its Target loaded.
+type DatabaseBackupScheduleWithTargetRow struct {
+	databasebackupschedule.Row
+	// A pointer because the link is optional. nil means the row has no
+	// Target, which is different from having one that failed to load.
+	Target *backuptarget.Row
+}
+
+type DatabaseBackupScheduleWithTargetQuery struct {
+	q databasebackupschedule.Query
+}
+
+// DatabaseBackupScheduleWithTarget starts the plan.
+func DatabaseBackupScheduleWithTarget() DatabaseBackupScheduleWithTargetQuery {
+	return DatabaseBackupScheduleWithTargetQuery{q: databasebackupschedule.New()}
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) Where(ps ...databasebackupschedule.Pred) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) WhereIf(cond bool, pr databasebackupschedule.Pred) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) Any(ps ...databasebackupschedule.Pred) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) Not(pr databasebackupschedule.Pred) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) NotAny(ps ...databasebackupschedule.Pred) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) Order(ts ...databasebackupschedule.Sort) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) Limit(n int64) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p DatabaseBackupScheduleWithTargetQuery) Offset(n int64) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p DatabaseBackupScheduleWithTargetQuery) After(r DatabaseBackupScheduleWithTargetRow) DatabaseBackupScheduleWithTargetQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p DatabaseBackupScheduleWithTargetQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p DatabaseBackupScheduleWithTargetQuery) All(ctx context.Context, ex runtime.Executor) ([]DatabaseBackupScheduleWithTargetRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]DatabaseBackupScheduleWithTargetRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = DatabaseBackupScheduleWithTargetRow{Row: r}
+		key, ok := r.TargetID.Get()
+		if !ok {
+			continue
+		}
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := backuptarget.New().Unordered().
+		Where(backuptarget.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key, ok := out[i].Row.TargetID.Get()
+		if !ok {
+			continue
+		}
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "database_backup_schedules", "backup_targets")
+		}
+		out[i].Target = &targets[j]
+	}
+	return out, nil
+}
+
 // DatabaseBackupTestWithBackupRow is database_backup_tests with its Backup loaded.
 type DatabaseBackupTestWithBackupRow struct {
 	databasebackuptest.Row
@@ -4141,6 +4268,131 @@ func (p DatabaseBackupWithDatabaseQuery) All(ctx context.Context, ex runtime.Exe
 			return nil, fmt.Errorf("storm: %s references a missing %s row", "database_backups", "databases")
 		}
 		out[i].Database = targets[j]
+	}
+	return out, nil
+}
+
+// DatabaseBackupWithTargetRow is database_backups with its Target loaded.
+type DatabaseBackupWithTargetRow struct {
+	databasebackup.Row
+	// A pointer because the link is optional. nil means the row has no
+	// Target, which is different from having one that failed to load.
+	Target *backuptarget.Row
+}
+
+type DatabaseBackupWithTargetQuery struct {
+	q databasebackup.Query
+}
+
+// DatabaseBackupWithTarget starts the plan.
+func DatabaseBackupWithTarget() DatabaseBackupWithTargetQuery {
+	return DatabaseBackupWithTargetQuery{q: databasebackup.New()}
+}
+
+func (p DatabaseBackupWithTargetQuery) Where(ps ...databasebackup.Pred) DatabaseBackupWithTargetQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) WhereIf(cond bool, pr databasebackup.Pred) DatabaseBackupWithTargetQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) Any(ps ...databasebackup.Pred) DatabaseBackupWithTargetQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) Not(pr databasebackup.Pred) DatabaseBackupWithTargetQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) NotAny(ps ...databasebackup.Pred) DatabaseBackupWithTargetQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) Order(ts ...databasebackup.Sort) DatabaseBackupWithTargetQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) Limit(n int64) DatabaseBackupWithTargetQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p DatabaseBackupWithTargetQuery) Offset(n int64) DatabaseBackupWithTargetQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p DatabaseBackupWithTargetQuery) After(r DatabaseBackupWithTargetRow) DatabaseBackupWithTargetQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p DatabaseBackupWithTargetQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p DatabaseBackupWithTargetQuery) All(ctx context.Context, ex runtime.Executor) ([]DatabaseBackupWithTargetRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]DatabaseBackupWithTargetRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = DatabaseBackupWithTargetRow{Row: r}
+		key, ok := r.TargetID.Get()
+		if !ok {
+			continue
+		}
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := backuptarget.New().Unordered().
+		Where(backuptarget.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key, ok := out[i].Row.TargetID.Get()
+		if !ok {
+			continue
+		}
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "database_backups", "backup_targets")
+		}
+		out[i].Target = &targets[j]
 	}
 	return out, nil
 }

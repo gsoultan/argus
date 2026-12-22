@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -129,6 +130,11 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 		a.fail(w, "test restores", err)
 		return
 	}
+	targets, err := a.targetChoices(r.Context())
+	if err != nil {
+		a.fail(w, "backup destinations", err)
+		return
+	}
 	var running *DatabaseBackup
 	for i := range list {
 		if list[i].State == "running" {
@@ -152,6 +158,7 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 		"backups": list, "running": running, "schedule": sched, "restores": restores, "level": level,
 		"tests": tests, "testing": testing, "lastGood": lastGood,
 		"storage":     a.backupStore(r.Context()) != nil,
+		"targets":     targets,
 		"staleAfterS": 60,
 	})
 }
@@ -175,6 +182,10 @@ func (a *API) postBackupTest(w http.ResponseWriter, r *http.Request, email strin
 	}
 	if b.State != "done" {
 		writeErr(w, http.StatusConflict, "only a finished backup can be tested")
+		return
+	}
+	if b.Selection != nil {
+		writeErr(w, http.StatusConflict, errSelectiveTest.Error())
 		return
 	}
 	if !db.TunnelConnected {
@@ -291,6 +302,12 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		// (the whole server). Differentials and incrementals are physical.
 		Kind   string `json:"kind"`
 		Format string `json:"format"`
+		// Target is the backup destination the copy off the server goes
+		// to; nil is the schedule's, "" the control plane's storage.
+		Target *string `json:"target"`
+		// Selection backs up only these schemas, tables and functions
+		// (a Postgres logical full); nil is the whole database.
+		Selection *tunnel.BackupSelection `json:"selection"`
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &in); err != nil {
@@ -313,12 +330,31 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, SQL Server, MySQL and MariaDB, for now; this database takes full backups")
 		return
 	}
+	sched, _ := a.store.BackupSchedule(r.Context(), db.ID)
 	if in.Destination == "" {
-		if s, err := a.store.BackupSchedule(r.Context(), db.ID); err == nil && s.Exists {
-			in.Destination = s.Destination
-		} else {
-			in.Destination = tunnel.BackupDestServer
+		in.Destination = tunnel.BackupDestServer
+		if sched.Exists {
+			in.Destination = sched.Destination
 		}
+	}
+	if in.Target == nil {
+		in.Target = &sched.TargetID
+	}
+	if err := a.checkBackupWhere(r.Context(), in.Destination, *in.Target); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	plan.Target = *in.Target
+	if !in.Selection.Empty() {
+		if !selectable(db.Engine, plan) {
+			writeErr(w, http.StatusBadRequest, errNotSelectable)
+			return
+		}
+		if err := in.Selection.Validate(); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		plan.Selection = in.Selection.Normal()
 	}
 	if !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
@@ -442,10 +478,16 @@ func (a *API) getBackupDownload(w http.ResponseWriter, r *http.Request, email st
 		return
 	}
 	if b.storageKey == "" {
-		writeErr(w, http.StatusConflict, "this backup is only on the server; a download needs a copy in the control plane's storage")
+		writeErr(w, http.StatusConflict, "this backup is only on the server; a download needs a copy in the control plane's storage or a backup destination")
 		return
 	}
-	rc, err := a.backupStore(r.Context()).Get(r.Context(), b.storageKey)
+	files, done, err := a.backupFilesFor(r.Context(), b.TargetID)
+	if err != nil {
+		a.fail(w, "backup download", err)
+		return
+	}
+	defer done()
+	rc, err := files.Get(r.Context(), b.storageKey)
 	if err != nil {
 		a.fail(w, "backup download", err)
 		return
@@ -487,8 +529,11 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		AtMinute    int    `json:"atMinute"`
 		Weekday     int    `json:"weekday"`
 		Destination string `json:"destination"`
-		KeepLast    int    `json:"keepLast"`
-		KeepDays    int    `json:"keepDays"`
+		// TargetID is the backup destination; left out, it stays as it
+		// was, "" is the control plane's storage.
+		TargetID *string `json:"targetId"`
+		KeepLast int     `json:"keepLast"`
+		KeepDays int     `json:"keepDays"`
 		// The test restore schedule; left out, it stays as it was.
 		TestEvery   *string             `json:"testEvery"`
 		TestHour    *int                `json:"testHour"`
@@ -505,23 +550,46 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		IncrHour    *int    `json:"incrHour"`
 		IncrMinute  *int    `json:"incrMinute"`
 		IncrWeekday *int    `json:"incrWeekday"`
+		// Selection makes the scheduled fulls selective; left out, it
+		// stays as it was, null or empty backs up the whole database.
+		Selection json.RawMessage `json:"selection"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if in.Destination != tunnel.BackupDestServer && a.backupStore(r.Context()) == nil {
-		writeErr(w, http.StatusBadRequest, "the control plane has no storage for backups; choose the server, or configure object storage or a recordings directory")
+	before, _ := a.store.BackupSchedule(r.Context(), db.ID)
+	target := before.TargetID
+	if in.TargetID != nil {
+		target = *in.TargetID
+	}
+	if in.Destination == tunnel.BackupDestServer {
+		target = ""
+	}
+	if err := a.checkBackupWhere(r.Context(), in.Destination, target); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	before, _ := a.store.BackupSchedule(r.Context(), db.ID)
 	next := BackupSchedule{DatabaseID: db.ID, Enabled: in.Enabled, Every: in.Every,
 		AtHour: in.AtHour, AtMinute: in.AtMinute, Weekday: in.Weekday, Destination: in.Destination,
-		KeepLast: in.KeepLast, KeepDays: in.KeepDays,
+		TargetID: target, KeepLast: in.KeepLast, KeepDays: in.KeepDays,
 		TestEvery: before.TestEvery, TestHour: before.TestHour, TestMinute: before.TestMinute,
 		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks,
 		DiffEvery: before.DiffEvery, DiffHour: before.DiffHour, DiffMinute: before.DiffMinute, DiffWeekday: before.DiffWeekday,
-		IncrEvery: before.IncrEvery, IncrHour: before.IncrHour, IncrMinute: before.IncrMinute, IncrWeekday: before.IncrWeekday}
+		IncrEvery: before.IncrEvery, IncrHour: before.IncrHour, IncrMinute: before.IncrMinute, IncrWeekday: before.IncrWeekday,
+		Selection: before.Selection}
+	if len(in.Selection) > 0 {
+		var sel *tunnel.BackupSelection
+		if err := json.Unmarshal(in.Selection, &sel); err != nil {
+			writeErr(w, http.StatusBadRequest, "selection: "+err.Error())
+			return
+		}
+		next.Selection = sel
+	}
+	if !next.Selection.Empty() && db.Engine != tunnel.EnginePostgres {
+		writeErr(w, http.StatusBadRequest, "picking what to back up is for Postgres databases, for now; "+db.Name+" is "+engineName(db.Engine))
+		return
+	}
 	for _, f := range []struct {
 		in  *int
 		out *int
@@ -577,8 +645,13 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	}
 	a.auditDB(r.Context(), "db.backup_schedule_changed", "notice", actor, db.Hostname,
 		fmt.Sprintf("Backup schedule of %s changed: was %s (keep %d, %s), now %s (keep %d%s, %s).", db.Name,
-			before.Describe(), before.KeepLast, before.Destination, out.Describe(), out.KeepLast,
-			map[bool]string{true: fmt.Sprintf(" and %d days", out.KeepDays), false: ""}[out.KeepDays > 0], out.Destination))
+			before.Describe(), before.KeepLast, a.describeDest(r.Context(), before.Destination, before.TargetID), out.Describe(), out.KeepLast,
+			map[bool]string{true: fmt.Sprintf(" and %d days", out.KeepDays), false: ""}[out.KeepDays > 0],
+			a.describeDest(r.Context(), out.Destination, out.TargetID)))
+	if !sameSelection(before.Selection, out.Selection) {
+		a.auditDB(r.Context(), "db.backup_schedule_changed", "notice", actor, db.Hostname,
+			fmt.Sprintf("Scheduled backups of %s now hold %s (were %s).", db.Name, describeSelection(out.Selection), describeSelection(before.Selection)))
+	}
 	if before.TestEvery != out.TestEvery || before.TestHour != out.TestHour || before.TestMinute != out.TestMinute ||
 		before.TestWeekday != out.TestWeekday || !sameChecks(before.TestChecks, out.TestChecks) {
 		a.auditDB(r.Context(), "db.backup_test_schedule_changed", "notice", actor, db.Hostname,
@@ -683,6 +756,11 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			writeErr(w, http.StatusBadRequest, why)
 			return
 		}
+	}
+	if in.Mode == tunnel.RestoreReplace && b.Selection != nil {
+		writeErr(w, http.StatusBadRequest, "this backup holds only "+b.Selection.Describe()+
+			", so it restores into a new database; copy what you need from there")
+		return
 	}
 	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineClickHouse {
 		writeErr(w, http.StatusBadRequest, "a ClickHouse restore goes into a new database for now; restore into a new one, then EXCHANGE TABLES or point the application at it")
@@ -862,4 +940,51 @@ func engineChains(engine string) bool {
 		return true
 	}
 	return false
+}
+
+// describeSelection is what a backup holds, for the audit log: the whole
+// database, or the schemas, tables and functions by name.
+func describeSelection(sel *tunnel.BackupSelection) string {
+	if sel.Empty() {
+		return "the whole database"
+	}
+	var parts []string
+	if len(sel.Schemas) > 0 {
+		parts = append(parts, "schemas "+strings.Join(sel.Schemas, ", "))
+	}
+	names := func(os []tunnel.BackupObject) string {
+		out := make([]string, len(os))
+		for i, o := range os {
+			out[i] = o.String()
+		}
+		return strings.Join(out, ", ")
+	}
+	if len(sel.Tables) > 0 {
+		parts = append(parts, "tables "+names(sel.Tables))
+	}
+	if len(sel.Functions) > 0 {
+		parts = append(parts, "functions "+names(sel.Functions))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func sameSelection(a, b *tunnel.BackupSelection) bool {
+	return describeSelection(a.Normal()) == describeSelection(b.Normal())
+}
+
+// GET /api/v1/databases/{id}/backups/objects: the schemas, tables and
+// functions a selective backup can pick from.
+func (a *API) getBackupObjects(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
+	if !db.TunnelConnected {
+		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so it cannot say what "+db.Name+" holds")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	objs, err := a.backupObjects(ctx, email, db)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, objs)
 }

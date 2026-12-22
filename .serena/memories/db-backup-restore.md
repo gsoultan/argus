@@ -331,3 +331,66 @@ file was purged.
   MySQL, an incremental with a base, time in (base.StartedAt, FinishedAt]).
 - Tests: agent `TestMySQLChainBacksUpAndRestoresEachMoment` (both servers),
   `TestMySQLDumpPosition`, `TestMySQLGuardScan`.
+
+## Backup destinations (2026-12)
+
+- Per-organization named destinations (migration 142, `backup_targets`):
+  kind `s3` (any S3-compatible bucket: AWS, Cloudflare R2, MinIO, Synology
+  C2/Hyper Backup S3, other) or `smb` (Windows, Samba, Synology/QNAP shared
+  folder). `database_backups.target_id` and
+  `database_backup_schedules.target_id` (nullable, `ON DELETE SET NULL`);
+  empty means the control plane's recordings store, as before.
+- Code: `internal/storage/target.go` (`Target`, `BucketFolder`),
+  `storage/smb.go` (go-smb2, signing required, sign-in per operation, write to
+  `.partial` then rename), `control/backup_targets.go` (store, routes
+  `/api/v1/backup-targets`, `backupFilesFor`), console
+  `BackupDestinations.tsx` (Settings › Backup destinations) and the "Kept in"
+  `TargetPicker` in `DatabaseBackups.tsx`.
+- The control plane uploads; the agent never sees a destination or its
+  secret. The secret is sealed (AES-GCM, `storageKey`, AAD
+  `backup-target-secret`), never returned (`secretSet` only), and kept on an
+  edit only when the place and account are unchanged.
+- Save checks first: write, read back and delete `CheckKey` in the folder, so
+  a key without delete rights fails now rather than at retention.
+- A destination's place (kind, endpoint, port, bucket, folder) cannot change
+  once it holds backups; it cannot be deleted while it holds backups or a
+  schedule points at it. Admin/owner only; audited `backup_target.*`.
+- A backup whose destination cannot be opened fails at stage `start` naming
+  it, before the agent is asked.
+- Tests: `storage/target_test.go` and `control/backup_targets_test.go` run
+  against a real share and bucket when `ARGUS_TEST_SMB`
+  (`smb://user:pw@host:port/share/folder`) and `ARGUS_TEST_S3`
+  (`http://key:secret@host:port/bucket`) are set.
+
+## Selective backups (2026-12)
+
+- A Postgres logical full can hold only some schemas (whole), tables and
+  functions: `tunnel.BackupSelection` on `GrantBackup.Selection`, stored in
+  `database_backups.selection` / `database_backup_schedules.selection`
+  (migration 143). Code: `tunnel/backup_selection.go`,
+  `agent/backup_selection.go`, console `BackupSelection.tsx`.
+- Picker listing: backup job `objects` → pg-admin `backup-objects` (schemas,
+  tables without partitions, functions as `quote_ident(name)(format_type,
+  ...)` under an empty search_path, which is how pg_dump's TOC names them).
+- Dump: pg-admin `backup-plan` resolves it: every touched schema is dumped
+  with `--schema`, and the relations of a schema not picked whole that are
+  not picked, not a partition/child of a picked table and not a sequence one
+  owns go in `--exclude-table`. Names are double-quoted patterns. FKs to
+  tables not in the backup are named (`DropFKs`) and reported in the note.
+- After the read-back (`pg_restore --list --verbose`), `keepList` computes
+  the entries a restore applies (stored as `keep_list`, sent back as
+  `GrantBackup.Keep`, written to a `--use-list` file): functions of a
+  partly picked schema that were not picked and that nothing kept depends on
+  are dropped, with their comments/ACLs, and so are the dropped FKs. Schema
+  names in the TOC are unquoted, so they are matched against the plan's.
+- Rules: Postgres logical fulls only; restore into a new database only
+  (replace refused by the route, `RunRestore` and `tunnel` Validate); test
+  restores skip them (`UntestedBackup`, `RunBackupTest`); a schedule with a
+  selection must have differentials, incrementals and tests off.
+- An agent that predates this dumps the whole database and does not set
+  `BackupResult.Selected`: the control plane fails the backup at stage
+  `selection` asking to update the agent.
+- Tests: agent `TestSelectiveBackupRestoresWhatWasPicked` (real Postgres:
+  partitions, trigger function, FK to an unpicked table, schema with a
+  space), `TestKeepList*`; control `TestSelectiveBackup*`,
+  `TestScheduledSelectiveBackups*`; web `backupSelection.test.tsx`.

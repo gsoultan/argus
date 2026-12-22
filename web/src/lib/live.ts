@@ -30,7 +30,7 @@ import type { MyServer,
   ServerAccount,
   TemporaryPasswordOutcome,
   User,
-  BackupCatalog, BackupDestination, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
+  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
   Database, DBAccess, DBAssignment, DBEngine, DBLabel, DBLevel, DBPolicy, DBPoolerSetup,
   StatementAsk, StatementItem, ChangeApproval,
 } from '~/types/domain'
@@ -2124,8 +2124,17 @@ export async function backupCatalog(id: string): Promise<{ catalog: BackupCatalo
 /** Starts a backup now; the answer is the running row. */
 export async function startBackup(id: string, input: {
   reason?: string; destination?: BackupDestination; kind?: BackupKind; format?: BackupFormat
+  /** The backup destination; '' is the control plane's storage, left out the schedule's. */
+  target?: string
+  /** Back up only this (a Postgres logical full); left out, the whole database. */
+  selection?: BackupSelection | null
 }): Promise<DatabaseBackup> {
   return post<DatabaseBackup>(`${dbPath(id)}/backups`, input)
+}
+
+/** The schemas, tables and functions a backup can be limited to (Postgres). */
+export async function backupObjects(id: string): Promise<DatabaseObjects> {
+  return get(`${dbPath(id)}/backups/objects`)
 }
 
 export async function cancelBackup(id: string, backupId: string): Promise<void> {
@@ -2201,7 +2210,7 @@ export async function backupSchedule(id: string): Promise<BackupSchedule> {
 
 export async function setBackupSchedule(id: string, input: Pick<BackupSchedule,
   'enabled' | 'every' | 'atHour' | 'atMinute' | 'weekday' | 'destination' | 'keepLast' | 'keepDays'>
-  & Partial<Pick<BackupSchedule, 'testEvery' | 'testHour' | 'testMinute' | 'testWeekday' | 'testChecks'
+  & Partial<Pick<BackupSchedule, 'targetId' | 'selection' | 'testEvery' | 'testHour' | 'testMinute' | 'testWeekday' | 'testChecks'
     | 'diffEvery' | 'diffHour' | 'diffMinute' | 'diffWeekday' | 'incrEvery' | 'incrHour' | 'incrMinute' | 'incrWeekday'>>): Promise<BackupSchedule> {
   return send<BackupSchedule>('PUT', `${dbPath(id)}/backup-schedule`, input)
 }

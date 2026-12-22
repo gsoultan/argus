@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -53,6 +54,7 @@ type Client struct {
 	mc     *minio.Client
 	bucket string
 	log    *slog.Logger
+	tr     *http.Transport
 }
 
 // ErrNotConfigured means no object storage is set up, so recordings stay local.
@@ -73,16 +75,27 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	}
 	cfg = s3Defaults(cfg)
 
+	// The client's own transport, so CloseIdleConnections can let go of
+	// what a client built for one use (a backup destination's) holds.
+	tr, err := minio.DefaultTransport(cfg.UseSSL)
+	if err != nil {
+		return nil, fmt.Errorf("object storage client: %w", err)
+	}
 	mc, err := minio.New(cfg.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
-		Secure: cfg.UseSSL,
-		Region: cfg.Region,
+		Creds:     credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Secure:    cfg.UseSSL,
+		Region:    cfg.Region,
+		Transport: tr,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("object storage client: %w", err)
 	}
-	return &Client{mc: mc, bucket: cfg.Bucket, log: log}, nil
+	return &Client{mc: mc, bucket: cfg.Bucket, log: log, tr: tr}, nil
 }
+
+// CloseIdleConnections lets go of the connections kept for the next
+// request.
+func (c *Client) CloseIdleConnections() { c.tr.CloseIdleConnections() }
 
 // s3Defaults is cfg with what an operator commonly pastes made into what
 // the client takes: an endpoint copied with its https:// says to use TLS,

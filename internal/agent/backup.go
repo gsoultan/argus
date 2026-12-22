@@ -319,6 +319,13 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	switch j.b.Job {
 	case tunnel.BackupJobCatalog:
 		return j.catalog(ctx)
+	case tunnel.BackupJobObjects:
+		res := j.cfg.Admin(ctx, PGAdminRequest{Op: "backup-objects", Database: j.b.Name, Socket: j.socket(), Port: j.b.Port,
+			AdminUser: j.b.AdminUser})
+		if !res.OK || res.Objects == nil {
+			return j.fail("objects", errors.New(res.Error))
+		}
+		return tunnel.BackupResult{OK: true, Objects: res.Objects}
 	case tunnel.BackupJobPrune:
 		return j.prune()
 	case tunnel.BackupJobDrop, tunnel.BackupJobUndo:
@@ -432,6 +439,29 @@ func (j *backupJob) dump(ctx context.Context) tunnel.BackupResult {
 func (j *backupJob) logicalDump(ctx context.Context, note string) tunnel.BackupResult {
 	method := ""
 	errLines := &progressLines{job: j}
+	sel := j.b.Selection
+	var plan selectionPlan
+	if !sel.Empty() {
+		j.progress("starting", "working out what the selection holds", 0)
+		res := j.cfg.Admin(ctx, PGAdminRequest{Op: "backup-plan", Database: j.b.Name, Socket: j.socket(), Port: j.b.Port,
+			AdminUser: j.b.AdminUser, Selection: sel})
+		if !res.OK || res.Plan == nil {
+			return j.fail("selection", fmt.Errorf("the selection: %s", res.Error))
+		}
+		plan = *res.Plan
+	}
+	verify := j.verify
+	var keep []int
+	if !sel.Empty() {
+		verify = func(ctx context.Context, path string, key []byte) error {
+			toc, err := j.readTOC(ctx, path, key, true)
+			if err != nil {
+				return err
+			}
+			keep, err = keepList(toc, sel, plan)
+			return err
+		}
+	}
 	res := j.writeArchive(ctx, archiveSpec{
 		format: "custom",
 		compression: func() string {
@@ -440,7 +470,7 @@ func (j *backupJob) logicalDump(ctx context.Context, note string) tunnel.BackupR
 		},
 		produce: func(ctx context.Context, w io.Writer) error {
 			return j.cfg.Tool(ctx, PGBackupRequest{Op: "dump", Socket: j.socket(), Port: j.b.Port,
-				User: j.b.AdminUser, Database: j.b.Name, Method: method}, nil, w, errLines)
+				User: j.b.AdminUser, Database: j.b.Name, Method: method, Schemas: plan.Schemas, Exclude: plan.Exclude}, nil, w, errLines)
 		},
 		failed: func(err error) error {
 			why := strings.TrimSpace(errLines.last)
@@ -449,14 +479,41 @@ func (j *backupJob) logicalDump(ctx context.Context, note string) tunnel.BackupR
 			}
 			return fmt.Errorf("pg_dump failed%s: %s", errLines.where(), why)
 		},
-		verify: j.verify,
+		verify: verify,
 	})
 	if !res.OK {
 		return res
 	}
 	res.DumpVersion = errLines.version
 	res.Kind, res.Format, res.Note = tunnel.BackupKindFull, tunnel.BackupFormatLogical, note
+	if !sel.Empty() {
+		res.Selected, res.Keep = true, keep
+		res.Note = joinNotes(res.Note, droppedFKNote(plan.DropFKs))
+	}
 	return j.ship(ctx, res)
+}
+
+// droppedFKNote says which foreign keys a selective backup left out.
+func droppedFKNote(fks []tunnel.BackupObject) string {
+	if len(fks) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(fks))
+	for _, f := range fks {
+		table, con, _ := strings.Cut(f.Name, " ")
+		names = append(names, con+" on "+f.Schema+"."+table)
+	}
+	if len(names) > 5 {
+		names = append(names[:5], fmt.Sprintf("and %d more", len(fks)-5))
+	}
+	return "Left out foreign keys to tables not in this backup: " + strings.Join(names, ", ") + "."
+}
+
+func joinNotes(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + " " + b
 }
 
 // archiveSpec is how one kind of backup is written: what produces the plain
@@ -607,23 +664,31 @@ func (j *backupJob) stageNow() string {
 
 // verify runs pg_restore --list over the decrypted archive.
 func (j *backupJob) verify(ctx context.Context, path string, key []byte) error {
+	_, err := j.readTOC(ctx, path, key, false)
+	return err
+}
+
+// readTOC is the archive's table of contents as pg_restore --list prints
+// it, with what each entry depends on when verbose.
+func (j *backupJob) readTOC(ctx context.Context, path string, key []byte, verbose bool) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	dr, err := tunnel.NewDumpReader(f, key, j.b.BackupID)
 	if err != nil {
-		return fmt.Errorf("the file just written does not open: %w", err)
+		return nil, fmt.Errorf("the file just written does not open: %w", err)
 	}
 	var toc, errb bytes.Buffer
-	if err := j.cfg.Tool(ctx, PGBackupRequest{Op: "toc", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser}, dr, &toc, &errb); err != nil {
-		return fmt.Errorf("pg_restore cannot read the archive back: %s", strings.TrimSpace(lastLine(errb.String())))
+	if err := j.cfg.Tool(ctx, PGBackupRequest{Op: "toc", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Verbose: verbose},
+		dr, &toc, &errb); err != nil {
+		return nil, fmt.Errorf("pg_restore cannot read the archive back: %s", strings.TrimSpace(lastLine(errb.String())))
 	}
 	if !bytes.Contains(toc.Bytes(), []byte("Archive created at")) && toc.Len() == 0 {
-		return errors.New("pg_restore read an empty table of contents")
+		return nil, errors.New("pg_restore read an empty table of contents")
 	}
-	return nil
+	return toc.Bytes(), nil
 }
 
 // upload streams the file up the tunnel in BackupDataChunk pieces.
@@ -683,7 +748,7 @@ func (j *backupJob) restore(ctx context.Context, data <-chan []byte) tunnel.Back
 	j.progress("restoring", "creating "+target, 0)
 	errLines := &progressLines{job: j, restore: true}
 	counting := &countReader{r: src.r, job: j}
-	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Database: target},
+	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Database: target, Keep: j.b.Keep},
 		counting, io.Discard, errLines)
 	werr := src.wait()
 	if ctx.Err() != nil {

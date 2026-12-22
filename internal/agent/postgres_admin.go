@@ -95,6 +95,8 @@ type PGAdminRequest struct {
 	// indexes maint-cleanup leaves alone; see maint.go.
 	Maint     *tunnel.GrantMaint `json:"maint,omitempty"`
 	MaintKeep []string           `json:"maintKeep,omitempty"`
+	// Selection is what backup-plan plans (backup_selection.go).
+	Selection *tunnel.BackupSelection `json:"selection,omitempty"`
 }
 
 // PGAdminResult is the answer.
@@ -132,6 +134,10 @@ type PGAdminResult struct {
 	// run-checks found.
 	Test   *tunnel.TestData     `json:"test,omitempty"`
 	Checks []tunnel.CheckResult `json:"checks,omitempty"`
+	// Objects is what backup-objects listed, Plan what backup-plan worked
+	// out (backup_selection.go).
+	Objects *tunnel.DatabaseObjects `json:"objects,omitempty"`
+	Plan    *selectionPlan          `json:"plan,omitempty"`
 }
 
 // pgAdminRunner performs provisioning; the production one runs the helper as
@@ -191,6 +197,10 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgClusterOp(ctx, conn, req)
 	case "pool-lookup":
 		return pgPoolLookup(ctx, conn, req)
+	case "backup-objects":
+		return pgBackupObjects(ctx, conn)
+	case "backup-plan":
+		return pgBackupPlan(ctx, conn, req.Selection)
 	}
 	if !tunnel.ValidPersonalRole(req.Role) {
 		return PGAdminResult{Error: "not a role name Argus will manage: " + req.Role}

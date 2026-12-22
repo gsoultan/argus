@@ -432,6 +432,12 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/recording-storage", a.getOrgStorage)
 	mux.HandleFunc("PUT /api/v1/recording-storage", a.putOrgStorage)
 	mux.HandleFunc("POST /api/v1/recording-storage/test", a.postOrgStorageTest)
+	// An organization's backup destinations; see backup_targets.go.
+	mux.HandleFunc("GET /api/v1/backup-targets", a.getBackupTargets)
+	mux.HandleFunc("POST /api/v1/backup-targets", a.postBackupTarget)
+	mux.HandleFunc("POST /api/v1/backup-targets/test", a.postBackupTargetTest)
+	mux.HandleFunc("PUT /api/v1/backup-targets/{id}", a.putBackupTarget)
+	mux.HandleFunc("DELETE /api/v1/backup-targets/{id}", a.deleteBackupTarget)
 	mux.HandleFunc("GET /api/v1/telegram", a.getTelegram)
 	mux.HandleFunc("POST /api/v1/telegram/bots", a.postTelegramBot)
 	mux.HandleFunc("PUT /api/v1/telegram/bots/{id}", a.putTelegramBot)
@@ -467,6 +473,7 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	// Backups and restores; see backup_routes.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/backups", a.withDatabase(tunnel.LevelRead, a.getBackups))
 	mux.HandleFunc("GET /api/v1/databases/{id}/backups/catalog", a.withDatabase(tunnel.LevelRead, a.getBackupCatalog))
+	mux.HandleFunc("GET /api/v1/databases/{id}/backups/objects", a.withPostgres("picking what to back up", tunnel.LevelOwner, a.getBackupObjects))
 	mux.HandleFunc("POST /api/v1/databases/{id}/backups", a.withDatabase(tunnel.LevelOwner, a.postBackup))
 	mux.HandleFunc("POST /api/v1/databases/{id}/backups/{backup}/cancel", a.withDatabase(tunnel.LevelOwner, a.postBackupCancel))
 	mux.HandleFunc("DELETE /api/v1/databases/{id}/backups/{backup}", a.withDatabase(tunnel.LevelDBA, a.deleteBackupRoute))

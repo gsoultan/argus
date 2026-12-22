@@ -32,6 +32,7 @@ import {
   setAgentAutoUpdate as liveSetAgentAutoUpdate,
   databaseBackups as liveDatabaseBackups,
   backupCatalog as liveBackupCatalog,
+  backupObjects as liveBackupObjects,
   startBackup as liveStartBackup,
   cancelBackup as liveCancelBackup,
   deleteBackup as liveDeleteBackup,
@@ -907,6 +908,11 @@ export const backupTestQuery = (id: string, testId: string) =>
 export const backupCatalogQuery = (id: string) =>
   queryOptions({ queryKey: backupqk.catalog(id), queryFn: () => liveBackupCatalog(id), enabled: isConfigured(), staleTime: 60_000 })
 
+/** What a Postgres database holds, for picking what to back up. Asked of the agent, so only when shown. */
+export const backupObjectsQuery = (id: string) =>
+  queryOptions({ queryKey: ['database', id, 'backup-objects'] as const, queryFn: () => liveBackupObjects(id),
+    enabled: isConfigured(), staleTime: 60_000, retry: false })
+
 function useBackupMutation<V, R>(fn: (v: V) => Promise<R>, idOf: (v: V) => string) {
   const qc = useQueryClient()
   return useMutation({
@@ -921,7 +927,7 @@ function useBackupMutation<V, R>(fn: (v: V) => Promise<R>, idOf: (v: V) => strin
 
 export const useStartBackup = () =>
   useBackupMutation((v: { id: string } & Parameters<typeof liveStartBackup>[1]) =>
-    liveStartBackup(v.id, { reason: v.reason, destination: v.destination, kind: v.kind, format: v.format }), (v) => v.id)
+    liveStartBackup(v.id, { reason: v.reason, destination: v.destination, kind: v.kind, format: v.format, target: v.target, selection: v.selection }), (v) => v.id)
 export const useCancelBackup = () =>
   useBackupMutation((v: { id: string; backupId: string }) => liveCancelBackup(v.id, v.backupId), (v) => v.id)
 export const useDeleteBackup = () =>

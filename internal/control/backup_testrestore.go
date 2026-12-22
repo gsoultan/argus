@@ -408,7 +408,7 @@ func (s *Store) LastGoodTest(ctx context.Context, dbID string) (*BackupTest, err
 // test has reached a verdict on, or ErrBackupNotFound.
 func (s *Store) UntestedBackup(ctx context.Context, dbID string) (DatabaseBackup, error) {
 	b, err := scanBackup(s.db(ctx).QueryRow(ctx, `SELECT `+backupCols+` FROM database_backups b
-		WHERE b.database_id = $1::uuid AND b.state = 'done'
+		WHERE b.database_id = $1::uuid AND b.state = 'done' AND b.selection IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM database_backup_tests t WHERE t.backup_id = b.id AND t.state <> 'skipped')
 		ORDER BY b.started_at DESC LIMIT 1`, dbID))
 	if errors.Is(err, caduceus.ErrNoRows) || notUUID(err) {

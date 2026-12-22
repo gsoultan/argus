@@ -107,7 +107,7 @@ func (a *API) backupGrant(ctx context.Context, email string, db Database, b tunn
 func (a *API) openBackupStream(ctx context.Context, db Database, grant string) (tunnel.Stream, tunnel.Answer, error) {
 	octx, cancel := context.WithTimeout(ctx, backupOpenWait)
 	defer cancel()
-	st, ans, err := a.Tunnels.OpenWith(octx, db.agent(), tunnel.Header{Service: tunnel.BackupService, Grant: grant})
+	st, ans, err := a.agentOpener()(octx, db.agent(), tunnel.Header{Service: tunnel.BackupService, Grant: grant})
 	switch {
 	case errors.Is(err, ErrNoTunnel):
 		return nil, ans, fmt.Errorf("the agent on %s is not connected, so nothing can run there", db.Hostname)
@@ -218,18 +218,42 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	if destination == "" {
 		destination = tunnel.BackupDestServer
 	}
-	if destination != tunnel.BackupDestServer && a.backupStore(ctx) == nil {
-		return DatabaseBackup{}, errors.New("the control plane has no storage for backups; choose the server, or configure object storage or a recordings directory")
+	if destination == tunnel.BackupDestServer {
+		plan.Target = ""
 	}
 	// A backup never waits behind a test restore.
 	a.makeWayForBackup(ctx, db)
+	target, sel := plan.Target, plan.Selection
 	plan = a.planBackup(ctx, db, plan)
+	plan.Target = target
+	if !sel.Empty() {
+		if !selectable(db.Engine, plan) {
+			return DatabaseBackup{}, ErrInvalidDatabase{errNotSelectable}
+		}
+		if err := sel.Validate(); err != nil {
+			return DatabaseBackup{}, ErrInvalidDatabase{err.Error()}
+		}
+		plan.Selection = sel.Normal()
+	}
 	row, err := a.store.StartBackupPlan(ctx, db.ID, by, reason, destination, plan)
 	if err != nil {
 		return row, err
 	}
 	a.auditDB(ctx, "db.backup_started", "notice", by, db.Hostname,
-		fmt.Sprintf("Backup %s of %s started (%s)%s.", row.ID, db.Name, describePlan(plan, destination), reasonSuffix(reason)))
+		fmt.Sprintf("Backup %s of %s started (%s)%s.", row.ID, db.Name, a.describeWhere(ctx, plan, destination), reasonSuffix(reason)))
+
+	// Where the copy off the server goes is opened before anything runs,
+	// so a destination that is gone or unreadable fails the backup at the
+	// start rather than after the dump, with the row saying why.
+	var files backupFiles
+	if destination != tunnel.BackupDestServer {
+		f, done, err := a.backupFilesFor(ctx, plan.Target)
+		if err != nil {
+			return a.finishBackup(ctx, db, row, tunnel.BackupResult{Stage: "start", Error: err.Error()}, "", "")
+		}
+		defer done()
+		files = f
+	}
 
 	// What came before sizes the free-space check: the last of the same
 	// kind, or the last of any when there is none.
@@ -256,7 +280,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	}
 	gb := tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
 		Destination: destination, PublicKey: tunnel.EncodeBackupPublicKey(priv.PublicKey()), Reason: reason,
-		MinFreeBytes: minFree}
+		MinFreeBytes: minFree, Selection: plan.Selection}
 	if tunnel.Chained(plan.Format) || plan.Kind != tunnel.BackupKindFull {
 		gb.Kind, gb.Format, gb.BaseID, gb.Summaries = plan.Kind, plan.Format, plan.BaseID, true
 		if db.Engine == tunnel.EngineMSSQL {
@@ -310,7 +334,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 				return err
 			}
 			key := fmt.Sprintf("backups/%s/%s.argusdump", db.ID, row.ID)
-			k, err := a.backupStore(ctx).PutKey(ctx, spool.Name(), key)
+			k, err := files.PutKey(ctx, spool.Name(), key)
 			if err != nil {
 				return fmt.Errorf("storing the backup failed: %w", err)
 			}
@@ -333,6 +357,17 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			res.Error = "cancelled"
 		}
 	}
+	// An agent from before selective backups dumps the whole database
+	// and does not say it honoured the selection: that is not the backup
+	// that was asked for.
+	if res.OK && !plan.Selection.Empty() && !res.Selected {
+		res = tunnel.BackupResult{Stage: "selection", Error: "the agent on " + db.Hostname +
+			" cannot back up part of a database; update it to the latest agent and try again"}
+		if storageKey != "" {
+			_ = files.Delete(ctx, storageKey)
+			storageKey = ""
+		}
+	}
 	if res.OK && destination != tunnel.BackupDestServer {
 		switch {
 		case storageKey == "":
@@ -344,7 +379,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	if res.OK && storageKey != "" && res.SHA256 != "" {
 		if sum, err := fileSHA256(spool.Name()); err != nil || sum != res.SHA256 {
 			res = tunnel.BackupResult{Stage: "uploading", Error: "the upload does not hash to what the agent wrote"}
-			_ = a.backupStore(ctx).Delete(ctx, storageKey)
+			_ = files.Delete(ctx, storageKey)
 			storageKey = ""
 		}
 	}
@@ -367,6 +402,18 @@ func spoolRoom(dir string, n int64) error {
 			dir, humanSize(int64(free)), humanSize(reserve))
 	}
 	return nil
+}
+
+// describeWhere is describePlan with a destination named.
+func (a *API) describeWhere(ctx context.Context, p BackupPlan, destination string) string {
+	out := describePlan(p, destination)
+	if !p.Selection.Empty() {
+		out += ", only " + p.Selection.Describe()
+	}
+	if destination != tunnel.BackupDestServer && p.Target != "" {
+		out += " to " + a.targetName(ctx, p.Target)
+	}
+	return out
 }
 
 // describePlan is a backup's kind in the audit log's words.
@@ -404,8 +451,8 @@ func (a *API) finishBackup(ctx context.Context, db Database, row DatabaseBackup,
 		return row, err
 	}
 	if res.OK {
-		where := map[string]string{tunnel.BackupDestServer: "on the server", tunnel.BackupDestControl: "in the control plane's storage",
-			tunnel.BackupDestBoth: "on the server and in the control plane's storage"}[row.Destination]
+		where := map[string]string{tunnel.BackupDestServer: "on the server", tunnel.BackupDestControl: "in " + a.targetName(ctx, row.TargetID),
+			tunnel.BackupDestBoth: "on the server and in " + a.targetName(ctx, row.TargetID)}[row.Destination]
 		switch {
 		case res.SummariesOn && db.Engine == tunnel.EngineMSSQL:
 			a.auditDB(ctx, "db.backup_recovery_full", "notice", row.StartedBy, db.Hostname,
@@ -487,7 +534,13 @@ func (a *API) deleteBackup(ctx context.Context, db Database, b DatabaseBackup, b
 		return ErrBackupRunning
 	}
 	if b.storageKey != "" {
-		if err := a.backupStore(ctx).Delete(ctx, b.storageKey); err != nil {
+		files, done, err := a.backupFilesFor(ctx, b.TargetID)
+		if err != nil {
+			return fmt.Errorf("could not delete the stored copy: %w", err)
+		}
+		err = files.Delete(ctx, b.storageKey)
+		done()
+		if err != nil {
 			return fmt.Errorf("could not delete the stored copy: %w", err)
 		}
 	}
@@ -575,6 +628,14 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 			gr.RenameTo = strings.TrimLeft(gr.RenameTo, "0123456789")
 		}
 	}
+	if b.Selection != nil {
+		// A selective backup restores what it holds, into a new database
+		// only (a replace would drop everything it does not hold).
+		if r.Mode != tunnel.RestoreNew {
+			return fail("start", "a backup of part of a database restores into a new database only")
+		}
+		gb.Keep = b.keep
+	}
 	gb.Restore = &gr
 	grant, _, err := a.backupGrant(ctx, r.RequestedBy, db, gb)
 	if err != nil {
@@ -652,7 +713,12 @@ func describeRestore(r DatabaseRestore, db Database) string {
 
 // streamDown sends a stored backup to the agent in chunks.
 func (a *API) streamDown(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, b DatabaseBackup, onSent func(int64)) error {
-	rc, err := a.backupStore(ctx).Get(ctx, b.storageKey)
+	files, done, err := a.backupFilesFor(ctx, b.TargetID)
+	if err != nil {
+		return fmt.Errorf("the stored backup could not be read: %w", err)
+	}
+	defer done()
+	rc, err := files.Get(ctx, b.storageKey)
 	if err != nil {
 		return fmt.Errorf("the stored backup could not be read: %w", err)
 	}
@@ -776,10 +842,18 @@ func (a *API) BackupSweep(ctx context.Context) {
 			if kind != tunnel.BackupKindFull {
 				plan = BackupPlan{Kind: kind, Format: tunnel.ChainFormat(db.Engine)}
 			}
+			plan.Target = s.TargetID
+			if kind == tunnel.BackupKindFull {
+				plan.Selection = s.Selection
+			}
 			go func(db Database, s BackupSchedule) {
 				if _, err := a.RunBackupPlan(context.WithoutCancel(ctx), db, by, "", s.Destination, plan); err != nil {
-					if errors.Is(err, ErrBackupRunning) {
+					var invalid ErrInvalidDatabase
+					switch {
+					case errors.Is(err, ErrBackupRunning):
 						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "skipped", "the previous run was still going")
+					case errors.As(err, &invalid):
+						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "failed", invalid.Reason)
 					}
 				}
 			}(db, s)
@@ -817,4 +891,39 @@ func fileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// errNotSelectable is why a selection was refused.
+const errNotSelectable = "picking what to back up is for full backups of one Postgres database, for now"
+
+// selectable says a backup of this kind can hold a selection: a Postgres
+// logical full.
+func selectable(engine string, p BackupPlan) bool {
+	p = p.normal()
+	return (engine == "" || engine == tunnel.EnginePostgres) && p.Kind == tunnel.BackupKindFull && p.Format == tunnel.BackupFormatLogical
+}
+
+// backupObjects asks the agent what the database holds, for the picker of a
+// selective backup.
+func (a *API) backupObjects(ctx context.Context, email string, db Database) (*tunnel.DatabaseObjects, error) {
+	grant, _, err := a.backupGrant(ctx, email, db, tunnel.GrantBackup{Job: tunnel.BackupJobObjects})
+	if err != nil {
+		return nil, err
+	}
+	st, _, err := a.openBackupStream(ctx, db, grant)
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	res, err := backupFrames(st, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !res.OK {
+		return nil, errors.New(res.Error)
+	}
+	if res.Objects == nil {
+		return nil, errors.New("the agent on " + db.Hostname + " cannot list what a database holds; update it to the latest agent")
+	}
+	return res.Objects, nil
 }

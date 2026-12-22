@@ -78,6 +78,9 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 	if b.State != "done" || (b.storageKey == "" && b.localPath == "") {
 		return BackupTest{}, errors.New("this backup is not available to test")
 	}
+	if b.Selection != nil {
+		return BackupTest{}, errSelectiveTest
+	}
 	if busy, err := a.store.HostBusy(ctx, db.AssetID); err != nil {
 		return BackupTest{}, err
 	} else if busy {
@@ -399,3 +402,7 @@ func (a *API) overdueTests(ctx context.Context, now time.Time) {
 		_ = a.store.SetTestOverdue(ctx, db.ID, &t)
 	}
 }
+
+// errSelectiveTest refuses a test restore of a backup of part of a
+// database: its checks count every table, and what it holds is less.
+var errSelectiveTest = errors.New("test restores are for backups of the whole database; this one holds only part of it")

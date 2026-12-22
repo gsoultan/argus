@@ -52,9 +52,11 @@ type Row struct {
 	IncrMinute    int32
 	IncrWeekday   int32
 	IncrNextAt    runtime.Null[time.Time]
+	TargetID      runtime.Null[[16]byte]
+	Selection     runtime.Null[runtime.JSON]
 }
 
-const nCols = 30
+const nCols = 32
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -182,6 +184,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.IncrWeekday))
 	case 29:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.IncrNextAt.V)
+	case 30:
+		ok = runtime.Stash(q.raws[:], &q.nr, r.TargetID.V)
 	}
 	q.over = q.over || !ok
 }
@@ -369,6 +373,8 @@ var (
 	IncrMinute    = Int32Col{27}
 	IncrWeekday   = Int32Col{28}
 	IncrNextAt    = NullTimeCol{29}
+	TargetID      = NullUUIDCol{30}
+	Selection     = NullJSONCol{31}
 )
 
 // UUIDCol addresses a uuid column.
@@ -518,6 +524,59 @@ func (h JSONCol) TextLikeAny(v ...string) Pred {
 }
 func (h JSONCol) IsEmpty() Pred { return Pred{col: h.c, op: runtime.OpJSONIsEmpty} }
 
+// NullUUIDCol addresses a uuid column.
+type NullUUIDCol struct{ c uint8 }
+
+func (h NullUUIDCol) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h NullUUIDCol) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h NullUUIDCol) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h NullUUIDCol) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h NullUUIDCol) Eq(v [16]byte) Pred    { return Pred{col: h.c, op: runtime.OpEq, raw: v} }
+func (h NullUUIDCol) NotEq(v [16]byte) Pred { return Pred{col: h.c, op: runtime.OpNotEq, raw: v} }
+func (h NullUUIDCol) In(v ...[16]byte) Pred {
+	return Pred{col: h.c, op: runtime.OpIn, anyRaw: runtime.List(v)}
+}
+
+// NotIn is `<> ALL($1)`: a NULL in v matches no row, as NOT IN does.
+func (h NullUUIDCol) NotIn(v ...[16]byte) Pred {
+	return Pred{col: h.c, op: runtime.OpNotIn, anyRaw: runtime.List(v)}
+}
+func (h NullUUIDCol) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
+func (h NullUUIDCol) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
+
+// NullJSONCol addresses a jsonb column.
+type NullJSONCol struct{ c uint8 }
+
+func (h NullJSONCol) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h NullJSONCol) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h NullJSONCol) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h NullJSONCol) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h NullJSONCol) Contains(v runtime.JSON) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONContains, jsn: v}
+}
+func (h NullJSONCol) ContainedBy(v runtime.JSON) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONContainedBy, jsn: v}
+}
+func (h NullJSONCol) HasAnyKey(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpHasAnyKey, anyStr: runtime.List(v)}
+}
+func (h NullJSONCol) HasAllKeys(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpHasAllKeys, anyStr: runtime.List(v)}
+}
+
+// TextLikeAny matches the document's text against each LIKE
+// pattern in v. A NULL document reads as the empty string.
+// The patterns are the caller's: escape % and _ in what they
+// quote.
+func (h NullJSONCol) TextLikeAny(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONTextLikeAny, anyStr: runtime.List(v)}
+}
+func (h NullJSONCol) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
+func (h NullJSONCol) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
+func (h NullJSONCol) IsEmpty() Pred   { return Pred{col: h.c, op: runtime.OpJSONIsEmpty} }
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -636,16 +695,16 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 0:
+		case 0, 30:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 2, 6, 11, 13, 18, 20, 25:
+		case 2, 6, 11, 13, 18, 20, 25, 31:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		}
 	default:
 		switch p.col {
-		case 0:
+		case 0, 30:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
 		case 1:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
@@ -655,7 +714,7 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
 		case 9, 12, 17, 19, 24, 29:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
-		case 18:
+		case 18, 31:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
 		}
 	}
@@ -929,8 +988,22 @@ func (q Query) IncrNextAtLt(v time.Time) Query             { return q.Where(Incr
 func (q Query) IncrNextAtLte(v time.Time) Query            { return q.Where(IncrNextAt.Lte(v)) }
 func (q Query) IncrNextAtIsNull() Query                    { return q.Where(IncrNextAt.IsNull()) }
 func (q Query) IncrNextAtIsNotNull() Query                 { return q.Where(IncrNextAt.IsNotNull()) }
+func (q Query) TargetIDEq(v [16]byte) Query                { return q.Where(TargetID.Eq(v)) }
+func (q Query) TargetIDNotEq(v [16]byte) Query             { return q.Where(TargetID.NotEq(v)) }
+func (q Query) TargetIDIn(v ...[16]byte) Query             { return q.Where(TargetID.In(v...)) }
+func (q Query) TargetIDNotIn(v ...[16]byte) Query          { return q.Where(TargetID.NotIn(v...)) }
+func (q Query) TargetIDIsNull() Query                      { return q.Where(TargetID.IsNull()) }
+func (q Query) TargetIDIsNotNull() Query                   { return q.Where(TargetID.IsNotNull()) }
+func (q Query) SelectionContains(v runtime.JSON) Query     { return q.Where(Selection.Contains(v)) }
+func (q Query) SelectionContainedBy(v runtime.JSON) Query  { return q.Where(Selection.ContainedBy(v)) }
+func (q Query) SelectionHasAnyKey(v ...string) Query       { return q.Where(Selection.HasAnyKey(v...)) }
+func (q Query) SelectionHasAllKeys(v ...string) Query      { return q.Where(Selection.HasAllKeys(v...)) }
+func (q Query) SelectionTextLikeAny(v ...string) Query     { return q.Where(Selection.TextLikeAny(v...)) }
+func (q Query) SelectionIsNull() Query                     { return q.Where(Selection.IsNull()) }
+func (q Query) SelectionIsNotNull() Query                  { return q.Where(Selection.IsNotNull()) }
+func (q Query) SelectionIsEmpty() Query                    { return q.Where(Selection.IsEmpty()) }
 
-const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at" FROM "database_backup_schedules"`
+const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection" FROM "database_backup_schedules"`
 const countPrefix = `SELECT count(*) FROM "database_backup_schedules"`
 const existsPrefix = `SELECT 1 FROM "database_backup_schedules"`
 const existsSuffix = ` LIMIT 1`
@@ -995,6 +1068,8 @@ var orderTable = [nCols][4]string{
 	{"\"incr_minute\"", "\"incr_minute\" DESC", "\"incr_minute\" ASC NULLS FIRST", "\"incr_minute\" DESC NULLS LAST"},
 	{"\"incr_weekday\"", "\"incr_weekday\" DESC", "\"incr_weekday\" ASC NULLS FIRST", "\"incr_weekday\" DESC NULLS LAST"},
 	{"\"incr_next_at\"", "\"incr_next_at\" DESC", "\"incr_next_at\" ASC NULLS FIRST", "\"incr_next_at\" DESC NULLS LAST"},
+	{"\"target_id\"", "\"target_id\" DESC", "\"target_id\" ASC NULLS FIRST", "\"target_id\" DESC NULLS LAST"},
+	{"\"selection\"", "\"selection\" DESC", "\"selection\" ASC NULLS FIRST", "\"selection\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1030,6 +1105,8 @@ var identTable = [nCols]string{
 	"\"incr_minute\"",
 	"\"incr_weekday\"",
 	"\"incr_next_at\"",
+	"\"target_id\"",
+	"\"selection\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1052,7 +1129,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [30][34]runtime.Frag{
+var fragTable = [32][34]runtime.Frag{
 	{ // database_id
 		runtime.OpEq:    {A: "\"database_id\" = $"},
 		runtime.OpNotEq: {A: "\"database_id\" <> $"},
@@ -1375,6 +1452,24 @@ var fragTable = [30][34]runtime.Frag{
 		runtime.OpIsNull:    {A: "\"incr_next_at\" IS NULL"},
 		runtime.OpIsNotNull: {A: "\"incr_next_at\" IS NOT NULL"},
 	},
+	{ // target_id
+		runtime.OpEq:        {A: "\"target_id\" = $"},
+		runtime.OpNotEq:     {A: "\"target_id\" <> $"},
+		runtime.OpIn:        {A: "\"target_id\" = ANY($", B: ")"},
+		runtime.OpNotIn:     {A: "\"target_id\" <> ALL($", B: ")"},
+		runtime.OpIsNull:    {A: "\"target_id\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"target_id\" IS NOT NULL"},
+	},
+	{ // selection
+		runtime.OpJSONContains:    {A: "\"selection\" @> $"},
+		runtime.OpJSONContainedBy: {A: "\"selection\" <@ $"},
+		runtime.OpHasAnyKey:       {A: "\"selection\" ?| $"},
+		runtime.OpHasAllKeys:      {A: "\"selection\" ?& $"},
+		runtime.OpJSONTextLikeAny: {A: "COALESCE(\"selection\"::text, '') LIKE ANY($", B: ")"},
+		runtime.OpIsNull:          {A: "\"selection\" IS NULL"},
+		runtime.OpIsNotNull:       {A: "\"selection\" IS NOT NULL"},
+		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"selection\"::text, '') IN ('', 'null', '[]', '{}')"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1456,7 +1551,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\" FROM \"database_backup_schedules\""
+	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\" FROM \"database_backup_schedules\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1712,6 +1807,11 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("incr_next_at", "timestamptz", 8, b)
 	}
 	r.IncrNextAt = runtime.Nullable(rv[29], runtime.Timestamptz)
+	if b := rv[30]; b != nil && len(b) != 16 {
+		return runtime.ShapeErr("target_id", "uuid", 16, b)
+	}
+	r.TargetID = runtime.Nullable(rv[30], runtime.UUID)
+	r.Selection = runtime.NullJSON(rv[31], sl)
 	return nil
 }
 
@@ -1765,9 +1865,9 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 0:
+			case 0, 30:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 2, 6, 11, 13, 18, 20, 25:
+			case 2, 6, 11, 13, 18, 20, 25, 31:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
@@ -1775,7 +1875,7 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		}
 		switch t.Col() {
-		case 0:
+		case 0, 30:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
 		case 1:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
@@ -1785,7 +1885,7 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
 		case 9, 12, 17, 19, 24, 29:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
-		case 18:
+		case 18, 31:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
 		}
 	}
@@ -1994,7 +2094,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at"`
+const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection"`
 
 const updatePrefix = `UPDATE "database_backup_schedules" SET `
 const deletePrefix = `DELETE FROM "database_backup_schedules"`
@@ -2031,9 +2131,11 @@ const (
 	dIncrMinute    uint64 = 1 << 26
 	dIncrWeekday   uint64 = 1 << 27
 	dIncrNextAt    uint64 = 1 << 28
+	dTargetID      uint64 = 1 << 29
+	dSelection     uint64 = 1 << 30
 )
 
-const nUpdatable = 29
+const nUpdatable = 31
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2066,6 +2168,8 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"incr_minute\" = $", B: ""},     // incr_minute
 	{A: "\"incr_weekday\" = $", B: ""},    // incr_weekday
 	{A: "\"incr_next_at\" = $", B: ""},    // incr_next_at
+	{A: "\"target_id\" = $", B: ""},       // target_id
+	{A: "\"selection\" = $", B: ""},       // selection
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2101,6 +2205,8 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"incr_minute\" = \"incr_minute\" + 1", B: ""},   // incr_minute = its own value plus one
 	{A: "\"incr_weekday\" = \"incr_weekday\" + 1", B: ""}, // incr_weekday = its own value plus one
 	{A: "\"incr_next_at\" = now()", B: ""},                // incr_next_at = the database's clock
+	{},                                                    // target_id has no server-side form
+	{},                                                    // selection has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2138,6 +2244,8 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{A: "\"incr_minute\" = \"incr_minute\" + $", B: ""},   // incr_minute = its own value plus an amount
 	{A: "\"incr_weekday\" = \"incr_weekday\" + $", B: ""}, // incr_weekday = its own value plus an amount
 	{}, // incr_next_at cannot be added to
+	{}, // target_id cannot be added to
+	{}, // selection cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2179,9 +2287,11 @@ const (
 	iIncrMinute    uint64 = 1 << 27
 	iIncrWeekday   uint64 = 1 << 28
 	iIncrNextAt    uint64 = 1 << 29
+	iTargetID      uint64 = 1 << 30
+	iSelection     uint64 = 1 << 31
 )
 
-const nInsertable = 30
+const nInsertable = 32
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2215,6 +2325,8 @@ var insCols = [nInsertable]string{
 	"\"incr_minute\"",
 	"\"incr_weekday\"",
 	"\"incr_next_at\"",
+	"\"target_id\"",
+	"\"selection\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2223,7 +2335,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_backup_schedules\""
-const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\""
+const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2242,7 +2354,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\""
+const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2800,6 +2912,34 @@ func (m *Mut) SetIncrNextAtNull() {
 	m.expr &^= dIncrNextAt
 }
 
+func (m *Mut) SetTargetID(v [16]byte) {
+	m.row.TargetID = runtime.Null[[16]byte]{V: v, Valid: true}
+	m.dirty |= dTargetID
+	m.expr &^= dTargetID
+}
+
+// SetTargetIDNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetTargetIDNull() {
+	m.row.TargetID = runtime.Null[[16]byte]{}
+	m.dirty |= dTargetID
+	m.expr &^= dTargetID
+}
+
+func (m *Mut) SetSelection(v runtime.JSON) {
+	m.row.Selection = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	m.dirty |= dSelection
+	m.expr &^= dSelection
+}
+
+// SetSelectionNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetSelectionNull() {
+	m.row.Selection = runtime.Null[runtime.JSON]{}
+	m.dirty |= dSelection
+	m.expr &^= dSelection
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2891,6 +3031,10 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.IncrWeekday)
 		case 29:
 			args = append(args, n.row.IncrNextAt.Arg())
+		case 30:
+			args = append(args, n.row.TargetID.Arg())
+		case 31:
+			args = append(args, n.row.Selection.Arg())
 		}
 	}
 	return args
@@ -3231,6 +3375,30 @@ func (n *Ins) SetIncrNextAtNull() {
 	n.set |= iIncrNextAt
 }
 
+func (n *Ins) SetTargetID(v [16]byte) {
+	n.row.TargetID = runtime.Null[[16]byte]{V: v, Valid: true}
+	n.set |= iTargetID
+}
+
+// SetTargetIDNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetTargetIDNull() {
+	n.row.TargetID = runtime.Null[[16]byte]{}
+	n.set |= iTargetID
+}
+
+func (n *Ins) SetSelection(v runtime.JSON) {
+	n.row.Selection = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	n.set |= iSelection
+}
+
+// SetSelectionNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetSelectionNull() {
+	n.row.Selection = runtime.Null[runtime.JSON]{}
+	n.set |= iSelection
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -3266,7 +3434,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 29)
+	set := make([]string, 0, 31)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -3279,11 +3447,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 }
 
 var assignNames = [1][]string{
-	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at"},
+	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection"},
 }
 
 // OnConflictDatabaseID upserts on the unique index over (database_id).
@@ -3392,6 +3560,8 @@ var assignFor = map[string]string{
 	"incr_minute":     "\"incr_minute\" = EXCLUDED.\"incr_minute\"",
 	"incr_weekday":    "\"incr_weekday\" = EXCLUDED.\"incr_weekday\"",
 	"incr_next_at":    "\"incr_next_at\" = EXCLUDED.\"incr_next_at\"",
+	"target_id":       "\"target_id\" = EXCLUDED.\"target_id\"",
+	"selection":       "\"selection\" = EXCLUDED.\"selection\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3479,7 +3649,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3fffffff}
+		n := Ins{row: *r, set: 0xffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3492,7 +3662,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 30)
+	args := make([]any, 0, 32)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -3523,6 +3693,8 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.IncrMinute)
 	args = append(args, r.IncrWeekday)
 	args = append(args, r.IncrNextAt.Arg())
+	args = append(args, r.TargetID.Arg())
+	args = append(args, r.Selection.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3579,13 +3751,15 @@ var copyCols = []string{
 	"incr_minute",
 	"incr_weekday",
 	"incr_next_at",
+	"target_id",
+	"selection",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [30]any
+	buf  [32]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3627,6 +3801,8 @@ func (s *rowSource) Values() []any {
 	s.buf[27] = &r.IncrMinute
 	s.buf[28] = &r.IncrWeekday
 	s.buf[29] = r.IncrNextAt.Ptr()
+	s.buf[30] = r.TargetID.Ptr()
+	s.buf[31] = r.Selection.Ptr()
 	return s.buf[:]
 }
 
@@ -3647,7 +3823,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 30)
+	args := make([]any, 0, 32)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -3678,6 +3854,8 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.IncrMinute)
 	args = append(args, r.IncrWeekday)
 	args = append(args, r.IncrNextAt.Arg())
+	args = append(args, r.TargetID.Arg())
+	args = append(args, r.Selection.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3975,6 +4153,10 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.IncrWeekday)
 		case 28:
 			args = append(args, m.row.IncrNextAt.Arg())
+		case 29:
+			args = append(args, m.row.TargetID.Arg())
+		case 30:
+			args = append(args, m.row.Selection.Arg())
 		}
 	}
 	return args

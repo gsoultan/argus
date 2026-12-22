@@ -51,9 +51,12 @@ type Row struct {
 	BaseID        runtime.Null[[16]byte]
 	ChainID       runtime.Null[[16]byte]
 	Note          string
+	TargetID      runtime.Null[[16]byte]
+	Selection     runtime.Null[runtime.JSON]
+	KeepList      runtime.Null[runtime.JSON]
 }
 
-const nCols = 29
+const nCols = 32
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -63,12 +66,13 @@ type Query struct {
 	nt   uint8
 	top  uint8 // top-level conjuncts, ANDed at compile time
 
-	strs                 [6]string
-	nums                 [6]int64
-	raws                 [4][16]byte
-	tims                 [4]time.Time
-	bools                [4]bool
-	ns, nn, nr, ntm, nbo uint8
+	strs                      [6]string
+	nums                      [6]int64
+	raws                      [4][16]byte
+	tims                      [4]time.Time
+	bools                     [4]bool
+	jsns                      [2]runtime.JSON
+	ns, nn, nr, ntm, nbo, njs uint8
 
 	anyRaw          [3][][16]byte
 	anyStr          [3][]string
@@ -180,6 +184,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.raws[:], &q.nr, r.ChainID.V)
 	case 28:
 		ok = runtime.Stash(q.strs[:], &q.ns, r.Note)
+	case 29:
+		ok = runtime.Stash(q.raws[:], &q.nr, r.TargetID.V)
 	}
 	q.over = q.over || !ok
 }
@@ -317,6 +323,7 @@ type Pred struct {
 	raw    [16]byte
 	tim    time.Time
 	bol    bool
+	jsn    runtime.JSON
 	anyRaw [][16]byte
 	anyStr []string
 	anyI64 []int64
@@ -365,6 +372,9 @@ var (
 	BaseID        = NullUUIDCol{26}
 	ChainID       = NullUUIDCol{27}
 	Note          = TextCol{28}
+	TargetID      = NullUUIDCol{29}
+	Selection     = NullJSONCol{30}
+	KeepList      = NullJSONCol{31}
 )
 
 // UUIDCol addresses a uuid column.
@@ -505,6 +515,38 @@ func (h NullUUIDCol) NotIn(v ...[16]byte) Pred {
 func (h NullUUIDCol) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
 func (h NullUUIDCol) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
 
+// NullJSONCol addresses a jsonb column.
+type NullJSONCol struct{ c uint8 }
+
+func (h NullJSONCol) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h NullJSONCol) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h NullJSONCol) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h NullJSONCol) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h NullJSONCol) Contains(v runtime.JSON) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONContains, jsn: v}
+}
+func (h NullJSONCol) ContainedBy(v runtime.JSON) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONContainedBy, jsn: v}
+}
+func (h NullJSONCol) HasAnyKey(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpHasAnyKey, anyStr: runtime.List(v)}
+}
+func (h NullJSONCol) HasAllKeys(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpHasAllKeys, anyStr: runtime.List(v)}
+}
+
+// TextLikeAny matches the document's text against each LIKE
+// pattern in v. A NULL document reads as the empty string.
+// The patterns are the caller's: escape % and _ in what they
+// quote.
+func (h NullJSONCol) TextLikeAny(v ...string) Pred {
+	return Pred{col: h.c, op: runtime.OpJSONTextLikeAny, anyStr: runtime.List(v)}
+}
+func (h NullJSONCol) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
+func (h NullJSONCol) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
+func (h NullJSONCol) IsEmpty() Pred   { return Pred{col: h.c, op: runtime.OpJSONIsEmpty} }
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -623,16 +665,16 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 0, 1, 26, 27:
+		case 0, 1, 26, 27, 29:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28:
+		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 30, 31:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 11:
 			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
 		}
 	default:
 		switch p.col {
-		case 0, 1, 26, 27:
+		case 0, 1, 26, 27, 29:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
 		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
@@ -642,6 +684,8 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		case 21, 22, 23:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
+		case 30, 31:
+			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
 		}
 	}
 	if !ok {
@@ -652,326 +696,348 @@ func (q *Query) leaf(p Pred) {
 }
 
 // Chained predicate sugar. Identical to Where(Col.Op(v)).
-func (q Query) IDEq(v [16]byte) Query                 { return q.Where(ID.Eq(v)) }
-func (q Query) IDNotEq(v [16]byte) Query              { return q.Where(ID.NotEq(v)) }
-func (q Query) IDIn(v ...[16]byte) Query              { return q.Where(ID.In(v...)) }
-func (q Query) IDNotIn(v ...[16]byte) Query           { return q.Where(ID.NotIn(v...)) }
-func (q Query) DatabaseIDEq(v [16]byte) Query         { return q.Where(DatabaseID.Eq(v)) }
-func (q Query) DatabaseIDNotEq(v [16]byte) Query      { return q.Where(DatabaseID.NotEq(v)) }
-func (q Query) DatabaseIDIn(v ...[16]byte) Query      { return q.Where(DatabaseID.In(v...)) }
-func (q Query) DatabaseIDNotIn(v ...[16]byte) Query   { return q.Where(DatabaseID.NotIn(v...)) }
-func (q Query) StartedByEq(v string) Query            { return q.Where(StartedBy.Eq(v)) }
-func (q Query) StartedByNotEq(v string) Query         { return q.Where(StartedBy.NotEq(v)) }
-func (q Query) StartedByGt(v string) Query            { return q.Where(StartedBy.Gt(v)) }
-func (q Query) StartedByGte(v string) Query           { return q.Where(StartedBy.Gte(v)) }
-func (q Query) StartedByLt(v string) Query            { return q.Where(StartedBy.Lt(v)) }
-func (q Query) StartedByLte(v string) Query           { return q.Where(StartedBy.Lte(v)) }
-func (q Query) StartedByEqLower(v string) Query       { return q.Where(StartedBy.EqLower(v)) }
-func (q Query) StartedByLike(v string) Query          { return q.Where(StartedBy.Like(v)) }
-func (q Query) StartedByILike(v string) Query         { return q.Where(StartedBy.ILike(v)) }
-func (q Query) StartedByIn(v ...string) Query         { return q.Where(StartedBy.In(v...)) }
-func (q Query) StartedByNotIn(v ...string) Query      { return q.Where(StartedBy.NotIn(v...)) }
-func (q Query) StartedByHasPrefix(v string) Query     { return q.Where(StartedBy.HasPrefix(v)) }
-func (q Query) StartedByHasSuffix(v string) Query     { return q.Where(StartedBy.HasSuffix(v)) }
-func (q Query) StartedByContains(v string) Query      { return q.Where(StartedBy.Contains(v)) }
-func (q Query) ReasonEq(v string) Query               { return q.Where(Reason.Eq(v)) }
-func (q Query) ReasonNotEq(v string) Query            { return q.Where(Reason.NotEq(v)) }
-func (q Query) ReasonGt(v string) Query               { return q.Where(Reason.Gt(v)) }
-func (q Query) ReasonGte(v string) Query              { return q.Where(Reason.Gte(v)) }
-func (q Query) ReasonLt(v string) Query               { return q.Where(Reason.Lt(v)) }
-func (q Query) ReasonLte(v string) Query              { return q.Where(Reason.Lte(v)) }
-func (q Query) ReasonEqLower(v string) Query          { return q.Where(Reason.EqLower(v)) }
-func (q Query) ReasonLike(v string) Query             { return q.Where(Reason.Like(v)) }
-func (q Query) ReasonILike(v string) Query            { return q.Where(Reason.ILike(v)) }
-func (q Query) ReasonIn(v ...string) Query            { return q.Where(Reason.In(v...)) }
-func (q Query) ReasonNotIn(v ...string) Query         { return q.Where(Reason.NotIn(v...)) }
-func (q Query) ReasonHasPrefix(v string) Query        { return q.Where(Reason.HasPrefix(v)) }
-func (q Query) ReasonHasSuffix(v string) Query        { return q.Where(Reason.HasSuffix(v)) }
-func (q Query) ReasonContains(v string) Query         { return q.Where(Reason.Contains(v)) }
-func (q Query) StateEq(v string) Query                { return q.Where(State.Eq(v)) }
-func (q Query) StateNotEq(v string) Query             { return q.Where(State.NotEq(v)) }
-func (q Query) StateGt(v string) Query                { return q.Where(State.Gt(v)) }
-func (q Query) StateGte(v string) Query               { return q.Where(State.Gte(v)) }
-func (q Query) StateLt(v string) Query                { return q.Where(State.Lt(v)) }
-func (q Query) StateLte(v string) Query               { return q.Where(State.Lte(v)) }
-func (q Query) StateEqLower(v string) Query           { return q.Where(State.EqLower(v)) }
-func (q Query) StateLike(v string) Query              { return q.Where(State.Like(v)) }
-func (q Query) StateILike(v string) Query             { return q.Where(State.ILike(v)) }
-func (q Query) StateIn(v ...string) Query             { return q.Where(State.In(v...)) }
-func (q Query) StateNotIn(v ...string) Query          { return q.Where(State.NotIn(v...)) }
-func (q Query) StateHasPrefix(v string) Query         { return q.Where(State.HasPrefix(v)) }
-func (q Query) StateHasSuffix(v string) Query         { return q.Where(State.HasSuffix(v)) }
-func (q Query) StateContains(v string) Query          { return q.Where(State.Contains(v)) }
-func (q Query) StageEq(v string) Query                { return q.Where(Stage.Eq(v)) }
-func (q Query) StageNotEq(v string) Query             { return q.Where(Stage.NotEq(v)) }
-func (q Query) StageGt(v string) Query                { return q.Where(Stage.Gt(v)) }
-func (q Query) StageGte(v string) Query               { return q.Where(Stage.Gte(v)) }
-func (q Query) StageLt(v string) Query                { return q.Where(Stage.Lt(v)) }
-func (q Query) StageLte(v string) Query               { return q.Where(Stage.Lte(v)) }
-func (q Query) StageEqLower(v string) Query           { return q.Where(Stage.EqLower(v)) }
-func (q Query) StageLike(v string) Query              { return q.Where(Stage.Like(v)) }
-func (q Query) StageILike(v string) Query             { return q.Where(Stage.ILike(v)) }
-func (q Query) StageIn(v ...string) Query             { return q.Where(Stage.In(v...)) }
-func (q Query) StageNotIn(v ...string) Query          { return q.Where(Stage.NotIn(v...)) }
-func (q Query) StageHasPrefix(v string) Query         { return q.Where(Stage.HasPrefix(v)) }
-func (q Query) StageHasSuffix(v string) Query         { return q.Where(Stage.HasSuffix(v)) }
-func (q Query) StageContains(v string) Query          { return q.Where(Stage.Contains(v)) }
-func (q Query) DetailEq(v string) Query               { return q.Where(Detail.Eq(v)) }
-func (q Query) DetailNotEq(v string) Query            { return q.Where(Detail.NotEq(v)) }
-func (q Query) DetailGt(v string) Query               { return q.Where(Detail.Gt(v)) }
-func (q Query) DetailGte(v string) Query              { return q.Where(Detail.Gte(v)) }
-func (q Query) DetailLt(v string) Query               { return q.Where(Detail.Lt(v)) }
-func (q Query) DetailLte(v string) Query              { return q.Where(Detail.Lte(v)) }
-func (q Query) DetailEqLower(v string) Query          { return q.Where(Detail.EqLower(v)) }
-func (q Query) DetailLike(v string) Query             { return q.Where(Detail.Like(v)) }
-func (q Query) DetailILike(v string) Query            { return q.Where(Detail.ILike(v)) }
-func (q Query) DetailIn(v ...string) Query            { return q.Where(Detail.In(v...)) }
-func (q Query) DetailNotIn(v ...string) Query         { return q.Where(Detail.NotIn(v...)) }
-func (q Query) DetailHasPrefix(v string) Query        { return q.Where(Detail.HasPrefix(v)) }
-func (q Query) DetailHasSuffix(v string) Query        { return q.Where(Detail.HasSuffix(v)) }
-func (q Query) DetailContains(v string) Query         { return q.Where(Detail.Contains(v)) }
-func (q Query) ErrorEq(v string) Query                { return q.Where(Error.Eq(v)) }
-func (q Query) ErrorNotEq(v string) Query             { return q.Where(Error.NotEq(v)) }
-func (q Query) ErrorGt(v string) Query                { return q.Where(Error.Gt(v)) }
-func (q Query) ErrorGte(v string) Query               { return q.Where(Error.Gte(v)) }
-func (q Query) ErrorLt(v string) Query                { return q.Where(Error.Lt(v)) }
-func (q Query) ErrorLte(v string) Query               { return q.Where(Error.Lte(v)) }
-func (q Query) ErrorEqLower(v string) Query           { return q.Where(Error.EqLower(v)) }
-func (q Query) ErrorLike(v string) Query              { return q.Where(Error.Like(v)) }
-func (q Query) ErrorILike(v string) Query             { return q.Where(Error.ILike(v)) }
-func (q Query) ErrorIn(v ...string) Query             { return q.Where(Error.In(v...)) }
-func (q Query) ErrorNotIn(v ...string) Query          { return q.Where(Error.NotIn(v...)) }
-func (q Query) ErrorHasPrefix(v string) Query         { return q.Where(Error.HasPrefix(v)) }
-func (q Query) ErrorHasSuffix(v string) Query         { return q.Where(Error.HasSuffix(v)) }
-func (q Query) ErrorContains(v string) Query          { return q.Where(Error.Contains(v)) }
-func (q Query) DestinationEq(v string) Query          { return q.Where(Destination.Eq(v)) }
-func (q Query) DestinationNotEq(v string) Query       { return q.Where(Destination.NotEq(v)) }
-func (q Query) DestinationGt(v string) Query          { return q.Where(Destination.Gt(v)) }
-func (q Query) DestinationGte(v string) Query         { return q.Where(Destination.Gte(v)) }
-func (q Query) DestinationLt(v string) Query          { return q.Where(Destination.Lt(v)) }
-func (q Query) DestinationLte(v string) Query         { return q.Where(Destination.Lte(v)) }
-func (q Query) DestinationEqLower(v string) Query     { return q.Where(Destination.EqLower(v)) }
-func (q Query) DestinationLike(v string) Query        { return q.Where(Destination.Like(v)) }
-func (q Query) DestinationILike(v string) Query       { return q.Where(Destination.ILike(v)) }
-func (q Query) DestinationIn(v ...string) Query       { return q.Where(Destination.In(v...)) }
-func (q Query) DestinationNotIn(v ...string) Query    { return q.Where(Destination.NotIn(v...)) }
-func (q Query) DestinationHasPrefix(v string) Query   { return q.Where(Destination.HasPrefix(v)) }
-func (q Query) DestinationHasSuffix(v string) Query   { return q.Where(Destination.HasSuffix(v)) }
-func (q Query) DestinationContains(v string) Query    { return q.Where(Destination.Contains(v)) }
-func (q Query) LocalPathEq(v string) Query            { return q.Where(LocalPath.Eq(v)) }
-func (q Query) LocalPathNotEq(v string) Query         { return q.Where(LocalPath.NotEq(v)) }
-func (q Query) LocalPathGt(v string) Query            { return q.Where(LocalPath.Gt(v)) }
-func (q Query) LocalPathGte(v string) Query           { return q.Where(LocalPath.Gte(v)) }
-func (q Query) LocalPathLt(v string) Query            { return q.Where(LocalPath.Lt(v)) }
-func (q Query) LocalPathLte(v string) Query           { return q.Where(LocalPath.Lte(v)) }
-func (q Query) LocalPathEqLower(v string) Query       { return q.Where(LocalPath.EqLower(v)) }
-func (q Query) LocalPathLike(v string) Query          { return q.Where(LocalPath.Like(v)) }
-func (q Query) LocalPathILike(v string) Query         { return q.Where(LocalPath.ILike(v)) }
-func (q Query) LocalPathIn(v ...string) Query         { return q.Where(LocalPath.In(v...)) }
-func (q Query) LocalPathNotIn(v ...string) Query      { return q.Where(LocalPath.NotIn(v...)) }
-func (q Query) LocalPathHasPrefix(v string) Query     { return q.Where(LocalPath.HasPrefix(v)) }
-func (q Query) LocalPathHasSuffix(v string) Query     { return q.Where(LocalPath.HasSuffix(v)) }
-func (q Query) LocalPathContains(v string) Query      { return q.Where(LocalPath.Contains(v)) }
-func (q Query) StorageKeyEq(v string) Query           { return q.Where(StorageKey.Eq(v)) }
-func (q Query) StorageKeyNotEq(v string) Query        { return q.Where(StorageKey.NotEq(v)) }
-func (q Query) StorageKeyGt(v string) Query           { return q.Where(StorageKey.Gt(v)) }
-func (q Query) StorageKeyGte(v string) Query          { return q.Where(StorageKey.Gte(v)) }
-func (q Query) StorageKeyLt(v string) Query           { return q.Where(StorageKey.Lt(v)) }
-func (q Query) StorageKeyLte(v string) Query          { return q.Where(StorageKey.Lte(v)) }
-func (q Query) StorageKeyEqLower(v string) Query      { return q.Where(StorageKey.EqLower(v)) }
-func (q Query) StorageKeyLike(v string) Query         { return q.Where(StorageKey.Like(v)) }
-func (q Query) StorageKeyILike(v string) Query        { return q.Where(StorageKey.ILike(v)) }
-func (q Query) StorageKeyIn(v ...string) Query        { return q.Where(StorageKey.In(v...)) }
-func (q Query) StorageKeyNotIn(v ...string) Query     { return q.Where(StorageKey.NotIn(v...)) }
-func (q Query) StorageKeyHasPrefix(v string) Query    { return q.Where(StorageKey.HasPrefix(v)) }
-func (q Query) StorageKeyHasSuffix(v string) Query    { return q.Where(StorageKey.HasSuffix(v)) }
-func (q Query) StorageKeyContains(v string) Query     { return q.Where(StorageKey.Contains(v)) }
-func (q Query) BytesEq(v int64) Query                 { return q.Where(Bytes.Eq(v)) }
-func (q Query) BytesNotEq(v int64) Query              { return q.Where(Bytes.NotEq(v)) }
-func (q Query) BytesGt(v int64) Query                 { return q.Where(Bytes.Gt(v)) }
-func (q Query) BytesGte(v int64) Query                { return q.Where(Bytes.Gte(v)) }
-func (q Query) BytesLt(v int64) Query                 { return q.Where(Bytes.Lt(v)) }
-func (q Query) BytesLte(v int64) Query                { return q.Where(Bytes.Lte(v)) }
-func (q Query) BytesIn(v ...int64) Query              { return q.Where(Bytes.In(v...)) }
-func (q Query) BytesNotIn(v ...int64) Query           { return q.Where(Bytes.NotIn(v...)) }
-func (q Query) Sha256Eq(v string) Query               { return q.Where(Sha256.Eq(v)) }
-func (q Query) Sha256NotEq(v string) Query            { return q.Where(Sha256.NotEq(v)) }
-func (q Query) Sha256Gt(v string) Query               { return q.Where(Sha256.Gt(v)) }
-func (q Query) Sha256Gte(v string) Query              { return q.Where(Sha256.Gte(v)) }
-func (q Query) Sha256Lt(v string) Query               { return q.Where(Sha256.Lt(v)) }
-func (q Query) Sha256Lte(v string) Query              { return q.Where(Sha256.Lte(v)) }
-func (q Query) Sha256EqLower(v string) Query          { return q.Where(Sha256.EqLower(v)) }
-func (q Query) Sha256Like(v string) Query             { return q.Where(Sha256.Like(v)) }
-func (q Query) Sha256ILike(v string) Query            { return q.Where(Sha256.ILike(v)) }
-func (q Query) Sha256In(v ...string) Query            { return q.Where(Sha256.In(v...)) }
-func (q Query) Sha256NotIn(v ...string) Query         { return q.Where(Sha256.NotIn(v...)) }
-func (q Query) Sha256HasPrefix(v string) Query        { return q.Where(Sha256.HasPrefix(v)) }
-func (q Query) Sha256HasSuffix(v string) Query        { return q.Where(Sha256.HasSuffix(v)) }
-func (q Query) Sha256Contains(v string) Query         { return q.Where(Sha256.Contains(v)) }
-func (q Query) WrappedKeyEq(v string) Query           { return q.Where(WrappedKey.Eq(v)) }
-func (q Query) WrappedKeyNotEq(v string) Query        { return q.Where(WrappedKey.NotEq(v)) }
-func (q Query) WrappedKeyGt(v string) Query           { return q.Where(WrappedKey.Gt(v)) }
-func (q Query) WrappedKeyGte(v string) Query          { return q.Where(WrappedKey.Gte(v)) }
-func (q Query) WrappedKeyLt(v string) Query           { return q.Where(WrappedKey.Lt(v)) }
-func (q Query) WrappedKeyLte(v string) Query          { return q.Where(WrappedKey.Lte(v)) }
-func (q Query) WrappedKeyEqLower(v string) Query      { return q.Where(WrappedKey.EqLower(v)) }
-func (q Query) WrappedKeyLike(v string) Query         { return q.Where(WrappedKey.Like(v)) }
-func (q Query) WrappedKeyILike(v string) Query        { return q.Where(WrappedKey.ILike(v)) }
-func (q Query) WrappedKeyIn(v ...string) Query        { return q.Where(WrappedKey.In(v...)) }
-func (q Query) WrappedKeyNotIn(v ...string) Query     { return q.Where(WrappedKey.NotIn(v...)) }
-func (q Query) WrappedKeyHasPrefix(v string) Query    { return q.Where(WrappedKey.HasPrefix(v)) }
-func (q Query) WrappedKeyHasSuffix(v string) Query    { return q.Where(WrappedKey.HasSuffix(v)) }
-func (q Query) WrappedKeyContains(v string) Query     { return q.Where(WrappedKey.Contains(v)) }
-func (q Query) KeyIDEq(v string) Query                { return q.Where(KeyID.Eq(v)) }
-func (q Query) KeyIDNotEq(v string) Query             { return q.Where(KeyID.NotEq(v)) }
-func (q Query) KeyIDGt(v string) Query                { return q.Where(KeyID.Gt(v)) }
-func (q Query) KeyIDGte(v string) Query               { return q.Where(KeyID.Gte(v)) }
-func (q Query) KeyIDLt(v string) Query                { return q.Where(KeyID.Lt(v)) }
-func (q Query) KeyIDLte(v string) Query               { return q.Where(KeyID.Lte(v)) }
-func (q Query) KeyIDEqLower(v string) Query           { return q.Where(KeyID.EqLower(v)) }
-func (q Query) KeyIDLike(v string) Query              { return q.Where(KeyID.Like(v)) }
-func (q Query) KeyIDILike(v string) Query             { return q.Where(KeyID.ILike(v)) }
-func (q Query) KeyIDIn(v ...string) Query             { return q.Where(KeyID.In(v...)) }
-func (q Query) KeyIDNotIn(v ...string) Query          { return q.Where(KeyID.NotIn(v...)) }
-func (q Query) KeyIDHasPrefix(v string) Query         { return q.Where(KeyID.HasPrefix(v)) }
-func (q Query) KeyIDHasSuffix(v string) Query         { return q.Where(KeyID.HasSuffix(v)) }
-func (q Query) KeyIDContains(v string) Query          { return q.Where(KeyID.Contains(v)) }
-func (q Query) ServerVersionEq(v string) Query        { return q.Where(ServerVersion.Eq(v)) }
-func (q Query) ServerVersionNotEq(v string) Query     { return q.Where(ServerVersion.NotEq(v)) }
-func (q Query) ServerVersionGt(v string) Query        { return q.Where(ServerVersion.Gt(v)) }
-func (q Query) ServerVersionGte(v string) Query       { return q.Where(ServerVersion.Gte(v)) }
-func (q Query) ServerVersionLt(v string) Query        { return q.Where(ServerVersion.Lt(v)) }
-func (q Query) ServerVersionLte(v string) Query       { return q.Where(ServerVersion.Lte(v)) }
-func (q Query) ServerVersionEqLower(v string) Query   { return q.Where(ServerVersion.EqLower(v)) }
-func (q Query) ServerVersionLike(v string) Query      { return q.Where(ServerVersion.Like(v)) }
-func (q Query) ServerVersionILike(v string) Query     { return q.Where(ServerVersion.ILike(v)) }
-func (q Query) ServerVersionIn(v ...string) Query     { return q.Where(ServerVersion.In(v...)) }
-func (q Query) ServerVersionNotIn(v ...string) Query  { return q.Where(ServerVersion.NotIn(v...)) }
-func (q Query) ServerVersionHasPrefix(v string) Query { return q.Where(ServerVersion.HasPrefix(v)) }
-func (q Query) ServerVersionHasSuffix(v string) Query { return q.Where(ServerVersion.HasSuffix(v)) }
-func (q Query) ServerVersionContains(v string) Query  { return q.Where(ServerVersion.Contains(v)) }
-func (q Query) DumpVersionEq(v string) Query          { return q.Where(DumpVersion.Eq(v)) }
-func (q Query) DumpVersionNotEq(v string) Query       { return q.Where(DumpVersion.NotEq(v)) }
-func (q Query) DumpVersionGt(v string) Query          { return q.Where(DumpVersion.Gt(v)) }
-func (q Query) DumpVersionGte(v string) Query         { return q.Where(DumpVersion.Gte(v)) }
-func (q Query) DumpVersionLt(v string) Query          { return q.Where(DumpVersion.Lt(v)) }
-func (q Query) DumpVersionLte(v string) Query         { return q.Where(DumpVersion.Lte(v)) }
-func (q Query) DumpVersionEqLower(v string) Query     { return q.Where(DumpVersion.EqLower(v)) }
-func (q Query) DumpVersionLike(v string) Query        { return q.Where(DumpVersion.Like(v)) }
-func (q Query) DumpVersionILike(v string) Query       { return q.Where(DumpVersion.ILike(v)) }
-func (q Query) DumpVersionIn(v ...string) Query       { return q.Where(DumpVersion.In(v...)) }
-func (q Query) DumpVersionNotIn(v ...string) Query    { return q.Where(DumpVersion.NotIn(v...)) }
-func (q Query) DumpVersionHasPrefix(v string) Query   { return q.Where(DumpVersion.HasPrefix(v)) }
-func (q Query) DumpVersionHasSuffix(v string) Query   { return q.Where(DumpVersion.HasSuffix(v)) }
-func (q Query) DumpVersionContains(v string) Query    { return q.Where(DumpVersion.Contains(v)) }
-func (q Query) CompressionEq(v string) Query          { return q.Where(Compression.Eq(v)) }
-func (q Query) CompressionNotEq(v string) Query       { return q.Where(Compression.NotEq(v)) }
-func (q Query) CompressionGt(v string) Query          { return q.Where(Compression.Gt(v)) }
-func (q Query) CompressionGte(v string) Query         { return q.Where(Compression.Gte(v)) }
-func (q Query) CompressionLt(v string) Query          { return q.Where(Compression.Lt(v)) }
-func (q Query) CompressionLte(v string) Query         { return q.Where(Compression.Lte(v)) }
-func (q Query) CompressionEqLower(v string) Query     { return q.Where(Compression.EqLower(v)) }
-func (q Query) CompressionLike(v string) Query        { return q.Where(Compression.Like(v)) }
-func (q Query) CompressionILike(v string) Query       { return q.Where(Compression.ILike(v)) }
-func (q Query) CompressionIn(v ...string) Query       { return q.Where(Compression.In(v...)) }
-func (q Query) CompressionNotIn(v ...string) Query    { return q.Where(Compression.NotIn(v...)) }
-func (q Query) CompressionHasPrefix(v string) Query   { return q.Where(Compression.HasPrefix(v)) }
-func (q Query) CompressionHasSuffix(v string) Query   { return q.Where(Compression.HasSuffix(v)) }
-func (q Query) CompressionContains(v string) Query    { return q.Where(Compression.Contains(v)) }
-func (q Query) VerifiedEq(v bool) Query               { return q.Where(Verified.Eq(v)) }
-func (q Query) VerifiedNotEq(v bool) Query            { return q.Where(Verified.NotEq(v)) }
-func (q Query) PinnedEq(v bool) Query                 { return q.Where(Pinned.Eq(v)) }
-func (q Query) PinnedNotEq(v bool) Query              { return q.Where(Pinned.NotEq(v)) }
-func (q Query) GrantIDEq(v string) Query              { return q.Where(GrantID.Eq(v)) }
-func (q Query) GrantIDNotEq(v string) Query           { return q.Where(GrantID.NotEq(v)) }
-func (q Query) GrantIDGt(v string) Query              { return q.Where(GrantID.Gt(v)) }
-func (q Query) GrantIDGte(v string) Query             { return q.Where(GrantID.Gte(v)) }
-func (q Query) GrantIDLt(v string) Query              { return q.Where(GrantID.Lt(v)) }
-func (q Query) GrantIDLte(v string) Query             { return q.Where(GrantID.Lte(v)) }
-func (q Query) GrantIDEqLower(v string) Query         { return q.Where(GrantID.EqLower(v)) }
-func (q Query) GrantIDLike(v string) Query            { return q.Where(GrantID.Like(v)) }
-func (q Query) GrantIDILike(v string) Query           { return q.Where(GrantID.ILike(v)) }
-func (q Query) GrantIDIn(v ...string) Query           { return q.Where(GrantID.In(v...)) }
-func (q Query) GrantIDNotIn(v ...string) Query        { return q.Where(GrantID.NotIn(v...)) }
-func (q Query) GrantIDHasPrefix(v string) Query       { return q.Where(GrantID.HasPrefix(v)) }
-func (q Query) GrantIDHasSuffix(v string) Query       { return q.Where(GrantID.HasSuffix(v)) }
-func (q Query) GrantIDContains(v string) Query        { return q.Where(GrantID.Contains(v)) }
-func (q Query) StartedAtEq(v time.Time) Query         { return q.Where(StartedAt.Eq(v)) }
-func (q Query) StartedAtNotEq(v time.Time) Query      { return q.Where(StartedAt.NotEq(v)) }
-func (q Query) StartedAtGt(v time.Time) Query         { return q.Where(StartedAt.Gt(v)) }
-func (q Query) StartedAtGte(v time.Time) Query        { return q.Where(StartedAt.Gte(v)) }
-func (q Query) StartedAtLt(v time.Time) Query         { return q.Where(StartedAt.Lt(v)) }
-func (q Query) StartedAtLte(v time.Time) Query        { return q.Where(StartedAt.Lte(v)) }
-func (q Query) FinishedAtEq(v time.Time) Query        { return q.Where(FinishedAt.Eq(v)) }
-func (q Query) FinishedAtNotEq(v time.Time) Query     { return q.Where(FinishedAt.NotEq(v)) }
-func (q Query) FinishedAtGt(v time.Time) Query        { return q.Where(FinishedAt.Gt(v)) }
-func (q Query) FinishedAtGte(v time.Time) Query       { return q.Where(FinishedAt.Gte(v)) }
-func (q Query) FinishedAtLt(v time.Time) Query        { return q.Where(FinishedAt.Lt(v)) }
-func (q Query) FinishedAtLte(v time.Time) Query       { return q.Where(FinishedAt.Lte(v)) }
-func (q Query) FinishedAtIsNull() Query               { return q.Where(FinishedAt.IsNull()) }
-func (q Query) FinishedAtIsNotNull() Query            { return q.Where(FinishedAt.IsNotNull()) }
-func (q Query) ReportedAtEq(v time.Time) Query        { return q.Where(ReportedAt.Eq(v)) }
-func (q Query) ReportedAtNotEq(v time.Time) Query     { return q.Where(ReportedAt.NotEq(v)) }
-func (q Query) ReportedAtGt(v time.Time) Query        { return q.Where(ReportedAt.Gt(v)) }
-func (q Query) ReportedAtGte(v time.Time) Query       { return q.Where(ReportedAt.Gte(v)) }
-func (q Query) ReportedAtLt(v time.Time) Query        { return q.Where(ReportedAt.Lt(v)) }
-func (q Query) ReportedAtLte(v time.Time) Query       { return q.Where(ReportedAt.Lte(v)) }
-func (q Query) KindEq(v string) Query                 { return q.Where(Kind.Eq(v)) }
-func (q Query) KindNotEq(v string) Query              { return q.Where(Kind.NotEq(v)) }
-func (q Query) KindGt(v string) Query                 { return q.Where(Kind.Gt(v)) }
-func (q Query) KindGte(v string) Query                { return q.Where(Kind.Gte(v)) }
-func (q Query) KindLt(v string) Query                 { return q.Where(Kind.Lt(v)) }
-func (q Query) KindLte(v string) Query                { return q.Where(Kind.Lte(v)) }
-func (q Query) KindEqLower(v string) Query            { return q.Where(Kind.EqLower(v)) }
-func (q Query) KindLike(v string) Query               { return q.Where(Kind.Like(v)) }
-func (q Query) KindILike(v string) Query              { return q.Where(Kind.ILike(v)) }
-func (q Query) KindIn(v ...string) Query              { return q.Where(Kind.In(v...)) }
-func (q Query) KindNotIn(v ...string) Query           { return q.Where(Kind.NotIn(v...)) }
-func (q Query) KindHasPrefix(v string) Query          { return q.Where(Kind.HasPrefix(v)) }
-func (q Query) KindHasSuffix(v string) Query          { return q.Where(Kind.HasSuffix(v)) }
-func (q Query) KindContains(v string) Query           { return q.Where(Kind.Contains(v)) }
-func (q Query) FormatEq(v string) Query               { return q.Where(Format.Eq(v)) }
-func (q Query) FormatNotEq(v string) Query            { return q.Where(Format.NotEq(v)) }
-func (q Query) FormatGt(v string) Query               { return q.Where(Format.Gt(v)) }
-func (q Query) FormatGte(v string) Query              { return q.Where(Format.Gte(v)) }
-func (q Query) FormatLt(v string) Query               { return q.Where(Format.Lt(v)) }
-func (q Query) FormatLte(v string) Query              { return q.Where(Format.Lte(v)) }
-func (q Query) FormatEqLower(v string) Query          { return q.Where(Format.EqLower(v)) }
-func (q Query) FormatLike(v string) Query             { return q.Where(Format.Like(v)) }
-func (q Query) FormatILike(v string) Query            { return q.Where(Format.ILike(v)) }
-func (q Query) FormatIn(v ...string) Query            { return q.Where(Format.In(v...)) }
-func (q Query) FormatNotIn(v ...string) Query         { return q.Where(Format.NotIn(v...)) }
-func (q Query) FormatHasPrefix(v string) Query        { return q.Where(Format.HasPrefix(v)) }
-func (q Query) FormatHasSuffix(v string) Query        { return q.Where(Format.HasSuffix(v)) }
-func (q Query) FormatContains(v string) Query         { return q.Where(Format.Contains(v)) }
-func (q Query) BaseIDEq(v [16]byte) Query             { return q.Where(BaseID.Eq(v)) }
-func (q Query) BaseIDNotEq(v [16]byte) Query          { return q.Where(BaseID.NotEq(v)) }
-func (q Query) BaseIDIn(v ...[16]byte) Query          { return q.Where(BaseID.In(v...)) }
-func (q Query) BaseIDNotIn(v ...[16]byte) Query       { return q.Where(BaseID.NotIn(v...)) }
-func (q Query) BaseIDIsNull() Query                   { return q.Where(BaseID.IsNull()) }
-func (q Query) BaseIDIsNotNull() Query                { return q.Where(BaseID.IsNotNull()) }
-func (q Query) ChainIDEq(v [16]byte) Query            { return q.Where(ChainID.Eq(v)) }
-func (q Query) ChainIDNotEq(v [16]byte) Query         { return q.Where(ChainID.NotEq(v)) }
-func (q Query) ChainIDIn(v ...[16]byte) Query         { return q.Where(ChainID.In(v...)) }
-func (q Query) ChainIDNotIn(v ...[16]byte) Query      { return q.Where(ChainID.NotIn(v...)) }
-func (q Query) ChainIDIsNull() Query                  { return q.Where(ChainID.IsNull()) }
-func (q Query) ChainIDIsNotNull() Query               { return q.Where(ChainID.IsNotNull()) }
-func (q Query) NoteEq(v string) Query                 { return q.Where(Note.Eq(v)) }
-func (q Query) NoteNotEq(v string) Query              { return q.Where(Note.NotEq(v)) }
-func (q Query) NoteGt(v string) Query                 { return q.Where(Note.Gt(v)) }
-func (q Query) NoteGte(v string) Query                { return q.Where(Note.Gte(v)) }
-func (q Query) NoteLt(v string) Query                 { return q.Where(Note.Lt(v)) }
-func (q Query) NoteLte(v string) Query                { return q.Where(Note.Lte(v)) }
-func (q Query) NoteEqLower(v string) Query            { return q.Where(Note.EqLower(v)) }
-func (q Query) NoteLike(v string) Query               { return q.Where(Note.Like(v)) }
-func (q Query) NoteILike(v string) Query              { return q.Where(Note.ILike(v)) }
-func (q Query) NoteIn(v ...string) Query              { return q.Where(Note.In(v...)) }
-func (q Query) NoteNotIn(v ...string) Query           { return q.Where(Note.NotIn(v...)) }
-func (q Query) NoteHasPrefix(v string) Query          { return q.Where(Note.HasPrefix(v)) }
-func (q Query) NoteHasSuffix(v string) Query          { return q.Where(Note.HasSuffix(v)) }
-func (q Query) NoteContains(v string) Query           { return q.Where(Note.Contains(v)) }
+func (q Query) IDEq(v [16]byte) Query                     { return q.Where(ID.Eq(v)) }
+func (q Query) IDNotEq(v [16]byte) Query                  { return q.Where(ID.NotEq(v)) }
+func (q Query) IDIn(v ...[16]byte) Query                  { return q.Where(ID.In(v...)) }
+func (q Query) IDNotIn(v ...[16]byte) Query               { return q.Where(ID.NotIn(v...)) }
+func (q Query) DatabaseIDEq(v [16]byte) Query             { return q.Where(DatabaseID.Eq(v)) }
+func (q Query) DatabaseIDNotEq(v [16]byte) Query          { return q.Where(DatabaseID.NotEq(v)) }
+func (q Query) DatabaseIDIn(v ...[16]byte) Query          { return q.Where(DatabaseID.In(v...)) }
+func (q Query) DatabaseIDNotIn(v ...[16]byte) Query       { return q.Where(DatabaseID.NotIn(v...)) }
+func (q Query) StartedByEq(v string) Query                { return q.Where(StartedBy.Eq(v)) }
+func (q Query) StartedByNotEq(v string) Query             { return q.Where(StartedBy.NotEq(v)) }
+func (q Query) StartedByGt(v string) Query                { return q.Where(StartedBy.Gt(v)) }
+func (q Query) StartedByGte(v string) Query               { return q.Where(StartedBy.Gte(v)) }
+func (q Query) StartedByLt(v string) Query                { return q.Where(StartedBy.Lt(v)) }
+func (q Query) StartedByLte(v string) Query               { return q.Where(StartedBy.Lte(v)) }
+func (q Query) StartedByEqLower(v string) Query           { return q.Where(StartedBy.EqLower(v)) }
+func (q Query) StartedByLike(v string) Query              { return q.Where(StartedBy.Like(v)) }
+func (q Query) StartedByILike(v string) Query             { return q.Where(StartedBy.ILike(v)) }
+func (q Query) StartedByIn(v ...string) Query             { return q.Where(StartedBy.In(v...)) }
+func (q Query) StartedByNotIn(v ...string) Query          { return q.Where(StartedBy.NotIn(v...)) }
+func (q Query) StartedByHasPrefix(v string) Query         { return q.Where(StartedBy.HasPrefix(v)) }
+func (q Query) StartedByHasSuffix(v string) Query         { return q.Where(StartedBy.HasSuffix(v)) }
+func (q Query) StartedByContains(v string) Query          { return q.Where(StartedBy.Contains(v)) }
+func (q Query) ReasonEq(v string) Query                   { return q.Where(Reason.Eq(v)) }
+func (q Query) ReasonNotEq(v string) Query                { return q.Where(Reason.NotEq(v)) }
+func (q Query) ReasonGt(v string) Query                   { return q.Where(Reason.Gt(v)) }
+func (q Query) ReasonGte(v string) Query                  { return q.Where(Reason.Gte(v)) }
+func (q Query) ReasonLt(v string) Query                   { return q.Where(Reason.Lt(v)) }
+func (q Query) ReasonLte(v string) Query                  { return q.Where(Reason.Lte(v)) }
+func (q Query) ReasonEqLower(v string) Query              { return q.Where(Reason.EqLower(v)) }
+func (q Query) ReasonLike(v string) Query                 { return q.Where(Reason.Like(v)) }
+func (q Query) ReasonILike(v string) Query                { return q.Where(Reason.ILike(v)) }
+func (q Query) ReasonIn(v ...string) Query                { return q.Where(Reason.In(v...)) }
+func (q Query) ReasonNotIn(v ...string) Query             { return q.Where(Reason.NotIn(v...)) }
+func (q Query) ReasonHasPrefix(v string) Query            { return q.Where(Reason.HasPrefix(v)) }
+func (q Query) ReasonHasSuffix(v string) Query            { return q.Where(Reason.HasSuffix(v)) }
+func (q Query) ReasonContains(v string) Query             { return q.Where(Reason.Contains(v)) }
+func (q Query) StateEq(v string) Query                    { return q.Where(State.Eq(v)) }
+func (q Query) StateNotEq(v string) Query                 { return q.Where(State.NotEq(v)) }
+func (q Query) StateGt(v string) Query                    { return q.Where(State.Gt(v)) }
+func (q Query) StateGte(v string) Query                   { return q.Where(State.Gte(v)) }
+func (q Query) StateLt(v string) Query                    { return q.Where(State.Lt(v)) }
+func (q Query) StateLte(v string) Query                   { return q.Where(State.Lte(v)) }
+func (q Query) StateEqLower(v string) Query               { return q.Where(State.EqLower(v)) }
+func (q Query) StateLike(v string) Query                  { return q.Where(State.Like(v)) }
+func (q Query) StateILike(v string) Query                 { return q.Where(State.ILike(v)) }
+func (q Query) StateIn(v ...string) Query                 { return q.Where(State.In(v...)) }
+func (q Query) StateNotIn(v ...string) Query              { return q.Where(State.NotIn(v...)) }
+func (q Query) StateHasPrefix(v string) Query             { return q.Where(State.HasPrefix(v)) }
+func (q Query) StateHasSuffix(v string) Query             { return q.Where(State.HasSuffix(v)) }
+func (q Query) StateContains(v string) Query              { return q.Where(State.Contains(v)) }
+func (q Query) StageEq(v string) Query                    { return q.Where(Stage.Eq(v)) }
+func (q Query) StageNotEq(v string) Query                 { return q.Where(Stage.NotEq(v)) }
+func (q Query) StageGt(v string) Query                    { return q.Where(Stage.Gt(v)) }
+func (q Query) StageGte(v string) Query                   { return q.Where(Stage.Gte(v)) }
+func (q Query) StageLt(v string) Query                    { return q.Where(Stage.Lt(v)) }
+func (q Query) StageLte(v string) Query                   { return q.Where(Stage.Lte(v)) }
+func (q Query) StageEqLower(v string) Query               { return q.Where(Stage.EqLower(v)) }
+func (q Query) StageLike(v string) Query                  { return q.Where(Stage.Like(v)) }
+func (q Query) StageILike(v string) Query                 { return q.Where(Stage.ILike(v)) }
+func (q Query) StageIn(v ...string) Query                 { return q.Where(Stage.In(v...)) }
+func (q Query) StageNotIn(v ...string) Query              { return q.Where(Stage.NotIn(v...)) }
+func (q Query) StageHasPrefix(v string) Query             { return q.Where(Stage.HasPrefix(v)) }
+func (q Query) StageHasSuffix(v string) Query             { return q.Where(Stage.HasSuffix(v)) }
+func (q Query) StageContains(v string) Query              { return q.Where(Stage.Contains(v)) }
+func (q Query) DetailEq(v string) Query                   { return q.Where(Detail.Eq(v)) }
+func (q Query) DetailNotEq(v string) Query                { return q.Where(Detail.NotEq(v)) }
+func (q Query) DetailGt(v string) Query                   { return q.Where(Detail.Gt(v)) }
+func (q Query) DetailGte(v string) Query                  { return q.Where(Detail.Gte(v)) }
+func (q Query) DetailLt(v string) Query                   { return q.Where(Detail.Lt(v)) }
+func (q Query) DetailLte(v string) Query                  { return q.Where(Detail.Lte(v)) }
+func (q Query) DetailEqLower(v string) Query              { return q.Where(Detail.EqLower(v)) }
+func (q Query) DetailLike(v string) Query                 { return q.Where(Detail.Like(v)) }
+func (q Query) DetailILike(v string) Query                { return q.Where(Detail.ILike(v)) }
+func (q Query) DetailIn(v ...string) Query                { return q.Where(Detail.In(v...)) }
+func (q Query) DetailNotIn(v ...string) Query             { return q.Where(Detail.NotIn(v...)) }
+func (q Query) DetailHasPrefix(v string) Query            { return q.Where(Detail.HasPrefix(v)) }
+func (q Query) DetailHasSuffix(v string) Query            { return q.Where(Detail.HasSuffix(v)) }
+func (q Query) DetailContains(v string) Query             { return q.Where(Detail.Contains(v)) }
+func (q Query) ErrorEq(v string) Query                    { return q.Where(Error.Eq(v)) }
+func (q Query) ErrorNotEq(v string) Query                 { return q.Where(Error.NotEq(v)) }
+func (q Query) ErrorGt(v string) Query                    { return q.Where(Error.Gt(v)) }
+func (q Query) ErrorGte(v string) Query                   { return q.Where(Error.Gte(v)) }
+func (q Query) ErrorLt(v string) Query                    { return q.Where(Error.Lt(v)) }
+func (q Query) ErrorLte(v string) Query                   { return q.Where(Error.Lte(v)) }
+func (q Query) ErrorEqLower(v string) Query               { return q.Where(Error.EqLower(v)) }
+func (q Query) ErrorLike(v string) Query                  { return q.Where(Error.Like(v)) }
+func (q Query) ErrorILike(v string) Query                 { return q.Where(Error.ILike(v)) }
+func (q Query) ErrorIn(v ...string) Query                 { return q.Where(Error.In(v...)) }
+func (q Query) ErrorNotIn(v ...string) Query              { return q.Where(Error.NotIn(v...)) }
+func (q Query) ErrorHasPrefix(v string) Query             { return q.Where(Error.HasPrefix(v)) }
+func (q Query) ErrorHasSuffix(v string) Query             { return q.Where(Error.HasSuffix(v)) }
+func (q Query) ErrorContains(v string) Query              { return q.Where(Error.Contains(v)) }
+func (q Query) DestinationEq(v string) Query              { return q.Where(Destination.Eq(v)) }
+func (q Query) DestinationNotEq(v string) Query           { return q.Where(Destination.NotEq(v)) }
+func (q Query) DestinationGt(v string) Query              { return q.Where(Destination.Gt(v)) }
+func (q Query) DestinationGte(v string) Query             { return q.Where(Destination.Gte(v)) }
+func (q Query) DestinationLt(v string) Query              { return q.Where(Destination.Lt(v)) }
+func (q Query) DestinationLte(v string) Query             { return q.Where(Destination.Lte(v)) }
+func (q Query) DestinationEqLower(v string) Query         { return q.Where(Destination.EqLower(v)) }
+func (q Query) DestinationLike(v string) Query            { return q.Where(Destination.Like(v)) }
+func (q Query) DestinationILike(v string) Query           { return q.Where(Destination.ILike(v)) }
+func (q Query) DestinationIn(v ...string) Query           { return q.Where(Destination.In(v...)) }
+func (q Query) DestinationNotIn(v ...string) Query        { return q.Where(Destination.NotIn(v...)) }
+func (q Query) DestinationHasPrefix(v string) Query       { return q.Where(Destination.HasPrefix(v)) }
+func (q Query) DestinationHasSuffix(v string) Query       { return q.Where(Destination.HasSuffix(v)) }
+func (q Query) DestinationContains(v string) Query        { return q.Where(Destination.Contains(v)) }
+func (q Query) LocalPathEq(v string) Query                { return q.Where(LocalPath.Eq(v)) }
+func (q Query) LocalPathNotEq(v string) Query             { return q.Where(LocalPath.NotEq(v)) }
+func (q Query) LocalPathGt(v string) Query                { return q.Where(LocalPath.Gt(v)) }
+func (q Query) LocalPathGte(v string) Query               { return q.Where(LocalPath.Gte(v)) }
+func (q Query) LocalPathLt(v string) Query                { return q.Where(LocalPath.Lt(v)) }
+func (q Query) LocalPathLte(v string) Query               { return q.Where(LocalPath.Lte(v)) }
+func (q Query) LocalPathEqLower(v string) Query           { return q.Where(LocalPath.EqLower(v)) }
+func (q Query) LocalPathLike(v string) Query              { return q.Where(LocalPath.Like(v)) }
+func (q Query) LocalPathILike(v string) Query             { return q.Where(LocalPath.ILike(v)) }
+func (q Query) LocalPathIn(v ...string) Query             { return q.Where(LocalPath.In(v...)) }
+func (q Query) LocalPathNotIn(v ...string) Query          { return q.Where(LocalPath.NotIn(v...)) }
+func (q Query) LocalPathHasPrefix(v string) Query         { return q.Where(LocalPath.HasPrefix(v)) }
+func (q Query) LocalPathHasSuffix(v string) Query         { return q.Where(LocalPath.HasSuffix(v)) }
+func (q Query) LocalPathContains(v string) Query          { return q.Where(LocalPath.Contains(v)) }
+func (q Query) StorageKeyEq(v string) Query               { return q.Where(StorageKey.Eq(v)) }
+func (q Query) StorageKeyNotEq(v string) Query            { return q.Where(StorageKey.NotEq(v)) }
+func (q Query) StorageKeyGt(v string) Query               { return q.Where(StorageKey.Gt(v)) }
+func (q Query) StorageKeyGte(v string) Query              { return q.Where(StorageKey.Gte(v)) }
+func (q Query) StorageKeyLt(v string) Query               { return q.Where(StorageKey.Lt(v)) }
+func (q Query) StorageKeyLte(v string) Query              { return q.Where(StorageKey.Lte(v)) }
+func (q Query) StorageKeyEqLower(v string) Query          { return q.Where(StorageKey.EqLower(v)) }
+func (q Query) StorageKeyLike(v string) Query             { return q.Where(StorageKey.Like(v)) }
+func (q Query) StorageKeyILike(v string) Query            { return q.Where(StorageKey.ILike(v)) }
+func (q Query) StorageKeyIn(v ...string) Query            { return q.Where(StorageKey.In(v...)) }
+func (q Query) StorageKeyNotIn(v ...string) Query         { return q.Where(StorageKey.NotIn(v...)) }
+func (q Query) StorageKeyHasPrefix(v string) Query        { return q.Where(StorageKey.HasPrefix(v)) }
+func (q Query) StorageKeyHasSuffix(v string) Query        { return q.Where(StorageKey.HasSuffix(v)) }
+func (q Query) StorageKeyContains(v string) Query         { return q.Where(StorageKey.Contains(v)) }
+func (q Query) BytesEq(v int64) Query                     { return q.Where(Bytes.Eq(v)) }
+func (q Query) BytesNotEq(v int64) Query                  { return q.Where(Bytes.NotEq(v)) }
+func (q Query) BytesGt(v int64) Query                     { return q.Where(Bytes.Gt(v)) }
+func (q Query) BytesGte(v int64) Query                    { return q.Where(Bytes.Gte(v)) }
+func (q Query) BytesLt(v int64) Query                     { return q.Where(Bytes.Lt(v)) }
+func (q Query) BytesLte(v int64) Query                    { return q.Where(Bytes.Lte(v)) }
+func (q Query) BytesIn(v ...int64) Query                  { return q.Where(Bytes.In(v...)) }
+func (q Query) BytesNotIn(v ...int64) Query               { return q.Where(Bytes.NotIn(v...)) }
+func (q Query) Sha256Eq(v string) Query                   { return q.Where(Sha256.Eq(v)) }
+func (q Query) Sha256NotEq(v string) Query                { return q.Where(Sha256.NotEq(v)) }
+func (q Query) Sha256Gt(v string) Query                   { return q.Where(Sha256.Gt(v)) }
+func (q Query) Sha256Gte(v string) Query                  { return q.Where(Sha256.Gte(v)) }
+func (q Query) Sha256Lt(v string) Query                   { return q.Where(Sha256.Lt(v)) }
+func (q Query) Sha256Lte(v string) Query                  { return q.Where(Sha256.Lte(v)) }
+func (q Query) Sha256EqLower(v string) Query              { return q.Where(Sha256.EqLower(v)) }
+func (q Query) Sha256Like(v string) Query                 { return q.Where(Sha256.Like(v)) }
+func (q Query) Sha256ILike(v string) Query                { return q.Where(Sha256.ILike(v)) }
+func (q Query) Sha256In(v ...string) Query                { return q.Where(Sha256.In(v...)) }
+func (q Query) Sha256NotIn(v ...string) Query             { return q.Where(Sha256.NotIn(v...)) }
+func (q Query) Sha256HasPrefix(v string) Query            { return q.Where(Sha256.HasPrefix(v)) }
+func (q Query) Sha256HasSuffix(v string) Query            { return q.Where(Sha256.HasSuffix(v)) }
+func (q Query) Sha256Contains(v string) Query             { return q.Where(Sha256.Contains(v)) }
+func (q Query) WrappedKeyEq(v string) Query               { return q.Where(WrappedKey.Eq(v)) }
+func (q Query) WrappedKeyNotEq(v string) Query            { return q.Where(WrappedKey.NotEq(v)) }
+func (q Query) WrappedKeyGt(v string) Query               { return q.Where(WrappedKey.Gt(v)) }
+func (q Query) WrappedKeyGte(v string) Query              { return q.Where(WrappedKey.Gte(v)) }
+func (q Query) WrappedKeyLt(v string) Query               { return q.Where(WrappedKey.Lt(v)) }
+func (q Query) WrappedKeyLte(v string) Query              { return q.Where(WrappedKey.Lte(v)) }
+func (q Query) WrappedKeyEqLower(v string) Query          { return q.Where(WrappedKey.EqLower(v)) }
+func (q Query) WrappedKeyLike(v string) Query             { return q.Where(WrappedKey.Like(v)) }
+func (q Query) WrappedKeyILike(v string) Query            { return q.Where(WrappedKey.ILike(v)) }
+func (q Query) WrappedKeyIn(v ...string) Query            { return q.Where(WrappedKey.In(v...)) }
+func (q Query) WrappedKeyNotIn(v ...string) Query         { return q.Where(WrappedKey.NotIn(v...)) }
+func (q Query) WrappedKeyHasPrefix(v string) Query        { return q.Where(WrappedKey.HasPrefix(v)) }
+func (q Query) WrappedKeyHasSuffix(v string) Query        { return q.Where(WrappedKey.HasSuffix(v)) }
+func (q Query) WrappedKeyContains(v string) Query         { return q.Where(WrappedKey.Contains(v)) }
+func (q Query) KeyIDEq(v string) Query                    { return q.Where(KeyID.Eq(v)) }
+func (q Query) KeyIDNotEq(v string) Query                 { return q.Where(KeyID.NotEq(v)) }
+func (q Query) KeyIDGt(v string) Query                    { return q.Where(KeyID.Gt(v)) }
+func (q Query) KeyIDGte(v string) Query                   { return q.Where(KeyID.Gte(v)) }
+func (q Query) KeyIDLt(v string) Query                    { return q.Where(KeyID.Lt(v)) }
+func (q Query) KeyIDLte(v string) Query                   { return q.Where(KeyID.Lte(v)) }
+func (q Query) KeyIDEqLower(v string) Query               { return q.Where(KeyID.EqLower(v)) }
+func (q Query) KeyIDLike(v string) Query                  { return q.Where(KeyID.Like(v)) }
+func (q Query) KeyIDILike(v string) Query                 { return q.Where(KeyID.ILike(v)) }
+func (q Query) KeyIDIn(v ...string) Query                 { return q.Where(KeyID.In(v...)) }
+func (q Query) KeyIDNotIn(v ...string) Query              { return q.Where(KeyID.NotIn(v...)) }
+func (q Query) KeyIDHasPrefix(v string) Query             { return q.Where(KeyID.HasPrefix(v)) }
+func (q Query) KeyIDHasSuffix(v string) Query             { return q.Where(KeyID.HasSuffix(v)) }
+func (q Query) KeyIDContains(v string) Query              { return q.Where(KeyID.Contains(v)) }
+func (q Query) ServerVersionEq(v string) Query            { return q.Where(ServerVersion.Eq(v)) }
+func (q Query) ServerVersionNotEq(v string) Query         { return q.Where(ServerVersion.NotEq(v)) }
+func (q Query) ServerVersionGt(v string) Query            { return q.Where(ServerVersion.Gt(v)) }
+func (q Query) ServerVersionGte(v string) Query           { return q.Where(ServerVersion.Gte(v)) }
+func (q Query) ServerVersionLt(v string) Query            { return q.Where(ServerVersion.Lt(v)) }
+func (q Query) ServerVersionLte(v string) Query           { return q.Where(ServerVersion.Lte(v)) }
+func (q Query) ServerVersionEqLower(v string) Query       { return q.Where(ServerVersion.EqLower(v)) }
+func (q Query) ServerVersionLike(v string) Query          { return q.Where(ServerVersion.Like(v)) }
+func (q Query) ServerVersionILike(v string) Query         { return q.Where(ServerVersion.ILike(v)) }
+func (q Query) ServerVersionIn(v ...string) Query         { return q.Where(ServerVersion.In(v...)) }
+func (q Query) ServerVersionNotIn(v ...string) Query      { return q.Where(ServerVersion.NotIn(v...)) }
+func (q Query) ServerVersionHasPrefix(v string) Query     { return q.Where(ServerVersion.HasPrefix(v)) }
+func (q Query) ServerVersionHasSuffix(v string) Query     { return q.Where(ServerVersion.HasSuffix(v)) }
+func (q Query) ServerVersionContains(v string) Query      { return q.Where(ServerVersion.Contains(v)) }
+func (q Query) DumpVersionEq(v string) Query              { return q.Where(DumpVersion.Eq(v)) }
+func (q Query) DumpVersionNotEq(v string) Query           { return q.Where(DumpVersion.NotEq(v)) }
+func (q Query) DumpVersionGt(v string) Query              { return q.Where(DumpVersion.Gt(v)) }
+func (q Query) DumpVersionGte(v string) Query             { return q.Where(DumpVersion.Gte(v)) }
+func (q Query) DumpVersionLt(v string) Query              { return q.Where(DumpVersion.Lt(v)) }
+func (q Query) DumpVersionLte(v string) Query             { return q.Where(DumpVersion.Lte(v)) }
+func (q Query) DumpVersionEqLower(v string) Query         { return q.Where(DumpVersion.EqLower(v)) }
+func (q Query) DumpVersionLike(v string) Query            { return q.Where(DumpVersion.Like(v)) }
+func (q Query) DumpVersionILike(v string) Query           { return q.Where(DumpVersion.ILike(v)) }
+func (q Query) DumpVersionIn(v ...string) Query           { return q.Where(DumpVersion.In(v...)) }
+func (q Query) DumpVersionNotIn(v ...string) Query        { return q.Where(DumpVersion.NotIn(v...)) }
+func (q Query) DumpVersionHasPrefix(v string) Query       { return q.Where(DumpVersion.HasPrefix(v)) }
+func (q Query) DumpVersionHasSuffix(v string) Query       { return q.Where(DumpVersion.HasSuffix(v)) }
+func (q Query) DumpVersionContains(v string) Query        { return q.Where(DumpVersion.Contains(v)) }
+func (q Query) CompressionEq(v string) Query              { return q.Where(Compression.Eq(v)) }
+func (q Query) CompressionNotEq(v string) Query           { return q.Where(Compression.NotEq(v)) }
+func (q Query) CompressionGt(v string) Query              { return q.Where(Compression.Gt(v)) }
+func (q Query) CompressionGte(v string) Query             { return q.Where(Compression.Gte(v)) }
+func (q Query) CompressionLt(v string) Query              { return q.Where(Compression.Lt(v)) }
+func (q Query) CompressionLte(v string) Query             { return q.Where(Compression.Lte(v)) }
+func (q Query) CompressionEqLower(v string) Query         { return q.Where(Compression.EqLower(v)) }
+func (q Query) CompressionLike(v string) Query            { return q.Where(Compression.Like(v)) }
+func (q Query) CompressionILike(v string) Query           { return q.Where(Compression.ILike(v)) }
+func (q Query) CompressionIn(v ...string) Query           { return q.Where(Compression.In(v...)) }
+func (q Query) CompressionNotIn(v ...string) Query        { return q.Where(Compression.NotIn(v...)) }
+func (q Query) CompressionHasPrefix(v string) Query       { return q.Where(Compression.HasPrefix(v)) }
+func (q Query) CompressionHasSuffix(v string) Query       { return q.Where(Compression.HasSuffix(v)) }
+func (q Query) CompressionContains(v string) Query        { return q.Where(Compression.Contains(v)) }
+func (q Query) VerifiedEq(v bool) Query                   { return q.Where(Verified.Eq(v)) }
+func (q Query) VerifiedNotEq(v bool) Query                { return q.Where(Verified.NotEq(v)) }
+func (q Query) PinnedEq(v bool) Query                     { return q.Where(Pinned.Eq(v)) }
+func (q Query) PinnedNotEq(v bool) Query                  { return q.Where(Pinned.NotEq(v)) }
+func (q Query) GrantIDEq(v string) Query                  { return q.Where(GrantID.Eq(v)) }
+func (q Query) GrantIDNotEq(v string) Query               { return q.Where(GrantID.NotEq(v)) }
+func (q Query) GrantIDGt(v string) Query                  { return q.Where(GrantID.Gt(v)) }
+func (q Query) GrantIDGte(v string) Query                 { return q.Where(GrantID.Gte(v)) }
+func (q Query) GrantIDLt(v string) Query                  { return q.Where(GrantID.Lt(v)) }
+func (q Query) GrantIDLte(v string) Query                 { return q.Where(GrantID.Lte(v)) }
+func (q Query) GrantIDEqLower(v string) Query             { return q.Where(GrantID.EqLower(v)) }
+func (q Query) GrantIDLike(v string) Query                { return q.Where(GrantID.Like(v)) }
+func (q Query) GrantIDILike(v string) Query               { return q.Where(GrantID.ILike(v)) }
+func (q Query) GrantIDIn(v ...string) Query               { return q.Where(GrantID.In(v...)) }
+func (q Query) GrantIDNotIn(v ...string) Query            { return q.Where(GrantID.NotIn(v...)) }
+func (q Query) GrantIDHasPrefix(v string) Query           { return q.Where(GrantID.HasPrefix(v)) }
+func (q Query) GrantIDHasSuffix(v string) Query           { return q.Where(GrantID.HasSuffix(v)) }
+func (q Query) GrantIDContains(v string) Query            { return q.Where(GrantID.Contains(v)) }
+func (q Query) StartedAtEq(v time.Time) Query             { return q.Where(StartedAt.Eq(v)) }
+func (q Query) StartedAtNotEq(v time.Time) Query          { return q.Where(StartedAt.NotEq(v)) }
+func (q Query) StartedAtGt(v time.Time) Query             { return q.Where(StartedAt.Gt(v)) }
+func (q Query) StartedAtGte(v time.Time) Query            { return q.Where(StartedAt.Gte(v)) }
+func (q Query) StartedAtLt(v time.Time) Query             { return q.Where(StartedAt.Lt(v)) }
+func (q Query) StartedAtLte(v time.Time) Query            { return q.Where(StartedAt.Lte(v)) }
+func (q Query) FinishedAtEq(v time.Time) Query            { return q.Where(FinishedAt.Eq(v)) }
+func (q Query) FinishedAtNotEq(v time.Time) Query         { return q.Where(FinishedAt.NotEq(v)) }
+func (q Query) FinishedAtGt(v time.Time) Query            { return q.Where(FinishedAt.Gt(v)) }
+func (q Query) FinishedAtGte(v time.Time) Query           { return q.Where(FinishedAt.Gte(v)) }
+func (q Query) FinishedAtLt(v time.Time) Query            { return q.Where(FinishedAt.Lt(v)) }
+func (q Query) FinishedAtLte(v time.Time) Query           { return q.Where(FinishedAt.Lte(v)) }
+func (q Query) FinishedAtIsNull() Query                   { return q.Where(FinishedAt.IsNull()) }
+func (q Query) FinishedAtIsNotNull() Query                { return q.Where(FinishedAt.IsNotNull()) }
+func (q Query) ReportedAtEq(v time.Time) Query            { return q.Where(ReportedAt.Eq(v)) }
+func (q Query) ReportedAtNotEq(v time.Time) Query         { return q.Where(ReportedAt.NotEq(v)) }
+func (q Query) ReportedAtGt(v time.Time) Query            { return q.Where(ReportedAt.Gt(v)) }
+func (q Query) ReportedAtGte(v time.Time) Query           { return q.Where(ReportedAt.Gte(v)) }
+func (q Query) ReportedAtLt(v time.Time) Query            { return q.Where(ReportedAt.Lt(v)) }
+func (q Query) ReportedAtLte(v time.Time) Query           { return q.Where(ReportedAt.Lte(v)) }
+func (q Query) KindEq(v string) Query                     { return q.Where(Kind.Eq(v)) }
+func (q Query) KindNotEq(v string) Query                  { return q.Where(Kind.NotEq(v)) }
+func (q Query) KindGt(v string) Query                     { return q.Where(Kind.Gt(v)) }
+func (q Query) KindGte(v string) Query                    { return q.Where(Kind.Gte(v)) }
+func (q Query) KindLt(v string) Query                     { return q.Where(Kind.Lt(v)) }
+func (q Query) KindLte(v string) Query                    { return q.Where(Kind.Lte(v)) }
+func (q Query) KindEqLower(v string) Query                { return q.Where(Kind.EqLower(v)) }
+func (q Query) KindLike(v string) Query                   { return q.Where(Kind.Like(v)) }
+func (q Query) KindILike(v string) Query                  { return q.Where(Kind.ILike(v)) }
+func (q Query) KindIn(v ...string) Query                  { return q.Where(Kind.In(v...)) }
+func (q Query) KindNotIn(v ...string) Query               { return q.Where(Kind.NotIn(v...)) }
+func (q Query) KindHasPrefix(v string) Query              { return q.Where(Kind.HasPrefix(v)) }
+func (q Query) KindHasSuffix(v string) Query              { return q.Where(Kind.HasSuffix(v)) }
+func (q Query) KindContains(v string) Query               { return q.Where(Kind.Contains(v)) }
+func (q Query) FormatEq(v string) Query                   { return q.Where(Format.Eq(v)) }
+func (q Query) FormatNotEq(v string) Query                { return q.Where(Format.NotEq(v)) }
+func (q Query) FormatGt(v string) Query                   { return q.Where(Format.Gt(v)) }
+func (q Query) FormatGte(v string) Query                  { return q.Where(Format.Gte(v)) }
+func (q Query) FormatLt(v string) Query                   { return q.Where(Format.Lt(v)) }
+func (q Query) FormatLte(v string) Query                  { return q.Where(Format.Lte(v)) }
+func (q Query) FormatEqLower(v string) Query              { return q.Where(Format.EqLower(v)) }
+func (q Query) FormatLike(v string) Query                 { return q.Where(Format.Like(v)) }
+func (q Query) FormatILike(v string) Query                { return q.Where(Format.ILike(v)) }
+func (q Query) FormatIn(v ...string) Query                { return q.Where(Format.In(v...)) }
+func (q Query) FormatNotIn(v ...string) Query             { return q.Where(Format.NotIn(v...)) }
+func (q Query) FormatHasPrefix(v string) Query            { return q.Where(Format.HasPrefix(v)) }
+func (q Query) FormatHasSuffix(v string) Query            { return q.Where(Format.HasSuffix(v)) }
+func (q Query) FormatContains(v string) Query             { return q.Where(Format.Contains(v)) }
+func (q Query) BaseIDEq(v [16]byte) Query                 { return q.Where(BaseID.Eq(v)) }
+func (q Query) BaseIDNotEq(v [16]byte) Query              { return q.Where(BaseID.NotEq(v)) }
+func (q Query) BaseIDIn(v ...[16]byte) Query              { return q.Where(BaseID.In(v...)) }
+func (q Query) BaseIDNotIn(v ...[16]byte) Query           { return q.Where(BaseID.NotIn(v...)) }
+func (q Query) BaseIDIsNull() Query                       { return q.Where(BaseID.IsNull()) }
+func (q Query) BaseIDIsNotNull() Query                    { return q.Where(BaseID.IsNotNull()) }
+func (q Query) ChainIDEq(v [16]byte) Query                { return q.Where(ChainID.Eq(v)) }
+func (q Query) ChainIDNotEq(v [16]byte) Query             { return q.Where(ChainID.NotEq(v)) }
+func (q Query) ChainIDIn(v ...[16]byte) Query             { return q.Where(ChainID.In(v...)) }
+func (q Query) ChainIDNotIn(v ...[16]byte) Query          { return q.Where(ChainID.NotIn(v...)) }
+func (q Query) ChainIDIsNull() Query                      { return q.Where(ChainID.IsNull()) }
+func (q Query) ChainIDIsNotNull() Query                   { return q.Where(ChainID.IsNotNull()) }
+func (q Query) NoteEq(v string) Query                     { return q.Where(Note.Eq(v)) }
+func (q Query) NoteNotEq(v string) Query                  { return q.Where(Note.NotEq(v)) }
+func (q Query) NoteGt(v string) Query                     { return q.Where(Note.Gt(v)) }
+func (q Query) NoteGte(v string) Query                    { return q.Where(Note.Gte(v)) }
+func (q Query) NoteLt(v string) Query                     { return q.Where(Note.Lt(v)) }
+func (q Query) NoteLte(v string) Query                    { return q.Where(Note.Lte(v)) }
+func (q Query) NoteEqLower(v string) Query                { return q.Where(Note.EqLower(v)) }
+func (q Query) NoteLike(v string) Query                   { return q.Where(Note.Like(v)) }
+func (q Query) NoteILike(v string) Query                  { return q.Where(Note.ILike(v)) }
+func (q Query) NoteIn(v ...string) Query                  { return q.Where(Note.In(v...)) }
+func (q Query) NoteNotIn(v ...string) Query               { return q.Where(Note.NotIn(v...)) }
+func (q Query) NoteHasPrefix(v string) Query              { return q.Where(Note.HasPrefix(v)) }
+func (q Query) NoteHasSuffix(v string) Query              { return q.Where(Note.HasSuffix(v)) }
+func (q Query) NoteContains(v string) Query               { return q.Where(Note.Contains(v)) }
+func (q Query) TargetIDEq(v [16]byte) Query               { return q.Where(TargetID.Eq(v)) }
+func (q Query) TargetIDNotEq(v [16]byte) Query            { return q.Where(TargetID.NotEq(v)) }
+func (q Query) TargetIDIn(v ...[16]byte) Query            { return q.Where(TargetID.In(v...)) }
+func (q Query) TargetIDNotIn(v ...[16]byte) Query         { return q.Where(TargetID.NotIn(v...)) }
+func (q Query) TargetIDIsNull() Query                     { return q.Where(TargetID.IsNull()) }
+func (q Query) TargetIDIsNotNull() Query                  { return q.Where(TargetID.IsNotNull()) }
+func (q Query) SelectionContains(v runtime.JSON) Query    { return q.Where(Selection.Contains(v)) }
+func (q Query) SelectionContainedBy(v runtime.JSON) Query { return q.Where(Selection.ContainedBy(v)) }
+func (q Query) SelectionHasAnyKey(v ...string) Query      { return q.Where(Selection.HasAnyKey(v...)) }
+func (q Query) SelectionHasAllKeys(v ...string) Query     { return q.Where(Selection.HasAllKeys(v...)) }
+func (q Query) SelectionTextLikeAny(v ...string) Query    { return q.Where(Selection.TextLikeAny(v...)) }
+func (q Query) SelectionIsNull() Query                    { return q.Where(Selection.IsNull()) }
+func (q Query) SelectionIsNotNull() Query                 { return q.Where(Selection.IsNotNull()) }
+func (q Query) SelectionIsEmpty() Query                   { return q.Where(Selection.IsEmpty()) }
+func (q Query) KeepListContains(v runtime.JSON) Query     { return q.Where(KeepList.Contains(v)) }
+func (q Query) KeepListContainedBy(v runtime.JSON) Query  { return q.Where(KeepList.ContainedBy(v)) }
+func (q Query) KeepListHasAnyKey(v ...string) Query       { return q.Where(KeepList.HasAnyKey(v...)) }
+func (q Query) KeepListHasAllKeys(v ...string) Query      { return q.Where(KeepList.HasAllKeys(v...)) }
+func (q Query) KeepListTextLikeAny(v ...string) Query     { return q.Where(KeepList.TextLikeAny(v...)) }
+func (q Query) KeepListIsNull() Query                     { return q.Where(KeepList.IsNull()) }
+func (q Query) KeepListIsNotNull() Query                  { return q.Where(KeepList.IsNotNull()) }
+func (q Query) KeepListIsEmpty() Query                    { return q.Where(KeepList.IsEmpty()) }
 
-const selectPrefix = `SELECT "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note" FROM "database_backups"`
+const selectPrefix = `SELECT "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list" FROM "database_backups"`
 const countPrefix = `SELECT count(*) FROM "database_backups"`
 const existsPrefix = `SELECT 1 FROM "database_backups"`
 const existsSuffix = ` LIMIT 1`
@@ -1035,6 +1101,9 @@ var orderTable = [nCols][4]string{
 	{"\"base_id\"", "\"base_id\" DESC", "\"base_id\" ASC NULLS FIRST", "\"base_id\" DESC NULLS LAST"},
 	{"\"chain_id\"", "\"chain_id\" DESC", "\"chain_id\" ASC NULLS FIRST", "\"chain_id\" DESC NULLS LAST"},
 	{"\"note\"", "\"note\" DESC", "\"note\" ASC NULLS FIRST", "\"note\" DESC NULLS LAST"},
+	{"\"target_id\"", "\"target_id\" DESC", "\"target_id\" ASC NULLS FIRST", "\"target_id\" DESC NULLS LAST"},
+	{"\"selection\"", "\"selection\" DESC", "\"selection\" ASC NULLS FIRST", "\"selection\" DESC NULLS LAST"},
+	{"\"keep_list\"", "\"keep_list\" DESC", "\"keep_list\" ASC NULLS FIRST", "\"keep_list\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1069,6 +1138,9 @@ var identTable = [nCols]string{
 	"\"base_id\"",
 	"\"chain_id\"",
 	"\"note\"",
+	"\"target_id\"",
+	"\"selection\"",
+	"\"keep_list\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1091,7 +1163,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [29][34]runtime.Frag{
+var fragTable = [32][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1468,6 +1540,34 @@ var fragTable = [29][34]runtime.Frag{
 		runtime.OpTextHasSuffix: {A: "\"note\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
 		runtime.OpTextContains:  {A: "\"note\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
 	},
+	{ // target_id
+		runtime.OpEq:        {A: "\"target_id\" = $"},
+		runtime.OpNotEq:     {A: "\"target_id\" <> $"},
+		runtime.OpIn:        {A: "\"target_id\" = ANY($", B: ")"},
+		runtime.OpNotIn:     {A: "\"target_id\" <> ALL($", B: ")"},
+		runtime.OpIsNull:    {A: "\"target_id\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"target_id\" IS NOT NULL"},
+	},
+	{ // selection
+		runtime.OpJSONContains:    {A: "\"selection\" @> $"},
+		runtime.OpJSONContainedBy: {A: "\"selection\" <@ $"},
+		runtime.OpHasAnyKey:       {A: "\"selection\" ?| $"},
+		runtime.OpHasAllKeys:      {A: "\"selection\" ?& $"},
+		runtime.OpJSONTextLikeAny: {A: "COALESCE(\"selection\"::text, '') LIKE ANY($", B: ")"},
+		runtime.OpIsNull:          {A: "\"selection\" IS NULL"},
+		runtime.OpIsNotNull:       {A: "\"selection\" IS NOT NULL"},
+		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"selection\"::text, '') IN ('', 'null', '[]', '{}')"},
+	},
+	{ // keep_list
+		runtime.OpJSONContains:    {A: "\"keep_list\" @> $"},
+		runtime.OpJSONContainedBy: {A: "\"keep_list\" <@ $"},
+		runtime.OpHasAnyKey:       {A: "\"keep_list\" ?| $"},
+		runtime.OpHasAllKeys:      {A: "\"keep_list\" ?& $"},
+		runtime.OpJSONTextLikeAny: {A: "COALESCE(\"keep_list\"::text, '') LIKE ANY($", B: ")"},
+		runtime.OpIsNull:          {A: "\"keep_list\" IS NULL"},
+		runtime.OpIsNotNull:       {A: "\"keep_list\" IS NOT NULL"},
+		runtime.OpJSONIsEmpty:     {A: "COALESCE(\"keep_list\"::text, '') IN ('', 'null', '[]', '{}')"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1549,7 +1649,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\" FROM \"database_backups\""
+	distinctTail = ") \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\" FROM \"database_backups\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1765,6 +1865,12 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	}
 	r.ChainID = runtime.Nullable(rv[27], runtime.UUID)
 	r.Note = sl.Str(rv[28])
+	if b := rv[29]; b != nil && len(b) != 16 {
+		return runtime.ShapeErr("target_id", "uuid", 16, b)
+	}
+	r.TargetID = runtime.Nullable(rv[29], runtime.UUID)
+	r.Selection = runtime.NullJSON(rv[30], sl)
+	r.KeepList = runtime.NullJSON(rv[31], sl)
 	return nil
 }
 
@@ -1775,6 +1881,7 @@ type binder struct {
 	raws   [4][16]byte
 	tims   [4]time.Time
 	bools  [4]bool
+	jsns   [2]runtime.JSON
 	anyRaw [3][][16]byte
 	anyStr [3][]string
 	anyI64 [3][]int64
@@ -1805,7 +1912,7 @@ func putBinder(b *binder) {
 // own copies. Count and Exists stop here: they have no LIMIT or OFFSET.
 func (q Query) bindPreds(b *binder) []any {
 	v := b.vals[:0]
-	var ns, nn, nr, ntm, nbo, nar, nas, nai64 uint8
+	var ns, nn, nr, ntm, nbo, njs, nar, nas, nai64 uint8
 	for i := uint8(0); i < q.nt; i++ {
 		t := q.toks[i]
 		// A predicate's value or a keyset cursor's: both use the arenas.
@@ -1817,9 +1924,9 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 0, 1, 26, 27:
+			case 0, 1, 26, 27, 29:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28:
+			case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 30, 31:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 11:
 				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
@@ -1827,7 +1934,7 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		}
 		switch t.Col() {
-		case 0, 1, 26, 27:
+		case 0, 1, 26, 27, 29:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
 		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
@@ -1837,6 +1944,8 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		case 21, 22, 23:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
+		case 30, 31:
+			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
 		}
 	}
 	b.vals = v
@@ -2044,7 +2153,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_backups" ("id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29) RETURNING "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note"`
+const insertSQL = `INSERT INTO "database_backups" ("id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32) RETURNING "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list"`
 
 const updatePrefix = `UPDATE "database_backups" SET `
 const deletePrefix = `DELETE FROM "database_backups"`
@@ -2080,9 +2189,12 @@ const (
 	dBaseID        uint64 = 1 << 25
 	dChainID       uint64 = 1 << 26
 	dNote          uint64 = 1 << 27
+	dTargetID      uint64 = 1 << 28
+	dSelection     uint64 = 1 << 29
+	dKeepList      uint64 = 1 << 30
 )
 
-const nUpdatable = 28
+const nUpdatable = 31
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2114,6 +2226,9 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"base_id\" = $", B: ""},        // base_id
 	{A: "\"chain_id\" = $", B: ""},       // chain_id
 	{A: "\"note\" = $", B: ""},           // note
+	{A: "\"target_id\" = $", B: ""},      // target_id
+	{A: "\"selection\" = $", B: ""},      // selection
+	{A: "\"keep_list\" = $", B: ""},      // keep_list
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2148,6 +2263,9 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                      // base_id has no server-side form
 	{},                                      // chain_id has no server-side form
 	{},                                      // note has no server-side form
+	{},                                      // target_id has no server-side form
+	{},                                      // selection has no server-side form
+	{},                                      // keep_list has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2184,6 +2302,9 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{},                                      // base_id cannot be added to
 	{},                                      // chain_id cannot be added to
 	{},                                      // note cannot be added to
+	{},                                      // target_id cannot be added to
+	{},                                      // selection cannot be added to
+	{},                                      // keep_list cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2224,9 +2345,12 @@ const (
 	iBaseID        uint64 = 1 << 26
 	iChainID       uint64 = 1 << 27
 	iNote          uint64 = 1 << 28
+	iTargetID      uint64 = 1 << 29
+	iSelection     uint64 = 1 << 30
+	iKeepList      uint64 = 1 << 31
 )
 
-const nInsertable = 29
+const nInsertable = 32
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2259,6 +2383,9 @@ var insCols = [nInsertable]string{
 	"\"base_id\"",
 	"\"chain_id\"",
 	"\"note\"",
+	"\"target_id\"",
+	"\"selection\"",
+	"\"keep_list\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2267,7 +2394,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_backups\""
-const insReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\""
+const insReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2286,7 +2413,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\""
+const updReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2566,6 +2693,48 @@ func (m *Mut) SetNote(v string) {
 	m.expr &^= dNote
 }
 
+func (m *Mut) SetTargetID(v [16]byte) {
+	m.row.TargetID = runtime.Null[[16]byte]{V: v, Valid: true}
+	m.dirty |= dTargetID
+	m.expr &^= dTargetID
+}
+
+// SetTargetIDNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetTargetIDNull() {
+	m.row.TargetID = runtime.Null[[16]byte]{}
+	m.dirty |= dTargetID
+	m.expr &^= dTargetID
+}
+
+func (m *Mut) SetSelection(v runtime.JSON) {
+	m.row.Selection = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	m.dirty |= dSelection
+	m.expr &^= dSelection
+}
+
+// SetSelectionNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetSelectionNull() {
+	m.row.Selection = runtime.Null[runtime.JSON]{}
+	m.dirty |= dSelection
+	m.expr &^= dSelection
+}
+
+func (m *Mut) SetKeepList(v runtime.JSON) {
+	m.row.KeepList = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	m.dirty |= dKeepList
+	m.expr &^= dKeepList
+}
+
+// SetKeepListNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetKeepListNull() {
+	m.row.KeepList = runtime.Null[runtime.JSON]{}
+	m.dirty |= dKeepList
+	m.expr &^= dKeepList
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2655,6 +2824,12 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.ChainID.Arg())
 		case 28:
 			args = append(args, n.row.Note)
+		case 29:
+			args = append(args, n.row.TargetID.Arg())
+		case 30:
+			args = append(args, n.row.Selection.Arg())
+		case 31:
+			args = append(args, n.row.KeepList.Arg())
 		}
 	}
 	return args
@@ -2836,6 +3011,42 @@ func (n *Ins) SetNote(v string) {
 	n.set |= iNote
 }
 
+func (n *Ins) SetTargetID(v [16]byte) {
+	n.row.TargetID = runtime.Null[[16]byte]{V: v, Valid: true}
+	n.set |= iTargetID
+}
+
+// SetTargetIDNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetTargetIDNull() {
+	n.row.TargetID = runtime.Null[[16]byte]{}
+	n.set |= iTargetID
+}
+
+func (n *Ins) SetSelection(v runtime.JSON) {
+	n.row.Selection = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	n.set |= iSelection
+}
+
+// SetSelectionNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetSelectionNull() {
+	n.row.Selection = runtime.Null[runtime.JSON]{}
+	n.set |= iSelection
+}
+
+func (n *Ins) SetKeepList(v runtime.JSON) {
+	n.row.KeepList = runtime.Null[runtime.JSON]{V: v, Valid: true}
+	n.set |= iKeepList
+}
+
+// SetKeepListNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetKeepListNull() {
+	n.row.KeepList = runtime.Null[runtime.JSON]{}
+	n.set |= iKeepList
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2872,7 +3083,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 28)
+	set := make([]string, 0, 31)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2885,13 +3096,13 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [2][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28},
-	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
+	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 }
 
 var assignNames = [2][]string{
-	{"database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note"},
-	{"started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note"},
+	{"database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list"},
+	{"started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2978,6 +3189,9 @@ var assignFor = map[string]string{
 	"base_id":        "\"base_id\" = EXCLUDED.\"base_id\"",
 	"chain_id":       "\"chain_id\" = EXCLUDED.\"chain_id\"",
 	"note":           "\"note\" = EXCLUDED.\"note\"",
+	"target_id":      "\"target_id\" = EXCLUDED.\"target_id\"",
+	"selection":      "\"selection\" = EXCLUDED.\"selection\"",
+	"keep_list":      "\"keep_list\" = EXCLUDED.\"keep_list\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3065,7 +3279,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x1fffffff}
+		n := Ins{row: *r, set: 0xffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3078,7 +3292,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 29)
+	args := make([]any, 0, 32)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.StartedBy)
@@ -3108,6 +3322,9 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.BaseID.Arg())
 	args = append(args, r.ChainID.Arg())
 	args = append(args, r.Note)
+	args = append(args, r.TargetID.Arg())
+	args = append(args, r.Selection.Arg())
+	args = append(args, r.KeepList.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3163,13 +3380,16 @@ var copyCols = []string{
 	"base_id",
 	"chain_id",
 	"note",
+	"target_id",
+	"selection",
+	"keep_list",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [29]any
+	buf  [32]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3210,6 +3430,9 @@ func (s *rowSource) Values() []any {
 	s.buf[26] = r.BaseID.Ptr()
 	s.buf[27] = r.ChainID.Ptr()
 	s.buf[28] = &r.Note
+	s.buf[29] = r.TargetID.Ptr()
+	s.buf[30] = r.Selection.Ptr()
+	s.buf[31] = r.KeepList.Ptr()
 	return s.buf[:]
 }
 
@@ -3230,7 +3453,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 29)
+	args := make([]any, 0, 32)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.StartedBy)
@@ -3260,6 +3483,9 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.BaseID.Arg())
 	args = append(args, r.ChainID.Arg())
 	args = append(args, r.Note)
+	args = append(args, r.TargetID.Arg())
+	args = append(args, r.Selection.Arg())
+	args = append(args, r.KeepList.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3555,6 +3781,12 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.ChainID.Arg())
 		case 27:
 			args = append(args, m.row.Note)
+		case 28:
+			args = append(args, m.row.TargetID.Arg())
+		case 29:
+			args = append(args, m.row.Selection.Arg())
+		case 30:
+			args = append(args, m.row.KeepList.Arg())
 		}
 	}
 	return args

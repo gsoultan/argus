@@ -556,8 +556,22 @@ Postgres's own local socket.
   connections only until it is restarted on the new one.
 
 - **Backups** (DBA) takes encrypted backups on a schedule or by hand, keeps
-  them on the server, in control-plane storage or both, and restores any of
-  them into a new database or over the old one (approved first). There are
+  them on the server, in control-plane storage or a backup destination (or
+  on the server and off it), and restores any of them into a new database or
+  over the old one (approved first). Backup destinations (Settings, admins)
+  are any S3-compatible bucket (Amazon S3, Cloudflare R2, MinIO, Synology)
+  or an SMB share (Windows, Samba, a Synology or QNAP shared folder, with
+  signing required). The control plane does the upload, so a destination's
+  key or password never reaches a database server; it is sealed at rest and
+  never shown again. Saving one writes, reads back and deletes a test file.
+  A destination that holds backups cannot be moved or deleted. A Postgres
+  full can hold only some of the database: whole schemas, tables (with their
+  data, indexes, constraints, triggers, partitions and the sequences they
+  own) and functions, picked from what the agent lists. A function a picked
+  table needs comes along; a foreign key to a table left out is dropped and
+  the backup says so. Such a backup restores into a new database only, is
+  not test-restored, and a schedule can take one when it runs fulls only.
+  There are
   three types. A *full* saves everything. A *differential* saves what changed
   since the last full. An *incremental* saves what changed since the backup
   before it. Every backup is a moment you can go back to: pick it and Argus
