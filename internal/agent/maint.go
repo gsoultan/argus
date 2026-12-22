@@ -62,6 +62,14 @@ type maintSize struct {
 	Options []string `json:"options,omitempty"`
 	// Owner is, for pg.as_owner, the role the statement will run as.
 	Owner string `json:"owner,omitempty"`
+	// HandedFrom is, for a hand-over, who owns the object now.
+	HandedFrom string `json:"handedFrom,omitempty"`
+}
+
+// maintIsHandOver says a pg.as_owner run gives its object to another role.
+func maintIsHandOver(g tunnel.GrantMaint) bool {
+	s, err := tunnel.ParseOwnerStatement(g.Options[tunnel.MaintOwnerSQL])
+	return err == nil && s.HandOver()
 }
 
 // maint runs the grant's one statement and reports how it went.
@@ -76,8 +84,11 @@ func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 		r.Maint = &res
 		return r
 	}
+	// A database reached through a proxy is maintained on Postgres itself:
+	// the entry names it, or this server's PgBouncer sends it there.
+	socket, port, dbname, remote := j.maintWhere()
 	req := func(op string) PGAdminRequest {
-		return PGAdminRequest{Op: op, Database: j.b.Name, Socket: j.socket(), Port: j.b.Port,
+		return PGAdminRequest{Op: op, Database: dbname, Socket: socket, Port: port,
 			AdminUser: j.b.AdminUser, Maint: &g}
 	}
 	helper := func(op string, keep []string, into any) error {
@@ -106,6 +117,11 @@ func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 		return out(j.fail("checking", err))
 	}
 	res.BytesBefore = before.Bytes
+	if remote {
+		// Its data directory is on the other server's disk, which this
+		// one cannot measure; Postgres says so itself if it runs out.
+		before.DataDir = ""
+	}
 	if g.Kind == tunnel.MaintPGAutovacuum {
 		res.Before = maintBefore(before.Options, g.Options)
 	}
@@ -139,7 +155,7 @@ func (j *backupJob) maint(ctx context.Context) tunnel.BackupResult {
 	defer stopRun()
 	done := make(chan PGAdminResult, 1)
 	go func() { done <- j.cfg.Admin(runCtx, req("maint-run")) }()
-	res.RanAs = before.Owner
+	res.RanAs, res.HandedFrom = before.Owner, before.HandedFrom
 
 	tick := time.NewTicker(maintSample)
 	defer tick.Stop()
@@ -186,7 +202,14 @@ wait:
 		return out(tunnel.BackupResult{Stage: "cancelled", Error: "cancelled", ServerVersion: strconv.Itoa(before.VersionNum)})
 	}
 	if g.Kind == tunnel.MaintPGAsOwner && len(ran.Data) > 0 {
-		_ = json.Unmarshal(ran.Data, &res.RanAs)
+		if maintIsHandOver(g) {
+			var h handOver
+			if json.Unmarshal(ran.Data, &h) == nil {
+				res.RanAs, res.HandedFrom = h.RanAs, h.HandedFrom
+			}
+		} else {
+			_ = json.Unmarshal(ran.Data, &res.RanAs)
+		}
 	}
 	if !ran.OK {
 		return out(j.fail("running", errors.New(maintError(g.Kind, ran.Error))))
@@ -199,6 +222,23 @@ wait:
 		res.BytesAfter = after.Bytes
 	}
 	return out(tunnel.BackupResult{OK: true, ServerVersion: strconv.Itoa(before.VersionNum)})
+}
+
+// maintWhere is the Postgres a run goes to. Never the proxy: a statement
+// that must run outside a transaction, or as another role, or as the admin
+// account, cannot run through a pool, so a run always goes to Postgres
+// itself. An entry names it, but one that kept this server's default socket
+// while no Postgres runs here goes where this server's PgBouncer sends the
+// database, as a session does (pgremote.go sentOn). remote says it is on
+// another server.
+func (j *backupJob) maintWhere() (socket string, port int, dbname string, remote bool) {
+	db := tunnel.GrantDB{Name: j.b.Name, Host: j.b.Host, Port: j.b.Port}
+	if t, ok := (pgLocator{root: j.cfg.PGRoot}).sentOn(db); ok {
+		j.log.Info("maintenance: no Postgres on this server, running on the one its PgBouncer sends to",
+			"database", db.Name, "postgres", net2(t.Host, t.Port))
+		return t.Host, t.Port, t.DBName, true
+	}
+	return socketDir(db), db.Port, db.Name, !tunnel.LocalPGHost(db.Host)
 }
 
 // maintProgress keeps the latest sample for the next progress frame.
@@ -286,6 +326,16 @@ func pgMaintOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 	case "maint-size":
 		data, err = maintSizeOf(ctx, conn, g)
 	case "maint-run":
+		if g.Kind == tunnel.MaintPGAsOwner && maintIsHandOver(g) {
+			stmt, _ := tunnel.MaintText(g.Kind, g.Target, g.Options)
+			var h handOver
+			h, err = maintHandOver(ctx, conn, g, stmt)
+			if h.RanAs != "" {
+				b, _ := json.Marshal(h)
+				return PGAdminResult{OK: err == nil, Error: errText(err), Version: version, Data: b}
+			}
+			break
+		}
 		if g.Kind == tunnel.MaintPGAsOwner {
 			stmt, _ := tunnel.MaintText(g.Kind, g.Target, g.Options)
 			var owner string
@@ -447,6 +497,12 @@ func maintSizeOf(ctx context.Context, conn *caduceus.Conn, g tunnel.GrantMaint) 
 	if g.Kind == tunnel.MaintPGAsOwner {
 		// Nothing to measure; who it will run as, and whether Argus will
 		// act as them, is checked before anything runs.
+		if maintIsHandOver(g) {
+			var h handOver
+			h, err = handOverCheck(ctx, conn, g)
+			s.Owner, s.HandedFrom = h.RanAs, h.HandedFrom
+			return s, err
+		}
 		s.Owner, err = maintOwner(ctx, conn, t)
 		return s, err
 	}

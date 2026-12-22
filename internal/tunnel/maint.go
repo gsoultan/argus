@@ -488,6 +488,10 @@ type MaintResult struct {
 	// Paused says a resumable SQL Server rebuild was paused rather than
 	// stopped: what it built is kept, and ms.resume carries on from there.
 	Paused bool `json:"paused,omitempty"`
-	// RanAs is, for pg.as_owner, the owner the statement ran as.
+	// RanAs is, for pg.as_owner, the owner the statement ran as; for a
+	// hand-over (ALTER … OWNER TO), the admin account that ran Argus's own
+	// text.
 	RanAs string `json:"ranAs,omitempty"`
+	// HandedFrom is, for a hand-over, who owned the object before.
+	HandedFrom string `json:"handedFrom,omitempty"`
 }

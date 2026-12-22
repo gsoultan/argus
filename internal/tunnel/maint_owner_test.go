@@ -13,7 +13,11 @@ func TestParseOwnerStatement(t *testing.T) {
 		{"ALTER TABLE orders ADD COLUMN note text", OwnerStatement{Object: OwnerOfRelation, Name: "orders", What: "ALTER TABLE"}},
 		{"alter table if exists only app.orders alter column id set not null;", OwnerStatement{Object: OwnerOfRelation, Schema: "app", Name: "orders", What: "ALTER TABLE"}},
 		{`ALTER TABLE "App"."Order Lines" RENAME TO lines`, OwnerStatement{Object: OwnerOfRelation, Schema: "App", Name: "Order Lines", What: "ALTER TABLE"}},
-		{"ALTER MATERIALIZED VIEW public.totals OWNER TO app", OwnerStatement{Object: OwnerOfRelation, Schema: "public", Name: "totals", What: "ALTER MATERIALIZED VIEW"}},
+		{"ALTER MATERIALIZED VIEW public.totals OWNER TO app", OwnerStatement{Object: OwnerOfRelation, Schema: "public", Name: "totals", What: "ALTER MATERIALIZED VIEW", NewOwner: "app"}},
+		{`alter table only app.orders owner to "App Owner";`, OwnerStatement{Object: OwnerOfRelation, Schema: "app", Name: "orders", What: "ALTER TABLE", NewOwner: "App Owner"}},
+		{"ALTER SCHEMA app OWNER TO shop", OwnerStatement{Object: OwnerOfSchema, Name: "app", What: "ALTER SCHEMA", NewOwner: "shop"}},
+		{"ALTER TABLE orders RENAME owner TO owner_id", OwnerStatement{Object: OwnerOfRelation, Name: "orders", What: "ALTER TABLE"}},
+		{"ALTER TABLE orders RENAME COLUMN owner TO owner_id", OwnerStatement{Object: OwnerOfRelation, Name: "orders", What: "ALTER TABLE"}},
 		{"ALTER SEQUENCE orders_id_seq RESTART WITH 1000", OwnerStatement{Object: OwnerOfRelation, Name: "orders_id_seq", What: "ALTER SEQUENCE"}},
 		{"ALTER INDEX app.orders_pkey SET (fillfactor = 80)", OwnerStatement{Object: OwnerOfRelation, Schema: "app", Name: "orders_pkey", What: "ALTER INDEX"}},
 		{"ALTER SCHEMA app RENAME TO shop", OwnerStatement{Object: OwnerOfSchema, Name: "app", What: "ALTER SCHEMA"}},
@@ -59,6 +63,10 @@ func TestParseOwnerStatement(t *testing.T) {
 		{"SET ROLE postgres", "Argus runs ALTER TABLE"},
 		{"ALTER SYSTEM SET work_mem = '1GB'", "Argus runs ALTER TABLE"},
 		{"ALTER FUNCTION f() OWNER TO app", "Argus runs ALTER TABLE"},
+		{"ALTER TABLE orders OWNER TO CURRENT_USER", "name the role"},
+		{"ALTER TABLE orders OWNER TO app, ADD x int", "statement of its own"},
+		{"ALTER TABLE orders ADD x int, OWNER TO app", "statement of its own"},
+		{"ALTER TABLE orders OWNER TO a.b", "more parts"},
 		{"ALTER TABLE ALL IN TABLESPACE a SET TABLESPACE b", "ALL is not an object"},
 		{"ALTER ROLE app PASSWORD 'x'", "Roles & access"},
 		{"ALTER ROLE app SUPERUSER", "Roles & access"},
@@ -143,5 +151,31 @@ func TestOwnerRunText(t *testing.T) {
 	}
 	if _, err := MaintText(MaintPGVacuum, MaintTarget{Object: OwnerOfRole, Role: "app"}, nil); err == nil {
 		t.Error("another kind took an owner's target")
+	}
+}
+
+// A hand-over runs Argus's own text, built from the names it read, with the
+// schema the name was looked for in written out: what the approver reads is
+// what runs, and nothing typed beyond the names reaches it.
+func TestOwnerHandOverText(t *testing.T) {
+	cases := []struct{ sql, schema, want string }{
+		{"alter table only orders owner to app;", "public", `ALTER TABLE "public".orders OWNER TO app`},
+		{`ALTER TABLE IF EXISTS "Shop"."Order Lines" OWNER TO "App Owner"`, "public", `ALTER TABLE "Shop"."Order Lines" OWNER TO "App Owner"`},
+		{"ALTER SEQUENCE orders_id_seq OWNER TO app", "shop", "ALTER SEQUENCE shop.orders_id_seq OWNER TO app"},
+		{"ALTER VIEW totals OWNER TO \"user\"", "shop", `ALTER VIEW shop.totals OWNER TO "user"`},
+		{"ALTER SCHEMA shop OWNER TO app", "public", "ALTER SCHEMA shop OWNER TO app"},
+	}
+	for _, c := range cases {
+		s, err := ParseOwnerStatement(c.sql)
+		if err != nil {
+			t.Fatalf("%q: %v", c.sql, err)
+		}
+		if !s.HandOver() {
+			t.Fatalf("%q is not read as a hand-over", c.sql)
+		}
+		got, err := MaintText(MaintPGAsOwner, s.OwnerTarget(c.schema), map[string]string{MaintOwnerSQL: c.sql})
+		if err != nil || got != c.want {
+			t.Errorf("%q: %q, %v; want %q", c.sql, got, err, c.want)
+		}
 	}
 }

@@ -164,6 +164,9 @@ func hasEveryone(lines []string) bool {
 	return false
 }
 
+// localPG says Postgres itself is on this server, which is what the admin
+// helpers need: they sign in to Postgres directly, as the postgres account,
+// whether or not the person's own session goes through a pool here.
 func (s *pgSession) localPG() bool {
 	return strings.HasPrefix(s.db.Host, "/") || tunnel.LocalPGHost(s.db.Host)
 }
@@ -209,7 +212,7 @@ func (s *pgSession) network(ctx context.Context, req tunnel.PGRequest) error {
 	fail := func(msg string) error {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: msg})
 	}
-	if !s.localPG() || s.pooled {
+	if !s.localPG() {
 		return fail(errNotLocalPG.Error())
 	}
 	actx, cancel := context.WithTimeout(ctx, 3*time.Minute)

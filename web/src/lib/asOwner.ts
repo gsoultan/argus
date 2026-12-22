@@ -32,3 +32,14 @@ export function mayRunAsOwner(sql: string | undefined): boolean {
   }
   return true
 }
+
+const NAME = String.raw`(?:"(?:[^"]|"")+"|[\w$]+)`
+const HAND_OVER = new RegExp(String.raw`^\s*(?:materialized\s+view|foreign\s+table|table|view|sequence|index|schema)\s+(?:if\s+exists\s+)?(?:only\s+)?` +
+  `${NAME}(?:\\s*\\.\\s*${NAME})?\\s+owner\\s+to\\s+${NAME}\\s*;?\\s*$`, 'i')
+
+/** Says a statement hands its object to another role (ALTER … OWNER TO), which the offer words as changing the owner. */
+export function changesOwner(sql: string | undefined): boolean {
+  if (!sql) return false
+  const m = OWNER_VERBS.exec(sql)
+  return Boolean(m && m[1]!.toLowerCase() === 'alter' && HAND_OVER.test(sql.slice(m.index + m[0].length)))
+}

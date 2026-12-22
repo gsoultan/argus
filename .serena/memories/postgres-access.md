@@ -246,8 +246,10 @@ its library to shared_preload_libraries with ALTER SYSTEM (one literal per
 entry, keeping what the config files already list, citus first) and reloads;
 the agent restarts the postmaster's systemd unit (as for network.set) only
 when the person chose "restart now"; then the helper runs CREATE EXTENSION
-(after the restart: timescaledb/pg_cron refuse before). Local, unpooled
-Postgres only. One `admin` line, text from `PGExtensionSetupText` (names the
+(after the restart: timescaledb/pg_cron refuse before). Postgres on this
+server only (`localPG`); a session through a pool here is fine, since the
+helpers sign in to Postgres directly (network, PITR and extension setup used to
+refuse pooled sessions). One `admin` line, text from `PGExtensionSetupText` (names the
 step, not the server's list, so control plane and agent agree), recorded
 before anything runs; `pgExtensionSetupGate` asks approval of that text where
 changes wait, and an approval without RESTART does not cover one with it.

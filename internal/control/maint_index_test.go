@@ -254,3 +254,66 @@ func TestMaintAsOwnerReadsItsTargetFromTheStatement(t *testing.T) {
 		}
 	}
 }
+
+// Handing a table to another role is its own form: the approver reads
+// Argus's own statement, with the schema written out, and that it runs on
+// the admin account; the audit says whose it was and whose it is now.
+func TestMaintHandOverSaysWhoItWentFromAndTo(t *testing.T) {
+	a, s, h, admin := enrollAPI(t)
+	ctx := context.Background()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	a.Tunnels = &TunnelHub{GrantKey: key}
+	f := &maintAgent{t: t, pub: pub}
+	a.openAgent = f.open
+	approver, _ := newAccount(t, s, "approver")
+	a.UserTokens["approver-token"] = approver
+	asset, _ := enrolledAsset(t, s, h)
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_credentials SET tunnel_seen_at = now() WHERE lower(hostname) = lower($1)`, asset.Hostname); err != nil {
+		t.Fatal(err)
+	}
+	// Reached through PgBouncer: the entry's pool port changes nothing here.
+	db, err := s.CreateDatabase(ctx, Database{AssetID: asset.ID, Engine: "postgres", Host: "/var/run/postgresql",
+		Port: 5432, Name: "athena_db", Label: "production", PoolerHost: "127.0.0.1", PoolerPort: 6432}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/databases/" + db.ID + "/maintenance/runs"
+	w := do(t, h, http.MethodPost, base, "admin-token",
+		`{"kind":"pg.as_owner","target":{"schema":"shop"},"options":{"sql":"alter table orders owner to shop_owner"}}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	var run MaintRun
+	_ = json.Unmarshal(w.Body.Bytes(), &run)
+	if run.State != "waiting" || run.Statement != "ALTER TABLE shop.orders OWNER TO shop_owner" {
+		t.Fatalf("a production hand-over: %+v", run)
+	}
+	req, _, err := s.Request(ctx, *run.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req.Justification, "(run by Argus's admin account, handing shop.orders to shop_owner)") {
+		t.Fatalf("the approver reads %q", req.Justification)
+	}
+	if len(f.seen()) != 0 {
+		t.Fatalf("something ran before it was approved: %v", f.seen())
+	}
+	if w := do(t, h, http.MethodPost, "/api/v1/requests/"+*run.RequestID+"/decision", "approver-token", `{"decision":"approved"}`); w.Code != http.StatusOK {
+		t.Fatalf("decide: %d %s", w.Code, w.Body)
+	}
+	want := "Handed shop.orders from shop_app to shop_owner, run by Argus as postgres. Asked by " + admin + ", approved by " + approver + "."
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		events, err := s.AuditEvents(ctx, 50, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(events, func(ev AuditEvent) bool {
+			return ev.Action == "db.maint_done" && strings.Contains(ev.Detail, want)
+		}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the audit record of the hand-over does not say %q", want)
+		}
+	}
+}

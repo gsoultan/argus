@@ -57,10 +57,46 @@ func maintOwner(ctx context.Context, conn *caduceus.Conn, t tunnel.MaintTarget) 
 	if r == nil {
 		return "", fmt.Errorf("%s is not in this database (dropped or renamed since it was asked for?)", t)
 	}
-	role := string(r[0])
-	belongs := fmt.Sprintf("%s belongs to %s,", t, role)
+	belongs := fmt.Sprintf("%s belongs to %s,", t, string(r[0]))
 	if t.Object == tunnel.OwnerOfRole {
-		belongs = role + " is"
+		belongs = string(r[0]) + " is"
+	}
+	return ownerRefused(r, belongs, false)
+}
+
+// maintOwnerRole checks a role by name as maintOwner checks an owner.
+// belongs opens the refusal: "the role x would go to,".
+func maintOwnerRole(ctx context.Context, conn *caduceus.Conn, role, belongs string) (string, error) {
+	r, err := row(ctx, conn, ownerSQL(tunnel.OwnerOfRole), role)
+	if err != nil {
+		return "", err
+	}
+	if r == nil {
+		return "", fmt.Errorf("there is no role %s in this Postgres", role)
+	}
+	return ownerRefused(r, belongs+" "+role+", is", true)
+}
+
+// ownerRefused is the role in r (ownerSQL's row), or why Argus will not
+// act for it; giving words it for a role an object would be handed to.
+func ownerRefused(r [][]byte, belongs string, giving bool) (string, error) {
+	role := string(r[0])
+	if giving {
+		why := ""
+		switch {
+		case string(r[1]) == "t":
+			why = "a superuser"
+		case string(r[2]) == "t":
+			why = "one of Postgres's own roles"
+		case string(r[3]) == "t":
+			why = "a role that may read or write the server's files or run programs on it"
+		case len(r[4]) >= len(roleMarker) && string(r[4][:len(roleMarker)]) == roleMarker:
+			why = "one of Argus's own roles (a level's, or a person's)"
+		}
+		if why != "" {
+			return "", fmt.Errorf("%s %s; Argus hands objects only to roles it would act as the owner for", belongs, why)
+		}
+		return role, nil
 	}
 	switch {
 	case string(r[1]) == "t":
