@@ -377,6 +377,20 @@ Postgres's own local socket.
   with no password, and at the loopback while Argus reaches the server as
   anything but `127.0.0.1`. SQL Server on Windows is read only here; its
   addresses are set with SQL Server Configuration Manager.
+- **Sign-in rules** (DBA, a Postgres on the agent's own server) is
+  `pg_hba.conf`, rule by rule, in the order Postgres reads it: add, change,
+  reorder and remove rules, then save, which writes the file and reloads
+  Postgres. The whole list is sent with the hash of the file it was read
+  from, so a file changed meanwhile is refused, never merged. The agent
+  refuses a change that would stop Argus signing in (the helper as `postgres`
+  over the socket, or people's sessions with a password); the file is put
+  back if Postgres would not load it (`pg_hba_file_rules`), and put back and
+  reloaded again if Argus cannot sign in after the reload. The file as it was
+  is kept as `pg_hba.conf.argus-previous`. A change waits for approval of the
+  rules as the file will hold them where the database's changes wait, always
+  on production, and on every database when a rule lets other machines in
+  with `trust`. Network's own lines (ending `# argus`) are left to Network.
+  Audited as `db.hba_change`.
 - **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
   database's server: argus-dbproxy, the pooler from
   [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd

@@ -240,7 +240,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
       {pg && ((n as PGNetworkData).others?.length ?? 0) > 0 && (
         <Box>
           <Text size={FS.meta} fw={600}>The server’s own pg_hba.conf lines for other machines</Text>
-          <Text size={FS.micro} c="dimmed">These come before Argus’s and still decide; Argus never changes them.</Text>
+          <Text size={FS.micro} c="dimmed">These come before Argus’s and still decide; change them under Sign-in rules.</Text>
           <Code block mt={4} style={{ fontSize: 11 }}>{(n as PGNetworkData).others!.join('\n')}</Code>
         </Box>
       )}

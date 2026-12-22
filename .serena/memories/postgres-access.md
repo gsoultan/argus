@@ -235,6 +235,33 @@ left-bar entries, *Extensions* and *Replication*, in
   `SET (slot_name = NONE)` first or `DROP` fails trying to reach it;
   `PublisherGone` does that and the form says the slot is then theirs.
 
+### Sign-in rules: pg_hba.conf (2026-12)
+
+`hba` / `hba.set` (`tunnel/pghba.go`, agent `pghba.go` + `pghba_helper.go`,
+console `DatabaseHBA.tsx` + `lib/pgHBA.ts`, rail key `hba`). Local Postgres
+only. A change is the whole ordered list of entries (rules and include
+directives) plus `Base`, the sha256 of the file read; a different file on
+disk is refused. Each item carries `From` (its line) so the comment lines
+directly above it (no blank between) move with it; loose comments, blank
+lines and Network's `# argus` lines stay where they are, and extra rules go
+after the last slot (above Argus's lines). Unchanged items keep their
+original physical lines. Guards, in order: lockout simulation (first match
+top down, tri-state: host names, @files, regexes and includes are "cannot
+tell" and never called a lockout; `+group` and samerole are asked of the
+server) for the helper (local, AdminUser, needs peer/ident/trust) and for
+sessions (role over socket or 127.0.0.1, needs a password method or trust),
+refusing only a way that works now and certainly would not; copy to
+`.argus-previous`; write; `pg_hba_file_rules` errors put the file back;
+reload; re-dial the helper's own sign-in (`withAdminDial` context value, set
+by pgAdminDial and DSNAdmin) and on failure put back and reload again.
+Approval text `PGHBAText` lists every rule canonically (comments dropped).
+`pgHBAGate`: production always waits (even with writeApproval off), trust
+off-server waits everywhere (`PGHBAAlwaysApproval`, checked again in the
+agent), else WritesNeedApproval; `hbaAlwaysWaits` lets those be asked on
+statements. Audited `db.hba_change`. Tests: `TestHBA*` (agent; the real one
+needs ARGUS_TEST_DATABASE_URL with the file on this machine),
+`TestPostgresHBAChangeWaits`, `databaseHBA.test.tsx`.
+
 ### Extensions loaded at start (2026-12)
 
 `extension.setup` (`tunnel/pgpreload.go`, agent `pgpreload.go` +

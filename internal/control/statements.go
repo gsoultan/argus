@@ -275,7 +275,7 @@ func (a *API) postStatementAsk(w http.ResponseWriter, r *http.Request, email str
 	// Opening a database to anywhere, and making a role a superuser, wait
 	// for approval on every database, so they may be asked for where
 	// nothing else is.
-	if !db.WritesNeedApproval() && !opensToAnywhere(in.Items) && !makesSuperuser(in.Items) && !makesDBOwner(db, in.Items) {
+	if !db.WritesNeedApproval() && !opensToAnywhere(in.Items) && !makesSuperuser(in.Items) && !makesDBOwner(db, in.Items) && !hbaAlwaysWaits(db, in.Items) {
 		writeErr(w, http.StatusBadRequest, "statements on "+db.Name+" run without approval")
 		return
 	}
@@ -353,6 +353,9 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	req.RowCap = nil
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminNetworkSet {
 		return a.pgNetworkGate(ctx, email, db, req)
+	}
+	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminHBASet {
+		return a.pgHBAGate(ctx, email, db, req)
 	}
 	if req.Op == "admin" && req.Admin != nil && tunnel.PGRoleKind(req.Admin.Kind) {
 		return a.pgRoleGate(ctx, email, db, req)
@@ -462,6 +465,74 @@ func (a *API) pgNetworkGate(ctx context.Context, email string, db Database, req 
 	a.auditDB(ctx, "db.network_change", "notice", email, db.Hostname,
 		"Changed which machines can connect to "+db.Noun()+" "+db.Hostname+" under approval "+req.Approval+": "+oneLine(text)+".")
 	return nil
+}
+
+// pgHBAGate decides whether a change of pg_hba.conf's rules may pass. Who
+// signs in to Postgres, and how, is never a quiet change: on production it
+// always waits for someone else to approve it, whatever the database's own
+// rules say of other changes, and so does a rule that lets a machine off the
+// server in with no password, on every database. Elsewhere it waits where
+// the database's changes wait. The approval is for the rules as the file
+// will hold them, in order, which is what the agent records.
+func (a *API) pgHBAGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+	op := req.Admin
+	if op.Preview {
+		return nil
+	}
+	if db.Engine != "" && db.Engine != tunnel.EnginePostgres {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "pg_hba.conf is Postgres's"}
+	}
+	if err := tunnel.ValidatePGHBA(op); err != nil {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
+	}
+	text := tunnel.PGHBAText(*op)
+	trust := tunnel.PGHBAAlwaysApproval(op)
+	production := db.Label == "production"
+	audit := func(under string) {
+		a.auditDB(ctx, "db.hba_change", "warning", email, db.Hostname,
+			"Changed pg_hba.conf of "+db.Noun()+" "+db.Hostname+under+": "+oneLine(text)+".")
+	}
+	if !db.WritesNeedApproval() && !production && !trust {
+		req.Approval = ""
+		audit("")
+		return nil
+	}
+	if req.Approval == "" {
+		why := db.Name + approvalWhy(db)
+		switch {
+		case production:
+			why = db.Name + " is production"
+		case trust && !db.WritesNeedApproval():
+			why = "a rule that lets machines off " + db.Hostname + " in with no password"
+		}
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
+			Error: why + ": changing who may sign in runs once someone else approves it", Approve: text}
+	}
+	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
+		var why errNoApproval
+		if errors.As(err, &why) {
+			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
+		}
+		a.log.Error("checking a pg_hba.conf approval failed", "database", db.Name, "email", email, "error", err)
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
+	}
+	audit(" under approval " + req.Approval)
+	return nil
+}
+
+// hbaAlwaysWaits says every item is a pg_hba.conf change that waits for
+// approval whatever the database's rules: any on production, and one that
+// lets machines off the server in with no password anywhere.
+func hbaAlwaysWaits(db Database, items []StatementItem) bool {
+	if len(items) == 0 {
+		return false
+	}
+	for _, it := range items {
+		if !tunnel.IsPGHBAText(it.SQL) || db.Label != "production" && !tunnel.PGHBATextTrustsOffServer(it.SQL) {
+			return false
+		}
+	}
+	return true
 }
 
 // opensToAnywhere says every item is a change that opens a database to

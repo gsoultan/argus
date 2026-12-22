@@ -293,6 +293,8 @@ type PGAdminOp struct {
 	Sources   []string `json:"sources,omitempty"`
 	Confirm   string   `json:"confirm,omitempty"`
 	Restart   bool     `json:"restart,omitempty"`
+	// HBA is for hba.set (see pghba.go).
+	HBA *PGHBAChange `json:"hba,omitempty"`
 	// Settings are for settings.set (see pgsettings.go).
 	Settings []PGSettingChange `json:"settings,omitempty"`
 	// Roles and privileges (see pgroles.go): the role to create, change,
@@ -338,7 +340,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl, AdminMySQLIntegrity, AdminMySQLEvents, AdminClickHousePerf,
+	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminHBA, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl, AdminMySQLIntegrity, AdminMySQLEvents, AdminClickHousePerf,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,
