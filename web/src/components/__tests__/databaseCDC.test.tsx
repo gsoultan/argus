@@ -113,10 +113,36 @@ describe('the change capture panel', () => {
     const rows = screen.getAllByTestId('cdc-slot')
     expect(rows).toHaveLength(4)
     expect(within(rows[0]!).getByText('Debezium at 10.0.4.17')).toBeInTheDocument()
-    expect(within(rows[0]!).getByText('One click · approval')).toBeInTheDocument()
+    expect(within(rows[0]!).getByText('One click')).toBeInTheDocument()
     expect(within(rows[2]!).getByText('Streaming replica db-02')).toBeInTheDocument()
     expect(within(rows[3]!).getByText('Lost · can’t resume')).toBeInTheDocument()
     vi.useRealTimers()
+  })
+
+  // A subscription's table-copy workers are named pg_<sub>_sync_<rel>_<sysid>
+  // and read as that same name. The row said it twice, once as the slot and
+  // again in brackets after "copying a table", both as one unbreakable token,
+  // so the table grew past its panel and the Fix column went off the edge.
+  it('keeps a table-copy worker’s long name to one place in its row, breakable', async () => {
+    const name = 'pg_16997487_sync_4925382_7711685147554975361'
+    live.databaseCDC.mockResolvedValue(server({ slots: [
+      slot({ name, active: false, idleSince: ago(300), lastReadAt: ago(300), readerApp: name, readerAddr: '10.0.2.158' }),
+    ] }))
+    renderWithProviders(<CDCPanel {...props} admin={vi.fn()} />)
+    const [row] = await screen.findAllByTestId('cdc-slot')
+    expect(row!.textContent!.split(name)).toHaveLength(2)
+    expect(within(row!).getByText('Postgres subscription (copying a table) at 10.0.2.158')).toBeInTheDocument()
+    expect(within(row!).getByText(name).querySelectorAll('wbr')).toHaveLength(4)
+    expect(within(row!).getByText('One click')).toBeInTheDocument()
+  })
+
+  it('puts the status under the name on a phone, with no column of its own', async () => {
+    live.databaseCDC.mockResolvedValue(server())
+    renderWithProviders(<CDCPanel {...props} narrow admin={vi.fn()} />)
+    const rows = await screen.findAllByTestId('cdc-slot')
+    expect(screen.queryByRole('columnheader', { name: 'Status' })).toBeNull()
+    expect(rows[1]!.querySelectorAll('td')).toHaveLength(3)
+    expect(within(rows[1]!).getByText('Reading')).toBeInTheDocument()
   })
 
   it('drops a slot through the admin operation, which asks for approval', async () => {

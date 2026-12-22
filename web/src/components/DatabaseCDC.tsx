@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import {
   ActionIcon, Alert, Anchor, Badge, Box, Button, Code, CopyButton, Drawer, Group, Loader, Menu, Modal, NumberInput, Paper, ScrollArea,
   Stack, Switch, Table, Text, Tooltip,
@@ -42,19 +42,33 @@ export interface CDCPanelProps {
   initialSlot?: string
 }
 
-const FIX: Record<FixKind, { label: string; color: string; icon: typeof IconShieldCheck; hint: string }> = {
-  argus: { label: 'Argus fixes', color: 'teal', icon: IconBolt, hint: 'Argus does it by itself, loses nothing, and says so in Activity and the bell' },
-  approval: { label: 'One click · approval', color: 'azure', icon: IconShieldCheck, hint: 'A button here does it, through this database’s approval' },
-  you: { label: 'You fix', color: 'slate', icon: IconHandFinger, hint: 'Only the reader’s owner can fix it; Argus says when it is read again' },
+/** short is what a table cell has room for; the tooltip still says the whole of it. */
+const FIX: Record<FixKind, { label: string; short: string; color: string; icon: typeof IconShieldCheck; hint: string }> = {
+  argus: { label: 'Argus fixes', short: 'Argus fixes', color: 'teal', icon: IconBolt, hint: 'Argus does it by itself, loses nothing, and says so in Activity and the bell' },
+  approval: { label: 'One click · approval', short: 'One click', color: 'azure', icon: IconShieldCheck, hint: 'A button here does it, through this database’s approval' },
+  you: { label: 'You fix', short: 'You fix', color: 'slate', icon: IconHandFinger, hint: 'Only the reader’s owner can fix it; Argus says when it is read again' },
 }
 
-export function FixBadge({ fix }: { fix: FixKind }) {
+export function FixBadge({ fix, short }: { fix: FixKind; short?: boolean }) {
   const f = FIX[fix]
+  const hint = short && f.short !== f.label ? `${f.label}: ${f.hint}` : f.hint
   return (
-    <Tooltip label={f.hint} withArrow>
-      <Badge size="sm" variant="light" color={f.color} radius="sm" leftSection={<f.icon size={11} />} style={{ whiteSpace: 'nowrap' }}>{f.label}</Badge>
+    <Tooltip label={hint} withArrow multiline maw={260}>
+      <Badge size="sm" variant="light" color={f.color} radius="sm" leftSection={<f.icon size={11} />} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+        {short ? f.short : f.label}
+      </Badge>
     </Tooltip>
   )
+}
+
+/** Slot and sync-worker names are one long token; without this they set the table's width and push Fix off the panel. */
+const BREAK_ANYWHERE = { overflowWrap: 'anywhere' } as const
+
+/** A name with a line-break chance after each underscore, so it wraps at a part
+ *  rather than mid-number; <wbr> is not copied with the text, unlike a zero-width space. */
+function breakable(name: string): ReactNode {
+  const parts = name.split('_')
+  return parts.map((p, i) => <Fragment key={i}>{p}{i < parts.length - 1 && <>_<wbr /></>}</Fragment>)
 }
 
 const dropSQL = (name: string) => `SELECT pg_drop_replication_slot('${name}');`
@@ -146,7 +160,7 @@ function CDCBody({ srv, now, narrow, dba, onPick, onOpenSql, onReadNow, reading,
       {worst && (
         <Alert color="rose" variant="light" p="xs" icon={<IconAlertTriangle size={16} />} data-testid="cdc-banner">
           <Group justify="space-between" wrap="nowrap" gap="md">
-            <Text size={FS.meta}>
+            <Text size={FS.meta} style={{ ...BREAK_ANYWHERE, minWidth: 0 }}>
               <Text span fw={600} size={FS.meta}>{bannerWords(worst, now)}</Text>
               {srv.hoursLeft !== undefined ? ` At this rate the disk is full in about ${hoursWords(srv.hoursLeft)}, and then Postgres stops.` : ''}
             </Text>
@@ -158,8 +172,9 @@ function CDCBody({ srv, now, narrow, dba, onPick, onOpenSql, onReadNow, reading,
         <Table verticalSpacing={6} fz={12} highlightOnHover>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>Slot</Table.Th>{!narrow && <Table.Th>Read by</Table.Th>}<Table.Th>Status</Table.Th><Table.Th>WAL kept for it</Table.Th>
-              {!narrow && <Table.Th>Fix</Table.Th>}<Table.Th></Table.Th>
+              <Table.Th>Slot</Table.Th>{!narrow && <><Table.Th>Read by</Table.Th><Table.Th>Status</Table.Th></>}
+              <Table.Th style={{ whiteSpace: 'nowrap' }}>{narrow ? 'WAL kept' : 'WAL kept for it'}</Table.Th>
+              {!narrow && <Table.Th>Fix</Table.Th>}<Table.Th w={28}></Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
@@ -198,26 +213,31 @@ function restartWords(s: CDCSlot, now: number): string {
 
 function SlotRow({ s, srv, now, narrow, onPick }: { s: CDCSlot; srv: CDCServer; now: number; narrow: boolean; onPick: (n: string) => void }) {
   const st = slotStatus(s, srv.settings, now)
-  const r = readerWords(s)
+  const r = readerWords(s, { besideName: true })
   const keep = srv.settings.keepGb * 1024 ** 3
   const share = Math.min(1, s.retainedBytes / Math.max(keep, 1))
+  // On a phone there is no room for a column of its own: it goes under the name.
+  const status = (
+    <>
+      <Badge size="sm" variant="light" radius="sm" color={st.color} style={{ whiteSpace: 'nowrap' }}>{st.label}</Badge>
+      {quieted(s, now) && <Text size={FS.micro} c="dimmed">quiet until {new Date(s.quietUntil!).toLocaleDateString()}</Text>}
+    </>
+  )
   return (
     <Table.Tr onClick={() => onPick(s.name)} style={{ cursor: 'pointer', opacity: s.goneAt ? 0.6 : 1 }} data-testid="cdc-slot">
       <Table.Td>
-        <Text size={FS.meta} ff="monospace" fw={600}>{s.name}</Text>
+        <Text size={FS.meta} ff="monospace" fw={600} style={BREAK_ANYWHERE}>{breakable(s.name)}</Text>
         <Text size={FS.micro} c="dimmed">{[s.type, s.plugin, s.database && s.database !== srv.database ? `on ${s.database}` : ''].filter(Boolean).join(' · ')}</Text>
-        {narrow && <Text size={FS.micro}>{r.who}</Text>}
+        {narrow && <Text size={FS.micro} style={BREAK_ANYWHERE}>{r.who}</Text>}
+        {narrow && <Box mt={4}>{status}</Box>}
       </Table.Td>
       {!narrow && (
         <Table.Td>
-          <Text size={FS.meta}>{r.who}</Text>
-          {r.note && <Text size={FS.micro} c="dimmed">{r.note}</Text>}
+          <Text size={FS.meta} style={BREAK_ANYWHERE}>{r.who}</Text>
+          {r.note && <Text size={FS.micro} c="dimmed" style={BREAK_ANYWHERE}>{r.note}</Text>}
         </Table.Td>
       )}
-      <Table.Td>
-        <Badge size="sm" variant="light" radius="sm" color={st.color} style={{ whiteSpace: 'nowrap' }}>{st.label}</Badge>
-        {quieted(s, now) && <Text size={FS.micro} c="dimmed">quiet until {new Date(s.quietUntil!).toLocaleDateString()}</Text>}
-      </Table.Td>
+      {!narrow && <Table.Td>{status}</Table.Td>}
       <Table.Td>
         <Text size={FS.meta} fw={600}>{bytes(s.retainedBytes)}</Text>
         <Box w={narrow ? 72 : 120} h={4} my={3} style={{ borderRadius: 2, background: 'var(--color-line)' }}>
@@ -226,7 +246,7 @@ function SlotRow({ s, srv, now, narrow, onPick }: { s: CDCSlot; srv: CDCServer; 
         </Box>
         <Text size={FS.micro} c="dimmed">{s.goneAt ? `gone ${relTime(s.goneAt)}` : trendWords(s)}</Text>
       </Table.Td>
-      {!narrow && <Table.Td>{st.fix && !quieted(s, now) && <FixBadge fix={st.fix} />}</Table.Td>}
+      {!narrow && <Table.Td>{st.fix && !quieted(s, now) && <FixBadge fix={st.fix} short />}</Table.Td>}
       <Table.Td ta="right"><IconChevronRight size={14} color="var(--mantine-color-dimmed)" /></Table.Td>
     </Table.Tr>
   )
