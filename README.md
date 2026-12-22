@@ -408,6 +408,22 @@ Postgres's own local socket.
   on production, and on every database when a rule lets other machines in
   with `trust`. Network's own lines (ending `# argus`) are left to Network.
   Audited as `db.hba_change`.
+- **Connections** (DBA, Postgres on the agent's own server) lists every
+  connection to the server, by role, application, address, state and how long
+  (never what it runs), ends the ones picked, and keeps slots for Argus. A
+  full server refuses everyone but superusers with SQLSTATE 53300, people
+  opening a database through Argus included, and Argus does not hand out
+  superuser for it. On Postgres 16 and later it sets `reserved_connections`
+  and grants `pg_use_reserved_connections` to `argus_people`, so Argus's
+  people still get in when applications have taken the rest; that works from
+  Postgres's next restart, which Argus does only when asked. On every
+  version, a DBA session opens on a full server anyway, for Connections only:
+  the agent's helper reads and ends connections as the server's postgres
+  account, on a superuser slot. Ending connections and keeping slots are
+  recorded, and wait for approval where the database's changes do. The change
+  capture watch also rings the bell for admins when nine in ten of the slots
+  ordinary roles may open are taken. A session refused for want of a slot now
+  says so, instead of pointing at `pg_hba.conf`.
 - **Pooling** (DBA, Linux servers with systemd) runs connection pools on the
   database's server: argus-dbproxy, the pooler from
   [nextar](https://github.com/gsoultan/nextar)'s `pkg/pgproxy`, as a systemd

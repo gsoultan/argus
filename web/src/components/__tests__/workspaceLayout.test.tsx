@@ -87,11 +87,11 @@ describe('Workspace layout', () => {
     const names = within(rail()).getAllByRole('button').map((b) => b.textContent).filter(Boolean)
     expect(names).toEqual([
       'Query', 'Diagram', 'Activity & locks', 'Performance', 'Indexes', 'Partitions', 'Maintenance', 'Change capture', 'Backups', 'Point-in-time', 'Data changes', 'Trash',
-      'Tuning', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Cluster', 'Network', 'Sign-in rules',
+      'Tuning', 'Connections', 'Pooling', 'Roles & access', 'Extensions', 'Replication', 'Cluster', 'Network', 'Sign-in rules',
     ])
     // Below DBA the DBA section says so once, and each of its items carries a lock.
     expect(within(rail()).getByText('Needs DBA')).toBeInTheDocument()
-    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(9)
+    expect(within(rail()).getAllByLabelText('needs DBA access')).toHaveLength(10)
   })
 
   it('names a schema owner once above the tree, and on a row only when it differs', async () => {

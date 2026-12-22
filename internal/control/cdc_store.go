@@ -28,13 +28,13 @@ func (s *Store) cdcServer(ctx context.Context, k cdcKey) (CDCServer, error) {
 	var watchedAt, settingsAt *time.Time
 	err := s.db(ctx).QueryRow(ctx, `SELECT a.hostname, c.idle_min, c.keep_gb, c.full_h, c.guard, c.guard_full_h, c.guard_idle_h,
 		c.autofix, c.away_pct, c.settings_by, c.settings_at, c.watched_at, c.watch_error, c.version, c.wal_level, c.max_slots, c.keep_limit,
-		c.standbys, c.in_recovery, c.wal_free, c.wal_disk, c.unkeyed, c.full_alerted
+		c.standbys, c.in_recovery, c.wal_free, c.wal_disk, c.unkeyed, c.full_alerted, c.conns_alerted
 		FROM cdc_servers c JOIN assets a ON a.id = c.asset_id
 		WHERE c.asset_id = $1::uuid AND c.port = $2`, k.AssetID, k.Port).Scan(
 		&srv.Hostname, &srv.Settings.IdleMin, &srv.Settings.KeepGB, &srv.Settings.FullH, &srv.Settings.Guard,
 		&srv.Settings.GuardFullH, &srv.Settings.GuardIdleH, &srv.Settings.Autofix, &srv.Settings.AwayPct, &srv.Settings.By, &settingsAt, &watchedAt, &srv.WatchError,
 		&srv.Version, &srv.WalLevel, &srv.MaxSlots, &srv.KeepLimit, &srv.Standbys, &srv.InRecovery, &srv.WalFree,
-		&srv.WalDisk, &srv.Unkeyed, &srv.FullAlerted)
+		&srv.WalDisk, &srv.Unkeyed, &srv.FullAlerted, &srv.ConnsAlerted)
 	if errors.Is(err, caduceus.ErrNoRows) {
 		return srv, nil
 	}
@@ -97,9 +97,9 @@ func (s *Store) saveCDCReading(ctx context.Context, k cdcKey, r *tunnel.PGCDCSta
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cdc_servers SET watched_at = $3, watch_error = '', version = $4, wal_level = $5,
 		max_slots = $6, keep_limit = $7, standbys = $8, in_recovery = $9, wal_free = $10, wal_disk = $11,
-		unkeyed = $12, full_alerted = $13
+		unkeyed = $12, full_alerted = $13, conns_alerted = $14
 		WHERE asset_id = $1::uuid AND port = $2`, k.AssetID, k.Port, now, r.Version, r.WalLevel, r.MaxSlots,
-		r.KeepLimitBytes, r.Standbys, r.InRecovery, r.WalFreeBytes, r.WalDiskBytes, unkeyed, srv.FullAlerted); err != nil {
+		r.KeepLimitBytes, r.Standbys, r.InRecovery, r.WalFreeBytes, r.WalDiskBytes, unkeyed, srv.FullAlerted, srv.ConnsAlerted); err != nil {
 		return err
 	}
 	names := make([]string, 0, len(srv.Slots))

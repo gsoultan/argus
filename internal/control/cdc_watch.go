@@ -118,6 +118,9 @@ type CDCServer struct {
 	Slots     []CDCSlot `json:"slots"`
 	// FullAlerted says the disk-full alert is open.
 	FullAlerted bool `json:"-"`
+	// ConnsAlerted says the "connections nearly full" alert is open
+	// (cdc_conns.go).
+	ConnsAlerted bool `json:"-"`
 }
 
 // CDCSlot is one slot with its history.
@@ -383,6 +386,9 @@ func (a *API) watchCDCServer(ctx context.Context, key cdcKey, group []Database, 
 		a.closeAlerts(ctx, fullSubject, "The disk is no longer filling with WAL")
 		srv.FullAlerted = false
 	}
+
+	// The connections, from an agent new enough to read them.
+	a.watchConns(ctx, key, via, &srv, reading.Conns)
 
 	// The disk guard, only when an admin turned it on.
 	if victim := cdcGuardVictim(srv, hours, now); victim != nil {

@@ -100,6 +100,45 @@ gathers one request's rows by id without touching the editor's result. The
 see a real gate on Roles; Activity works at every level with Postgres hiding
 what the level may not see.
 
+## Connections, and a full server (2026-12)
+
+`tunnel/pgconns.go`, agent `pgconns.go` + `pgconns_helper.go`, control
+`pgConnsGate` (statements.go) and `cdc_conns.go`, web `DatabaseConnections.tsx`
++ `lib/pgConns.ts`. Prompted by a person refused with 53300 ("remaining
+connection slots are reserved for roles with the SUPERUSER attribute") whose
+message told them to fix pg_hba.conf.
+
+- Ops `connections` (read), `connections.end` (keys `pid@backend_start µs`,
+  so a reused pid is left alone; superusers' and the helper's own never),
+  `connections.reserve` (0..20; `ALTER SYSTEM SET reserved_connections` +
+  `GRANT pg_use_reserved_connections TO argus_people`, 0 = RESET + REVOKE;
+  `Restart` restarts the unit like extension.setup). All run by the pg-admin
+  helper as postgres, which signs in on a superuser slot: that is why they
+  work on a full server. Never reads query text. Text from `PGConnsText` on
+  both sides; end/reserve wait for approval where writes do.
+- reserved_connections is postmaster-context: read at start only. While it
+  waits, pg_file_settings shows the new value with error "setting could not
+  be applied", so `fileSetting` must not filter on `error IS NULL` (it did;
+  the DB test caught ReservedNext reading 0). Postgres will not START if
+  superuser_reserved + reserved >= max_connections, so reserve refuses
+  anything leaving applications fewer than 10, using the next start's values.
+- Before 16 nothing but superuser can be kept. The fallback, every version:
+  `openPGSession` sees `errPGFull` (any way in got 53300) and, at DBA on
+  local direct Postgres (`mayOpenFull`), opens with `conn == nil`, `full`
+  set, ready `Full: true`; `pgFullAllows` lets only the three ops through,
+  everything else answers code 53300. Below DBA the refusal is errPGFull's
+  words, not pg_hba's. The console opens on Connections for a full session
+  and adds a "not pg_hba.conf" line to a 53300 refusal.
+- Nearly full: `PGConnCount` rides on the cdc watch's status reading
+  (`PGCDCStatus.Conns`), ringing at 9/10 of ordinary slots
+  (max - superuser_reserved - reserved), closing under 8/10;
+  `cdc_servers.conns_alerted` (migration 141). Same thresholds in
+  `lib/pgConns.ts`.
+- `TestConnectionsOnAFullPostgres` fills a real server to 53300;
+  `TestReservedSlotsLetArgusIn` needs a server already restarted with slots
+  kept (it skips otherwise) and proves a write session gets its own
+  connection then.
+
 ## Wire and cost
 
 - Frames: `q` request, `a` answer (JSON), `r` row batch (binary: uint32 id

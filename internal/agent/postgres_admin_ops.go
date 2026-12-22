@@ -675,6 +675,9 @@ func pgAdminOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGA
 	if op.Kind == tunnel.AdminExtensionSetup {
 		return pgPreloadHelper(ctx, conn, op)
 	}
+	if tunnel.PGConnsKind(op.Kind) {
+		return pgConnsHelper(ctx, conn, op)
+	}
 	built, err := buildAdminSQL(op, req.Owner)
 	if err != nil {
 		return PGAdminResult{Error: err.Error()}

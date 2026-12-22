@@ -50,6 +50,15 @@ func fastHome(t *testing.T) {
 	t.Cleanup(func() { homeEvery, homeSlowEvery, homeNudgeGap = pe, ps, pg })
 }
 
+// clearOfMinute waits out the last seconds of a minute, so a test that
+// expects no trend point to be added has the next 50 seconds to itself.
+func clearOfMinute(t *testing.T) {
+	t.Helper()
+	if left := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); left < 10*time.Second {
+		time.Sleep(left + 100*time.Millisecond)
+	}
+}
+
 func frame(t *testing.T, ch <-chan homeFrame) homeFrame {
 	t.Helper()
 	select {
@@ -67,6 +76,10 @@ func frame(t *testing.T, ch <-chan homeFrame) homeFrame {
 // The first frame is the whole dashboard; after it, only what changed, one
 // version on; and nothing at all while nothing changes.
 func TestHomeSendsTheWholeDashboardThenOnlyChanges(t *testing.T) {
+	// The trend lines gain a point when the wall clock's minute turns, which
+	// is a real change. A run that crossed one failed with "an unchanged
+	// dashboard was sent again: [trends]", so start well clear of it.
+	clearOfMinute(t)
 	fastHome(t)
 	src := &fakeHome{live: 2}
 	h := &homeHub{src: src}

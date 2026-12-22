@@ -297,6 +297,8 @@ type PGAdminOp struct {
 	HBA *PGHBAChange `json:"hba,omitempty"`
 	// Settings are for settings.set (see pgsettings.go).
 	Settings []PGSettingChange `json:"settings,omitempty"`
+	// Conns is for the connection operations (see pgconns.go).
+	Conns *PGConnsSpec `json:"conns,omitempty"`
 	// Roles and privileges (see pgroles.go): the role to create, change,
 	// drop or describe; a membership; a grant or revoke.
 	RoleSpec  *PGRoleSpec   `json:"role,omitempty"`
@@ -340,7 +342,7 @@ type PGConnInfo struct {
 // and is neither recorded nor audited.
 func (o *PGAdminOp) Mutates() bool {
 	switch o.Kind {
-	case AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminHBA, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl, AdminMySQLIntegrity, AdminMySQLEvents, AdminClickHousePerf,
+	case AdminConns, AdminExtensionList, AdminPublicationList, AdminSubscriptionList, AdminSubscriptionWhy, AdminSlotList, AdminNetwork, AdminHBA, AdminPoolerStats, AdminPoolingList, AdminPITRStatus, AdminMySQLPerf, AdminMySQLActivity, AdminMyAccounts, AdminMyObjects, AdminMySQLRepl, AdminMySQLIntegrity, AdminMySQLEvents, AdminClickHousePerf,
 		AdminRoleList, AdminRolePrivileges, AdminGrantObjects,
 		AdminMSPrincipals, AdminMSPermissions, AdminMSObjects,
 		AdminMSActivity, AdminMSPerformance, AdminMSIndexes, AdminMSIntegrity, AdminMSJobs, AdminMSSettings, AdminMSHealth,
@@ -464,6 +466,10 @@ type PGAnswer struct {
 	ReadOnly bool   `json:"readOnly,omitempty"`
 	// Via says how the session reached Postgres: "pgbouncer" or "direct".
 	Via string `json:"via,omitempty"`
+	// Full says Postgres refused the session's own connection with 53300:
+	// the session opened without one, for the connection operations only
+	// (see pgconns.go).
+	Full bool `json:"full,omitempty"`
 	// Levels names the level roles of this database, read to dba, so the
 	// console's administration panels can speak of them without guessing.
 	Levels map[string]string `json:"levels,omitempty"`
