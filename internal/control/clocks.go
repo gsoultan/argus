@@ -270,10 +270,16 @@ func judgeClock(b tunnel.ClockBeat, offset *time.Duration, vsControl bool) clock
 	if b.Reason != "" && b.NTP == nil && b.Synced == nil {
 		words = append(words, b.Reason)
 	}
+	// A clock within clockOff is right, whatever its time service says: the
+	// time is what matters, and a server whose service reads "not
+	// synchronised" (chrony without rtcsync, say) while keeping time to the
+	// millisecond was flagged, and asked to be put right, for ever. Should
+	// it drift, it is off, and then it is flagged and put right.
+	unkept := ntpOff || unsynced
 	switch {
 	case off && !vsControl:
 		j.State = "off"
-	case ntpOff || unsynced:
+	case unkept && (off || offset == nil):
 		j.State = "unsynced"
 	case off:
 		j.State = "off"
@@ -282,7 +288,7 @@ func judgeClock(b tunnel.ClockBeat, offset *time.Duration, vsControl bool) clock
 	default:
 		j.State = "ok"
 	}
-	j.Fix = b.CanSync && (ntpOff || unsynced || (off && !vsControl))
+	j.Fix = b.CanSync && ((off && !vsControl) || (unkept && (off || offset == nil)))
 	j.Words = strings.Join(words, "; ")
 	if j.Words != "" {
 		j.Words = strings.ToUpper(j.Words[:1]) + j.Words[1:] + "."

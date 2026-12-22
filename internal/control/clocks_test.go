@@ -39,7 +39,13 @@ func TestJudgeClock(t *testing.T) {
 		// The control plane's own host: its agent agrees with the control
 		// plane, and both are 5h38m ahead of the reference.
 		{"hours ahead", kept, ptrDur(5*time.Hour + 38*time.Minute), false, "off", true, "5h38m0s ahead of the right time"},
-		{"network time off", ntpOff, ptrDur(time.Second), false, "unsynced", true, "network time is off"},
+		// Within 30s is right, whatever the time service says: these were
+		// listed as wrong, with Put it right, while their time was fine.
+		{"network time off but the time right", ntpOff, ptrDur(time.Second), false, "ok", false, "network time is off"},
+		{"not synchronised but the time right", tunnel.ClockBeat{NTP: ptrBool(true), Synced: ptrBool(false), CanSync: true},
+			ptrDur(2 * time.Second), false, "ok", false, "Within 30s of the right time; the clock is not synchronised."},
+		{"network time off and the time wrong", ntpOff, ptrDur(-48 * time.Second), false, "off", true, "48s behind"},
+		{"network time off, time unknown", ntpOff, nil, false, "unsynced", true, "Network time is off"},
 		// Against the control plane only, the clock that is wrong is not
 		// known: shown, never acted on.
 		{"off against an unchecked control plane", kept, ptrDur(-10 * time.Minute), true, "off", false,
@@ -175,23 +181,25 @@ func keptClock() *tunnel.ClockBeat {
 		Service: "systemd-timesyncd", CanSync: true}
 }
 
-// A server whose network time is off gets a sync Argus asks for itself,
+// A server whose network time is off, and whose clock has drifted, gets a
+// sync Argus asks for itself,
 // sent until the agent says how it went, and audited when it ends.
 func TestClockOffIsPutRightByItself(t *testing.T) {
 	e := clockAPI(t)
 	asset, cred := e.server(t)
 	beat := &tunnel.ClockBeat{Now: time.Now().UTC(), NTP: ptrBool(false), Synced: ptrBool(false), CanSync: true}
-	o := e.beat(t, cred, asset.Hostname, beat, time.Now())
+	behind := func() time.Time { return time.Now().Add(-2 * time.Minute) }
+	o := e.beat(t, cred, asset.Hostname, beat, behind())
 	if o == nil || !tunnel.ValidClockRunID(o.Sync) {
 		t.Fatalf("orders %+v, want a sync", o)
 	}
 	v := e.view(t, asset)
-	if v.State != "unsynced" || v.Sync == nil || !v.Sync.Auto || v.Sync.State != RunQueued ||
+	if v.State != "off" || v.Sync == nil || !v.Sync.Auto || v.Sync.State != RunQueued ||
 		v.Sync.RequestedBy != clockRequester {
 		t.Fatalf("view %+v sync %+v", v, v.Sync)
 	}
 	// Sent again until it is reported; and not asked for twice.
-	if o2 := e.beat(t, cred, asset.Hostname, beat, time.Now()); o2 == nil || o2.Sync != o.Sync {
+	if o2 := e.beat(t, cred, asset.Hostname, beat, behind()); o2 == nil || o2.Sync != o.Sync {
 		t.Fatalf("second beat orders %+v, want %s again", o2, o.Sync)
 	}
 	done := *keptClock()
@@ -208,7 +216,7 @@ func TestClockOffIsPutRightByItself(t *testing.T) {
 		t.Error("the sync was not audited")
 	}
 	// Not asked again within a day, though the clock went wrong again.
-	if o4 := e.beat(t, cred, asset.Hostname, beat, time.Now()); o4 != nil {
+	if o4 := e.beat(t, cred, asset.Hostname, beat, behind()); o4 != nil {
 		t.Fatalf("a second automatic sync within a day: %+v", o4)
 	}
 }
@@ -266,7 +274,8 @@ func TestClockSyncOfProductionWaitsForApproval(t *testing.T) {
 	e := clockAPI(t)
 	asset, cred := e.server(t, "env:production")
 	beat := &tunnel.ClockBeat{Now: time.Now().UTC(), NTP: ptrBool(false), Synced: ptrBool(false), CanSync: true}
-	if o := e.beat(t, cred, asset.Hostname, beat, time.Now()); o != nil {
+	behind := func() time.Time { return time.Now().Add(-2 * time.Minute) }
+	if o := e.beat(t, cred, asset.Hostname, beat, behind()); o != nil {
 		t.Fatalf("a Production server's sync went before approval: %+v", o)
 	}
 	v := e.view(t, asset)
@@ -281,7 +290,7 @@ func TestClockSyncOfProductionWaitsForApproval(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", w.Code, w.Body)
 	}
-	if o := e.beat(t, cred, asset.Hostname, beat, time.Now()); o == nil || o.Sync != v.Sync.ID {
+	if o := e.beat(t, cred, asset.Hostname, beat, behind()); o == nil || o.Sync != v.Sync.ID {
 		t.Fatalf("orders %+v after approval, want %s", o, v.Sync.ID)
 	}
 	fail := *beat

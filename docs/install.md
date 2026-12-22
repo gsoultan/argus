@@ -677,11 +677,22 @@ and steps the clock from the time servers it is already configured with:
   time server.
 
 A sync never sets the time Argus thinks it is, so one asked for by mistake
-leaves a correct clock as it was.
+leaves a correct clock as it was. On Linux a sync is done only once the time
+service says the clock is synchronised, waiting up to a minute for it. One
+that never gets there fails and says why, for example that the time server
+did not answer, which usually means a firewall drops UDP port 123 going out.
+After a sync the agent reads the clock again every 20 seconds for three
+minutes, so the console shows it settle. Where chrony keeps time, whether the
+clock is synchronised comes from chrony itself (`chronyc tracking`), not from
+`timedatectl`, whose answer is a kernel flag chrony clears only with
+`rtcsync` in its configuration.
 
-Argus asks for a sync on its own when network time is off, when the clock is
-not synchronised, or when it is more than 30 seconds from the right time. It
-does this at most once a day per server. An admin or owner can ask at any time
+A clock within 30 seconds of the right time counts as right, even if its time
+service is off or says it is not synchronised. The server's **Overview** still
+says so, but it is not listed as wrong. Argus asks for a sync on its own when
+the clock is more than 30 seconds from the right time, or when network time is
+off and the time cannot be measured. It does this at most once a day per
+server. An admin or owner can ask at any time
 with **Put it right** or **Sync now**. Both follow the approval policy for
 **Growing disks, cleaning logs, fixing clocks**: a Production server's sync
 waits for an admin to approve it. A sync Argus asks for itself was asked by
