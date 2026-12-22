@@ -228,6 +228,23 @@ Postgres's own local socket.
   or `TRIGGER`; `REFRESH MATERIALIZED VIEW`; and `ALTER ROLE … SET`/`RESET`.
   The run and the audit log record who it ran as, beside who asked and who
   approved.
+- **Changing an object's owner (Postgres, DBA).** `ALTER TABLE … OWNER TO`
+  (or a view, sequence, materialized view, foreign table or schema) cannot
+  run as the owner: Postgres lets an owner give its object only to a role it
+  belongs to. Under the refusal a DBA can *Ask Argus to change the owner*.
+  After approval, Argus runs its own statement, built from the object's and
+  the role's names, on its admin account. It first checks that the new owner
+  is not a superuser, one of Postgres's or Argus's own roles, or a role with
+  file or program access, and that it may create in the schema. It never
+  hands over Postgres's own schemas. The audit log says who owned the object
+  before and who owns it now.
+- **Databases behind a proxy.** A session that goes through PgBouncer or
+  argus-dbproxy on the database's server can still use pg_hba, PITR and
+  extension setup, because those sign in to Postgres directly. Maintenance
+  runs, owner changes and the Due survey never go through a pool. They go to
+  Postgres itself, including a Postgres on another server that this server's
+  PgBouncer sends the database to, signed in with a password PgBouncer has,
+  as sessions are.
 - **Maintenance plans and windows (Postgres, DBA).** A plan names the Due
   work it takes on (stale statistics, dead rows, freezing, bloated and
   invalid indexes) and a window: days, a start and a length, on the database

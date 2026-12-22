@@ -29,6 +29,18 @@ Which owner is read from the statement, so only forms whose object can be
 read for certain are accepted; anything else is refused with what to do
 instead. One statement, never several: the agent also sends it over the
 extended protocol, which refuses a second.
+
+Handing an object to another role (ALTER … OWNER TO) is the one statement
+SET ROLE cannot carry: Postgres lets the owner give its object away only to
+a role it is itself a member of, which an application's role seldom is, and
+an object a superuser made cannot be run as its owner at all. So a hand-over
+is read to its parts (the object, and the role it goes to), and the agent
+sends Argus's own text, built from those names alone, on the admin
+connection: nothing a person typed runs with those rights. The role it goes
+to is held to what an owner is held to (no superuser, none of Postgres's or
+Argus's own roles, none that may touch the server's files), and must be
+able to create in the relation's schema, as Postgres asks of anyone but a
+superuser. Postgres's own schemas are never handed over.
 */
 
 // MaintPGAsOwner runs one statement (MaintOwnerSQL) as its object's owner.
@@ -58,6 +70,21 @@ type OwnerStatement struct {
 	Name string
 	// What is the statement's kind, as a person reads it: "ALTER TABLE".
 	What string
+	// NewOwner is, for ALTER … OWNER TO and nothing else in it, the role
+	// the object is handed to (handover.go in the agent).
+	NewOwner string
+}
+
+// HandOver says the statement only gives its object to another role.
+func (s OwnerStatement) HandOver() bool { return s.NewOwner != "" }
+
+// handOverText is the statement a hand-over runs: Argus's own, built from
+// the names, never the typed text.
+func handOverText(t MaintTarget, s OwnerStatement) string {
+	if s.Object == OwnerOfSchema {
+		return "ALTER SCHEMA " + PGIdent(t.Schema) + " OWNER TO " + PGIdent(s.NewOwner)
+	}
+	return s.What + " " + PGIdent(t.Schema) + "." + PGIdent(t.Table) + " OWNER TO " + PGIdent(s.NewOwner)
 }
 
 // OwnerTarget is the run's target for s: a relation left to the search path
@@ -87,7 +114,7 @@ type ownerRefusal string
 
 func (e ownerRefusal) Error() string { return string(e) }
 
-const ownerForms = "Argus runs ALTER TABLE, VIEW, MATERIALIZED VIEW, SEQUENCE, INDEX, FOREIGN TABLE or SCHEMA; COMMENT ON; " +
+const ownerForms = "Argus runs ALTER TABLE, VIEW, MATERIALIZED VIEW, SEQUENCE, INDEX, FOREIGN TABLE or SCHEMA (OWNER TO included); COMMENT ON; " +
 	"GRANT and REVOKE on one table, sequence or schema; CREATE and DROP INDEX; CREATE, ALTER and DROP POLICY or TRIGGER; " +
 	"REFRESH MATERIALIZED VIEW; and ALTER ROLE … SET or RESET"
 
@@ -251,12 +278,18 @@ func (p *ownerParser) alter(s *OwnerStatement) error {
 		s.What = "ALTER " + w
 		p.words("if", "exists")
 		p.word("only")
-		return p.relation(s)
+		if err := p.relation(s); err != nil {
+			return err
+		}
+		return p.ownerTo(s)
 	}
 	switch {
 	case p.word("schema"):
 		s.What = "ALTER SCHEMA"
-		return p.schema(s)
+		if err := p.schema(s); err != nil {
+			return err
+		}
+		return p.ownerTo(s)
 	case p.word("role"), p.word("user"):
 		s.What = "ALTER ROLE"
 		parts, err := p.name(1)
@@ -278,6 +311,37 @@ func (p *ownerParser) alter(s *OwnerStatement) error {
 		return p.onRelation(s)
 	}
 	return ownerRefusal(ownerForms + ".")
+}
+
+// ownerTo reads a hand-over: OWNER TO a role, and nothing more. OWNER TO
+// beside other changes is refused, so a hand-over is always the whole
+// statement.
+func (p *ownerParser) ownerTo(s *OwnerStatement) error {
+	start := p.i
+	if p.words("owner", "to") {
+		if p.i < len(p.toks) && !p.toks[p.i].quoted && (p.toks[p.i].text == "current_user" ||
+			p.toks[p.i].text == "current_role" || p.toks[p.i].text == "session_user") {
+			return ownerRefusal("name the role the object goes to; " + strings.ToUpper(p.toks[p.i].text) + " would be Argus's own")
+		}
+		parts, err := p.name(1)
+		if err != nil {
+			return err
+		}
+		if p.i != len(p.toks) {
+			return ownerRefusal("hand the object over in a statement of its own: ALTER … OWNER TO a role, and nothing else")
+		}
+		s.NewOwner = parts[0]
+		return nil
+	}
+	// OWNER TO as one of several changes follows a comma; RENAME owner TO
+	// and the like are not a hand-over.
+	for k := start + 1; k < len(p.toks); k++ {
+		if p.toks[k-1].punct == ',' && p.toks[k].depth == 0 && !p.toks[k].quoted && p.toks[k].punct == 0 && p.toks[k].text == "owner" &&
+			k+1 < len(p.toks) && !p.toks[k+1].quoted && p.toks[k+1].text == "to" {
+			return ownerRefusal("hand the object over in a statement of its own: ALTER … OWNER TO a role, and nothing else")
+		}
+	}
+	return nil
 }
 
 // onRelation reads "name ON [ONLY] relation", as policies, triggers, rules
@@ -466,6 +530,9 @@ func pgOwnerText(t MaintTarget, opts map[string]string) (string, error) {
 	}
 	if err := validOwnerTarget(t, s); err != nil {
 		return "", err
+	}
+	if s.HandOver() {
+		return handOverText(t, s), nil
 	}
 	return OwnerSQL(opts[MaintOwnerSQL]), nil
 }

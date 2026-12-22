@@ -64,6 +64,9 @@ type BackupConfig struct {
 	// Units stops and starts the Postgres service for a replica clone; nil
 	// is systemctl and /proc.
 	Units *pgUnits
+	// PGRoot is where pgbouncer.ini is looked for, for a Postgres on another
+	// server that this server's PgBouncer sends to (pgremote.go); "" is /.
+	PGRoot string
 
 	// leases keeps the cluster lease files and their guards (pgcluster_job.go).
 	leases *clusterLeases
@@ -86,8 +89,10 @@ func Backup(cfg BackupConfig) TunnelService {
 		cfg.Dir = filepath.Join(DefaultStateDir, "backups")
 	}
 	if cfg.Admin == nil {
-		cfg.Admin = helperAdmin(PostgresConfig{AdminUser: cfg.AdminUser, Helper: cfg.Helper,
-			Spawn: cfg.Spawn, HelperEnv: cfg.HelperEnv})
+		// A Postgres behind this server's PgBouncer, on another server, is
+		// reached as a session reaches it: with a password PgBouncer has.
+		cfg.Admin = withPooledRemote(cfg.PGRoot, helperAdmin(PostgresConfig{AdminUser: cfg.AdminUser, Helper: cfg.Helper,
+			Spawn: cfg.Spawn, HelperEnv: cfg.HelperEnv}))
 	}
 	if cfg.Tool == nil {
 		cfg.Tool = helperTool(cfg)

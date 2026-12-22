@@ -56,7 +56,7 @@ func (s *pgSession) pitr(ctx context.Context, req tunnel.PGRequest) error {
 	fail := func(msg string) error {
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Error: msg})
 	}
-	if !s.localPG() || s.pooled {
+	if !s.localPG() {
 		if op.Kind == tunnel.AdminPITRStatus {
 			b, _ := json.Marshal(tunnel.PGPITR{Why: "point-in-time recovery runs on the database's own server, " +
 				"and this session does not reach Postgres there directly", Bases: []tunnel.PITRBase{}, Copies: []tunnel.PITRCopy{}})

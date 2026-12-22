@@ -59,6 +59,9 @@ type maintCheck struct {
 	Target    tunnel.MaintTarget `json:"target"`
 	Weight    string             `json:"weight"`
 	Waits     bool               `json:"waits"`
+	// HandsTo is, for ALTER … OWNER TO, the role the object goes to: Argus
+	// runs its own statement on the admin account instead of as the owner.
+	HandsTo string `json:"handsTo,omitempty"`
 }
 
 // maintView is the Maintenance panel's read.
@@ -231,7 +234,8 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 	}
 	wait := maintNeedsApproval(in.Kind, db)
 	if in.Check {
-		writeJSON(w, http.StatusOK, maintCheck{Statement: stmt, Target: in.Target, Weight: weight, Waits: wait})
+		writeJSON(w, http.StatusOK, maintCheck{Statement: stmt, Target: in.Target, Weight: weight, Waits: wait,
+			HandsTo: maintHandsTo(MaintRun{Kind: in.Kind, Options: in.Options})})
 		return
 	}
 	var windowStart, windowEnd *time.Time
@@ -292,7 +296,9 @@ func (a *API) postMaintRun(w http.ResponseWriter, r *http.Request, email string,
 	if windowStart != nil {
 		just = "Maintenance on " + db.Name + " in its next window: " + stmt
 	}
-	if in.Kind == tunnel.MaintPGAsOwner {
+	if to := maintHandsTo(MaintRun{Kind: in.Kind, Options: in.Options}); to != "" {
+		just += " (run by Argus's admin account, handing " + in.Target.String() + " to " + to + ")"
+	} else if in.Kind == tunnel.MaintPGAsOwner {
 		just += " (run by Argus as the owner of " + in.Target.String() + ")"
 	}
 	if reason != "" {
@@ -429,6 +435,19 @@ func (a *API) maintDecided(ctx context.Context, requestID, decision, by, note st
 	}
 }
 
+// maintHandsTo is the role a pg.as_owner run hands its object to (ALTER …
+// OWNER TO), or "" for a run that acts as the owner.
+func maintHandsTo(run MaintRun) string {
+	if run.Kind != tunnel.MaintPGAsOwner {
+		return ""
+	}
+	s, err := tunnel.ParseOwnerStatement(run.Options[tunnel.MaintOwnerSQL])
+	if err != nil {
+		return ""
+	}
+	return s.NewOwner
+}
+
 // startMaint runs a queued run in the background, past the request that
 // started it.
 func (a *API) startMaint(ctx context.Context, db Database, run MaintRun) {
@@ -494,7 +513,11 @@ func (a *API) finishMaint(ctx context.Context, db Database, run MaintRun, res tu
 	// entry a reconstruction of a schema change starts from.
 	who := maintWho(run)
 	if m := res.Maint; m != nil && m.RanAs != "" {
-		who = " Ran as " + m.RanAs + ", the owner of " + run.Target.String() + "." + who
+		if to := maintHandsTo(run); to != "" {
+			who = " Handed " + run.Target.String() + " from " + m.HandedFrom + " to " + to + ", run by Argus as " + m.RanAs + "." + who
+		} else {
+			who = " Ran as " + m.RanAs + ", the owner of " + run.Target.String() + "." + who
+		}
 	}
 	switch state {
 	case "done":

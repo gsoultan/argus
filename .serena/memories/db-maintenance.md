@@ -248,3 +248,30 @@ Console: `AskAsOwner` under a 42501 in ResultsGrid at DBA on Postgres when
 `mayRunAsOwner(sql)` (a verb prefilter only; the control plane's check is the
 authority), and for `ALTER ROLE … SET` instead of "whoever runs this
 Postgres". Not offered under Run (`OWNER_KINDS`).
+
+**Changing an owner, and runs behind a proxy (2026-12).** `ALTER <relation
+kind>|SCHEMA … OWNER TO role`, alone in the statement, is a hand-over
+(`OwnerStatement.NewOwner`, `HandOver()`): SET ROLE cannot carry it (Postgres
+asks the owner to be able to SET ROLE to the new owner, and a superuser-owned
+object is refused as an owner). `MaintText` gives Argus's own text built from
+the names (`handOverText`, schema written out), which is what the approver
+reads and what runs. Agent `handover.go`: `handOverCheck` at maint-size and
+again at maint-run reads the current owner (any, superuser included) and
+refuses Postgres's own schemas (`pg_*`, information_schema); the new owner gets
+maintOwner's refusals (`maintOwnerRole`, `ownerRefused(…, giving)`) and must
+have CREATE on the relation's schema (the error names the GRANT). It runs on
+the admin connection, no SET ROLE. `MaintResult.RanAs` is the admin account,
+`HandedFrom` the old owner; audit "Handed X from A to B, run by Argus as
+postgres."; check answer and approver text carry `handsTo`. Console:
+`changesOwner(sql)` words the offer "Ask Argus to change the owner…" and the
+dialog "Change the owner". OWNER TO next to other subcommands is refused.
+
+Runs never go through a pool: `backupJob.maintWhere` sends maintenance and the
+survey to Postgres itself; an entry that kept this server's default socket
+while PgBouncer here sends the database elsewhere goes there (`sentOn`), and
+`Backup`'s default Admin is `withPooledRemote(cfg.PGRoot, …)`, so a Postgres on
+another server is reached with a password PgBouncer has, as sessions do.
+`GrantBackup.Validate` lets maint and maint-survey (only) name such a host
+(`reachedThroughPooler`); the agent still refuses any host its PgBouncer does
+not send to. Disk-room checks are skipped there (the disk is the other
+server's).

@@ -114,6 +114,9 @@ func (f *maintAgent) serve(c net.Conn, b tunnel.GrantBackup) {
 		res := &tunnel.MaintResult{Statement: stmt, BytesBefore: 8 << 20, BytesAfter: 6 << 20}
 		if m.Kind == tunnel.MaintPGAsOwner {
 			res = &tunnel.MaintResult{Statement: stmt, RanAs: "shop_app"}
+			if s, err := tunnel.ParseOwnerStatement(m.Options[tunnel.MaintOwnerSQL]); err == nil && s.HandOver() {
+				res = &tunnel.MaintResult{Statement: stmt, RanAs: "postgres", HandedFrom: "shop_app"}
+			}
 		}
 		if m.Kind == tunnel.MaintPGAutovacuum {
 			// As the agent does: each setting as it was, here never set

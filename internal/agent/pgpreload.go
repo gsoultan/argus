@@ -59,7 +59,7 @@ func (s *pgSession) extensionSetup(ctx context.Context, req tunnel.PGRequest) er
 	if err != nil {
 		return fail(err.Error())
 	}
-	if !s.localPG() || s.pooled {
+	if !s.localPG() {
 		return fail("shared_preload_libraries is changed and Postgres restarted on its own server, and this database is not one the agent reaches locally; add " +
 			op.Name + " to shared_preload_libraries there, restart Postgres, then install it here")
 	}

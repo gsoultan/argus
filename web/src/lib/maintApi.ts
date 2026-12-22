@@ -170,7 +170,8 @@ export interface MaintView {
 }
 
 /** A run read back without making it (check: true). */
-export interface MaintCheck { statement: string; target: MaintTarget; weight: MaintWeight; waits: boolean }
+/** handsTo is, for ALTER … OWNER TO, the role the object goes to: Argus runs its own statement on its admin account. */
+export interface MaintCheck { statement: string; target: MaintTarget; weight: MaintWeight; waits: boolean; handsTo?: string }
 
 const maintPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}/maintenance`
 

@@ -192,6 +192,30 @@ describe('Results grid', () => {
     sent.mockRestore()
   })
 
+  // ALTER … OWNER TO failed even as the owner ("must be able to SET ROLE"),
+  // and on a table a superuser made it was refused outright. Argus hands the
+  // table over on its admin account; the dialog says so, and to whom.
+  it('asks for a refused OWNER TO as a change of owner, saying who it goes to', async () => {
+    const sql = 'ALTER TABLE orders OWNER TO shop_owner'
+    const refused: GridResult = { id: 9, sql, cols: [], rows: [], error: { error: 'must be owner of table orders', code: '42501' } }
+    const target = { object: 'relation' as const, schema: 'public', table: 'orders' }
+    const check = vi.spyOn(maintCalls, 'check').mockResolvedValue({ statement: 'ALTER TABLE "public".orders OWNER TO shop_owner',
+      target, weight: 'locks', waits: true, handsTo: 'shop_owner' })
+    const sent = vi.spyOn(maintCalls, 'run').mockResolvedValue({ id: 'r2', databaseId: 'db-1', kind: 'pg.as_owner', target,
+      statement: 'ALTER TABLE "public".orders OWNER TO shop_owner', weight: 'locks', state: 'waiting', requestedBy: 'dewi@corp.example',
+      cleanedUp: [], createdAt: '', updatedAt: '' })
+    renderWithProviders(<ResultsGrid result={refused} narrow={false} level="dba" admin={(async () => ({})) as Admin} databaseId="db-1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Ask Argus to change the owner/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Change the owner' })
+    expect(within(dialog).getByTestId('as-owner-handover')).toHaveTextContent(/hands public\.orders to shop_owner/)
+    expect(within(dialog).getByText('ALTER TABLE "public".orders OWNER TO shop_owner')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }))
+    await waitFor(() => expect(sent).toHaveBeenCalledWith('db-1', { kind: 'pg.as_owner', target, options: { sql }, reason: undefined }))
+    expect(await screen.findByText(/Argus hands public\.orders to shop_owner once someone else approves it/)).toBeInTheDocument()
+    check.mockRestore()
+    sent.mockRestore()
+  })
+
   it('says why Argus will not run a statement as the owner, in the control plane\'s words', async () => {
     const refused: GridResult = { id: 8, sql: 'GRANT SELECT ON ALL TABLES IN SCHEMA app TO reporting', cols: [], rows: [],
       error: { error: 'permission denied for table orders', code: '42501' } }

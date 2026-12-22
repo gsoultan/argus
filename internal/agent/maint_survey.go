@@ -25,7 +25,8 @@ func (j *backupJob) maintSurvey(ctx context.Context) tunnel.BackupResult {
 	j.progress("reading", "", -1)
 	hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	a := j.cfg.Admin(hctx, PGAdminRequest{Op: "maint-survey", Database: j.b.Name, Socket: j.socket(), Port: j.b.Port,
+	socket, port, dbname, remote := j.maintWhere()
+	a := j.cfg.Admin(hctx, PGAdminRequest{Op: "maint-survey", Database: dbname, Socket: socket, Port: port,
 		AdminUser: j.b.AdminUser})
 	if !a.OK {
 		return j.fail("reading", errors.New(a.Error))
@@ -38,7 +39,8 @@ func (j *backupJob) maintSurvey(ctx context.Context) tunnel.BackupResult {
 		return j.fail("reading", err)
 	}
 	s := out.PGMaintSurvey
-	if out.DataDir != "" {
+	if out.DataDir != "" && !remote {
+		// On another server the data directory is that server's disk.
 		if free, disk := diskSpace(out.DataDir); disk > 0 {
 			s.DataFreeBytes = free
 		}

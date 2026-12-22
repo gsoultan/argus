@@ -537,6 +537,15 @@ func ValidBackupDBName(engine, name string) bool {
 var ValidBackupID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // Validate says whether a backup grant payload is one the agent may act on.
+// reachedThroughPooler says the job may name a Postgres on another server:
+// maintenance and its survey, which the agent runs there only when its own
+// server's PgBouncer sends to it (agent pgremote.go), as it opens a session
+// there. Backups and the rest stay on the agent's own server.
+func (b *GrantBackup) reachedThroughPooler() bool {
+	return (b.Engine == "" || b.Engine == EnginePostgres) && (b.Job == BackupJobMaint || b.Job == BackupJobMaintSurvey) &&
+		RemotePGHost(b.Host)
+}
+
 func (b *GrantBackup) Validate() error {
 	if b == nil {
 		return errors.New("it is not for a backup")
@@ -630,7 +639,7 @@ func (b *GrantBackup) Validate() error {
 		return fmt.Errorf("backups are not for %s", b.Engine)
 	}
 	valid := func(n string) bool { return ValidBackupDBName(b.Engine, n) }
-	if !LocalPGHost(b.Host) {
+	if !LocalPGHost(b.Host) && !b.reachedThroughPooler() {
 		return fmt.Errorf("the database must be on this server; %s is not", b.Host)
 	}
 	if b.Port <= 0 || b.Port > 65535 {
