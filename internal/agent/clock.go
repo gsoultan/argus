@@ -49,6 +49,23 @@ const clockReadEvery = 5 * time.Minute
 // clockSyncWait bounds one sync.
 const clockSyncWait = 2 * time.Minute
 
+// After a sync the clock is read again every clockFastRead for
+// clockFastFor, so the console sees it settle in seconds rather than at the
+// next five-minute read: a time service just turned on or restarted needs
+// a few seconds to reach a server, and a read right after the sync found it
+// "not synchronised" and kept saying so for five minutes.
+const (
+	clockFastRead = 20 * time.Second
+	clockFastFor  = 3 * time.Minute
+)
+
+// clockSettle bounds how long a Linux sync waits for the time service to
+// say it is synchronised before calling the sync failed.
+const (
+	clockSettle     = 60 * time.Second
+	clockSettleStep = 5 * time.Second
+)
+
 // clockState is what was read about the clock, without the time itself.
 type clockState struct {
 	NTP     *bool
@@ -64,6 +81,17 @@ type clockSys struct {
 	goos string
 	run  func(ctx context.Context, name string, args ...string) ([]byte, error)
 	look func(name string) bool
+	// pause waits between reads of a time service settling.
+	pause func(ctx context.Context, d time.Duration)
+}
+
+func pauseFor(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
 }
 
 func hostClockSys() clockSys {
@@ -72,7 +100,8 @@ func hostClockSys() clockSys {
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
-		look: func(name string) bool { _, err := exec.LookPath(name); return err == nil },
+		look:  func(name string) bool { _, err := exec.LookPath(name); return err == nil },
+		pause: pauseFor,
 	}
 }
 
@@ -88,9 +117,11 @@ type Clocks struct {
 	state   clockState
 	readAt  time.Time
 	reading bool
-	run     tunnel.ClockRun
-	sent    string // a finished run a beat carried through
-	ran     map[string]bool
+	// fastUntil is when the quick reads after a sync stop.
+	fastUntil time.Time
+	run       tunnel.ClockRun
+	sent      string // a finished run a beat carried through
+	ran       map[string]bool
 }
 
 // NewClocks builds the daemon's half for this host.
@@ -106,7 +137,11 @@ func NewClocks(executable string, log *slog.Logger) *Clocks {
 func (c *Clocks) Beat() tunnel.ClockBeat {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.reading && (c.readAt.IsZero() || c.now().Sub(c.readAt) >= clockReadEvery) {
+	every := clockReadEvery
+	if c.now().Before(c.fastUntil) {
+		every = clockFastRead
+	}
+	if !c.reading && (c.readAt.IsZero() || c.now().Sub(c.readAt) >= every) {
 		c.reading = true
 		go c.read()
 	}
@@ -178,6 +213,7 @@ func (c *Clocks) sync(ctx context.Context, id string) {
 	s := c.sys.readClock(ctx)
 	c.mu.Lock()
 	c.run, c.state, c.readAt = run, s, c.now()
+	c.fastUntil = c.now().Add(clockFastFor)
 	c.mu.Unlock()
 }
 
@@ -256,7 +292,11 @@ func (s clockSys) readLinux(ctx context.Context) clockState {
 			if kv["CanNTP"] == "no" && !s.look("chronyc") {
 				st.Reason = "no network time service is installed; install chrony or systemd-timesyncd"
 			}
-			return s.chronySource(ctx, st)
+			st = s.chronyTracking(ctx, st)
+			if st.Service == "systemd-timesyncd" && st.Synced != nil && !*st.Synced {
+				st.Reason = s.timesyncdWhy(ctx)
+			}
+			return st
 		}
 	}
 	if s.look("chronyc") {
@@ -278,17 +318,48 @@ func (s clockSys) readLinux(ctx context.Context) clockState {
 	return st
 }
 
-// chronySource adds where chrony takes its time from, when chrony keeps it.
-func (s clockSys) chronySource(ctx context.Context, st clockState) clockState {
+// chronyTracking takes whether the clock is synchronised, and from where,
+// from chrony itself when chrony keeps time. timedatectl's NTPSynchronized
+// is the kernel's flag, which chrony clears only when its configuration
+// has rtcsync: without it a clock chrony keeps to the millisecond reads
+// "not synchronised" for ever, and no sync changes that.
+func (s clockSys) chronyTracking(ctx context.Context, st clockState) clockState {
 	if !strings.HasPrefix(st.Service, "chrony") || !s.look("chronyc") {
 		return st
 	}
-	if out, err := s.run(ctx, "chronyc", "-n", "tracking"); err == nil {
-		if ref := keyValues(out, ":")["Reference ID"]; ref != "" {
-			st.Source = chronyRef(ref)
+	out, err := s.run(ctx, "chronyc", "-n", "tracking")
+	if err != nil {
+		return st
+	}
+	kv := keyValues(out, ":")
+	if ref := kv["Reference ID"]; ref != "" {
+		st.Source = chronyRef(ref)
+	}
+	if leap := kv["Leap status"]; leap != "" {
+		st.Synced = yes(leap == "Normal")
+		if leap != "Normal" {
+			st.Reason = "chrony has no time server it can use; allow UDP port 123 out, or name a reachable server in chrony.conf"
 		}
 	}
 	return st
+}
+
+// timesyncdWhy says why systemd-timesyncd has not synchronised: which
+// server it is trying, and that none answered.
+func (s clockSys) timesyncdWhy(ctx context.Context) string {
+	out, err := s.run(ctx, "timedatectl", "show-timesync", "-p", "ServerName", "-p", "ServerAddress", "-p", "NTPMessage")
+	if err != nil {
+		return "systemd-timesyncd has not reached a time server; allow UDP port 123 out"
+	}
+	kv := keyValues(out, "=")
+	server := kv["ServerName"]
+	switch {
+	case server == "":
+		return "systemd-timesyncd has no time server to ask; set NTP= in /etc/systemd/timesyncd.conf"
+	case kv["NTPMessage"] == "" || kv["NTPMessage"] == "{}":
+		return "no answer from the time server " + server + "; allow UDP port 123 out to it"
+	}
+	return "systemd-timesyncd is still reaching " + server
 }
 
 // chronyRef is the server in "C0A80001 (192.168.0.1)".
@@ -431,10 +502,39 @@ func (s clockSys) syncLinux(ctx context.Context) clockSyncResult {
 		steps = append(steps, clockStep{"systemctl", []string{"restart", "systemd-timesyncd"}, true})
 	}
 	res := s.steps(ctx, steps)
-	if res.Error == "" {
-		res.Message = "network time is on and the clock was stepped to the time servers"
+	if res.Error != "" {
+		return res
 	}
+	// A sync is done when the time service says the clock is synchronised,
+	// not when its commands returned: one that cannot reach a time server
+	// turns on, steps nothing, and would otherwise read as put right.
+	if st, ok := s.settleLinux(ctx); !ok {
+		why := st.Reason
+		if why == "" {
+			why = "the time service has not reached a time server"
+		}
+		res.Error = "network time is on, but the clock has not synchronised: " + why
+		return res
+	}
+	res.Message = "network time is on and the clock is synchronised to the time servers"
 	return res
+}
+
+// settleLinux reads the clock until it says synchronised, for up to
+// clockSettle; false with the last reading when it never did.
+func (s clockSys) settleLinux(ctx context.Context) (clockState, bool) {
+	for tries := int(clockSettle / clockSettleStep); ; tries-- {
+		st := s.readLinux(ctx)
+		if st.Synced == nil || *st.Synced {
+			return st, true
+		}
+		if tries <= 0 || ctx.Err() != nil {
+			return st, false
+		}
+		if s.pause != nil {
+			s.pause(ctx, clockSettleStep)
+		}
+	}
 }
 
 func (s clockSys) syncWindows(ctx context.Context) clockSyncResult {
