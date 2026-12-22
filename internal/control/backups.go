@@ -25,14 +25,17 @@ type BackupSchedule struct {
 	Enabled    bool   `json:"enabled"`
 	// Every is hourly, daily or weekly; AtHour and AtMinute the time of day
 	// (control plane time), Weekday 0 = Sunday for weekly.
-	Every       string     `json:"every"`
-	AtHour      int        `json:"atHour"`
-	AtMinute    int        `json:"atMinute"`
-	Weekday     int        `json:"weekday"`
-	Destination string     `json:"destination"`
-	KeepLast    int        `json:"keepLast"`
-	KeepDays    int        `json:"keepDays"`
-	NextRunAt   *time.Time `json:"nextRunAt,omitempty"`
+	Every       string `json:"every"`
+	AtHour      int    `json:"atHour"`
+	AtMinute    int    `json:"atMinute"`
+	Weekday     int    `json:"weekday"`
+	Destination string `json:"destination"`
+	// TargetID is the backup destination for the copy that is not on the
+	// server; empty is the control plane's storage.
+	TargetID  string     `json:"targetId"`
+	KeepLast  int        `json:"keepLast"`
+	KeepDays  int        `json:"keepDays"`
+	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
 	// Misses is scheduled runs in a row that produced no backup: missed,
 	// or started and failed.
 	Misses    int       `json:"misses"`
@@ -292,15 +295,18 @@ func describeRhythm(b BackupSchedule) string {
 
 // DatabaseBackup is one backup, running or kept.
 type DatabaseBackup struct {
-	ID            string     `json:"id"`
-	DatabaseID    string     `json:"databaseId"`
-	StartedBy     string     `json:"startedBy"`
-	Reason        string     `json:"reason"`
-	State         string     `json:"state"`
-	Stage         string     `json:"stage"`
-	Detail        string     `json:"detail"`
-	Error         string     `json:"error"`
-	Destination   string     `json:"destination"`
+	ID          string `json:"id"`
+	DatabaseID  string `json:"databaseId"`
+	StartedBy   string `json:"startedBy"`
+	Reason      string `json:"reason"`
+	State       string `json:"state"`
+	Stage       string `json:"stage"`
+	Detail      string `json:"detail"`
+	Error       string `json:"error"`
+	Destination string `json:"destination"`
+	// TargetID is the backup destination holding the copy that is not on
+	// the server; empty is the control plane's storage.
+	TargetID      string     `json:"targetId"`
 	OnServer      bool       `json:"onServer"`
 	OnControl     bool       `json:"onControl"`
 	Bytes         int64      `json:"bytes"`
@@ -384,7 +390,7 @@ const scheduleCols = `database_id::text, enabled, every, at_hour, at_minute, wee
 	keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
 	test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks, test_overdue_at,
 	diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
-	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at`
+	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, coalesce(target_id::text, '')`
 
 func scanSchedule(row rowScanner) (BackupSchedule, error) {
 	var b BackupSchedule
@@ -393,7 +399,7 @@ func scanSchedule(row rowScanner) (BackupSchedule, error) {
 		&b.KeepLast, &b.KeepDays, &b.NextRunAt, &b.Misses, &b.UpdatedBy, &b.UpdatedAt,
 		&b.TestEvery, &b.TestHour, &b.TestMinute, &b.TestWeekday, &b.TestNextAt, &checks, &b.TestOverdueAt,
 		&b.DiffEvery, &b.DiffHour, &b.DiffMinute, &b.DiffWeekday, &b.DiffNextAt,
-		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt)
+		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt, &b.TargetID)
 	b.Exists = err == nil
 	b.TestChecks = []tunnel.TestCheck{}
 	if len(checks) > 0 {
@@ -432,9 +438,9 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 			destination, keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
 			test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks,
 			diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
-			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at)
+			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, target_id)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, now(), $12, $13, $14, $15, $16, $17::jsonb,
-			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27, nullif($28, '')::uuid)
 		ON CONFLICT (database_id) DO UPDATE SET enabled = EXCLUDED.enabled, every = EXCLUDED.every,
 			at_hour = EXCLUDED.at_hour, at_minute = EXCLUDED.at_minute, weekday = EXCLUDED.weekday,
 			destination = EXCLUDED.destination, keep_last = EXCLUDED.keep_last, keep_days = EXCLUDED.keep_days,
@@ -445,12 +451,14 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 			diff_every = EXCLUDED.diff_every, diff_hour = EXCLUDED.diff_hour, diff_minute = EXCLUDED.diff_minute,
 			diff_weekday = EXCLUDED.diff_weekday, diff_next_at = EXCLUDED.diff_next_at,
 			incr_every = EXCLUDED.incr_every, incr_hour = EXCLUDED.incr_hour, incr_minute = EXCLUDED.incr_minute,
-			incr_weekday = EXCLUDED.incr_weekday, incr_next_at = EXCLUDED.incr_next_at
+			incr_weekday = EXCLUDED.incr_weekday, incr_next_at = EXCLUDED.incr_next_at,
+			target_id = EXCLUDED.target_id
 		RETURNING `+scheduleCols,
 		b.DatabaseID, b.Enabled, b.Every, b.AtHour, b.AtMinute, b.Weekday, b.Destination, b.KeepLast, b.KeepDays,
 		next, actor, b.TestEvery, b.TestHour, b.TestMinute, b.TestWeekday, b.TestNextRun(now), string(checks),
 		b.DiffEvery, b.DiffHour, b.DiffMinute, b.DiffWeekday, b.KindNextRun(tunnel.BackupKindDifferential, now),
-		b.IncrEvery, b.IncrHour, b.IncrMinute, b.IncrWeekday, b.KindNextRun(tunnel.BackupKindIncremental, now)))
+		b.IncrEvery, b.IncrHour, b.IncrMinute, b.IncrWeekday, b.KindNextRun(tunnel.BackupKindIncremental, now),
+		b.TargetID))
 	if err != nil && (notUUID(err) || strings.Contains(err.Error(), "foreign key")) {
 		return b, ErrDatabaseNotFound
 	}
@@ -521,14 +529,15 @@ func (s *Store) CountScheduledOutcome(ctx context.Context, dbID string, ok bool)
 
 const backupCols = `id::text, database_id::text, started_by, reason, state, stage, detail, error, destination,
 	local_path, storage_key, bytes, sha256, wrapped_key, key_id, server_version, dump_version, verified, pinned,
-	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note`
+	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note,
+	coalesce(target_id::text, '')`
 
 func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	var b DatabaseBackup
 	err := row.Scan(&b.ID, &b.DatabaseID, &b.StartedBy, &b.Reason, &b.State, &b.Stage, &b.Detail, &b.Error,
 		&b.Destination, &b.localPath, &b.storageKey, &b.Bytes, &b.SHA256, &b.wrappedKey, &b.KeyID,
 		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt,
-		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note)
+		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID)
 	b.OnServer = b.localPath != ""
 	b.OnControl = b.storageKey != ""
 	return b, err
@@ -550,9 +559,9 @@ func (s *Store) StartBackupPlan(ctx context.Context, dbID, by, reason, destinati
 		base = &plan.BaseID
 	}
 	b, err := scanBackup(s.db(ctx).QueryRow(ctx, `
-		INSERT INTO database_backups (database_id, started_by, reason, destination, kind, format, base_id, note)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8) RETURNING `+backupCols,
-		dbID, by, reason, destination, plan.Kind, plan.Format, base, plan.Note))
+		INSERT INTO database_backups (database_id, started_by, reason, destination, kind, format, base_id, note, target_id)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, nullif($9, '')::uuid) RETURNING `+backupCols,
+		dbID, by, reason, destination, plan.Kind, plan.Format, base, plan.Note, plan.Target))
 	if err != nil {
 		switch {
 		case strings.Contains(err.Error(), "database_backups_one_running"):
@@ -996,6 +1005,9 @@ type BackupPlan struct {
 	Format string `json:"format"`
 	BaseID string `json:"baseId,omitempty"`
 	Note   string `json:"note,omitempty"`
+	// Target is the backup destination the control-side copy goes to;
+	// empty is the control plane's storage (backup_targets.go).
+	Target string `json:"target,omitempty"`
 }
 
 func (p BackupPlan) normal() BackupPlan {

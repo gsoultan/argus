@@ -432,6 +432,12 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/recording-storage", a.getOrgStorage)
 	mux.HandleFunc("PUT /api/v1/recording-storage", a.putOrgStorage)
 	mux.HandleFunc("POST /api/v1/recording-storage/test", a.postOrgStorageTest)
+	// An organization's backup destinations; see backup_targets.go.
+	mux.HandleFunc("GET /api/v1/backup-targets", a.getBackupTargets)
+	mux.HandleFunc("POST /api/v1/backup-targets", a.postBackupTarget)
+	mux.HandleFunc("POST /api/v1/backup-targets/test", a.postBackupTargetTest)
+	mux.HandleFunc("PUT /api/v1/backup-targets/{id}", a.putBackupTarget)
+	mux.HandleFunc("DELETE /api/v1/backup-targets/{id}", a.deleteBackupTarget)
 	mux.HandleFunc("GET /api/v1/telegram", a.getTelegram)
 	mux.HandleFunc("POST /api/v1/telegram/bots", a.postTelegramBot)
 	mux.HandleFunc("PUT /api/v1/telegram/bots/{id}", a.putTelegramBot)

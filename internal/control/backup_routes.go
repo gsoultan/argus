@@ -129,6 +129,11 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 		a.fail(w, "test restores", err)
 		return
 	}
+	targets, err := a.targetChoices(r.Context())
+	if err != nil {
+		a.fail(w, "backup destinations", err)
+		return
+	}
 	var running *DatabaseBackup
 	for i := range list {
 		if list[i].State == "running" {
@@ -152,6 +157,7 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 		"backups": list, "running": running, "schedule": sched, "restores": restores, "level": level,
 		"tests": tests, "testing": testing, "lastGood": lastGood,
 		"storage":     a.backupStore(r.Context()) != nil,
+		"targets":     targets,
 		"staleAfterS": 60,
 	})
 }
@@ -291,6 +297,9 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		// (the whole server). Differentials and incrementals are physical.
 		Kind   string `json:"kind"`
 		Format string `json:"format"`
+		// Target is the backup destination the copy off the server goes
+		// to; nil is the schedule's, "" the control plane's storage.
+		Target *string `json:"target"`
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &in); err != nil {
@@ -313,13 +322,21 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		writeErr(w, http.StatusBadRequest, "differential and incremental backups are for Postgres 17 or later, SQL Server, MySQL and MariaDB, for now; this database takes full backups")
 		return
 	}
+	sched, _ := a.store.BackupSchedule(r.Context(), db.ID)
 	if in.Destination == "" {
-		if s, err := a.store.BackupSchedule(r.Context(), db.ID); err == nil && s.Exists {
-			in.Destination = s.Destination
-		} else {
-			in.Destination = tunnel.BackupDestServer
+		in.Destination = tunnel.BackupDestServer
+		if sched.Exists {
+			in.Destination = sched.Destination
 		}
 	}
+	if in.Target == nil {
+		in.Target = &sched.TargetID
+	}
+	if err := a.checkBackupWhere(r.Context(), in.Destination, *in.Target); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	plan.Target = *in.Target
 	if !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
 		return
@@ -442,10 +459,16 @@ func (a *API) getBackupDownload(w http.ResponseWriter, r *http.Request, email st
 		return
 	}
 	if b.storageKey == "" {
-		writeErr(w, http.StatusConflict, "this backup is only on the server; a download needs a copy in the control plane's storage")
+		writeErr(w, http.StatusConflict, "this backup is only on the server; a download needs a copy in the control plane's storage or a backup destination")
 		return
 	}
-	rc, err := a.backupStore(r.Context()).Get(r.Context(), b.storageKey)
+	files, done, err := a.backupFilesFor(r.Context(), b.TargetID)
+	if err != nil {
+		a.fail(w, "backup download", err)
+		return
+	}
+	defer done()
+	rc, err := files.Get(r.Context(), b.storageKey)
 	if err != nil {
 		a.fail(w, "backup download", err)
 		return
@@ -487,8 +510,11 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		AtMinute    int    `json:"atMinute"`
 		Weekday     int    `json:"weekday"`
 		Destination string `json:"destination"`
-		KeepLast    int    `json:"keepLast"`
-		KeepDays    int    `json:"keepDays"`
+		// TargetID is the backup destination; left out, it stays as it
+		// was, "" is the control plane's storage.
+		TargetID *string `json:"targetId"`
+		KeepLast int     `json:"keepLast"`
+		KeepDays int     `json:"keepDays"`
 		// The test restore schedule; left out, it stays as it was.
 		TestEvery   *string             `json:"testEvery"`
 		TestHour    *int                `json:"testHour"`
@@ -510,14 +536,21 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if in.Destination != tunnel.BackupDestServer && a.backupStore(r.Context()) == nil {
-		writeErr(w, http.StatusBadRequest, "the control plane has no storage for backups; choose the server, or configure object storage or a recordings directory")
+	before, _ := a.store.BackupSchedule(r.Context(), db.ID)
+	target := before.TargetID
+	if in.TargetID != nil {
+		target = *in.TargetID
+	}
+	if in.Destination == tunnel.BackupDestServer {
+		target = ""
+	}
+	if err := a.checkBackupWhere(r.Context(), in.Destination, target); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	before, _ := a.store.BackupSchedule(r.Context(), db.ID)
 	next := BackupSchedule{DatabaseID: db.ID, Enabled: in.Enabled, Every: in.Every,
 		AtHour: in.AtHour, AtMinute: in.AtMinute, Weekday: in.Weekday, Destination: in.Destination,
-		KeepLast: in.KeepLast, KeepDays: in.KeepDays,
+		TargetID: target, KeepLast: in.KeepLast, KeepDays: in.KeepDays,
 		TestEvery: before.TestEvery, TestHour: before.TestHour, TestMinute: before.TestMinute,
 		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks,
 		DiffEvery: before.DiffEvery, DiffHour: before.DiffHour, DiffMinute: before.DiffMinute, DiffWeekday: before.DiffWeekday,
@@ -577,8 +610,9 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	}
 	a.auditDB(r.Context(), "db.backup_schedule_changed", "notice", actor, db.Hostname,
 		fmt.Sprintf("Backup schedule of %s changed: was %s (keep %d, %s), now %s (keep %d%s, %s).", db.Name,
-			before.Describe(), before.KeepLast, before.Destination, out.Describe(), out.KeepLast,
-			map[bool]string{true: fmt.Sprintf(" and %d days", out.KeepDays), false: ""}[out.KeepDays > 0], out.Destination))
+			before.Describe(), before.KeepLast, a.describeDest(r.Context(), before.Destination, before.TargetID), out.Describe(), out.KeepLast,
+			map[bool]string{true: fmt.Sprintf(" and %d days", out.KeepDays), false: ""}[out.KeepDays > 0],
+			a.describeDest(r.Context(), out.Destination, out.TargetID)))
 	if before.TestEvery != out.TestEvery || before.TestHour != out.TestHour || before.TestMinute != out.TestMinute ||
 		before.TestWeekday != out.TestWeekday || !sameChecks(before.TestChecks, out.TestChecks) {
 		a.auditDB(r.Context(), "db.backup_test_schedule_changed", "notice", actor, db.Hostname,

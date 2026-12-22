@@ -1330,6 +1330,8 @@ export interface BackupSchedule {
   /** 0 is Sunday. */
   weekday: number
   destination: BackupDestination
+  /** The backup destination for the copy off the server; '' is the control plane's storage. */
+  targetId?: string
   keepLast: number
   /** 0 keeps by count only. */
   keepDays: number
@@ -1432,6 +1434,19 @@ export interface CheckResult { name: string; ok: boolean; value?: string; error?
 export type BackupState = 'running' | 'done' | 'failed' | 'skipped' | 'missed' | 'deleted'
 
 /** One backup, running or kept. */
+/** A backup destination as the backup forms offer it (TargetChoice in backup_targets.go). */
+export interface BackupTargetChoice {
+  id: UUID
+  name: string
+  kind: 's3' | 'smb'
+  /** aws, r2, minio, synology, other, or smb. */
+  provider: string
+  /** Where it is, as a person would write it. */
+  where: string
+  /** The last check's error, when it failed. */
+  problem?: string
+}
+
 export interface DatabaseBackup {
   id: UUID
   databaseId: UUID
@@ -1443,7 +1458,10 @@ export interface DatabaseBackup {
   detail: string
   error: string
   destination: BackupDestination
+  /** The backup destination holding the copy off the server; '' is the control plane's storage. */
+  targetId?: string
   onServer: boolean
+  /** A copy off the server: in the control plane's storage, or in targetId. */
   onControl: boolean
   bytes: number
   sha256: string
@@ -1531,6 +1549,8 @@ export interface BackupsView {
   level: DBLevel
   /** The control plane has storage a backup can be sent to. */
   storage: boolean
+  /** The organization's backup destinations: S3-compatible buckets and SMB shares. */
+  targets?: BackupTargetChoice[]
   staleAfterS: number
   /** The latest test restores, newest first. */
   tests: BackupTest[]

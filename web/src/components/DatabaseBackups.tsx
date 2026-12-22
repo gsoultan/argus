@@ -12,6 +12,7 @@ import {
   IconFlask, IconPlus, IconRefresh, IconRestore, IconShieldCheck, IconTrash, IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
+import { AnchorLink } from '~/components/links'
 import { absTime, bytes, relTime } from '~/components/primitives'
 import { backupDownloadUrl } from '~/lib/live'
 import { backupEta, previousBackup, restoreExpect, testExpect } from '~/lib/backupEta'
@@ -30,7 +31,7 @@ import {
 import { toLocalInput } from '~/components/DatabasePITR'
 import { FS, SP, INK } from '~/theme'
 import type {
-  BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupTest, BackupsView, CheckResult, DBLevel, Database,
+  BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
   DatabaseBackup, DatabaseRestore, TestCheck,
 } from '~/types/domain'
 
@@ -55,11 +56,60 @@ function startedBy(b: DatabaseBackup): string {
   return b.startedBy.startsWith('schedule:') ? 'Scheduled' : b.startedBy
 }
 
-function whereIs(b: DatabaseBackup): string {
-  if (b.onServer && b.onControl) return 'server + control plane'
+function whereIs(b: DatabaseBackup, targets: BackupTargetChoice[] = []): string {
+  const off = offServer(b.targetId, targets)
+  if (b.onServer && b.onControl) return `server + ${off}`
   if (b.onServer) return 'server'
-  if (b.onControl) return 'control plane'
+  if (b.onControl) return off
   return '—'
+}
+
+/** Where a copy off the server is kept: the control plane, or a backup destination by name. */
+export function offServer(targetId: string | undefined, targets: BackupTargetChoice[] = []): string {
+  if (!targetId) return 'control plane'
+  return targets.find((t) => t.id === targetId)?.name ?? 'a backup destination'
+}
+
+/** A copy can leave the server: the control plane has storage, or there is a destination. */
+const canLeave = (v?: Pick<BackupsView, 'storage' | 'targets'>) => Boolean(v?.storage) || (v?.targets?.length ?? 0) > 0
+
+/** The target a form starts on: the saved one, else the control plane, else the first destination. */
+function firstTarget(saved: string | undefined, v?: Pick<BackupsView, 'storage' | 'targets'>): string {
+  if (saved && v?.targets?.some((t) => t.id === saved)) return saved
+  if (v?.storage) return ''
+  return v?.targets?.[0]?.id ?? ''
+}
+
+const PROVIDER_WORD: Record<string, string> = {
+  aws: 'Amazon S3', r2: 'Cloudflare R2', minio: 'MinIO', synology: 'Synology', other: 'S3-compatible', smb: 'SMB share',
+}
+
+/**
+ * Where the copy off the server goes: the control plane's storage or one of
+ * the organization's backup destinations, which admins add in Settings.
+ */
+export function TargetPicker({ value, onChange, view, label = 'Kept in' }: {
+  value: string; onChange: (v: string) => void; view?: Pick<BackupsView, 'storage' | 'targets'>; label?: string
+}) {
+  const targets = view?.targets ?? []
+  const picked = targets.find((t) => t.id === value)
+  return (
+    <Stack gap={4}>
+      <Select label={label} value={value} allowDeselect={false} onChange={(v) => onChange(v ?? '')} comboboxProps={{ withinPortal: true }}
+        data={[
+          { value: '', label: view?.storage ? 'Control plane storage' : 'Control plane storage (none configured)', disabled: !view?.storage },
+          ...targets.map((t) => ({ value: t.id, label: `${t.name} · ${PROVIDER_WORD[t.provider] ?? t.kind}` })),
+        ]} />
+      <Text size={FS.micro} c={picked?.problem ? 'rose' : 'dimmed'}>
+        {picked
+          ? (picked.problem ? `The last check of ${picked.where} failed: ${picked.problem}` : `${picked.where}. The control plane uploads it; the database server never sees the key.`)
+          : 'The same storage as recordings.'}{' '}
+        <AnchorLink to="/settings" search={{ section: 'backup-destinations' }} size={FS.micro}>
+          {targets.length ? 'Backup destinations' : 'Add an S3 bucket or SMB share'}
+        </AnchorLink>
+      </Text>
+    </Stack>
+  )
 }
 
 /** SQL Server is backed up with BACKUP DATABASE, not pg_dump. */
@@ -176,7 +226,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
             <RestoreCard key={r.id} r={r} view={data} database={database} dba={dba} />
           ))}
           {data && <BackupTiles view={data} narrow={narrow} ms={!isPG(database)} />}
-          {data && <ScheduleLine s={data.schedule} database={database} admin={admin} storage={data.storage} />}
+          {data && <ScheduleLine s={data.schedule} database={database} admin={admin} storage={canLeave(data)} targets={data.targets} />}
           {data && data.restores.some((r) => r.state === 'done' && r.renamedTo && !r.keptDropped) && (
             <KeptCopies restores={data.restores} database={database} dba={dba} />
           )}
@@ -274,8 +324,11 @@ function RestoreCard({ r, view, database, dba }: { r: DatabaseRestore; view: Bac
   )
 }
 
-function ScheduleLine({ s, database, admin, storage }: { s: BackupSchedule; database: Database; admin: boolean; storage: boolean }) {
-  const where = { server: 'on the server', control: 'in the control plane', both: 'on the server and the control plane' }[s.destination]
+function ScheduleLine({ s, database, admin, storage, targets }: {
+  s: BackupSchedule; database: Database; admin: boolean; storage: boolean; targets?: BackupTargetChoice[]
+}) {
+  const off = offServer(s.targetId, targets)
+  const where = { server: 'on the server', control: `in ${off === 'control plane' ? 'the control plane' : off}`, both: `on the server and in ${off === 'control plane' ? 'the control plane' : off}` }[s.destination]
   return (
     <Group gap="xs" px="sm" py={SP.cozy} wrap="wrap" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
       <Badge size="xs" variant="light" color={s.enabled ? 'teal' : 'slate'} radius="sm">{s.enabled ? 'Scheduled' : 'Not scheduled'}</Badge>
@@ -285,7 +338,7 @@ function ScheduleLine({ s, database, admin, storage }: { s: BackupSchedule; data
           {s.testEvery !== 'off' && <> · <b>{describeTests(s)}</b></>}
         </Text>
       ) : (
-        <Text size={FS.meta} c="dimmed">Nothing runs on its own{storage ? '' : '; the control plane has no storage, so backups can only stay on the server'}.</Text>
+        <Text size={FS.meta} c="dimmed">Nothing runs on its own{storage ? '' : '; there is no storage off the server, so backups can only stay on it'}.</Text>
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
       {s.enabled && s.testEvery === 'off' && isPG(database) && (
@@ -686,7 +739,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
             </Table.Td>
             <Table.Td><StateBadge state={b.state} /></Table.Td>
             <Table.Td><Text size={FS.meta}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
-            <Table.Td><Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b) : '—'}</Text></Table.Td>
+            <Table.Td><Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text></Table.Td>
             <Table.Td>
               <TestedCell b={b} test={latestTest.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
             </Table.Td>
@@ -745,10 +798,12 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const { data: cat } = useQuery({ ...backupCatalogQuery(database.id), enabled: opened })
   const [reason, setReason] = useState('')
   const [dest, setDest] = useState<BackupDestination | ''>('')
+  const [target, setTarget] = useState<string | null>(null)
   const [kind, setKind] = useState<BackupKind>('full')
   const [server, setServer] = useState(false)
   const [guide, showGuide] = useDisclosure(false)
   const dflt = view?.schedule.destination ?? 'server'
+  const tgt = target ?? firstTarget(view?.schedule.targetId, view)
   const ms = isMS(database)
   const backups = view?.backups ?? []
   const my = isMy(database)
@@ -768,7 +823,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const submit = async () => {
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
-        kind, format })
+        kind, format, target: (dest || dflt) === 'server' ? '' : tgt })
       notifyOk('Backing up', isCH(database) ? `BACKUP DATABASE is running on ${database.hostname}. The list shows its progress.`
         : my ? `${kind === 'full' ? 'mysqldump' : 'mysqlbinlog'} is running on ${database.hostname}. The list shows its progress.`
         : ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
@@ -825,9 +880,10 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
           <Box>
             <Text size={FS.micro} c="dimmed" mb={4}>Keep it</Text>
             <SegmentedControl value={dest || dflt} onChange={(v) => setDest(v as BackupDestination)}
-              data={[{ label: 'On the server', value: 'server' }, { label: 'Control plane', value: 'control', disabled: !view?.storage }, { label: 'Both', value: 'both', disabled: !view?.storage }]} />
+              data={[{ label: 'On the server', value: 'server' }, { label: 'Off the server', value: 'control', disabled: !canLeave(view) }, { label: 'Both', value: 'both', disabled: !canLeave(view) }]} />
           </Box>
         </Group>
+        {(dest || dflt) !== 'server' && <TargetPicker value={tgt} onChange={setTarget} view={view} label="Off the server, kept in" />}
         <Box p="xs" style={{ border: '1px dashed var(--color-line)', borderRadius: 8 }}>
           <Text size={FS.micro} c="dimmed">Details: {details(database.engine, kind, format, database, cat?.catalog.compression)}</Text>
           {kind === 'full' && physical && (
@@ -1156,11 +1212,16 @@ export function BackupSettings({ db }: { db: Database }) {
           <Radio.Group value={s.destination} onChange={(v) => patch({ destination: v as BackupDestination })}>
             <Stack gap="xs">
               <Radio value="server" label="On the server" description={`${cat?.catalog.dir ?? 'the agent’s backup directory'} on ${db.hostname}, root only. Fastest to restore; lost with the server.`} />
-              <Radio value="control" label="Control plane storage" disabled={!data.storage}
-                description={data.storage ? 'Streamed to the same storage as recordings. Survives the server; a restore streams it back.' : 'The control plane has no storage for backups: configure object storage or a recordings directory first.'} />
-              <Radio value="both" label="Both" disabled={!data.storage} description="Written on the server first, then uploaded. The usual production choice." />
+              <Radio value="control" label="Off the server" disabled={!canLeave(data)}
+                description={canLeave(data) ? 'Streamed to the control plane\'s storage or a backup destination below. Survives the server; a restore streams it back.' : 'The control plane has no storage for backups and there is no backup destination: add an S3 bucket or SMB share in Settings first.'} />
+              <Radio value="both" label="Both" disabled={!canLeave(data)} description="Written on the server first, then uploaded. The usual production choice." />
             </Stack>
           </Radio.Group>
+          {s.destination !== 'server' && (
+            <Box mt="sm">
+              <TargetPicker value={firstTarget(s.targetId, data)} onChange={(v) => patch({ targetId: v })} view={data} />
+            </Box>
+          )}
         </SectionCard>
         <Group>
           <Button onClick={() => void save()} disabled={!dirty} loading={set.isPending}>Save</Button>
@@ -1214,7 +1275,8 @@ export function BackupSettings({ db }: { db: Database }) {
 
 function pick(s: BackupSchedule) {
   return {
-    enabled: s.enabled, every: s.every, atHour: s.atHour, atMinute: s.atMinute, weekday: s.weekday, destination: s.destination, keepLast: s.keepLast, keepDays: s.keepDays,
+    enabled: s.enabled, every: s.every, atHour: s.atHour, atMinute: s.atMinute, weekday: s.weekday, destination: s.destination,
+    targetId: s.destination === 'server' ? '' : (s.targetId ?? ''), keepLast: s.keepLast, keepDays: s.keepDays,
     testEvery: s.testEvery, testHour: s.testHour, testMinute: s.testMinute, testWeekday: s.testWeekday,
     testChecks: (s.testChecks ?? []).map((c) => ({ name: c.name, sql: c.sql })),
     diffEvery: s.diffEvery ?? 'off', diffHour: s.diffHour ?? 2, diffMinute: s.diffMinute ?? 0, diffWeekday: s.diffWeekday ?? 0,

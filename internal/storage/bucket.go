@@ -124,6 +124,16 @@ const CheckKey = ".argus/connection-check"
 // written. It answers which of those failed, because "access denied" alone
 // does not say whether the key cannot write or cannot read.
 func Check(ctx context.Context, b Bucket) error {
+	return check(ctx, b, "", false)
+}
+
+// checkIn is Check of the check object under prefix; remove also proves
+// the key can delete it, which retention needs.
+func checkIn(ctx context.Context, b Bucket, prefix string) error {
+	return check(ctx, b, prefix, true)
+}
+
+func check(ctx context.Context, b Bucket, prefix string, remove bool) error {
 	if b == nil {
 		return ErrNotConfigured
 	}
@@ -145,10 +155,11 @@ func Check(ctx context.Context, b Bucket) error {
 	if err != nil {
 		return err
 	}
-	if _, err := b.UploadKey(ctx, f.Name(), CheckKey, "", "", time.Now()); err != nil {
+	key := prefix + CheckKey
+	if _, err := b.UploadKey(ctx, f.Name(), key, "", "", time.Now()); err != nil {
 		return fmt.Errorf("could not write to %s: %w", b.Name(), err)
 	}
-	r, err := b.Get(ctx, CheckKey)
+	r, err := b.Get(ctx, key)
 	if err != nil {
 		return fmt.Errorf("wrote to %s but could not read back: %w", b.Name(), err)
 	}
@@ -159,6 +170,11 @@ func Check(ctx context.Context, b Bucket) error {
 	}
 	if !bytes.Equal(got, want) {
 		return fmt.Errorf("%s gave back something other than what was written", b.Name())
+	}
+	if remove {
+		if err := b.Delete(ctx, key); err != nil {
+			return fmt.Errorf("wrote to and read from %s, but could not delete (backups past their retention would stay): %w", b.Name(), err)
+		}
 	}
 	return nil
 }

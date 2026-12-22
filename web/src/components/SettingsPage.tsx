@@ -31,6 +31,7 @@ import { GlobalHome } from '~/components/GlobalHome'
 import { ApprovalPolicySettings } from '~/components/ApprovalPolicySettings'
 import { TelegramBots } from '~/components/TelegramBots'
 import { SecretsServers } from '~/components/SecretsServers'
+import { BackupDestinations } from '~/components/BackupDestinations'
 import { ApprovalLocksCard } from '~/components/ApprovalLocks'
 import { PackageUpdateSettings } from '~/components/PackageUpdateSettings'
 import { SoftwareLibrary } from '~/components/SoftwareLibrary'
@@ -79,7 +80,7 @@ const CAN_EDIT_POLICY = new Set(['owner', 'admin'])
 type PolicySectionId = 'access' | 'recording' | 'hosts'
 type PlatformSectionId = 'global-home' | 'organizations' | 'super-admins' | 'status' | 'control-updates' | 'control-backups' | 'control-readiness'
 type ServerSectionId = 'asset-types' | 'updates' | 'software' | 'logs' | 'disks'
-type OrgSectionId = 'approval-policy' | 'telegram' | 'secrets-servers'
+type OrgSectionId = 'approval-policy' | 'telegram' | 'secrets-servers' | 'backup-destinations'
 type SectionId = PolicySectionId | ControlSectionId | PlatformSectionId | ServerSectionId | OrgSectionId
 
 interface NavItem {
@@ -224,6 +225,9 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
       ...(canEdit ? [{ id: 'telegram' as const, label: 'Notifications', icon: IconBrandTelegram, changed: false }] : []),
       // The organization's argus-secret servers: admins and owners only.
       ...(canEdit && secretsOn ? [{ id: 'secrets-servers' as const, label: 'Secrets servers', icon: IconLockPassword, changed: false }] : []),
+      // Where database backups can go: admins and owners add them; anyone
+      // backing up a database picks one there.
+      ...(canEdit ? [{ id: 'backup-destinations' as const, label: 'Backup destinations', icon: IconDatabaseExport, changed: false }] : []),
     ]
     : []
   const shownPolicy = global ? [] : policyItems
@@ -425,6 +429,7 @@ export function SettingsPage({ scope }: { scope: 'org' | 'global' }) {
             {active === 'approval-policy' && orgItems.length > 0 && me && <ApprovalPolicySettings me={me.email} />}
             {active === 'telegram' && canEdit && <TelegramBots />}
             {active === 'secrets-servers' && canEdit && secretsOn && <SecretsServers />}
+            {active === 'backup-destinations' && canEdit && <BackupDestinations canEdit={canEdit} />}
 
             {active === 'organizations' && platformItems.length > 0 && (
               <>

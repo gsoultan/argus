@@ -331,3 +331,33 @@ file was purged.
   MySQL, an incremental with a base, time in (base.StartedAt, FinishedAt]).
 - Tests: agent `TestMySQLChainBacksUpAndRestoresEachMoment` (both servers),
   `TestMySQLDumpPosition`, `TestMySQLGuardScan`.
+
+## Backup destinations (2026-12)
+
+- Per-organization named destinations (migration 142, `backup_targets`):
+  kind `s3` (any S3-compatible bucket: AWS, Cloudflare R2, MinIO, Synology
+  C2/Hyper Backup S3, other) or `smb` (Windows, Samba, Synology/QNAP shared
+  folder). `database_backups.target_id` and
+  `database_backup_schedules.target_id` (nullable, `ON DELETE SET NULL`);
+  empty means the control plane's recordings store, as before.
+- Code: `internal/storage/target.go` (`Target`, `BucketFolder`),
+  `storage/smb.go` (go-smb2, signing required, sign-in per operation, write to
+  `.partial` then rename), `control/backup_targets.go` (store, routes
+  `/api/v1/backup-targets`, `backupFilesFor`), console
+  `BackupDestinations.tsx` (Settings › Backup destinations) and the "Kept in"
+  `TargetPicker` in `DatabaseBackups.tsx`.
+- The control plane uploads; the agent never sees a destination or its
+  secret. The secret is sealed (AES-GCM, `storageKey`, AAD
+  `backup-target-secret`), never returned (`secretSet` only), and kept on an
+  edit only when the place and account are unchanged.
+- Save checks first: write, read back and delete `CheckKey` in the folder, so
+  a key without delete rights fails now rather than at retention.
+- A destination's place (kind, endpoint, port, bucket, folder) cannot change
+  once it holds backups; it cannot be deleted while it holds backups or a
+  schedule points at it. Admin/owner only; audited `backup_target.*`.
+- A backup whose destination cannot be opened fails at stage `start` naming
+  it, before the agent is asked.
+- Tests: `storage/target_test.go` and `control/backup_targets_test.go` run
+  against a real share and bucket when `ARGUS_TEST_SMB`
+  (`smb://user:pw@host:port/share/folder`) and `ARGUS_TEST_S3`
+  (`http://key:secret@host:port/bucket`) are set.

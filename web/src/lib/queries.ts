@@ -921,7 +921,7 @@ function useBackupMutation<V, R>(fn: (v: V) => Promise<R>, idOf: (v: V) => strin
 
 export const useStartBackup = () =>
   useBackupMutation((v: { id: string } & Parameters<typeof liveStartBackup>[1]) =>
-    liveStartBackup(v.id, { reason: v.reason, destination: v.destination, kind: v.kind, format: v.format }), (v) => v.id)
+    liveStartBackup(v.id, { reason: v.reason, destination: v.destination, kind: v.kind, format: v.format, target: v.target }), (v) => v.id)
 export const useCancelBackup = () =>
   useBackupMutation((v: { id: string; backupId: string }) => liveCancelBackup(v.id, v.backupId), (v) => v.id)
 export const useDeleteBackup = () =>
