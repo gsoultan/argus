@@ -327,6 +327,7 @@ func _assertCDCServerShape(m m0.CDCServer) {
 		m.LogReading,
 		m.LogReaders,
 		m.LogAlerted,
+		m.ConnsAlerted,
 	}
 }
 

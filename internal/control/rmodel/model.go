@@ -1598,33 +1598,34 @@ func (m *User) Schema(t *storm.Table) {
 // CDCServer is table cdc_servers: a server the change capture watch reads,
 // its settings and its last reading (migrations 125-127).
 type CDCServer struct {
-	Asset       Asset
-	Port        int32
-	IdleMin     int32
-	KeepGb      int32
-	FullH       int32
-	Guard       bool
-	GuardFullH  int32
-	GuardIdleH  int32
-	SettingsBy  string
-	SettingsAt  *time.Time
-	WatchedAt   *time.Time
-	WatchError  string
-	Version     string
-	WalLevel    string
-	MaxSlots    int32
-	KeepLimit   int64
-	Standbys    int32
-	InRecovery  bool
-	WalFree     int64
-	WalDisk     int64
-	Unkeyed     []string
-	FullAlerted bool
-	Autofix     bool
-	AwayPct     int32
-	LogReading  storm.JSON
-	LogReaders  storm.JSON
-	LogAlerted  []string
+	Asset        Asset
+	Port         int32
+	IdleMin      int32
+	KeepGb       int32
+	FullH        int32
+	Guard        bool
+	GuardFullH   int32
+	GuardIdleH   int32
+	SettingsBy   string
+	SettingsAt   *time.Time
+	WatchedAt    *time.Time
+	WatchError   string
+	Version      string
+	WalLevel     string
+	MaxSlots     int32
+	KeepLimit    int64
+	Standbys     int32
+	InRecovery   bool
+	WalFree      int64
+	WalDisk      int64
+	Unkeyed      []string
+	FullAlerted  bool
+	Autofix      bool
+	AwayPct      int32
+	LogReading   storm.JSON
+	LogReaders   storm.JSON
+	LogAlerted   []string
+	ConnsAlerted bool
 }
 
 func (m *CDCServer) Schema(t *storm.Table) {
@@ -1656,6 +1657,7 @@ func (m *CDCServer) Schema(t *storm.Table) {
 	t.Col(&m.LogReading).Default("'{}'::jsonb")
 	t.Col(&m.LogReaders).Default("'[]'::jsonb")
 	t.Col(&m.LogAlerted).Default("'{}'::text[]")
+	t.Col(&m.ConnsAlerted).Default("false")
 	t.CheckNamed("cdc_servers_away_pct_check", "((away_pct >= 10) AND (away_pct <= 100))")
 	t.CheckNamed("cdc_servers_full_h_check", "((full_h >= 1) AND (full_h <= 720))")
 	t.CheckNamed("cdc_servers_guard_full_h_check", "((guard_full_h >= 1) AND (guard_full_h <= 48))")

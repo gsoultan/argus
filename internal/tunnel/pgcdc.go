@@ -236,6 +236,10 @@ type PGCDCStatus struct {
 	WalDiskBytes int64 `json:"walDiskBytes"`
 	// Dropped says a drop-slot step dropped its slot.
 	Dropped string `json:"dropped,omitempty"`
+	// Conns is how full the server's connections are, for the watch's
+	// "nearly full" alert (pgconns.go); nil from an older agent, or when
+	// Postgres would not say.
+	Conns *PGConnCount `json:"conns,omitempty"`
 }
 
 // MaxCDCSlots bounds the slots one status reports; a server with more is

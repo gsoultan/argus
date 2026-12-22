@@ -159,6 +159,12 @@ func cdcStatus(ctx context.Context, conn *caduceus.Conn) (tunnel.PGCDCStatus, st
 	if st.Slots, err = cdcSlots(ctx, conn, st.VersionNum); err != nil {
 		return st, dataDir, err
 	}
+	// How full the connections are rides along: the watch already asks
+	// every server every few minutes, on a slot that is there when the rest
+	// are not. Not knowing is no reason to fail the slots' reading.
+	if c, err := pgConnCount(ctx, conn); err == nil {
+		st.Conns = &c
+	}
 
 	// The publication check reads this database's catalog; a standby's is
 	// the primary's, and is checked there.

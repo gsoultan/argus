@@ -220,6 +220,10 @@ type pgSession struct {
 	// own transaction with SET LOCAL for the role and the limits.
 	pooled  bool
 	prelude string
+	// full says Postgres refused the session's own connection with 53300
+	// and the session opened without one: conn is nil, and only the
+	// connection operations run (pgFullAllows).
+	full bool
 	// notices is what Postgres warned about during the statement running
 	// now (postgres_notice.go).
 	notices pgNotices
@@ -275,15 +279,24 @@ func openPGSession(ctx context.Context, cfg PostgresConfig, admin pgAdminRunner,
 	s.adopted = res.Adopted
 
 	conn, err := s.connect(octx, password)
-	if err != nil {
+	var full *errPGFull
+	switch {
+	case errors.As(err, &full) && s.mayOpenFull():
+		// A full server is exactly when a DBA needs to get in. The session
+		// opens without a connection of its own, for the connection
+		// operations only, which the helper runs on a superuser slot.
+		s.full = true
+		log.Warn("tunnel: Postgres has no connections left; opening the session for Connections only",
+			"database", db.Name, "role", g.Principal, "for", g.Email)
+	case err != nil:
 		s.lockRole(context.WithoutCancel(ctx))
 		return nil, err
-	}
-	s.conn = conn
-
-	if err := s.loadTypes(octx); err != nil {
-		s.close(context.WithoutCancel(ctx), "")
-		return nil, err
+	default:
+		s.conn = conn
+		if err := s.loadTypes(octx); err != nil {
+			s.close(context.WithoutCancel(ctx), "")
+			return nil, err
+		}
 	}
 	if err := s.openRecording(); err != nil {
 		s.close(context.WithoutCancel(ctx), "")
@@ -365,7 +378,7 @@ func (s *pgSession) connect(ctx context.Context, password string) (*caduceus.Con
 	} else if tunnel.LocalPGHost(s.db.Host) {
 		ways = append(ways, way{socketDir(s.db), s.db.Port, false})
 	}
-	var lastErr error
+	var lastErr, full error
 	for _, w := range ways {
 		cfg, err := wire.ParseConfig("sslmode=disable")
 		if err != nil {
@@ -403,6 +416,9 @@ func (s *pgSession) connect(ctx context.Context, password string) (*caduceus.Con
 		conn, err := pgConnectConfig(ctx, cfg)
 		if err != nil {
 			lastErr = err
+			if pgFull(err) {
+				full = err
+			}
 			if w.pooled {
 				s.log.Warn("postgres: PgBouncer refused the session, going straight to Postgres",
 					"database", s.db.Name, "pooler", net.JoinHostPort(w.host, strconv.Itoa(w.port)), "err", err)
@@ -443,6 +459,10 @@ func (s *pgSession) connect(ctx context.Context, password string) (*caduceus.Con
 			}
 		}
 		return conn, nil
+	}
+	if full != nil {
+		// Not pg_hba.conf: Postgres let the role in and had no slot for it.
+		return nil, &errPGFull{role: s.g.Principal, err: full}
 	}
 	return nil, fmt.Errorf("could not sign in to Postgres as %s: %w; the server's pg_hba.conf "+
 		"must let it in with a password, over localhost or with the line "+
@@ -574,7 +594,7 @@ func (s *pgSession) serve(ctx context.Context, st tunnel.Stream) {
 		levels[l] = levelRole(l, s.db.Name)
 	}
 	if s.send(tunnel.PGAnswer{Type: "ready", Role: s.g.Principal, Level: s.db.Level,
-		Version: s.version, Session: s.id, ReadOnly: s.db.Level == tunnel.LevelRead, Via: via, Levels: levels}) != nil {
+		Version: s.version, Session: s.id, ReadOnly: s.db.Level == tunnel.LevelRead, Via: via, Levels: levels, Full: s.full}) != nil {
 		return
 	}
 
@@ -613,6 +633,10 @@ func (s *pgSession) serve(ctx context.Context, st tunnel.Stream) {
 			return
 		case req := <-reqs:
 			idleT.Reset(idle)
+			if s.full && !pgFullAllows(req) {
+				_ = s.send(tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.PGFullCode, Error: pgFullOnly})
+				continue
+			}
 			switch req.Op {
 			case "run":
 				if !limiter.allow(time.Now()) {
@@ -679,7 +703,7 @@ func (s *pgSession) read(ctx context.Context, st tunnel.Stream, reqs chan<- tunn
 				s.cancel()
 			}
 			s.cmu.Unlock()
-			if running {
+			if running && s.conn != nil {
 				// Cancelling the context tells Postgres eventually; a direct
 				// cancel request over a fresh connection tells it now, so a
 				// statement does not run to its timeout.
@@ -1173,6 +1197,9 @@ func (s *pgSession) adminOp(ctx context.Context, req tunnel.PGRequest) error {
 	}
 	if op.Kind == tunnel.AdminExtensionSetup {
 		return s.extensionSetup(ctx, req)
+	}
+	if tunnel.PGConnsKind(op.Kind) {
+		return s.connections(ctx, req)
 	}
 	if tunnel.PoolingKind(op.Kind) {
 		return s.pooling(ctx, req)

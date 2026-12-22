@@ -375,6 +375,9 @@ func (a *API) statementGate(ctx context.Context, email string, db Database, leve
 	if req.Op == "admin" && req.Admin != nil && req.Admin.Kind == tunnel.AdminExtensionSetup {
 		return a.pgExtensionSetupGate(ctx, email, db, req)
 	}
+	if req.Op == "admin" && req.Admin != nil && tunnel.PGConnsKind(req.Admin.Kind) {
+		return a.pgConnsGate(ctx, email, db, req)
+	}
 	if req.Op == "admin" && req.Admin != nil && (req.Admin.Kind == tunnel.AdminSlotDrop || req.Admin.Kind == tunnel.AdminSlotCreate) {
 		return a.pgSlotGate(ctx, email, db, req)
 	}
@@ -726,6 +729,49 @@ func (a *API) pgExtensionSetupGate(ctx context.Context, email string, db Databas
 			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
 		}
 		a.log.Error("checking an extension setup approval failed", "database", db.Name, "email", email, "error", err)
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
+	}
+	return nil
+}
+
+// pgConnsGate decides whether a connection operation may pass. Ending
+// connections cuts off whoever held them, and keeping slots changes a
+// setting read at start and may restart Postgres, so where the database's
+// changes wait for approval both wait too, for their own text. Reading the
+// connections never waits.
+func (a *API) pgConnsGate(ctx context.Context, email string, db Database, req *tunnel.PGRequest) *tunnel.PGAnswer {
+	op := req.Admin
+	if db.Engine != "" && db.Engine != tunnel.EnginePostgres {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: "connections are read and ended this way on Postgres only"}
+	}
+	if op.Preview || !tunnel.PGConnsMutates(op) {
+		return nil
+	}
+	text, err := tunnel.PGConnsText(op)
+	if err != nil {
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Error: err.Error()}
+	}
+	if !db.WritesNeedApproval() {
+		req.Approval = ""
+		return nil
+	}
+	if req.Approval == "" {
+		why := ": ending connections runs once someone else approves it"
+		if op.Kind == tunnel.AdminConnsReserve {
+			why = ": keeping connections for Argus runs once someone else approves it"
+			if op.Restart {
+				why = ": keeping connections for Argus and restarting Postgres runs once someone else approves it"
+			}
+		}
+		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval,
+			Error: db.Name + approvalWhy(db) + why, Approve: text}
+	}
+	if _, err := a.store.UseStatementApproval(ctx, req.Approval, email, db.ID, text, nil); err != nil {
+		var why errNoApproval
+		if errors.As(err, &why) {
+			return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: why.why}
+		}
+		a.log.Error("checking a connections approval failed", "database", db.Name, "email", email, "error", err)
 		return &tunnel.PGAnswer{ID: req.ID, Type: "error", Code: tunnel.GuardNeedsApproval, Error: "could not check the approval; try again"}
 	}
 	return nil

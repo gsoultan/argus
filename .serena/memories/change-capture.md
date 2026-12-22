@@ -18,6 +18,10 @@ Design: the project's `plans/cdc-watch/design.md`.
   and joins `pg_stat_replication` on `active_pid`. The agent measures the disk
   under `<data_directory>/pg_wal` itself.
 
+The Postgres reading also carries `Conns` (how full max_connections is) for
+the "connections nearly full" alert, `cdc_conns.go`; see
+[postgres-access](postgres-access.md) "Connections, and a full server".
+
 ## Rules that are easy to break
 
 - The reader is remembered: `cdcNext` keeps app/address/role when the slot

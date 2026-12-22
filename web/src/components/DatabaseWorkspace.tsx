@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { databasesQuery, meQuery } from '~/lib/queries'
 import { databaseCDCQuery } from '~/lib/cdcApi'
 import {
-  ActionIcon, Badge, Box, Button, CloseButton, Drawer, Group, Loader, Menu, ScrollArea, Stack, Tabs, Text,
+  ActionIcon, Anchor, Badge, Box, Button, CloseButton, Drawer, Group, Loader, Menu, ScrollArea, Stack, Tabs, Text,
   TextInput, Tooltip, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
@@ -11,7 +11,7 @@ import {
   IconChevronDown, IconDownload, IconMenu2, IconPlayerPlay,
   IconPlayerStop, IconTable, IconEye, IconFunction, IconHash, IconActivity, IconUsersGroup, IconPuzzle,
   IconArrowsExchange, IconDatabaseShare, IconArchive, IconNetwork, IconShieldLock, IconDots, IconStar, IconIndentIncrease, IconTrash, IconHistory, IconTool,
-  IconAdjustmentsHorizontal, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconLayoutColumns, IconClock, IconCode, IconSchema,
+  IconAdjustmentsHorizontal, IconPlugConnected, IconStack2, IconTopologyRing, IconClockHour4, IconSettings, IconGauge, IconShieldCheck, IconListTree, IconLayoutColumns, IconClock, IconCode, IconSchema,
 } from '@tabler/icons-react'
 import { DatabaseHeader, DatabaseRail, RailPicker, RailSettingsLink, useRailFold, type RailItem } from '~/components/DatabaseShell'
 import { FS, SP, INK } from '~/theme'
@@ -47,6 +47,8 @@ import { TuningPanel } from '~/components/DatabaseTuning'
 import { MySQLTuningPanel } from '~/components/DatabaseMySQLTuning'
 import { MSSQLTuningPanel } from '~/components/DatabaseMSSQLTuning'
 import { PoolingPanel } from '~/components/DatabasePooling'
+import { ConnectionsPanel } from '~/components/DatabaseConnections'
+import { isFullRefusal } from '~/lib/pgConns'
 import { PITRPanel } from '~/components/DatabasePITR'
 import { ClusterPanel } from '~/components/DatabaseCluster'
 import { MySQLPerformancePanel } from '~/components/DatabaseMySQLPerformance'
@@ -164,6 +166,8 @@ interface PGAnswer {
   version?: string
   session?: string
   via?: string
+  /** Postgres refused the session's own connection with 53300: it opened for Connections only. */
+  full?: boolean
   levels?: Partial<Record<DBLevel, string>>
   /** Why the agent stopped a statement before it ran. */
   guard?: PGGuard
@@ -177,6 +181,7 @@ interface PGAnswer {
 
 type Panel = 'query' | 'activity' | 'roles' | 'extensions' | 'replication' | 'cdc' | 'network' | 'hba' | 'backups' | 'trash' | 'changes'
   | 'performance' | 'tuning' | 'pooling' | 'pitr' | 'cluster' | 'indexes' | 'partitions' | 'integrity' | 'jobs' | 'dbsettings' | 'events' | 'maintenance'
+  | 'connections'
 type ManagePanel = Exclude<Panel, 'query'>
 
 interface Result {
@@ -474,6 +479,9 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         }
         if (a.type === 'ready') {
           setReady(a)
+          // A full server: nothing else here can run, so open where the
+          // way out is.
+          if (a.full) { setView('query'); setPanel('connections') }
           return
         }
         if (a.type === 'closed') {
@@ -1685,6 +1693,21 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         {fatal && (
           <Box px="md" py={SP.cozy} style={{ background: 'var(--mantine-color-rose-light)', color: 'var(--mantine-color-rose-light-color)' }}>
             <Text size={FS.meta}>{fatal}</Text>
+            {isFullRefusal(fatal) && (
+              <Text size={FS.meta} mt={4}>
+                This is not pg_hba.conf: the server has no connections left. Someone with DBA access to {database.dbname} can open it now,
+                for Connections only, and end what holds them.
+                {onAskForAccess && <> <Anchor component="button" size={FS.meta} onClick={onAskForAccess}>Ask for DBA access</Anchor></>}
+              </Text>
+            )}
+          </Box>
+        )}
+        {ready?.full && panel !== 'connections' && (
+          <Box px="md" py={SP.cozy} style={{ background: 'var(--mantine-color-rose-light)', color: 'var(--mantine-color-rose-light-color)' }}>
+            <Text size={FS.meta}>
+              Postgres has no connections left, so this session opened for Connections only.{' '}
+              <Anchor component="button" size={FS.meta} onClick={() => { setView('query'); setPanel('connections') }}>Open Connections</Anchor>
+            </Text>
           </Box>
         )}
 
@@ -1709,6 +1732,9 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         )}
         {view === 'query' && panel === 'pitr' && dialect === 'postgres' && <PITRPanel {...adminProps} pgPort={database.port} />}
         {view === 'query' && panel === 'cluster' && (dialect === 'postgres' || dialect === 'mysql' || dialect === 'mssql') && <ClusterPanel {...adminProps} database={database} />}
+        {view === 'query' && panel === 'connections' && dialect === 'postgres' && (
+          <ConnectionsPanel {...adminProps} fullSession={ready?.full} />
+        )}
         {view === 'query' && panel === 'pooling' && dialect === 'postgres' && (
           <PoolingPanel {...adminProps} hostname={database.hostname} database={database.dbname} pgPort={database.port}
             poolerPort={database.poolerPort} assetId={database.assetId} />
@@ -2226,6 +2252,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'trash', label: 'Trash', icon: IconTrash, hint: 'Deleted rows, dropped tables and schemas, kept so they can be put back', group: 'care' },
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What memory, write-ahead log, planner and parallel settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'postgres' },
   { key: 'tuning', label: 'Tuning', icon: IconAdjustmentsHorizontal, hint: 'What InnoDB buffer pool, redo log, I/O and temporary table settings suit this server, with the statements to set and undo them', dba: true, group: 'dba', only: 'mysql' },
+  { key: 'connections', label: 'Connections', icon: IconPlugConnected, hint: 'Who holds this server’s connections, ending the ones that should go, and keeping slots so Argus can always get in', dba: true, group: 'dba', only: 'postgres' },
   { key: 'pooling', label: 'Pooling', icon: IconStack2, hint: 'Connection pools in front of this database, run by the agent on its server: set one up, watch it, remove it', dba: true, group: 'dba', only: 'postgres' },
   { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba', only: 'postgres' },
   { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Who holds this database’s privileges: accounts, roles, grant and revoke', dba: true, group: 'dba', only: 'mysql' },
