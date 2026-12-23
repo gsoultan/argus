@@ -496,7 +496,7 @@ func (a *API) getBackupDownload(w http.ResponseWriter, r *http.Request, email st
 	a.auditDB(r.Context(), "db.backup_downloaded", "notice", email, db.Hostname,
 		fmt.Sprintf("Backup %s of %s (%d bytes, encrypted) downloaded.", b.ID, db.Name, b.Bytes))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.argusdump"`, db.Name, b.StartedAt.UTC().Format("20060102T150405Z")))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, downloadName(db, b)))
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, rc)
 }
@@ -553,6 +553,9 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		// Selection makes the scheduled fulls selective; left out, it
 		// stays as it was, null or empty backs up the whole database.
 		Selection json.RawMessage `json:"selection"`
+		// NamePattern names the copy off the server; left out, it stays
+		// as it was, "" is Argus's own naming.
+		NamePattern *string `json:"namePattern"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -577,7 +580,10 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks,
 		DiffEvery: before.DiffEvery, DiffHour: before.DiffHour, DiffMinute: before.DiffMinute, DiffWeekday: before.DiffWeekday,
 		IncrEvery: before.IncrEvery, IncrHour: before.IncrHour, IncrMinute: before.IncrMinute, IncrWeekday: before.IncrWeekday,
-		Selection: before.Selection}
+		Selection: before.Selection, NamePattern: before.NamePattern}
+	if in.NamePattern != nil {
+		next.NamePattern = strings.TrimSpace(*in.NamePattern)
+	}
 	if len(in.Selection) > 0 {
 		var sel *tunnel.BackupSelection
 		if err := json.Unmarshal(in.Selection, &sel); err != nil {
@@ -648,6 +654,11 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 			before.Describe(), before.KeepLast, a.describeDest(r.Context(), before.Destination, before.TargetID), out.Describe(), out.KeepLast,
 			map[bool]string{true: fmt.Sprintf(" and %d days", out.KeepDays), false: ""}[out.KeepDays > 0],
 			a.describeDest(r.Context(), out.Destination, out.TargetID)))
+	if before.NamePattern != out.NamePattern {
+		a.auditDB(r.Context(), "db.backup_schedule_changed", "notice", actor, db.Hostname,
+			fmt.Sprintf("Backups of %s that leave the server are now named %s (were %s).", db.Name,
+				describeNamePattern(out.NamePattern), describeNamePattern(before.NamePattern)))
+	}
 	if !sameSelection(before.Selection, out.Selection) {
 		a.auditDB(r.Context(), "db.backup_schedule_changed", "notice", actor, db.Hostname,
 			fmt.Sprintf("Scheduled backups of %s now hold %s (were %s).", db.Name, describeSelection(out.Selection), describeSelection(before.Selection)))

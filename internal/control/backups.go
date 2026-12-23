@@ -36,9 +36,12 @@ type BackupSchedule struct {
 	// Selection makes the scheduled fulls selective (Postgres logical
 	// fulls only); nil backs up the whole database.
 	Selection *tunnel.BackupSelection `json:"selection,omitempty"`
-	KeepLast  int                     `json:"keepLast"`
-	KeepDays  int                     `json:"keepDays"`
-	NextRunAt *time.Time              `json:"nextRunAt,omitempty"`
+	// NamePattern is what the copy that leaves the server is called
+	// (backup_name.go); "" is Argus's own naming.
+	NamePattern string     `json:"namePattern"`
+	KeepLast    int        `json:"keepLast"`
+	KeepDays    int        `json:"keepDays"`
+	NextRunAt   *time.Time `json:"nextRunAt,omitempty"`
 	// Misses is scheduled runs in a row that produced no backup: missed,
 	// or started and failed.
 	Misses    int       `json:"misses"`
@@ -186,6 +189,9 @@ func (b *BackupSchedule) validate() error {
 		if r.hour < 0 || r.hour > 23 || r.minute < 0 || r.minute > 59 || r.weekday < 0 || r.weekday > 6 {
 			return ErrInvalidDatabase{"the " + r.what + " backup's time of day is out of range"}
 		}
+	}
+	if err := ValidBackupNamePattern(b.NamePattern); err != nil {
+		return ErrInvalidDatabase{err.Error()}
 	}
 	if !b.Selection.Empty() {
 		if err := b.Selection.Validate(); err != nil {
@@ -349,6 +355,9 @@ type DatabaseBackup struct {
 	// Selection is what a selective backup holds; nil is the whole
 	// database (tunnel/backup_selection.go).
 	Selection *tunnel.BackupSelection `json:"selection,omitempty"`
+	// FileName is the name the schedule's pattern gave the copy off the
+	// server; "" is Argus's own naming.
+	FileName string `json:"fileName,omitempty"`
 	// not sent to the console
 	keep       []int
 	localPath  string
@@ -411,7 +420,7 @@ const scheduleCols = `database_id::text, enabled, every, at_hour, at_minute, wee
 	keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
 	test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks, test_overdue_at,
 	diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
-	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, coalesce(target_id::text, ''), selection`
+	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, coalesce(target_id::text, ''), selection, name_pattern`
 
 func scanSchedule(row rowScanner) (BackupSchedule, error) {
 	var b BackupSchedule
@@ -420,7 +429,7 @@ func scanSchedule(row rowScanner) (BackupSchedule, error) {
 		&b.KeepLast, &b.KeepDays, &b.NextRunAt, &b.Misses, &b.UpdatedBy, &b.UpdatedAt,
 		&b.TestEvery, &b.TestHour, &b.TestMinute, &b.TestWeekday, &b.TestNextAt, &checks, &b.TestOverdueAt,
 		&b.DiffEvery, &b.DiffHour, &b.DiffMinute, &b.DiffWeekday, &b.DiffNextAt,
-		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt, &b.TargetID, &sel)
+		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt, &b.TargetID, &sel, &b.NamePattern)
 	b.Selection = unmarshalSelection(sel)
 	b.Exists = err == nil
 	b.TestChecks = []tunnel.TestCheck{}
@@ -460,9 +469,9 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 			destination, keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
 			test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks,
 			diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
-			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, target_id, selection)
+			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, target_id, selection, name_pattern)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, now(), $12, $13, $14, $15, $16, $17::jsonb,
-			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27, nullif($28, '')::uuid, $29::jsonb)
+			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27, nullif($28, '')::uuid, $29::jsonb, $30)
 		ON CONFLICT (database_id) DO UPDATE SET enabled = EXCLUDED.enabled, every = EXCLUDED.every,
 			at_hour = EXCLUDED.at_hour, at_minute = EXCLUDED.at_minute, weekday = EXCLUDED.weekday,
 			destination = EXCLUDED.destination, keep_last = EXCLUDED.keep_last, keep_days = EXCLUDED.keep_days,
@@ -474,13 +483,13 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 			diff_weekday = EXCLUDED.diff_weekday, diff_next_at = EXCLUDED.diff_next_at,
 			incr_every = EXCLUDED.incr_every, incr_hour = EXCLUDED.incr_hour, incr_minute = EXCLUDED.incr_minute,
 			incr_weekday = EXCLUDED.incr_weekday, incr_next_at = EXCLUDED.incr_next_at,
-			target_id = EXCLUDED.target_id, selection = EXCLUDED.selection
+			target_id = EXCLUDED.target_id, selection = EXCLUDED.selection, name_pattern = EXCLUDED.name_pattern
 		RETURNING `+scheduleCols,
 		b.DatabaseID, b.Enabled, b.Every, b.AtHour, b.AtMinute, b.Weekday, b.Destination, b.KeepLast, b.KeepDays,
 		next, actor, b.TestEvery, b.TestHour, b.TestMinute, b.TestWeekday, b.TestNextRun(now), string(checks),
 		b.DiffEvery, b.DiffHour, b.DiffMinute, b.DiffWeekday, b.KindNextRun(tunnel.BackupKindDifferential, now),
 		b.IncrEvery, b.IncrHour, b.IncrMinute, b.IncrWeekday, b.KindNextRun(tunnel.BackupKindIncremental, now),
-		b.TargetID, marshalSelection(b.Selection)))
+		b.TargetID, marshalSelection(b.Selection), b.NamePattern))
 	if err != nil && (notUUID(err) || strings.Contains(err.Error(), "foreign key")) {
 		return b, ErrDatabaseNotFound
 	}
@@ -552,7 +561,7 @@ func (s *Store) CountScheduledOutcome(ctx context.Context, dbID string, ok bool)
 const backupCols = `id::text, database_id::text, started_by, reason, state, stage, detail, error, destination,
 	local_path, storage_key, bytes, sha256, wrapped_key, key_id, server_version, dump_version, verified, pinned,
 	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note,
-	coalesce(target_id::text, ''), selection, keep_list`
+	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, '')`
 
 func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	var b DatabaseBackup
@@ -560,8 +569,9 @@ func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	err := row.Scan(&b.ID, &b.DatabaseID, &b.StartedBy, &b.Reason, &b.State, &b.Stage, &b.Detail, &b.Error,
 		&b.Destination, &b.localPath, &b.storageKey, &b.Bytes, &b.SHA256, &b.wrappedKey, &b.KeyID,
 		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt,
-		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep)
+		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName)
 	b.Selection = unmarshalSelection(sel)
+	b.FileName = strings.TrimPrefix(b.FileName, "backups/"+b.DatabaseID+"/")
 	if len(keep) > 0 {
 		_ = json.Unmarshal(keep, &b.keep)
 	}
@@ -598,6 +608,17 @@ func (s *Store) StartBackupPlan(ctx context.Context, dbID, by, reason, destinati
 		}
 	}
 	return b, err
+}
+
+// ReserveBackupFile gives backup id the key its copy off the server is
+// stored under. false is a key a running or kept backup already has in the
+// same place (the database_backups_file_name index).
+func (s *Store) ReserveBackupFile(ctx context.Context, id, key string) (bool, error) {
+	_, err := s.db(ctx).Exec(ctx, `UPDATE database_backups SET file_name = $2 WHERE id = $1::uuid`, id, key)
+	if err != nil && strings.Contains(err.Error(), "database_backups_file_name") {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // RecordBackupOutcome writes a backup that never ran: missed or skipped.
