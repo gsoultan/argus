@@ -274,8 +274,12 @@ const BUDGET_KB = {
    * 433.6 kB with Services, the same shared weight as the overview: the
    * per-organization service list that hides a service's sidebar entries
    * and routes. Its settings card is in the settings chunk.
+   * 434.003 kB (433.995 before) with backup file names: 8 bytes, and none of
+   * them code a session detail runs. The field is in the DatabaseBackups
+   * chunk, which this page does not load; its new hash, named in the chunk
+   * maps this page does load, compresses 8 bytes worse.
    */
-  sessionDetail: 434.0,
+  sessionDetail: 434.1,
 }
 
 /**
