@@ -131,6 +131,15 @@ const (
 	BackupJobTest     = "test"
 	BackupJobChecks   = "checks"
 	BackupJobDropTest = "drop-test"
+	// BackupJobVerify is the quick check of one backup: its file hashes to
+	// what was recorded and the engine's own tool reads it to the end
+	// (pg_restore --list, the zstd/tar/zip end, RESTORE VERIFYONLY), with
+	// nothing restored. BackupJobIntegrity checks the live database for
+	// corruption with the engine's own checker (pg_amcheck, CHECK TABLE,
+	// DBCC CHECKDB); it reads, and changes nothing but, on Postgres, the
+	// amcheck extension it needs.
+	BackupJobVerify    = "verify"
+	BackupJobIntegrity = "integrity"
 	// BackupJobReplicaPrimary runs one replica operation on a primary
 	// (check, prepare, allow or drop; see pgreplica.go). BackupJobReplicaClone
 	// turns a fresh server's Postgres into a streaming replica of a primary.
@@ -168,6 +177,12 @@ type GrantTest struct {
 	Source string `json:"source"`
 }
 
+// GrantVerify is how a verify job reads the backup: local (on this server)
+// or stream (sent by the control plane after the answer).
+type GrantVerify struct {
+	Source string `json:"source"`
+}
+
 // TableRows is one table's exact row count in a test copy; Rows is -1 when
 // the count did not finish in time.
 type TableRows struct {
@@ -192,6 +207,8 @@ type TestData struct {
 	Indexes        int           `json:"indexes"`
 	Bytes          int64         `json:"bytes"`
 	Checks         []CheckResult `json:"checks,omitempty"`
+	// Checker is the engine's corruption checker run over the copy.
+	Checker *IntegrityResult `json:"checker,omitempty"`
 }
 
 // BackupTestResult is a test restore's outcome, in numbers; the control
@@ -204,9 +221,16 @@ type BackupTestResult struct {
 	FreeBytes int64 `json:"freeBytes"`
 	// SourceBytes is the live database's size.
 	SourceBytes int64 `json:"sourceBytes"`
-	// Expected is every table the archive has data for.
-	Expected  []string `json:"expected,omitempty"`
-	RestoreMS int64    `json:"restoreMs"`
+	// Expected is every table the archive has data for, when the engine's
+	// archive says so without a restore (pg_restore --list, mysqldump's
+	// "Dumping data" lines); nil when it does not.
+	Expected []string `json:"expected,omitempty"`
+	// Live is the live database's tables now, with the server's own
+	// estimate of their rows (pg_class.reltuples, TABLE_ROWS,
+	// sys.partitions, system.parts), for a sanity check of the copy
+	// against the source. -1 is no estimate.
+	Live      []TableRows `json:"live,omitempty"`
+	RestoreMS int64       `json:"restoreMs"`
 	// Warnings are pg_restore's ignored errors.
 	Warnings int       `json:"warnings"`
 	Data     *TestData `json:"data,omitempty"`
@@ -215,6 +239,33 @@ type BackupTestResult struct {
 	// Steps are how long each step took, for the report.
 	Steps []TestStep `json:"steps,omitempty"`
 }
+
+// BackupVerifyResult is a verify job's outcome: each step, and what the
+// engine's tool found in the archive.
+type BackupVerifyResult struct {
+	Steps []TestStep `json:"steps"`
+	// Tables is how many tables the archive has data for, -1 when the
+	// engine's archive does not say without a restore.
+	Tables int `json:"tables"`
+	// Tool is what read the archive, as the report names it.
+	Tool string `json:"tool"`
+}
+
+// IntegrityResult is a corruption check of a live database: the tool, what
+// it checked, and every problem it reported (at most MaxIntegrityProblems).
+type IntegrityResult struct {
+	Tool     string   `json:"tool"`
+	Checked  int      `json:"checked"`
+	What     string   `json:"what"`
+	Problems []string `json:"problems,omitempty"`
+	// Skipped is what could not be checked, and why (a table engine with
+	// no checker, a table busy past the timeout).
+	Skipped []string `json:"skipped,omitempty"`
+	MS      int64    `json:"ms"`
+}
+
+// MaxIntegrityProblems bounds the problems a corruption check reports.
+const MaxIntegrityProblems = 200
 
 // TestStep is one step of a test restore.
 type TestStep struct {
@@ -278,8 +329,10 @@ type GrantBackup struct {
 	Kept string `json:"kept,omitempty"`
 	// Test is how a test restore runs; Checks are its custom checks, also
 	// what a checks job runs against the live database.
-	Test   *GrantTest  `json:"test,omitempty"`
-	Checks []TestCheck `json:"checks,omitempty"`
+	Test *GrantTest `json:"test,omitempty"`
+	// Verify is how a verify job reads the one backup it names.
+	Verify *GrantVerify `json:"verify,omitempty"`
+	Checks []TestCheck  `json:"checks,omitempty"`
 	// MinFreeBytes refuses a dump that would leave less than this free.
 	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
 	// Replica is what a replica job acts on.
@@ -333,10 +386,13 @@ type GrantPart struct {
 func (b *GrantBackup) StreamedParts() int {
 	if len(b.Parts) == 0 {
 		src := ""
-		if b.Restore != nil {
+		switch {
+		case b.Restore != nil:
 			src = b.Restore.Source
-		} else if b.Test != nil {
+		case b.Test != nil:
 			src = b.Test.Source
+		case b.Verify != nil:
+			src = b.Verify.Source
 		}
 		if src == "stream" {
 			return 1
@@ -450,6 +506,9 @@ type BackupResult struct {
 	// For a test restore, or a checks job (Checks only).
 	Test   *BackupTestResult `json:"test,omitempty"`
 	Checks []CheckResult     `json:"checks,omitempty"`
+	// Verify is a verify job's answer; Integrity a corruption check's.
+	Verify    *BackupVerifyResult `json:"verify,omitempty"`
+	Integrity *IntegrityResult    `json:"integrity,omitempty"`
 	// Replica is a replica job's answer: a PGReplicaCheck, or what was
 	// prepared, allowed, dropped or cloned.
 	Replica json.RawMessage `json:"replica,omitempty"`
@@ -565,7 +624,7 @@ func (b *GrantBackup) Validate() error {
 	}
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,
-		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster,
+		BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobVerify, BackupJobIntegrity, BackupJobReplicaPrimary, BackupJobReplicaClone, BackupJobCluster,
 		BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey, BackupJobObjects:
 	default:
 		return fmt.Errorf("unknown backup job %q", b.Job)
@@ -581,9 +640,12 @@ func (b *GrantBackup) Validate() error {
 		}
 		switch b.Job {
 		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC, BackupJobCluster,
-			BackupJobMaint, BackupJobMaintSurvey:
+			BackupJobMaint, BackupJobMaintSurvey, BackupJobTest, BackupJobDropTest, BackupJobVerify, BackupJobIntegrity:
 		default:
 			return fmt.Errorf("SQL Server has no %s job", b.Job)
+		}
+		if len(b.Checks) > 0 {
+			return errors.New("checks of your own are for Postgres, MySQL and ClickHouse test restores")
 		}
 		if b.Job == BackupJobCDC && b.CDC != nil && b.CDC.Op == CDCDropSlot {
 			return errors.New("SQL Server has no replication slots")
@@ -599,7 +661,7 @@ func (b *GrantBackup) Validate() error {
 		}
 		switch b.Job {
 		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo, BackupJobCDC, BackupJobCluster,
-			BackupJobMaint, BackupJobMaintSurvey:
+			BackupJobMaint, BackupJobMaintSurvey, BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobVerify, BackupJobIntegrity:
 		default:
 			return fmt.Errorf("MySQL has no %s job", b.Job)
 		}
@@ -611,7 +673,8 @@ func (b *GrantBackup) Validate() error {
 			return errors.New("ClickHouse backups are full backups only, for now")
 		}
 		switch b.Job {
-		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobMaint, BackupJobMaintSurvey:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobMaint, BackupJobMaintSurvey,
+			BackupJobTest, BackupJobChecks, BackupJobDropTest, BackupJobVerify, BackupJobIntegrity:
 		default:
 			return fmt.Errorf("ClickHouse has no %s job", b.Job)
 		}
@@ -764,6 +827,26 @@ func (b *GrantBackup) Validate() error {
 		}
 		if err := ValidateTestChecks(b.Checks); err != nil {
 			return err
+		}
+	case BackupJobVerify:
+		if !ValidBackupID.MatchString(b.BackupID) {
+			return errors.New("the grant does not name the backup it verifies")
+		}
+		if b.Verify == nil || (b.Verify.Source != "local" && b.Verify.Source != "stream") {
+			return errors.New("the grant does not say where the backup to verify is")
+		}
+		if len(b.Parts) > 0 {
+			return errors.New("a verify job reads one backup")
+		}
+		if b.Restore != nil || b.Test != nil || len(b.Checks) > 0 {
+			return errors.New("a verify job reads the backup and restores nothing")
+		}
+		if err := b.validateParts(); err != nil {
+			return err
+		}
+	case BackupJobIntegrity:
+		if b.Restore != nil || b.Test != nil || len(b.Parts) > 0 {
+			return errors.New("a corruption check reads the live database and nothing else")
 		}
 	case BackupJobChecks:
 		if len(b.Checks) == 0 {

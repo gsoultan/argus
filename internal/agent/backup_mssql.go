@@ -91,6 +91,14 @@ func (j *backupJob) msConn(ctx context.Context) (*mssqlAdmin, error) {
 // msRun is run for a SQL Server database.
 func (j *backupJob) msRun(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
 	switch j.b.Job {
+	case tunnel.BackupJobTest:
+		return j.engineTestRestore(ctx, data)
+	case tunnel.BackupJobDropTest:
+		return j.engineDropTest(ctx)
+	case tunnel.BackupJobVerify:
+		return j.verifyBackup(ctx, data)
+	case tunnel.BackupJobIntegrity:
+		return j.integrity(ctx)
 	case tunnel.BackupJobCatalog:
 		return j.msCatalog(ctx)
 	case tunnel.BackupJobPrune:

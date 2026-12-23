@@ -9,7 +9,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
   IconAlertTriangle, IconArrowLeft, IconCheck, IconDotsVertical, IconDownload, IconInfoCircle, IconLock, IconPin, IconPinnedOff,
-  IconFlask, IconPlus, IconRefresh, IconRestore, IconShieldCheck, IconTrash, IconX,
+  IconFlask, IconPlus, IconRefresh, IconRestore, IconRosetteDiscountCheck, IconShieldCheck, IconStethoscope, IconTrash, IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { AnchorLink } from '~/components/links'
@@ -20,8 +20,9 @@ import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { AGENT_LINK_COLOR, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import {
-  backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelRestore, useDeleteBackup,
-  usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useTestBackup, useTryBackupChecks, useUndoRestore,
+  backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelIntegrityCheck, useCancelRestore,
+  useDeleteBackup, usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useStartIntegrityCheck, useTestBackup,
+  useTryBackupChecks, useUndoRestore, useVerifyBackup,
 } from '~/lib/queries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
 import {
@@ -34,7 +35,7 @@ import { FileNameField, namePatternError } from '~/components/BackupFileName'
 import { FS, SP, INK } from '~/theme'
 import type {
   BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupSelection, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
-  DatabaseBackup, DatabaseRestore, TestCheck,
+  DatabaseBackup, DatabaseRestore, IntegrityCheck, TestCheck,
 } from '~/types/domain'
 
 /*
@@ -129,8 +130,30 @@ const fullOnly = (d: Pick<Database, 'engine'>) => isCH(d)
 /** The engine's name, as backups say it. */
 const productOf = (d: Pick<Database, 'engine'>) => isMS(d) ? 'SQL Server' : isMy(d) ? 'MySQL' : isCH(d) ? 'ClickHouse' : 'Postgres'
 
-/** Only Postgres has test restores, the last-good card and whole-server backups. */
+/** Only Postgres backs up part of a database and whole servers. */
 const isPG = (d: Pick<Database, 'engine'>) => d.engine === 'postgres'
+
+/** The tool that reads a backup of this engine to the end without restoring it. */
+export function readTool(engine: string): string {
+  switch (engine) {
+    case 'mssql': return 'RESTORE VERIFYONLY'
+    case 'mysql': return 'a full decompress to mysqldump\'s last line'
+    case 'clickhouse': return 'a CRC check of every file'
+    default: return 'pg_restore'
+  }
+}
+
+/** The engine's own corruption checker. */
+export function checkerOf(engine: string): string {
+  switch (engine) {
+    case 'mssql': return 'DBCC CHECKDB'
+    case 'mysql': return 'CHECK TABLE'
+    case 'clickhouse': return 'CHECK TABLE'
+    default: return 'pg_amcheck'
+  }
+}
+
+const isVerify = (t: Pick<BackupTest, 'kind'>) => t.kind === 'verify'
 
 /** The tool a logical backup of this engine runs. */
 const dumpTool = (d: Pick<Database, 'engine'>) => isMS(d) || isCH(d) ? 'BACKUP DATABASE' : isMy(d) ? 'mysqldump' : 'pg_dump'
@@ -158,6 +181,7 @@ function stageWords(stage: string, detail: string, engine = 'postgres'): string 
     creating: 'creating the database', renaming: 'renaming the current database', downloading: 'fetching the backup',
     room: 'checking free space', fetching: 'fetching the backup', checking: 'checking the copy', counting: 'counting rows',
     dropping: 'dropping the copy', queued: 'waiting for the server', encrypting: 'encrypting', unpacking: 'unpacking the backup',
+    sending: 'sending to the server', reading: 'reading the backup', receiving: 'reading the backup',
     ...(engine === 'mssql' ? MS_STAGES : engine === 'mysql' ? MY_STAGES : engine === 'clickhouse' ? CH_STAGES : {}),
   }
   const w = s[stage] ?? stage
@@ -224,20 +248,22 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
           {isPending && <Loader size="sm" />}
           {data?.running && <RunningCard b={data.running} view={data} engine={database.engine} onCancel={canBackup ? () => void onCancel(data.running!) : undefined} />}
           {data?.testing && <TestingCard t={data.testing} view={data} database={database} dba={dba} onOpen={() => setReport(data.testing!.id)} />}
+          {data?.verifying && <TestingCard t={data.verifying} view={data} database={database} dba={dba} onOpen={() => setReport(data.verifying!.id)} />}
           {data?.restores.filter((r) => r.state === 'running' || r.state === 'pending').map((r) => (
             <RestoreCard key={r.id} r={r} view={data} database={database} dba={dba} />
           ))}
-          {data && <BackupTiles view={data} narrow={narrow} ms={!isPG(database)} />}
+          {data && <BackupTiles view={data} narrow={narrow} />}
           {data && <ScheduleLine s={data.schedule} database={database} admin={admin} storage={canLeave(data)} targets={data.targets} />}
           {data && data.restores.some((r) => r.state === 'done' && r.renamedTo && !r.keptDropped) && (
             <KeptCopies restores={data.restores} database={database} dba={dba} />
           )}
-          {data && isPG(database) && <LastGoodCard view={data} onOpen={setReport} />}
+          {data && <LastGoodCard view={data} onOpen={setReport} />}
+          {data && <IntegrityCard view={data} database={database} dba={dba} />}
           {data && <BackupTable view={data} database={database} level={level} onRestore={setRestoring} onReport={setReport} />}
           {data && (
             <Text size={FS.micro} c="dimmed">
               Retention keeps the last {data.schedule.keepLast}{data.schedule.keepDays ? ` and anything newer than ${data.schedule.keepDays} days` : ''}.
-              Pinned backups are kept until you unpin them{isPG(database) ? ', and so is the newest one that passed a test restore' : ''}. Deleting one is audited.
+              Pinned backups are kept until you unpin them, and so is the newest one that passed a test restore. Deleting one is audited.
             </Text>
           )}
         </Stack>
@@ -337,14 +363,14 @@ function ScheduleLine({ s, database, admin, storage, targets }: {
       {s.enabled ? (
         <Text size={FS.meta}>
           <b>{describeSchedule(s)}</b>{selective(s.selection) ? <> of <b>{describeSelection(s.selection)}</b></> : ''} · keep the last {s.keepLast} · {where}
-          {s.testEvery !== 'off' && <> · <b>{describeTests(s)}</b></>}
+          {s.testEvery !== 'off' && <> · <b>{describeTests(s)}</b>{s.verifyAll !== false ? ', every kept backup verified' : ''}{s.integrity ? `, ${checkerOf(database.engine)} on the live database` : ''}</>}
         </Text>
       ) : (
         <Text size={FS.meta} c="dimmed">Nothing runs on its own{storage ? '' : '; there is no storage off the server, so backups can only stay on it'}.</Text>
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
-      {s.enabled && s.testEvery === 'off' && isPG(database) && !selective(s.selection) && (
-        <Tooltip label="A backup that pg_restore can read may still not restore. A test restore proves it on this server, then drops the copy." withArrow multiline w={300}>
+      {s.enabled && s.testEvery === 'off' && !selective(s.selection) && (
+        <Tooltip label={`A backup that ${readTool(database.engine)} can read may still not restore. A test restore proves it on this server, then drops the copy.`} withArrow multiline w={300}>
           <Badge size="xs" color="amber" variant="light" leftSection={<IconFlask size={10} />}>never test-restored on a schedule</Badge>
         </Tooltip>
       )}
@@ -403,7 +429,7 @@ function TestingCard({ t, view, database, dba, onOpen }: { t: BackupTest; view: 
   const onCancel = async () => {
     try {
       await cancel.mutateAsync({ id: database.id, testId: t.id })
-      notifyOk('Stopping', 'The test restore is being stopped; its copy is dropped.')
+      notifyOk('Stopping', isVerify(t) ? 'The verify is being stopped.' : 'The test restore is being stopped; its copy is dropped.')
     } catch (err) {
       notifyError('Not stopped', err)
     }
@@ -412,9 +438,11 @@ function TestingCard({ t, view, database, dba, onOpen }: { t: BackupTest; view: 
     <Box p="sm" style={{ border: '1px solid var(--mantine-color-azure-4)', borderRadius: 8, background: 'var(--mantine-color-azure-light)' }}>
       <Group gap="xs" wrap="nowrap">
         <IconFlask size={14} style={{ color: 'var(--mantine-color-azure-6)', flexShrink: 0 }} />
-        <Text fw={600} size={FS.body}>Test-restoring</Text>
+        <Text fw={600} size={FS.body}>{isVerify(t) ? 'Verifying' : 'Test-restoring'}</Text>
         <Text size={FS.micro} c="dimmed" lineClamp={1}>
-          the backup of {absTime(t.backupStartedAt)} into <Code>{t.scratchName || 'a throwaway copy'}</Code> on {database.hostname}
+          {isVerify(t)
+            ? <>the backup of {absTime(t.backupStartedAt)}: hashing its copies and reading it with {readTool(database.engine)}</>
+            : <>the backup of {absTime(t.backupStartedAt)} into <Code>{t.scratchName || 'a throwaway copy'}</Code> on {database.hostname}</>}
         </Text>
         <Text size={FS.micro} ff="monospace" ml="auto" style={{ whiteSpace: 'nowrap' }}>{dur(secs * 1000)}</Text>
         <Button size="compact-xs" variant="subtle" onClick={onOpen}>Details</Button>
@@ -422,24 +450,26 @@ function TestingCard({ t, view, database, dba, onOpen }: { t: BackupTest; view: 
       </Group>
       <Progress value={100} animated size="sm" mt={6} color="azure" />
       <Group justify="space-between" mt={4}>
-        <Text size={FS.micro} ff="monospace">{stageWords(t.stage, t.detail)}</Text>
-        <Text size={FS.micro} c="dimmed">Runs at low priority. A backup that needs the server stops it, and it is tried again later.</Text>
+        <Text size={FS.micro} ff="monospace">{stageWords(t.stage, t.detail, database.engine)}</Text>
+        <Text size={FS.micro} c="dimmed">{isVerify(t) ? 'Nothing is restored; the server only reads the file.' : 'Runs at low priority. A backup that needs the server stops it, and it is tried again later.'}</Text>
       </Group>
-      <Group justify="flex-end" mt={2}>
-        <TimeLeft startedAt={t.startedAt} expectedMs={testExpect(view, t)}
-          unknown="This is the first test restore of this database, so there is nothing to measure against." />
-      </Group>
+      {!isVerify(t) && (
+        <Group justify="flex-end" mt={2}>
+          <TimeLeft startedAt={t.startedAt} expectedMs={testExpect(view, t)}
+            unknown="This is the first test restore of this database, so there is nothing to measure against." />
+        </Group>
+      )}
     </Box>
   )
 }
 
 /** The newest backup proven to restore, and how long that took. */
-function BackupTiles({ view, narrow, ms }: { view: BackupsView; narrow: boolean; ms: boolean }) {
+function BackupTiles({ view, narrow }: { view: BackupsView; narrow: boolean }) {
   const last = view.backups.find((b) => b.state === 'done')
   const failed = view.backups.find((b) => b.state !== 'running' && b.state !== 'deleted')?.state === 'failed'
   const kept = view.backups.filter((b) => b.state === 'done').length
   const s = view.schedule
-  const lastTest = view.tests.find((t) => t.state !== 'running')
+  const lastTest = view.tests.find((t) => t.state !== 'running' && !isVerify(t))
   const tiles: SummaryTile[] = [
     { label: 'Last backup', value: last ? relTime(last.finishedAt ?? last.startedAt) : 'none yet',
       note: failed ? 'the newest run failed' : last ? bytes(last.bytes) : undefined,
@@ -448,7 +478,7 @@ function BackupTiles({ view, narrow, ms }: { view: BackupsView; narrow: boolean;
       note: s.enabled ? s.every : 'turn on a schedule', tone: s.enabled ? undefined : 'pending' },
     { label: 'Kept', value: String(kept), note: `last ${s.keepLast}${s.keepDays ? `, ${s.keepDays} days` : ''}` },
   ]
-  if (!ms) tiles.push({
+  tiles.push({
     label: 'Test restore', value: lastTest ? TEST_WORD[lastTest.state] : 'never',
     note: lastTest ? relTime(lastTest.startedAt) : s.testEvery === 'off' ? 'tests are off' : undefined,
     tone: lastTest?.state === 'failed' ? 'denied' : lastTest?.state === 'passed' ? 'verified' : 'pending',
@@ -458,7 +488,7 @@ function BackupTiles({ view, narrow, ms }: { view: BackupsView; narrow: boolean;
 
 function LastGoodCard({ view, onOpen }: { view: BackupsView; onOpen: (id: string) => void }) {
   const g = view.lastGood
-  const lastTest = view.tests.find((t) => t.state !== 'running')
+  const lastTest = view.tests.find((t) => t.state !== 'running' && !isVerify(t))
   if (!g) {
     if (!lastTest && view.schedule.testEvery === 'off') return null
     return (
@@ -493,13 +523,118 @@ function LastGoodCard({ view, onOpen }: { view: BackupsView; onOpen: (id: string
   )
 }
 
-/** The Tested cell of one backup. */
-function TestedCell({ b, test, good, onReport }: { b: DatabaseBackup; test?: BackupTest; good: boolean; onReport: (id: string) => void }) {
+const VERIFY_WORD: Record<BackupTest['state'], string> = {
+  running: 'verifying…', passed: 'verified', warned: 'verified in part', failed: 'verify failed', skipped: 'verify skipped',
+}
+
+/** The latest verify of a backup, as a line under its test: a failure is a flag. */
+function VerifyLine({ v, onReport }: { v: BackupTest; onReport: (id: string) => void }) {
+  const failed = v.state === 'failed'
+  return (
+    <Tooltip label={v.error || `Checked ${relTime(v.finishedAt ?? v.startedAt)}`} withArrow multiline w={300}>
+      {failed
+        ? <Badge size="xs" variant="light" color="rose" radius="sm" leftSection={<IconAlertTriangle size={10} />} style={{ cursor: 'pointer' }}
+          onClick={() => onReport(v.id)}>verify failed</Badge>
+        : <Anchor size={FS.micro} c={TEST_COLOR[v.state]} onClick={() => onReport(v.id)} style={{ whiteSpace: 'nowrap' }}>
+          {VERIFY_WORD[v.state]}{v.state !== 'running' ? ` ${relTime(v.finishedAt ?? v.startedAt)}` : ''}
+        </Anchor>}
+    </Tooltip>
+  )
+}
+
+const CHECK_WORD: Record<IntegrityCheck['state'], string> = { running: 'checking', passed: 'no corruption found', failed: 'corruption found', skipped: 'could not run' }
+const CHECK_COLOR: Record<IntegrityCheck['state'], string> = { running: 'azure', passed: 'teal', failed: 'rose', skipped: 'slate' }
+
+/** The live database's last corruption check, with the engine's own checker, and a way to run one. */
+function IntegrityCard({ view, database, dba }: { view: BackupsView; database: Database; dba: boolean }) {
+  const start = useStartIntegrityCheck()
+  const cancel = useCancelIntegrityCheck()
+  const [open, setOpen] = useState(false)
+  const list = view.integrity
+  if (!list) return null // an older control plane
+  const c = list[0]
+  const tool = checkerOf(database.engine)
+  const onStart = async () => {
+    try {
+      await start.mutateAsync({ id: database.id })
+      notifyOk('Checking', `${tool} is reading ${database.dbname} on ${database.hostname}, at low priority.`)
+    } catch (err) {
+      notifyError('Not started', err)
+    }
+  }
+  const onCancel = async () => {
+    if (!c) return
+    try {
+      await cancel.mutateAsync({ id: database.id, checkId: c.id })
+    } catch (err) {
+      notifyError('Not stopped', err)
+    }
+  }
+  if (!c && !dba && !view.schedule.integrity) return null
+  const tone = c ? CHECK_COLOR[c.state] : 'slate'
+  return (
+    <Box px="sm" py={SP.cozy} style={{ border: `1px solid var(--mantine-color-${c?.state === 'failed' ? 'rose' : c?.state === 'passed' ? 'teal' : 'gray'}-4)`, borderRadius: 8 }}>
+      <Group gap="xs" wrap="wrap">
+        <IconStethoscope size={16} style={{ color: `var(--mantine-color-${tone}-6)` }} />
+        <Text size={FS.meta}><b>Corruption check</b> of the live database with {tool}</Text>
+        {c && <Badge size="xs" variant="light" color={tone} radius="sm">{CHECK_WORD[c.state]}</Badge>}
+        {c && c.state !== 'running' && (
+          <Text size={FS.micro} c="dimmed">
+            {relTime(c.finishedAt ?? c.startedAt)}{c.checked ? ` · ${c.checked.toLocaleString()} ${c.what || 'objects'}` : ''}{c.ms ? ` · ${dur(c.ms)}` : ''}
+          </Text>
+        )}
+        {c?.state === 'running' && <Text size={FS.micro} ff="monospace">{stageWords(c.stage, c.detail, database.engine)}</Text>}
+        {!c && <Text size={FS.micro} c="dimmed">never run</Text>}
+        <Group gap={4} ml="auto" wrap="nowrap">
+          {c && (c.problems?.length > 0 || c.skipped?.length > 0 || c.error) && (
+            <Anchor size={FS.meta} onClick={() => setOpen((o) => !o)}>{open ? 'Hide' : 'Details'}</Anchor>
+          )}
+          {dba && c?.state === 'running' && (
+            <Button size="compact-xs" variant="subtle" color="rose" onClick={() => void onCancel()} loading={cancel.isPending}>Stop</Button>
+          )}
+          {dba && c?.state !== 'running' && (
+            <Button size="compact-xs" variant="default" onClick={() => void onStart()} loading={start.isPending} disabled={!database.tunnelConnected}
+              title={agentDownSentence(database)}>
+              Check now
+            </Button>
+          )}
+        </Group>
+      </Group>
+      {c?.state === 'failed' && c.problems?.length > 0 && !open && (
+        <Text size={FS.micro} c="rose" mt={4} lineClamp={2}>{c.problems.length} problem{c.problems.length === 1 ? '' : 's'}: {c.problems[0]}</Text>
+      )}
+      {c && open && (
+        <Stack gap={4} mt="xs">
+          {c.error && <Text size={FS.micro} c={c.state === 'skipped' ? 'dimmed' : 'rose'}>{c.error}</Text>}
+          {c.problems?.length > 0 && (
+            <ScrollArea.Autosize mah={200} type="auto">
+              <Stack gap={2}>
+                {c.problems.map((p, i) => <Text key={i} size={FS.micro} ff="monospace" c="rose" style={{ wordBreak: 'break-word' }}>{p}</Text>)}
+              </Stack>
+            </ScrollArea.Autosize>
+          )}
+          {c.skipped?.length > 0 && (
+            <Text size={FS.micro} c="dimmed">Not checked: {c.skipped.join('; ')}</Text>
+          )}
+        </Stack>
+      )}
+      <Text size={FS.micro} c="dimmed" mt={2}>
+        Reads every {database.engine === 'mssql' ? 'page' : 'table and index'} and reports what it finds; it changes nothing. A problem alerts admins.
+        {view.schedule.integrity ? ' Runs with each scheduled test restore.' : ''}
+      </Text>
+    </Box>
+  )
+}
+
+/** The Tested cell of one backup: its latest test restore, and its latest verify. */
+function TestedCell({ b, test, verify, good, onReport }: {
+  b: DatabaseBackup; test?: BackupTest; verify?: BackupTest; good: boolean; onReport: (id: string) => void
+}) {
   if (b.state !== 'done') return <Text size={FS.meta} c="dimmed">—</Text>
   const readable = b.verified
     ? <Group gap={4} wrap="nowrap"><IconCheck size={12} style={{ color: 'var(--mantine-color-teal-6)' }} /><Text size={FS.meta} c="dimmed">readable</Text></Group>
     : <Text size={FS.meta} c="amber">not checked</Text>
-  if (!test) return readable
+  if (!test) return verify ? <Stack gap={2}>{readable}<VerifyLine v={verify} onReport={onReport} /></Stack> : readable
   let words: string
   if (test.state === 'running') words = 'testing…'
   else if (test.state === 'passed') words = `restored in ${dur(test.restoreMs)}`
@@ -511,6 +646,7 @@ function TestedCell({ b, test, good, onReport }: { b: DatabaseBackup; test?: Bac
       <Anchor size={FS.meta} c={TEST_COLOR[test.state]} onClick={() => onReport(test.id)} style={{ whiteSpace: 'nowrap' }}>{words}</Anchor>
       {good && <Badge size="xs" variant="light" color="teal" radius="sm" leftSection={<IconShieldCheck size={10} />}>last known good</Badge>}
       {test.state === 'skipped' && readable}
+      {verify && <VerifyLine v={verify} onReport={onReport} />}
     </Stack>
   )
 }
@@ -519,6 +655,9 @@ function TestedCell({ b, test, good, onReport }: { b: DatabaseBackup; test?: Bac
 function TestReportModal({ database, testId, narrow, onClose }: { database: Database; testId: string; narrow: boolean; onClose: () => void }) {
   const { data: t, error } = useQuery(backupTestQuery(database.id, testId))
   const r = t?.report
+  const verify = t ? isVerify(t) : false
+  const title = verify ? 'Verify' : 'Test restore'
+  const word = (x: BackupTest) => (isVerify(x) ? VERIFY_WORD : TEST_WORD)[x.state]
   const icon = (state: 'ok' | 'warn' | 'fail' | boolean) => {
     const ok = state === true || state === 'ok'
     const c = ok ? 'teal' : state === 'warn' ? 'amber' : 'rose'
@@ -528,17 +667,19 @@ function TestReportModal({ database, testId, narrow, onClose }: { database: Data
   }
   return (
     <Modal opened onClose={onClose} centered size="lg" fullScreen={narrow}
-      title={t ? <Group gap="xs"><Text fw={650}>Test restore</Text><Badge size="sm" variant="light" color={TEST_COLOR[t.state]} radius="sm">{TEST_WORD[t.state]}</Badge></Group> : 'Test restore'}>
+      title={t ? <Group gap="xs"><Text fw={650}>{title}</Text><Badge size="sm" variant="light" color={TEST_COLOR[t.state]} radius="sm">{word(t)}</Badge></Group> : 'Report'}>
       {error && <Alert color="rose" variant="light">{(error as Error).message}</Alert>}
       {!t && !error && <Loader size="sm" />}
       {t && r && (
         <Stack gap="sm">
           <Text size={FS.meta} c="dimmed">
-            The backup of <b>{absTime(t.backupStartedAt)}</b>, restored on {database.hostname} into <Code>{t.scratchName || '—'}</Code>
+            The backup of <b>{absTime(t.backupStartedAt)}</b>{verify
+              ? <>, its copies hashed against the checksum recorded when it was taken and read to the end with {readTool(database.engine)}</>
+              : <>, restored on {database.hostname} into <Code>{t.scratchName || '—'}</Code></>}
             {' · '}{startedBy({ startedBy: t.startedBy } as DatabaseBackup) === 'Scheduled' ? 'scheduled' : `started by ${t.startedBy}`} {relTime(t.startedAt)}
           </Text>
           {t.error && <Alert color={t.state === 'skipped' ? 'slate' : 'rose'} variant="light" p="xs">{t.error}</Alert>}
-          {t.state !== 'running' && t.state !== 'skipped' && (
+          {!verify && t.state !== 'running' && t.state !== 'skipped' && (
             <Group gap="lg" wrap="wrap">
               <Stat label="Restore took" value={dur(t.restoreMs)} />
               <Stat label="Tables" value={String(t.tables)} />
@@ -605,7 +746,8 @@ function TestReportModal({ database, testId, narrow, onClose }: { database: Data
             </Box>
           )}
           <Text size={FS.micro} c="dimmed">
-            {t.state === 'running' ? 'The copy is dropped when the test ends, whatever happens.'
+            {verify ? 'A verify restores nothing. To prove the backup loads and holds every table, test-restore it.'
+              : t.state === 'running' ? 'The copy is dropped when the test ends, whatever happens.'
               : t.scratchDropped || !t.scratchName ? 'The copy was dropped. Only these numbers are kept, never rows.'
                 : `The copy ${t.scratchName} could not be dropped yet; Argus keeps trying.`}
           </Text>
@@ -674,8 +816,21 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
   const pin = usePinBackup()
   const del = useDeleteBackup()
   const test = useTestBackup()
+  const verify = useVerifyBackup()
   const latestTest = new Map<string, BackupTest>()
-  for (const t of view.tests ?? []) if (!latestTest.has(t.backupId)) latestTest.set(t.backupId, t)
+  const latestVerify = new Map<string, BackupTest>()
+  for (const t of view.tests ?? []) {
+    const m = isVerify(t) ? latestVerify : latestTest
+    if (!m.has(t.backupId)) m.set(t.backupId, t)
+  }
+  const onVerify = async (b: DatabaseBackup) => {
+    try {
+      await verify.mutateAsync({ id: database.id, backupId: b.id })
+      notifyOk('Verifying', `Every copy of the backup is hashed against its recorded checksum, then read to the end with ${readTool(database.engine)}.`)
+    } catch (err) {
+      notifyError('Not started', err)
+    }
+  }
   const onTest = async (b: DatabaseBackup) => {
     try {
       await test.mutateAsync({ id: database.id, backupId: b.id })
@@ -747,11 +902,21 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
               {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName}>{b.fileName}</Text>}
             </Table.Td>
             <Table.Td>
-              <TestedCell b={b} test={latestTest.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
+              <TestedCell b={b} test={latestTest.get(b.id)} verify={latestVerify.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
             </Table.Td>
             <Table.Td>
               {b.state === 'done' && (
                 <Group gap={4} justify="flex-end" wrap="nowrap">
+                  {canRestore && (
+                    <Tooltip label={`Hash every copy against the checksum recorded at backup time, and read it to the end with ${readTool(database.engine)}. Nothing is restored.`}
+                      withArrow multiline w={280}>
+                      <Button size="compact-xs" variant="subtle" leftSection={<IconRosetteDiscountCheck size={12} />}
+                        disabled={Boolean(view.verifying)} loading={verify.isPending && verify.variables?.backupId === b.id}
+                        onClick={() => void onVerify(b)}>
+                        Verify
+                      </Button>
+                    </Tooltip>
+                  )}
                   {canRestore && <Button size="compact-xs" variant="default" leftSection={<IconRestore size={12} />} onClick={() => onRestore(b)}>Restore</Button>}
                   {dba && b.onControl && (
                     <Button size="compact-xs" variant="subtle" component="a" href={backupDownloadUrl(database.id, b.id)} leftSection={<IconDownload size={12} />}>Download</Button>
@@ -760,12 +925,10 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target><ActionIcon variant="subtle" size="sm" aria-label="More"><IconDotsVertical size={14} /></ActionIcon></Menu.Target>
                       <Menu.Dropdown>
-                        {isPG(database) && (
-                          <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
-                            onClick={() => void onTest(b)}>
-                            Test restore: restore a copy, check it, drop it
-                          </Menu.Item>
-                        )}
+                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
+                          onClick={() => void onTest(b)}>
+                          Test restore: restore a copy, check it, drop it
+                        </Menu.Item>
                         <Menu.Item leftSection={b.pinned ? <IconPinnedOff size={14} /> : <IconPin size={14} />} onClick={() => void onPin(b)}>
                           {b.pinned ? 'Unpin' : 'Pin: keep it past retention'}
                         </Menu.Item>
@@ -1139,7 +1302,7 @@ export function BackupSettings({ db }: { db: Database }) {
   const last = data.backups.find((b) => b.state === 'done')
   const save = async () => {
     try {
-      await set.mutateAsync({ id: db.id, ...pick(s), ...(isPG(db) ? {} : { testEvery: 'off' as const }) })
+      await set.mutateAsync({ id: db.id, ...pick(s) })
       setForm(null)
       notifyOk('Saved', s.enabled
         ? `${describeSchedule(s)}, keeping the last ${s.keepLast}${s.testEvery !== 'off' ? `; ${describeTests(s)}` : ''}.`
@@ -1221,7 +1384,7 @@ export function BackupSettings({ db }: { db: Database }) {
                 : s.testEvery !== 'off' ? 'Test restores check backups of the whole database. Turn them off to back up only part of it.' : undefined} />
           </SectionCard>
         )}
-        {isPG(db) && <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} />}
+        <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} checksRun={data.checksRun ?? isPG(db)} />
         <SectionCard title="Keep">
           <Group align="flex-end" gap="md">
             <NumberInput label="The last" value={s.keepLast} onChange={(v) => patch({ keepLast: Number(v) || 1 })} min={1} max={1000} w={120}
@@ -1312,6 +1475,7 @@ function pick(s: BackupSchedule) {
     targetId: s.destination === 'server' ? '' : (s.targetId ?? ''), keepLast: s.keepLast, keepDays: s.keepDays,
     testEvery: s.testEvery, testHour: s.testHour, testMinute: s.testMinute, testWeekday: s.testWeekday,
     testChecks: (s.testChecks ?? []).map((c) => ({ name: c.name, sql: c.sql })),
+    verifyAll: s.verifyAll ?? true, integrity: s.integrity ?? false,
     diffEvery: s.diffEvery ?? 'off', diffHour: s.diffHour ?? 2, diffMinute: s.diffMinute ?? 0, diffWeekday: s.diffWeekday ?? 0,
     incrEvery: s.incrEvery ?? 'off', incrHour: s.incrHour ?? 2, incrMinute: s.incrMinute ?? 0, incrWeekday: s.incrWeekday ?? 0,
     selection: selective(s.selection) ? s.selection : null,
@@ -1405,8 +1569,8 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
 const MAX_CHECKS = 20
 
 /** When to test-restore, and the admin's own checks on the restored copy. */
-function TestRestoreSettings({ s, saved, dirty, db, patch }: {
-  s: BackupSchedule; saved: BackupSchedule; dirty: boolean; db: Database; patch: (p: Partial<BackupSchedule>) => void
+function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
+  s: BackupSchedule; saved: BackupSchedule; dirty: boolean; db: Database; patch: (p: Partial<BackupSchedule>) => void; checksRun: boolean
 }) {
   const tryChecks = useTryBackupChecks()
   const [tried, setTried] = useState<CheckResult[] | null>(null)
@@ -1425,8 +1589,9 @@ function TestRestoreSettings({ s, saved, dirty, db, patch }: {
   return (
     <SectionCard title="Test restores">
       <Text size={FS.meta} c="dimmed" mb="sm">
-        Restores a backup into a throwaway database on {db.hostname}, counts every table, checks the indexes and your checks below, times it, and
-        drops it. Runs at low priority, one at a time, and only if the server has room. A failure alerts admins.
+        Restores a backup into a throwaway database on {db.hostname}, counts every table against what the backup holds and the live database,
+        runs {checkerOf(db.engine)} on the copy{checksRun ? ' and your checks below' : ''}, times it, and drops it. Runs at low priority, one at a
+        time, and only if the server has room. A failure alerts admins.
       </Text>
       <Group align="flex-end" gap="md">
         <Box>
@@ -1459,10 +1624,21 @@ function TestRestoreSettings({ s, saved, dirty, db, patch }: {
         {s.testEvery === 'after' && 'The newest backup is tested a minute after each scheduled run. '}
         {!off && !dirty && saved.testNextAt ? `Next test ${absTime(saved.testNextAt)}, in your time. ` : ''}
         {!off && 'The newest backup not tested yet is the one tested. If none passes for twice the interval and a day more, admins are alerted.'}
-        {off && 'Off: backups are only checked as readable by pg_restore, which does not prove they restore.'}
+        {off && `Off: backups are only checked as readable by ${readTool(db.engine)}, which does not prove they restore.`}
       </Text>
 
-      <Box mt="md">
+      <Stack gap="xs" mt="md">
+        <Switch size="sm" disabled={off} checked={s.verifyAll ?? true} onChange={(e) => patch({ verifyAll: e.currentTarget.checked })}
+          label="Verify every kept backup with each scheduled test"
+          description={`Hashes each copy against the checksum recorded when it was taken, wherever it is kept, and reads it with ${readTool(db.engine)}. A backup whose copy changed or cannot be read is flagged and admins are alerted.`} />
+        <Switch size="sm" disabled={off} checked={s.integrity ?? false} onChange={(e) => patch({ integrity: e.currentTarget.checked })}
+          label={`Check the live database for corruption with ${checkerOf(db.engine)}`}
+          description={db.engine === 'mssql'
+            ? 'DBCC CHECKDB reads every page. It is heavy on a large database, so it runs with the scheduled test, never more often.'
+            : 'Reads every table and index and changes nothing. Runs at low priority with the scheduled test.'} />
+      </Stack>
+
+      {checksRun && <Box mt="md">
         <Group justify="space-between" mb={4}>
           <Text size={FS.micro} c="dimmed">Your checks · each one SELECT, run read only on the restored copy; true or a non-zero number passes</Text>
         </Group>
@@ -1476,7 +1652,7 @@ function TestRestoreSettings({ s, saved, dirty, db, patch }: {
                     <TextInput size="xs" placeholder="Orders this year" value={c.name} maxLength={80} aria-label="Check name"
                       onChange={(e) => setChecks(checks.map((x, j) => (j === i ? { ...x, name: e.currentTarget.value } : x)))} />
                     <Textarea size="xs" ff="monospace" autosize minRows={1} maxLength={2000} aria-label="Check SQL"
-                      placeholder="SELECT count(*) > 0 FROM orders WHERE created_at > now() - interval '1 year'" value={c.sql}
+                      placeholder="SELECT count(*) > 0 FROM orders" value={c.sql}
                       onChange={(e) => setChecks(checks.map((x, j) => (j === i ? { ...x, sql: e.currentTarget.value } : x)))} />
                     {r && (
                       <Group gap={4} wrap="nowrap">
@@ -1508,7 +1684,7 @@ function TestRestoreSettings({ s, saved, dirty, db, patch }: {
           )}
           <Text size={FS.micro} c="dimmed">Trying is read only and audited.</Text>
         </Group>
-      </Box>
+      </Box>}
     </SectionCard>
   )
 }

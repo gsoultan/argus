@@ -150,6 +150,29 @@ func TestMSSQLChainBacksUpAndRestoresEachMoment(t *testing.T) {
 		t.Fatalf("incremental on a differential: kind %q note %q", res.Kind, res.Note)
 	}
 
+	// A log backup verifies on its own, and the chain test-restores into a
+	// throwaway copy that is counted and dropped.
+	vg := msBackupGrant(tunnel.BackupJobVerify, r.m, name)
+	vg.Backup.BackupID, vg.Backup.Verify = i3, &tunnel.GrantVerify{Source: "local"}
+	vg.Backup.DataKey, vg.Backup.SHA256 = base64.StdEncoding.EncodeToString(r.keys[i3]), tunnel.SHA256Hex(r.files[i3])
+	if h := runJob(t, r.svc, r.pub, r.key, vg, nil); !h.result.OK || !strings.Contains(h.result.Verify.Steps[1].Detail, "log backup") {
+		t.Fatalf("verify of a log backup: %s %+v", h.result.Error, h.result.Verify)
+	}
+	tg := msBackupGrant(tunnel.BackupJobTest, r.m, name)
+	tg.Backup.BackupID = i3
+	scratch := fmt.Sprintf("argus_test_%08x", time.Now().UnixNano()&0xffffffff)
+	made = append(made, scratch)
+	tg.Backup.Test = &tunnel.GrantTest{Scratch: scratch, Source: "local"}
+	for _, id := range []string{full, diff, i3} {
+		tg.Backup.Parts = append(tg.Backup.Parts, tunnel.GrantPart{BackupID: id, DataKey: base64.StdEncoding.EncodeToString(r.keys[id]),
+			SHA256: tunnel.SHA256Hex(r.files[id]), Source: "local"})
+	}
+	if h := runJob(t, r.svc, r.pub, r.key, tg, nil); !h.result.OK || !h.result.Test.Dropped {
+		t.Fatalf("test restore of the chain: %s at %s", h.result.Error, h.result.Stage)
+	} else if got := h.result.Test.Data.Tables; len(got) != 1 || got[0].Rows != 5 {
+		t.Fatalf("the chain's copy holds %+v", got)
+	}
+
 	// Each moment restores as it was; one with a part streamed down.
 	for i, c := range []struct {
 		chain  []string

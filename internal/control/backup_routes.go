@@ -50,8 +50,9 @@ func engineProduct(engine string) string {
 
 // backupEngines are the engines Argus backs up: Postgres with pg_dump, SQL
 // Server with BACKUP DATABASE, MySQL and MariaDB with mysqldump, ClickHouse
-// with its own BACKUP DATABASE. Test restores are Postgres's only; MySQL and
-// ClickHouse restore into a new database only.
+// with its own BACKUP DATABASE. Each has verifies, test restores and
+// corruption checks (backup_verify.go); ClickHouse restores into a new
+// database only.
 var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineClickHouse}
 
 // withPostgres is withDatabase for a feature named what, which only a
@@ -130,6 +131,11 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 		a.fail(w, "test restores", err)
 		return
 	}
+	integrity, err := a.store.IntegrityChecks(r.Context(), db.ID, 10)
+	if err != nil {
+		a.fail(w, "corruption checks", err)
+		return
+	}
 	targets, err := a.targetChoices(r.Context())
 	if err != nil {
 		a.fail(w, "backup destinations", err)
@@ -142,12 +148,17 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 			break
 		}
 	}
-	var testing *BackupTest
+	var testing, verifying *BackupTest
 	for i := range tests {
 		// The list is for the table: the per-table counts are in the one
 		// test's own route.
 		tests[i].Report.Tables = nil
-		if tests[i].State == "running" && testing == nil {
+		if tests[i].State != "running" {
+			continue
+		}
+		if tests[i].Kind == "verify" && verifying == nil {
+			verifying = &tests[i]
+		} else if tests[i].Kind != "verify" && testing == nil {
 			testing = &tests[i]
 		}
 	}
@@ -156,7 +167,8 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"backups": list, "running": running, "schedule": sched, "restores": restores, "level": level,
-		"tests": tests, "testing": testing, "lastGood": lastGood,
+		"tests": tests, "testing": testing, "lastGood": lastGood, "verifying": verifying, "integrity": integrity,
+		"checksRun":   checksRun(db.Engine),
 		"storage":     a.backupStore(r.Context()) != nil,
 		"targets":     targets,
 		"staleAfterS": 60,
@@ -216,6 +228,110 @@ func (a *API) postBackupTest(w http.ResponseWriter, r *http.Request, email strin
 	writeJSON(w, http.StatusAccepted, map[string]string{"state": "starting"})
 }
 
+// POST /api/v1/databases/{id}/backups/{backup}/verify: verify it now.
+func (a *API) postBackupVerify(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
+	b, err := a.store.Backup(r.Context(), r.PathValue("backup"))
+	if err != nil || b.DatabaseID != db.ID {
+		writeErr(w, http.StatusNotFound, "no such backup")
+		return
+	}
+	if b.State != "done" {
+		writeErr(w, http.StatusConflict, "only a finished backup can be verified")
+		return
+	}
+	if !db.TunnelConnected && b.StorageKey() == "" {
+		writeErr(w, http.StatusConflict, "this backup is only on "+db.Hostname+", and its agent is not connected")
+		return
+	}
+	started := make(chan BackupTest, 1)
+	go func() {
+		t, err := a.RunBackupVerify(context.WithoutCancel(r.Context()), db, b, email)
+		if errors.Is(err, ErrVerifyRunning) {
+			started <- BackupTest{State: "busy"}
+			return
+		}
+		if err != nil {
+			a.log.Warn("backup verify did not pass", "database", db.ID, "by", email, "error", err)
+		}
+		_ = t
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case t := <-started:
+			if t.State == "busy" {
+				writeErr(w, http.StatusConflict, ErrVerifyRunning.Error())
+				return
+			}
+		default:
+		}
+		if list, err := a.store.BackupTests(r.Context(), db.ID, 5); err == nil {
+			for _, t := range list {
+				if t.Kind == "verify" && t.BackupID == b.ID && time.Since(t.StartedAt) < 10*time.Second {
+					writeJSON(w, http.StatusAccepted, t)
+					return
+				}
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": "starting"})
+}
+
+// POST /api/v1/databases/{id}/integrity-checks: check the live database for
+// corruption now.
+func (a *API) postIntegrityCheck(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
+	if !db.TunnelConnected {
+		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
+		return
+	}
+	if list, err := a.store.IntegrityChecks(r.Context(), db.ID, 1); err == nil && len(list) > 0 && list[0].State == "running" {
+		writeErr(w, http.StatusConflict, ErrIntegrityRunning.Error())
+		return
+	}
+	go func() {
+		if _, err := a.RunIntegrityCheck(context.WithoutCancel(r.Context()), db, email); err != nil {
+			a.log.Warn("corruption check did not run", "database", db.ID, "by", email, "error", err)
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if list, err := a.store.IntegrityChecks(r.Context(), db.ID, 1); err == nil && len(list) > 0 &&
+			time.Since(list[0].StartedAt) < 10*time.Second {
+			writeJSON(w, http.StatusAccepted, list[0])
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": "starting"})
+}
+
+// GET /api/v1/databases/{id}/integrity-checks/{check}
+func (a *API) getIntegrityCheck(w http.ResponseWriter, r *http.Request, _ string, db Database, _ string) {
+	c, err := a.store.IntegrityCheckByID(r.Context(), r.PathValue("check"))
+	if err != nil || c.DatabaseID != db.ID {
+		writeErr(w, http.StatusNotFound, "no such corruption check")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// POST /api/v1/databases/{id}/integrity-checks/{check}/cancel
+func (a *API) postIntegrityCancel(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
+	c, err := a.store.IntegrityCheckByID(r.Context(), r.PathValue("check"))
+	if err != nil || c.DatabaseID != db.ID {
+		writeErr(w, http.StatusNotFound, "no such corruption check")
+		return
+	}
+	if !a.jobs.cancel(c.ID) {
+		writeErr(w, http.StatusConflict, "this corruption check is not running on this control plane")
+		return
+	}
+	a.auditDB(r.Context(), "db.integrity_check_cancelled", "notice", email, db.Hostname,
+		"Corruption check "+c.ID+" of "+db.Name+" cancelled.")
+	writeJSON(w, http.StatusOK, map[string]string{"state": "cancelling"})
+}
+
 // POST /api/v1/databases/{id}/backup-tests/{test}/cancel
 func (a *API) postBackupTestCancel(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
 	t, err := a.store.BackupTest(r.Context(), r.PathValue("test"))
@@ -223,12 +339,21 @@ func (a *API) postBackupTestCancel(w http.ResponseWriter, r *http.Request, email
 		writeErr(w, http.StatusNotFound, "no such test restore")
 		return
 	}
+	what := "test restore"
+	if t.Kind == "verify" {
+		what = "verify"
+	}
 	if !a.jobs.cancel(t.ID) {
-		writeErr(w, http.StatusConflict, "this test restore is not running on this control plane")
+		writeErr(w, http.StatusConflict, "this "+what+" is not running on this control plane")
 		return
 	}
-	a.auditDB(r.Context(), "db.backup_test_cancelled", "notice", email, db.Hostname,
-		"Test restore "+t.ID+" of "+db.Name+" cancelled; its copy is dropped.")
+	if t.Kind == "verify" {
+		a.auditDB(r.Context(), "db.backup_verify_cancelled", "notice", email, db.Hostname,
+			"Verify "+t.ID+" of a backup of "+db.Name+" cancelled.")
+	} else {
+		a.auditDB(r.Context(), "db.backup_test_cancelled", "notice", email, db.Hostname,
+			"Test restore "+t.ID+" of "+db.Name+" cancelled; its copy is dropped.")
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"state": "cancelling"})
 }
 
@@ -240,8 +365,8 @@ func (a *API) postBackupChecks(w http.ResponseWriter, r *http.Request, actor str
 		a.dbErr(w, "database", err)
 		return
 	}
-	if db.Engine != tunnel.EnginePostgres {
-		writeErr(w, http.StatusBadRequest, "checks are for Postgres databases; "+db.Name+" is "+engineName(db.Engine))
+	if !checksRun(db.Engine) {
+		writeErr(w, http.StatusBadRequest, "checks of your own are for Postgres, MySQL and ClickHouse databases; "+db.Name+" is "+engineName(db.Engine))
 		return
 	}
 	var in struct {
@@ -519,7 +644,7 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		return
 	}
 	if !slices.Contains(backupEngines, db.Engine) {
-		writeErr(w, http.StatusBadRequest, "backups are for Postgres and SQL Server databases; "+db.Name+" is "+engineName(db.Engine))
+		writeErr(w, http.StatusBadRequest, "backups are for Postgres, SQL Server, MySQL, MariaDB and ClickHouse databases; "+db.Name+" is "+engineName(db.Engine))
 		return
 	}
 	var in struct {
@@ -540,6 +665,10 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		TestMinute  *int                `json:"testMinute"`
 		TestWeekday *int                `json:"testWeekday"`
 		TestChecks  *[]tunnel.TestCheck `json:"testChecks"`
+		// With each scheduled test, verify every kept backup and check the
+		// live database for corruption; left out, they stay as they were.
+		VerifyAll *bool `json:"verifyAll"`
+		Integrity *bool `json:"integrity"`
 		// The differential and incremental rhythms; left out, they stay
 		// as they were (off, for a schedule saved by an older console).
 		DiffEvery   *string `json:"diffEvery"`
@@ -577,7 +706,7 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		AtHour: in.AtHour, AtMinute: in.AtMinute, Weekday: in.Weekday, Destination: in.Destination,
 		TargetID: target, KeepLast: in.KeepLast, KeepDays: in.KeepDays,
 		TestEvery: before.TestEvery, TestHour: before.TestHour, TestMinute: before.TestMinute,
-		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks,
+		TestWeekday: before.TestWeekday, TestChecks: before.TestChecks, VerifyAll: before.VerifyAll, Integrity: before.Integrity,
 		DiffEvery: before.DiffEvery, DiffHour: before.DiffHour, DiffMinute: before.DiffMinute, DiffWeekday: before.DiffWeekday,
 		IncrEvery: before.IncrEvery, IncrHour: before.IncrHour, IncrMinute: before.IncrMinute, IncrWeekday: before.IncrWeekday,
 		Selection: before.Selection, NamePattern: before.NamePattern}
@@ -623,14 +752,11 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	if in.TestEvery != nil {
 		next.TestEvery = *in.TestEvery
 	}
-	if db.Engine != tunnel.EnginePostgres {
-		// Test restores are Postgres's: a SQL Server backup is checked with
-		// RESTORE VERIFYONLY and read back, not restored on a schedule.
-		if in.TestEvery != nil && *in.TestEvery != "off" {
-			writeErr(w, http.StatusBadRequest, "test restores are for Postgres databases; "+db.Name+" is "+engineName(db.Engine))
-			return
-		}
-		next.TestEvery, next.TestChecks = "off", nil
+	if in.VerifyAll != nil {
+		next.VerifyAll = *in.VerifyAll
+	}
+	if in.Integrity != nil {
+		next.Integrity = *in.Integrity
 	}
 	if in.TestHour != nil {
 		next.TestHour = *in.TestHour
@@ -643,6 +769,13 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 	}
 	if in.TestChecks != nil {
 		next.TestChecks = *in.TestChecks
+	}
+	if !checksRun(db.Engine) && len(next.TestChecks) > 0 {
+		// SQL Server has no read-only transaction to run one in; its tests
+		// are Argus's own checks and DBCC CHECKDB over the copy.
+		writeErr(w, http.StatusBadRequest, "checks of your own are for Postgres, MySQL and ClickHouse test restores; "+
+			db.Name+" is "+engineName(db.Engine)+", whose test restores run DBCC CHECKDB over the copy instead")
+		return
 	}
 	out, err := a.store.SetBackupSchedule(r.Context(), next, actor)
 	if err != nil {
@@ -668,6 +801,12 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		a.auditDB(r.Context(), "db.backup_test_schedule_changed", "notice", actor, db.Hostname,
 			fmt.Sprintf("Test restores of %s changed: were %s with checks %s, now %s with checks %s.", db.Name,
 				describeTestsOf(before), describeChecks(before.TestChecks), out.DescribeTests(), describeChecks(out.TestChecks)))
+	}
+	if before.VerifyAll != out.VerifyAll || before.Integrity != out.Integrity {
+		onOff := map[bool]string{true: "on", false: "off"}
+		a.auditDB(r.Context(), "db.backup_test_schedule_changed", "notice", actor, db.Hostname,
+			fmt.Sprintf("With each scheduled test of %s: verifying every kept backup is %s (was %s), the corruption check of the live database is %s (was %s).",
+				db.Name, onOff[out.VerifyAll], onOff[before.VerifyAll], onOff[out.Integrity], onOff[before.Integrity]))
 	}
 	writeJSON(w, http.StatusOK, out)
 }

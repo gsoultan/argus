@@ -45,6 +45,9 @@ import {
   backupTest as liveBackupTest,
   cancelBackupTest as liveCancelBackupTest,
   tryBackupChecks as liveTryBackupChecks,
+  verifyBackup as liveVerifyBackup,
+  startIntegrityCheck as liveStartIntegrityCheck,
+  cancelIntegrityCheck as liveCancelIntegrityCheck,
   databaseReplicas as liveDatabaseReplicas,
   askReplica as liveAskReplica,
   readEndpoint as liveReadEndpoint,
@@ -883,7 +886,7 @@ export const backupqk = {
   test: (id: string, testId: string) => ['database', id, 'backups', 'test', testId] as const,
 }
 
-/** Polled every 2 s while a backup, restore or test restore runs, otherwise every 30 s. */
+/** Polled every 2 s while a backup, restore, test restore, verify or corruption check runs, otherwise every 30 s. */
 export const databaseBackupsQuery = (id: string) =>
   queryOptions({
     queryKey: backupqk.backups(id),
@@ -891,7 +894,8 @@ export const databaseBackupsQuery = (id: string) =>
     enabled: isConfigured(),
     refetchInterval: (q) => {
       const v = q.state.data as BackupsView | undefined
-      const busy = Boolean(v?.running) || Boolean(v?.testing) || (v?.restores ?? []).some((r) => r.state === 'running')
+      const busy = Boolean(v?.running) || Boolean(v?.testing) || Boolean(v?.verifying)
+        || (v?.restores ?? []).some((r) => r.state === 'running') || (v?.integrity ?? []).some((c) => c.state === 'running')
       return busy ? 2_000 : 30_000
     },
   })
@@ -945,6 +949,12 @@ export const useTestBackup = () =>
   useBackupMutation((v: { id: string; backupId: string }) => liveTestBackup(v.id, v.backupId), (v) => v.id)
 export const useCancelBackupTest = () =>
   useBackupMutation((v: { id: string; testId: string }) => liveCancelBackupTest(v.id, v.testId), (v) => v.id)
+export const useVerifyBackup = () =>
+  useBackupMutation((v: { id: string; backupId: string }) => liveVerifyBackup(v.id, v.backupId), (v) => v.id)
+export const useStartIntegrityCheck = () =>
+  useBackupMutation((v: { id: string }) => liveStartIntegrityCheck(v.id), (v) => v.id)
+export const useCancelIntegrityCheck = () =>
+  useBackupMutation((v: { id: string; checkId: string }) => liveCancelIntegrityCheck(v.id, v.checkId), (v) => v.id)
 export const useTryBackupChecks = () =>
   useMutation({ mutationFn: (v: { id: string; checks: Parameters<typeof liveTryBackupChecks>[1] }) => liveTryBackupChecks(v.id, v.checks) })
 /** Streaming replicas of a database's server: every 3 s while one waits or runs, otherwise every 30 s. */

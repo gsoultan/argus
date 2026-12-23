@@ -189,3 +189,27 @@ func TestPhysicalChainBacksUpAndRestoresEachMoment(t *testing.T) {
 func (r *physicalRun) localPath(id, dir string) string {
 	return dir + "/db-x/" + id + backupExt
 }
+
+func TestPhysicalVerifyChecksEveryFileAgainstItsManifest(t *testing.T) {
+	dsn, host, port, dbname := physicalTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	r := &physicalRun{t: t, svc: svc, pub: pub, key: key, host: host, port: port, db: dbname,
+		files: map[string][]byte{}, keys: map[string][]byte{}}
+	full, _ := r.dump(tunnel.BackupKindFull, "")
+	g := backupGrant(tunnel.BackupJobVerify, host, port, dbname)
+	g.Backup.BackupID = full
+	g.Backup.DataKey = base64.StdEncoding.EncodeToString(r.keys[full])
+	g.Backup.SHA256 = tunnel.SHA256Hex(r.files[full])
+	g.Backup.Verify = &tunnel.GrantVerify{Source: "local"}
+	h := runJob(t, svc, pub, key, g, nil)
+	if !h.answer.OK || !h.result.OK {
+		t.Fatalf("verify: %s %s", h.answer.Error, h.result.Error)
+	}
+	v := h.result.Verify
+	if v.Tool != "backup_manifest" {
+		t.Fatalf("read with %q", v.Tool)
+	}
+	if s, _ := stepNamed(v.Steps, "Readable"); !s.OK || !strings.Contains(s.Detail, "match the size and checksum in its backup_manifest") {
+		t.Fatalf("Readable: %+v", s)
+	}
+}

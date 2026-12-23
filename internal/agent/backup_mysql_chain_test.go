@@ -121,6 +121,27 @@ func TestMySQLChainBacksUpAndRestoresEachMoment(t *testing.T) {
 	if res.Kind != tunnel.BackupKindIncremental || res.Note != "" {
 		t.Fatalf("incremental: kind %q note %q", res.Kind, res.Note)
 	}
+	// The binary log part verifies on its own, and the chain test-restores.
+	vg := r.grant(tunnel.BackupJobVerify)
+	vg.Backup.BackupID, vg.Backup.Verify = i1, &tunnel.GrantVerify{Source: "local"}
+	vg.Backup.DataKey, vg.Backup.SHA256 = base64.StdEncoding.EncodeToString(r.keys[i1]), tunnel.SHA256Hex(r.files[i1])
+	if h := runJob(t, svc, pub, key, vg, nil); !h.answer.OK || !h.result.OK || h.result.Verify.Tool != "tar" {
+		t.Fatalf("verify of the incremental: %s %s %+v", h.answer.Error, h.result.Error, h.result.Verify)
+	}
+	tg := r.grant(tunnel.BackupJobTest)
+	tg.Backup.BackupID = i1
+	scratch := fmt.Sprintf("argus_test_%08x", time.Now().UnixNano()&0xffffffff)
+	made = append(made, scratch)
+	tg.Backup.Test = &tunnel.GrantTest{Scratch: scratch, Source: "local"}
+	for _, id := range []string{full, i1} {
+		tg.Backup.Parts = append(tg.Backup.Parts, tunnel.GrantPart{BackupID: id, DataKey: base64.StdEncoding.EncodeToString(r.keys[id]),
+			SHA256: tunnel.SHA256Hex(r.files[id]), Source: "local"})
+	}
+	if h := runJob(t, svc, pub, key, tg, nil); !h.answer.OK || !h.result.OK || !h.result.Test.Dropped {
+		t.Fatalf("test restore of the chain: %s %s at %s", h.answer.Error, h.result.Error, h.result.Stage)
+	} else if got := h.result.Test.Data.Tables; len(got) != 1 || got[0].Rows != 2 {
+		t.Fatalf("the chain's copy holds %+v", got)
+	}
 	// Another database's writes are in the log, and stay out of a restore.
 	myExec(t, root, "CREATE DATABASE IF NOT EXISTS argus_t_other", "CREATE TABLE IF NOT EXISTS argus_t_other.o (id int)",
 		"INSERT INTO argus_t_other.o VALUES (9)")

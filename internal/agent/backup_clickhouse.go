@@ -58,6 +58,16 @@ const chBackupPoll = time.Second
 // chRun is run for a ClickHouse database.
 func (j *backupJob) chRun(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
 	switch j.b.Job {
+	case tunnel.BackupJobTest:
+		return j.engineTestRestore(ctx, data)
+	case tunnel.BackupJobDropTest:
+		return j.engineDropTest(ctx)
+	case tunnel.BackupJobVerify:
+		return j.verifyBackup(ctx, data)
+	case tunnel.BackupJobIntegrity:
+		return j.integrity(ctx)
+	case tunnel.BackupJobChecks:
+		return j.engineRunChecks(ctx)
 	case tunnel.BackupJobCatalog:
 		return j.chCatalog(ctx)
 	case tunnel.BackupJobPrune:
@@ -427,6 +437,14 @@ func (j *backupJob) chRestore(ctx context.Context, data <-chan []byte) tunnel.Ba
 	from, err := chBackupDB(local)
 	if err != nil {
 		return j.fail("restoring", err)
+	}
+	if j.chSeen != nil {
+		// A test restore checks the copy against the tables the backup holds.
+		if names, err := chBackupTables(local); err == nil {
+			*j.chSeen = names
+		} else {
+			j.chSeen = nil
+		}
 	}
 	id := chOpID("restore", j.b.BackupID)
 	j.progress("restoring", r.NewName, 0)

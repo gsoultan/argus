@@ -33,6 +33,9 @@ no secrets, nothing a `ps` would mind) and does exactly one of:
 	          Existing, pg_restore alone into a test copy already made
 	catalog   the versions of the tools, on stdout as JSON
 	toc       pg_restore --list of the archive on stdin: proves it is readable
+	amcheck   pg_amcheck of the database: heap and B-tree corruption, on
+	          stdout as pg_amcheck prints it; installs the amcheck
+	          extension (schema pg_amcheck) when it is missing
 
 It never sees a key: the daemon encrypts what comes out of the dump and
 decrypts what goes into the restore. The database and the new name are
@@ -177,6 +180,22 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 			args = append(args, "--verbose")
 		}
 		return runTool(ctx, bin, args, stdin, stdout, stderr)
+	case "amcheck":
+		if !tunnel.ValidDBName.MatchString(req.Database) {
+			return errors.New("not a database name Argus will check")
+		}
+		bin, err := pgTool("pg_amcheck")
+		if err != nil {
+			return err
+		}
+		// --install-missing creates the amcheck extension in its own
+		// schema when the database lacks it; nothing else is written.
+		// One job, low priority: this reads every page of every table.
+		args := append([]string{"--install-missing", "--progress", "--jobs=1", "--no-strict-names", req.Database}, conn...)
+		if req.Low {
+			bin, args = lowPriority(bin, args)
+		}
+		return runTool(ctx, bin, args, nil, stdout, stderr)
 	case "restore":
 		if !tunnel.ValidDBName.MatchString(req.Database) {
 			return errors.New("not a database name Argus will create")

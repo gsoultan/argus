@@ -46,6 +46,7 @@ import (
 	"github.com/gsoultan/argus/internal/control/rgen/databasechange"
 	"github.com/gsoultan/argus/internal/control/rgen/databasecluster"
 	"github.com/gsoultan/argus/internal/control/rgen/databaseclustermember"
+	"github.com/gsoultan/argus/internal/control/rgen/databaseintegritycheck"
 	"github.com/gsoultan/argus/internal/control/rgen/databasereadendpoint"
 	"github.com/gsoultan/argus/internal/control/rgen/databasereplica"
 	"github.com/gsoultan/argus/internal/control/rgen/databaserestore"
@@ -184,21 +185,22 @@ var FlushOrder = map[string]int{
 	"database_backups":          92,
 	"database_changes":          93,
 	"database_clusters":         94,
-	"database_read_endpoints":   95,
-	"database_replicas":         96,
-	"database_restores":         97,
-	"database_statements":       98,
-	"firewall_changes":          99,
-	"recovery_codes":            100,
-	"scale_group_activity":      101,
-	"scale_group_members":       102,
-	"software_script_versions":  103,
-	"team_members":              104,
-	"wg_members":                105,
-	"agent_credentials":         106,
-	"database_backup_tests":     107,
-	"database_cluster_members":  108,
-	"database_statement_items":  109,
+	"database_integrity_checks": 95,
+	"database_read_endpoints":   96,
+	"database_replicas":         97,
+	"database_restores":         98,
+	"database_statements":       99,
+	"firewall_changes":          100,
+	"recovery_codes":            101,
+	"scale_group_activity":      102,
+	"scale_group_members":       103,
+	"software_script_versions":  104,
+	"team_members":              105,
+	"wg_members":                106,
+	"agent_credentials":         107,
+	"database_backup_tests":     108,
+	"database_cluster_members":  109,
+	"database_statement_items":  110,
 }
 
 // NewUnit stages writes across this context and flushes them in foreign-key
@@ -4861,6 +4863,123 @@ func (p DatabaseClusterWithPrimaryDatabaseQuery) All(ctx context.Context, ex run
 			return nil, fmt.Errorf("storm: %s references a missing %s row", "database_clusters", "databases")
 		}
 		out[i].PrimaryDatabase = targets[j]
+	}
+	return out, nil
+}
+
+// DatabaseIntegrityCheckWithDatabaseRow is database_integrity_checks with its Database loaded.
+type DatabaseIntegrityCheckWithDatabaseRow struct {
+	databaseintegritycheck.Row
+	Database database.Row
+}
+
+type DatabaseIntegrityCheckWithDatabaseQuery struct {
+	q databaseintegritycheck.Query
+}
+
+// DatabaseIntegrityCheckWithDatabase starts the plan.
+func DatabaseIntegrityCheckWithDatabase() DatabaseIntegrityCheckWithDatabaseQuery {
+	return DatabaseIntegrityCheckWithDatabaseQuery{q: databaseintegritycheck.New()}
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Where(ps ...databaseintegritycheck.Pred) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.Where(ps...)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) WhereIf(cond bool, pr databaseintegritycheck.Pred) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.WhereIf(cond, pr)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Any(ps ...databaseintegritycheck.Pred) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.Any(ps...)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Not(pr databaseintegritycheck.Pred) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.Not(pr)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) NotAny(ps ...databaseintegritycheck.Pred) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.NotAny(ps...)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Order(ts ...databaseintegritycheck.Sort) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.Order(ts...)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Limit(n int64) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.Limit(n)
+	return p
+}
+
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Offset(n int64) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.Offset(n)
+	return p
+}
+
+// After pages the PARENTS past one already seen — keyset pagination over
+// the plan. It takes the plan's row type, so the cursor is a row you
+// actually received rather than one you had to unwrap.
+func (p DatabaseIntegrityCheckWithDatabaseQuery) After(r DatabaseIntegrityCheckWithDatabaseRow) DatabaseIntegrityCheckWithDatabaseQuery {
+	p.q = p.q.After(r.Row)
+	return p
+}
+
+// Err reports a parent query that outgrew its buffers or was given a
+// mixed ordering to page. Terminals return it too; this is for checking
+// a composed plan before running it.
+func (p DatabaseIntegrityCheckWithDatabaseQuery) Err() error { return p.q.Err() }
+
+// All runs the plan in exactly TWO round trips. Distinct parent keys are
+// de-duplicated before the second, so a thousand rows pointing at three
+// orgs fetch three orgs.
+func (p DatabaseIntegrityCheckWithDatabaseQuery) All(ctx context.Context, ex runtime.Executor) ([]DatabaseIntegrityCheckWithDatabaseRow, error) {
+	parents, err := p.q.All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(parents) == 0 {
+		return nil, nil
+	}
+	out := make([]DatabaseIntegrityCheckWithDatabaseRow, len(parents))
+	seen := make(map[[16]byte]bool, len(parents))
+	ids := make([][16]byte, 0, len(parents))
+	for i, r := range parents {
+		out[i] = DatabaseIntegrityCheckWithDatabaseRow{Row: r}
+		key := r.DatabaseID
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, key)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	targets, err := database.New().Unordered().
+		Where(database.ID.In(ids...)).
+		Limit(int64(len(ids))).
+		All(ctx, ex, nil)
+	if err != nil {
+		return nil, err
+	}
+	by := make(map[[16]byte]int, len(targets))
+	for i := range targets {
+		by[targets[i].ID] = i
+	}
+	for i := range out {
+		key := out[i].Row.DatabaseID
+		j, ok := by[key]
+		if !ok {
+			// A foreign key pointing at a row that is not there. The database
+			// forbids it, so reaching this means the constraint was dropped.
+			return nil, fmt.Errorf("storm: %s references a missing %s row", "database_integrity_checks", "databases")
+		}
+		out[i].Database = targets[j]
 	}
 	return out, nil
 }

@@ -43,7 +43,9 @@ func TestMySQLBackupRoutes(t *testing.T) {
 		t.Fatalf("the first incremental of MySQL: %+v", p)
 	}
 	b := finishedBackup(t, s, m.ID, admin, time.Now().Add(-time.Hour), false)
-	if w := do(t, h, http.MethodPost, base+"/backups/"+b.ID+"/test", "admin-token", `{}`); w.Code != http.StatusBadRequest {
+	// Test restores were Postgres only; they go to the agent now, which is
+	// not connected here.
+	if w := do(t, h, http.MethodPost, base+"/backups/"+b.ID+"/test", "admin-token", `{}`); !strings.Contains(w.Body.String(), "not connected") {
 		t.Fatalf("a test restore of MySQL: %d %s", w.Code, w.Body)
 	}
 	if w := do(t, h, http.MethodPost, base+"/backups/"+b.ID+"/restore", "admin-token",

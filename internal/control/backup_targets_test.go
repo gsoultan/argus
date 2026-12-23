@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -189,6 +190,37 @@ func TestBackupTargetsKeepBackupsAndTheirSecrets(t *testing.T) {
 				t.Fatalf("streamed down %d bytes of %d, or other bytes", len(got), len(body))
 			}
 
+			// A verify with the agent away hashes the copy there.
+			off := db
+			off.TunnelConnected = false
+			stored, _ := s.Backup(ctx, b.ID)
+			v, err := a.RunBackupVerify(ctx, off, stored, admin)
+			if err != nil || v.State != "warned" || len(v.Report.Steps) != 2 || !v.Report.Steps[0].OK ||
+				!strings.HasPrefix(v.Report.Steps[0].Name, "Copy in ") {
+				t.Fatalf("verify of the copy there: %+v %v", v, err)
+			}
+			// The copy there replaced by other bytes: the verify fails and
+			// says so, and admins hear of it.
+			files, done, err := a.backupFilesFor(ctx, tg.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(other, append(bytes.Clone(body[:len(body)-1]), body[len(body)-1]^1), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := files.PutKey(ctx, other, stored.StorageKey()); err != nil {
+				t.Fatal(err)
+			}
+			done()
+			v, err = a.RunBackupVerify(ctx, off, stored, admin)
+			if err == nil || v.State != "failed" || !strings.Contains(v.Error, "altered") {
+				t.Fatalf("verify of a changed copy: %+v %v", v, err)
+			}
+			if !auditHas(t, s, "db.backup_verify_failed") || !auditHas(t, s, "db.backup_verify_partial") {
+				t.Fatal("the verifies are not in the audit log")
+			}
+
 			// With a backup in it, it cannot move, and cannot go.
 			moved := in
 			moved.Folder += "-elsewhere"
@@ -204,7 +236,7 @@ func TestBackupTargetsKeepBackupsAndTheirSecrets(t *testing.T) {
 			if err := a.deleteBackup(ctx, db, b, admin, "test"); err != nil {
 				t.Fatalf("delete backup: %v", err)
 			}
-			files, done, err := a.backupFilesFor(ctx, tg.ID)
+			files, done, err = a.backupFilesFor(ctx, tg.ID)
 			if err != nil {
 				t.Fatal(err)
 			}

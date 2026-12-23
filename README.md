@@ -576,6 +576,23 @@ Postgres's own local socket.
   table needs comes along; a foreign key to a table left out is dropped and
   the backup says so. Such a backup restores into a new database only, is
   not test-restored, and a schedule can take one when it runs fulls only.
+  Every engine's backups can be proven, three ways. **Verify** (Owner and
+  above, a button on each backup) hashes every copy, on the server and in
+  the destination, against the SHA-256 recorded when it was taken, then
+  reads it to the end with the engine's own reader (`pg_restore --list`;
+  each file of a whole-server backup against its `backup_manifest`; the
+  dump to mysqldump's last line; `RESTORE VERIFYONLY … WITH CHECKSUM`; each
+  file of a ClickHouse backup against its CRC-32). Nothing is restored. A
+  **test restore** restores into a throwaway `argus_test_…` database on
+  the same server, counts every table against what the backup holds and
+  the live database's own estimate, runs the corruption check on the copy
+  and the admin's own read-only checks (not on SQL Server), and drops it.
+  The **corruption check** runs the engine's checker on the live database
+  (`pg_amcheck`, `CHECK TABLE`, `DBCC CHECKDB`, ClickHouse `CHECK TABLE`),
+  changing nothing. With a test schedule, each run also verifies every kept
+  backup not verified within the interval and, if turned on, checks the
+  live database. A failure flags the backup on the list, alerts admins and
+  is audited.
   There are
   three types. A *full* saves everything. A *differential* saves what changed
   since the last full. An *incremental* saves what changed since the backup
