@@ -181,7 +181,7 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgDiscover(ctx, conn)
 	case "create-database", "prepare-new-database", "create-options", "set-owner", "set-password":
 		return pgCreateOp(ctx, conn, req)
-	case "database-size", "create-test", "drop-test", "test-checks", "run-checks":
+	case "database-size", "create-test", "drop-test", "test-checks", "run-checks", "live-tables":
 		return pgTestOp(ctx, conn, req)
 	case "replica-check", "replica-prepare", "replica-allow", "replica-drop", "replica-status":
 		return pgReplicaOp(ctx, conn, req)

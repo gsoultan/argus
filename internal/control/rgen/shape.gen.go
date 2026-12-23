@@ -918,6 +918,8 @@ func _assertDatabaseBackupScheduleShape(m m0.DatabaseBackupSchedule) {
 		m.Target,
 		m.Selection,
 		m.NamePattern,
+		m.VerifyAll,
+		m.Integrity,
 	}
 }
 
@@ -944,6 +946,7 @@ func _assertDatabaseBackupTestShape(m m0.DatabaseBackupTest) {
 		m.StartedAt,
 		m.FinishedAt,
 		m.ReportedAt,
+		m.Kind,
 	}
 }
 
@@ -1010,6 +1013,30 @@ func _assertDatabaseClusterMemberShape(m m0.DatabaseClusterMember) {
 		m.Probe,
 		m.Reachable,
 		m.DownSince,
+	}
+}
+
+// _assertDatabaseIntegrityCheckShape fails to compile if m0.DatabaseIntegrityCheck gains, loses, renames or
+// reorders a field. Regenerate: `storm generate`.
+func _assertDatabaseIntegrityCheckShape(m m0.DatabaseIntegrityCheck) {
+	type shape m0.DatabaseIntegrityCheck
+	_ = shape{
+		m.ID,
+		m.Database,
+		m.StartedBy,
+		m.State,
+		m.Stage,
+		m.Detail,
+		m.Error,
+		m.Tool,
+		m.What,
+		m.Checked,
+		m.Problems,
+		m.Skipped,
+		m.Ms,
+		m.StartedAt,
+		m.FinishedAt,
+		m.ReportedAt,
 	}
 }
 

@@ -136,6 +136,10 @@ func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.
 		room += ", " + humanBytes(out.FreeBytes) + " free under " + sz.DataDir
 	}
 	step("Room", st, true, room)
+	if lv := j.cfg.Admin(ctx, PGAdminRequest{Op: "live-tables", Database: j.b.Name, Socket: j.socket(),
+		Port: j.b.Port, AdminUser: j.b.AdminUser}); lv.OK && lv.Test != nil {
+		out.Live = lv.Test.Tables
+	}
 
 	// Hash, and what the archive says it holds; for a physical chain,
 	// every part's hash and the server put back together.
@@ -203,6 +207,16 @@ func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.
 	out.Data = chk.Test
 	step("Checks", st, true, fmt.Sprintf("%d tables counted, %d indexes read, %d of your checks run",
 		len(chk.Test.Tables), chk.Test.Indexes, len(chk.Test.Checks)))
+
+	// pg_amcheck over the copy: the restored pages and B-trees are sound.
+	st = time.Now()
+	if ir, err := j.checkIntegrity(ctx, t.Scratch); err != nil {
+		step("Corruption check", st, false, err.Error())
+	} else {
+		out.Data.Checker = ir
+		step("Corruption check", st, len(ir.Problems) == 0, fmt.Sprintf("%s over the copy: %d relations checked, %d problems",
+			ir.Tool, ir.Checked, len(ir.Problems)))
+	}
 	return finish(tunnel.BackupResult{OK: true, Bytes: counting.n})
 }
 

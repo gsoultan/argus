@@ -1138,6 +1138,10 @@ type DatabaseBackupSchedule struct {
 	// What the copy off the server is called; '' is Argus's own naming
 	// (migration 144).
 	NamePattern string
+	// With each scheduled test, verify every kept backup and check the
+	// live database for corruption (migration 145).
+	VerifyAll bool
+	Integrity bool
 }
 
 func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
@@ -1197,6 +1201,8 @@ func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
 	t.Col(&m.Target).OnDelete(storm.SetNull)
 	t.Col(&m.Target).NoIndex()
 	t.Col(&m.NamePattern).Default("''::text")
+	t.Col(&m.VerifyAll).Default("true")
+	t.Col(&m.Integrity).Default("false")
 }
 
 // DatabaseBackupTest is table database_backup_tests: one test restore of a
@@ -1220,6 +1226,8 @@ type DatabaseBackupTest struct {
 	StartedAt      time.Time
 	FinishedAt     *time.Time
 	ReportedAt     time.Time
+	// restore (a test restore) or verify (the quick check; migration 145).
+	Kind string
 }
 
 func (m *DatabaseBackupTest) Schema(t *storm.Table) {
@@ -1247,7 +1255,54 @@ func (m *DatabaseBackupTest) Schema(t *storm.Table) {
 		"state = ANY (ARRAY['running'::text, 'passed'::text, 'warned'::text, 'failed'::text, 'skipped'::text])")
 	t.Index(&m.Database, storm.Desc(&m.StartedAt)).Named("database_backup_tests_db_idx")
 	t.Index(&m.Backup).Named("database_backup_tests_backup_idx")
-	t.Index(&m.Database).Unique().Where("state = 'running'::text").Named("database_backup_tests_one_running")
+	t.Col(&m.Kind).Default("'restore'::text")
+	t.CheckNamed("database_backup_tests_kind_check", "kind = ANY (ARRAY['restore'::text, 'verify'::text])")
+	t.Index(&m.Database, &m.Kind).Unique().Where("state = 'running'::text").Named("database_backup_tests_one_running_kind")
+	t.Index(&m.Backup, &m.Kind, storm.Desc(&m.StartedAt)).Named("database_backup_tests_backup_kind_idx")
+}
+
+// DatabaseIntegrityCheck is table database_integrity_checks: one corruption
+// check of a live database with the engine's own checker (migration 145).
+type DatabaseIntegrityCheck struct {
+	ID         [16]byte
+	Database   Database
+	StartedBy  string
+	State      string
+	Stage      string
+	Detail     string
+	Error      string
+	Tool       string
+	What       string
+	Checked    int32
+	Problems   storm.JSON
+	Skipped    storm.JSON
+	Ms         int64
+	StartedAt  time.Time
+	FinishedAt *time.Time
+	ReportedAt time.Time
+}
+
+func (m *DatabaseIntegrityCheck) Schema(t *storm.Table) {
+	t.Col(&m.ID).Default("gen_random_uuid()")
+	t.Col(&m.Database).ConstraintName("database_integrity_checks_database_id_fkey")
+	t.Col(&m.Database).OnDelete(storm.Cascade)
+	t.Col(&m.Database).NoIndex()
+	t.Col(&m.State).Default("'running'::text")
+	t.Col(&m.Stage).Default("''::text")
+	t.Col(&m.Detail).Default("''::text")
+	t.Col(&m.Error).Default("''::text")
+	t.Col(&m.Tool).Default("''::text")
+	t.Col(&m.What).Default("''::text")
+	t.Col(&m.Checked).Default("0")
+	t.Col(&m.Problems).Default("'[]'::jsonb")
+	t.Col(&m.Skipped).Default("'[]'::jsonb")
+	t.Col(&m.Ms).Default("0")
+	t.Col(&m.StartedAt).Default("now()")
+	t.Col(&m.ReportedAt).Default("now()")
+	t.CheckNamed("database_integrity_checks_state_check",
+		"state = ANY (ARRAY['running'::text, 'passed'::text, 'failed'::text, 'skipped'::text])")
+	t.Index(&m.Database, storm.Desc(&m.StartedAt)).Named("database_integrity_checks_db_idx")
+	t.Index(&m.Database).Unique().Where("state = 'running'::text").Named("database_integrity_checks_one_running")
 }
 
 // DatabaseBackup is table database_backups: one backup, running or kept, with
@@ -1860,6 +1915,7 @@ func All() []any {
 		&DatabaseBackup{},
 		&DatabaseBackupSchedule{},
 		&DatabaseBackupTest{},
+		&DatabaseIntegrityCheck{},
 		&DatabaseChange{},
 		&DatabaseReplica{},
 		&CDCServer{},

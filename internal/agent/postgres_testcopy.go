@@ -21,6 +21,9 @@ The pg-admin operations behind a test restore:
 	test-checks    read the restored copy (connects to it): exact row counts,
 	               index validity, size, and the custom checks
 	run-checks     the custom checks alone, against a live database, read only
+	live-tables    the live database's tables and Postgres's estimate of
+	               their rows (pg_class.reltuples), for the copy's sanity
+	               check against its source; no table is read
 
 Only names matching tunnel.ValidTestDB are ever created or dropped here.
 The checks run each in a READ ONLY transaction with a statement timeout,
@@ -75,6 +78,24 @@ func pgTestOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PGAd
 			return PGAdminResult{Error: err.Error(), Version: version}
 		}
 		d.Checks = pgRunChecks(ctx, conn, req.Checks)
+		return PGAdminResult{OK: true, Version: version, Test: &d}
+	case "live-tables":
+		res := pgRead(ctx, conn, `SELECT n.nspname, c.relname, c.reltuples::bigint FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+			  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%'
+			ORDER BY 1, 2 LIMIT `+strconv.Itoa(testCountTables), nil)
+		if res.Err != nil {
+			return PGAdminResult{Error: res.Err.Error(), Version: version}
+		}
+		d := tunnel.TestData{}
+		for _, r := range res.Rows {
+			n, err := strconv.ParseInt(string(r[2]), 10, 64)
+			if err != nil || n < 0 {
+				n = -1 // never analysed
+			}
+			d.Tables = append(d.Tables, tunnel.TableRows{Name: string(r[0]) + "." + string(r[1]), Rows: n})
+		}
 		return PGAdminResult{OK: true, Version: version, Test: &d}
 	case "run-checks":
 		if err := tunnel.ValidateTestChecks(req.Checks); err != nil {

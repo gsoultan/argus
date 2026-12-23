@@ -93,13 +93,61 @@ hides it) on the database's own server, checks it, and always drops it.
   `GET backup-tests/{t}` (full report with rows by table; the list strips
   them), `POST backup-checks` (admin, read-only dry run on the live
   database, audited). `GET backups` adds `tests`, `testing`, `lastGood`.
-- Console: last-known-good card, Tested column, report modal, Settings
-  "Test restores" with a checks editor. Test:
+- Console: last-known-good card, Tested column (latest test and latest
+  verify, "verify failed" flag), report modal (also for verifies),
+  corruption-check card, Settings "Test restores" with a checks editor and
+  the verify/corruption toggles. Test:
   `web/src/components/__tests__/backupTests.test.tsx`.
 - Custom checks are read by the query builder's shared classifier
   (`tunnel.ClassifySQL`, wrapped by `tunnel.ReadOnlyCheckSQL`).
 - Not yet: marking row changes made through the query builder's Data
   changes log as expected.
+
+## Verify and corruption checks (2026-12)
+
+Every engine Argus backs up (Postgres, MySQL/MariaDB, SQL Server,
+ClickHouse; MongoDB has no backups) has test restores, a verify and a
+corruption check.
+
+- Test restores of the other engines: `backup_testrestore_engines.go`
+  (`engineTestRestore`), the engine's own restore into `argus_test_<hex>`
+  (MySQL/ClickHouse discovery hides the prefix), room from the server's own
+  sizes, exact counts, `Expected` from the dump's "Dumping data for table"
+  lines (MySQL, not chains) or the zip's metadata (ClickHouse), nil for
+  SQL Server (no table of contents; evaluateTest says so rather than fail).
+  Custom checks: MySQL in START TRANSACTION READ ONLY, ClickHouse with
+  readonly=1; refused on SQL Server (`checksRun`, tunnel Validate).
+- Every test restore also reads `Live` (the live database's row estimates:
+  pg_class.reltuples via pg-admin op `live-tables`, TABLE_ROWS,
+  sys.partitions, system.tables.total_rows) and runs the corruption check
+  on the copy (`TestData.Checker`). evaluateTest adds "No corruption" (fail
+  on problems, warn if it could not run) and "Against the live database"
+  (warn when a table holds under half the live estimate above 1000 rows).
+- Verify (job `verify`, `backup_verify.go`): hash, then the engine's reader
+  to the end: pg_restore --list; a whole-server tar checked file by file
+  against backup_manifest (CRC32C is written little-endian by Postgres:
+  `crc32cHex`); mysqldump's last line (binlog parts: the tar); RESTORE
+  VERIFYONLY ... WITH CHECKSUM; every zip entry's CRC-32. The control plane
+  hashes a destination copy itself when the agent will not stream it
+  (`RunBackupVerify`, step "Copy in <target>"); agent offline → "warned"
+  if the copy matched. Rows: `database_backup_tests.kind = 'verify'`
+  (migration 145: one running per kind); LastGood/Untested/HostBusy only
+  count kind restore. Failure: audit `db.backup_verify_failed` + critical
+  alert. Route `POST backups/{b}/verify` (Owner+).
+- Corruption check (job `integrity`, `backup_integrity.go`): pg_amcheck
+  (helper op `amcheck`, --install-missing), CHECK TABLE per base table,
+  DBCC CHECKDB WITH TABLERESULTS, ClickHouse CHECK TABLE on *MergeTree/Log
+  (other engines listed as skipped). Rows `database_integrity_checks`;
+  routes `POST integrity-checks` (DBA), `GET/POST .../{c}[/cancel]`.
+- Schedule `verify_all` (default true) and `integrity` (default false) run
+  after each scheduled test (`scheduledChecks`, up to 20 backups not
+  verified within the test interval).
+- Real-server tests: `backup_verify_test.go` (Postgres),
+  `backup_engines_verify_test.go` (the other three), physical manifest in
+  `backup_physical_test.go` (Postgres 17, as the postgres account), chains
+  in the MySQL/SQL Server chain tests. SQL Server's and ClickHouse's backup
+  folders must be owned by the server's account (uid 10001 / 101): the
+  agent hands files to the folder's owner.
 
 ## Tests
 
@@ -293,8 +341,9 @@ for binlog differentials/incrementals; tunnel `Validate` refuses physical.
   (ERROR 1359). MySQL 8 writes the names bare.
 - Credentials: the grant's ConfigPath option file, else root over the
   socket (`adminConn`). Never on argv.
-- No test restores in the console (`isPG` in DatabaseBackups.tsx);
-  `restoreNameOk(name, engine)` mirrors `tunnel.ValidMySQLDB`.
+- Test restores, verify and corruption checks as for every engine (see
+  "Verify and corruption checks"); `restoreNameOk(name, engine)` mirrors
+  `tunnel.ValidMySQLDB`.
 - Tests: agent `TestMySQLBackupAndRestore` (needs
   `ARGUS_TEST_MYSQL_SOCKET`), control `mysql_backup_test.go`, vitest
   "MySQL backups" in backupTests.test.tsx.

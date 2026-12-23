@@ -24,11 +24,16 @@ func TestSQLServerBackupGrants(t *testing.T) {
 		f    func(*GrantBackup)
 		want string
 	}{
-		{func(b *GrantBackup) { b.Job = BackupJobTest }, "SQL Server has no test job"},
+		// SQL Server test-restores now, but never runs an admin's checks:
+		// there is no read-only transaction to hold them to.
 		{func(b *GrantBackup) { b.Job = BackupJobChecks }, "SQL Server has no checks job"},
+		{func(b *GrantBackup) {
+			b.Job, b.BackupID, b.DataKey, b.SHA256 = BackupJobTest, "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", "k", strings.Repeat("a", 64)
+			b.Test = &GrantTest{Scratch: "argus_test_0000abcd", Source: "local"}
+			b.Checks = []TestCheck{{Name: "x", SQL: "SELECT 1"}}
+		}, "checks"},
 		{func(b *GrantBackup) { b.ConfigPath = "/etc/shadow" }, "not an admin file"},
 		{func(b *GrantBackup) { b.Name = "master" }, "not a database name"},
-		{func(b *GrantBackup) { b.Engine = EngineMySQL; b.Job = BackupJobChecks }, "MySQL has no checks job"},
 		{func(b *GrantBackup) { b.Engine = EngineRabbitMQ }, "backups are not for rabbitmq"},
 		// Redis has maintenance jobs, and only those.
 		{func(b *GrantBackup) { b.Engine = EngineRedis }, "Redis has no drop job"},
@@ -48,6 +53,55 @@ func TestSQLServerBackupGrants(t *testing.T) {
 
 // A restore to a moment (STOPAT) is SQL Server's, from a chain that ends in
 // a log backup, to a moment that has been.
+// Verify and the corruption check are for every engine Argus backs up; a
+// verify reads one backup and restores nothing, a corruption check reads the
+// live database and nothing else.
+func TestVerifyAndIntegrityGrants(t *testing.T) {
+	id, sum := "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", strings.Repeat("a", 64)
+	for _, engine := range []string{EnginePostgres, EngineMySQL, EngineMSSQL, EngineClickHouse} {
+		base := func(job string) *GrantBackup {
+			b := &GrantBackup{Job: job, Engine: engine, Name: "sales", Host: "127.0.0.1", Port: 5432, DatabaseID: "db-1"}
+			switch engine {
+			case EnginePostgres:
+				b.Host, b.AdminUser = "/var/run/postgresql", "postgres"
+			case EngineMSSQL:
+				b.ConfigPath = MSSQLAdminFile
+			}
+			return b
+		}
+		v := base(BackupJobVerify)
+		v.BackupID, v.DataKey, v.SHA256, v.Verify = id, "k", sum, &GrantVerify{Source: "stream"}
+		if err := v.Validate(); err != nil {
+			t.Fatalf("%s verify: %v", engine, err)
+		}
+		if err := base(BackupJobIntegrity).Validate(); err != nil {
+			t.Fatalf("%s integrity: %v", engine, err)
+		}
+		for name, f := range map[string]func(*GrantBackup){
+			"no source": func(b *GrantBackup) { b.Verify = nil },
+			"a path":    func(b *GrantBackup) { b.Verify = &GrantVerify{Source: "/etc/shadow"} },
+			"no hash":   func(b *GrantBackup) { b.SHA256 = "" },
+			"a restore": func(b *GrantBackup) { b.Restore = &GrantRestore{Mode: RestoreNew, NewName: "x", Source: "local"} },
+			"a test":    func(b *GrantBackup) { b.Test = &GrantTest{Scratch: "argus_test_0000abcd", Source: "local"} },
+			"checks":    func(b *GrantBackup) { b.Checks = []TestCheck{{Name: "x", SQL: "SELECT 1"}} },
+			"two backups": func(b *GrantBackup) {
+				b.Parts = []GrantPart{{BackupID: id, DataKey: "k", SHA256: sum, Source: "local"}}
+			},
+		} {
+			b := *v
+			f(&b)
+			if err := b.Validate(); err == nil {
+				t.Errorf("%s verify with %s validated", engine, name)
+			}
+		}
+		i := base(BackupJobIntegrity)
+		i.Restore = &GrantRestore{Mode: RestoreNew, NewName: "x", Source: "local"}
+		if err := i.Validate(); err == nil {
+			t.Errorf("%s integrity with a restore validated", engine)
+		}
+	}
+}
+
 func TestRestoreStopAt(t *testing.T) {
 	part := GrantPart{BackupID: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", DataKey: "k", SHA256: strings.Repeat("a", 64), Source: "local"}
 	grant := func(engine, at string, parts int) *GrantBackup {

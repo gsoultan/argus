@@ -24,21 +24,27 @@ func TestMSSQLBackupRoutes(t *testing.T) {
 	if w := do(t, h, http.MethodGet, base+"/backups", "admin-token", ""); w.Code != http.StatusOK {
 		t.Fatalf("backups: %d %s", w.Code, w.Body)
 	}
-	// A schedule saves with test restores off, and refuses turning them on.
+	// Test restores were Postgres only, so no SQL Server backup was ever
+	// proven to restore. A test schedule saves now; custom checks do not,
+	// with no read-only transaction to hold them to.
 	sched := `{"enabled":true,"every":"daily","atHour":2,"atMinute":0,"weekday":0,"destination":"server","keepLast":7,"keepDays":0`
-	if w := do(t, h, http.MethodPut, base+"/backup-schedule", "admin-token", sched+`,"testEvery":"weekly"}`); w.Code != http.StatusBadRequest {
+	if w := do(t, h, http.MethodPut, base+"/backup-schedule", "admin-token",
+		sched+`,"testEvery":"weekly","testChecks":[{"name":"x","sql":"SELECT 1"}]}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("custom checks on SQL Server: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, http.MethodPut, base+"/backup-schedule", "admin-token", sched+`,"testEvery":"weekly","integrity":true}`); w.Code != http.StatusOK {
 		t.Fatalf("a test schedule on SQL Server: %d %s", w.Code, w.Body)
 	}
-	if w := do(t, h, http.MethodPut, base+"/backup-schedule", "admin-token", sched+`}`); w.Code != http.StatusOK {
-		t.Fatalf("schedule: %d %s", w.Code, w.Body)
-	}
-	if got, _ := s.BackupSchedule(ctx, m.ID); !got.Enabled || got.TestEvery != "off" {
+	if got, _ := s.BackupSchedule(ctx, m.ID); !got.Enabled || got.TestEvery != "weekly" || !got.Integrity {
 		t.Fatalf("saved schedule: %+v", got)
 	}
 	b := finishedBackup(t, s, m.ID, admin, time.Now().Add(-time.Hour), false)
-	if w := do(t, h, http.MethodPost, base+"/backups/"+b.ID+"/test", "admin-token", `{}`); w.Code != http.StatusBadRequest ||
-		!strings.Contains(w.Body.String(), "test restores are for Postgres") {
-		t.Fatalf("a test restore on SQL Server: %d %s", w.Code, w.Body)
+	// A test restore, a verify and a corruption check go to the agent,
+	// which is not connected here.
+	for _, path := range []string{"/backups/" + b.ID + "/test", "/integrity-checks"} {
+		if w := do(t, h, http.MethodPost, base+path, "admin-token", `{}`); !strings.Contains(w.Body.String(), "not connected") {
+			t.Fatalf("%s on SQL Server: %d %s", path, w.Code, w.Body)
+		}
 	}
 	// SQL Server names: mixed case is a name, a system database is not.
 	if _, err := s.CreateRestore(ctx, DatabaseRestore{BackupID: b.ID, DatabaseID: m.ID, Mode: tunnel.RestoreNew,

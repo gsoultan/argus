@@ -25,9 +25,11 @@ the previous passing test of the same database to compare against, because
 the live database has moved on since the backup was taken and is no yardstick.
 */
 
-// BackupTest is one test restore.
+// BackupTest is one test restore, or one verify (Kind), which restores
+// nothing and so has no throwaway copy.
 type BackupTest struct {
 	ID             string     `json:"id"`
+	Kind           string     `json:"kind"`
 	BackupID       string     `json:"backupId"`
 	DatabaseID     string     `json:"databaseId"`
 	StartedBy      string     `json:"startedBy"`
@@ -142,7 +144,9 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 		add("Restore completes", "builtin", "ok", "0 errors")
 	}
 
-	// Every table the archive holds data for is there.
+	// Every table the archive holds data for is there. An archive that
+	// does not list its tables without a restore (SQL Server's, a chain)
+	// is checked against the live database below instead.
 	have := map[string]bool{}
 	for _, tr := range d.Tables {
 		have[tr.Name] = true
@@ -152,19 +156,76 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 			rep.Missing = append(rep.Missing, e)
 		}
 	}
-	if len(rep.Missing) > 0 {
+	switch {
+	case len(rep.Missing) > 0:
 		add("Every table is there", "builtin", "fail", fmt.Sprintf("%d missing: %s", len(rep.Missing), firstFew(rep.Missing)))
 		why = append(why, fmt.Sprintf("%d tables are missing from the copy", len(rep.Missing)))
-	} else {
+	case t.Expected == nil:
+		add("Every table is there", "builtin", "ok", fmt.Sprintf("%d tables restored; this backup does not list its tables "+
+			"without a restore, so the copy is checked against the live database", d.TablesTotal))
+	default:
 		add("Every table is there", "builtin", "ok", fmt.Sprintf("%d of %d", len(t.Expected), len(t.Expected)))
 	}
 
-	// Indexes are valid.
+	// Indexes are valid: Postgres says when an index did not build.
 	if d.InvalidIndexes > 0 {
 		add("Indexes are valid", "builtin", "fail", fmt.Sprintf("%d of %d invalid", d.InvalidIndexes, d.Indexes))
 		why = append(why, fmt.Sprintf("%d indexes did not build", d.InvalidIndexes))
-	} else {
+	} else if d.Indexes > 0 || len(t.Live) == 0 {
 		add("Indexes are valid", "builtin", "ok", fmt.Sprintf("%d valid", d.Indexes))
+	}
+
+	// The engine's corruption checker over the copy.
+	failedChecker := false
+	switch c := d.Checker; {
+	case c != nil && len(c.Problems) > 0:
+		add("No corruption", "builtin", "fail", fmt.Sprintf("%s: %d problems: %s", c.Tool, len(c.Problems), firstFew(c.Problems)))
+		why = append(why, fmt.Sprintf("%s found %d problems in the restored copy", c.Tool, len(c.Problems)))
+		failedChecker = true
+	case c != nil:
+		add("No corruption", "builtin", "ok", fmt.Sprintf("%s: %d checked, no problems", c.Tool, c.Checked))
+	default:
+		for _, s := range t.Steps {
+			if s.Name == "Corruption check" && !s.OK {
+				add("No corruption", "builtin", "warn", "could not run: "+s.Detail)
+				why = append(why, "the corruption check of the copy could not run")
+			}
+		}
+	}
+
+	// Against the source: every table the copy holds, next to the live
+	// database's own estimate of its rows now. The live database has moved
+	// on since the backup, so only a copy far below it is a warning.
+	if len(t.Live) > 0 {
+		inCopy := map[string]int64{}
+		for _, tr := range d.Tables {
+			inCopy[tr.Name] = tr.Rows
+		}
+		var far, notIn []string
+		for _, lv := range t.Live {
+			rows, ok := inCopy[lv.Name]
+			switch {
+			case !ok:
+				if !strings.HasPrefix(lv.Name, trashSchema) {
+					notIn = append(notIn, lv.Name)
+				}
+			case rows >= 0 && lv.Rows > rowsEmptiedFrom && rows*2 < lv.Rows:
+				far = append(far, fmt.Sprintf("%s: %d rows, about %d live", lv.Name, rows, lv.Rows))
+			}
+		}
+		value := fmt.Sprintf("%d live tables compared", len(t.Live))
+		if len(far) > 0 {
+			value = fmt.Sprintf("%d tables hold under half the rows the live one does: %s", len(far), firstFew(far))
+		}
+		if len(notIn) > 0 {
+			value += fmt.Sprintf("; %d made since the backup, or not in it: %s", len(notIn), firstFew(notIn))
+		}
+		if len(far) > 0 {
+			add("Against the live database", "builtin", "warn", value)
+			why = append(why, fmt.Sprintf("%d tables in the copy hold under half the live database's rows", len(far)))
+		} else {
+			add("Against the live database", "builtin", "ok", value)
+		}
 	}
 
 	// Rows: nothing emptied or halved since the last pass. The trash schema
@@ -216,7 +277,7 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 	}
 
 	// The admin's checks.
-	failed := len(rep.Missing) > 0 || d.InvalidIndexes > 0
+	failed := len(rep.Missing) > 0 || d.InvalidIndexes > 0 || failedChecker
 	for _, c := range d.Checks {
 		switch {
 		case c.Error != "":
@@ -266,6 +327,8 @@ func stageWords(stage string) string {
 		return "reading the backup's contents"
 	case "preparing":
 		return "creating the test database"
+	case "unpacking":
+		return "putting the backup where the database server reads it"
 	case "restoring":
 		return "restoring"
 	case "checking":
@@ -292,7 +355,7 @@ func humanSize(n int64) string {
 
 const testCols = `t.id::text, t.backup_id::text, t.database_id::text, t.started_by, t.state, t.stage, t.detail,
 	t.error, t.scratch_name, t.scratch_dropped, t.restore_ms, t.tables, t.total_rows, t.bytes, t.report,
-	t.started_at, t.finished_at, t.reported_at, b.started_at`
+	t.started_at, t.finished_at, t.reported_at, b.started_at, t.kind`
 
 const testFrom = ` FROM database_backup_tests t JOIN database_backups b ON b.id = t.backup_id `
 
@@ -301,7 +364,7 @@ func scanTest(row rowScanner) (BackupTest, error) {
 	var report []byte
 	err := row.Scan(&t.ID, &t.BackupID, &t.DatabaseID, &t.StartedBy, &t.State, &t.Stage, &t.Detail, &t.Error,
 		&t.ScratchName, &t.ScratchDropped, &t.RestoreMS, &t.Tables, &t.TotalRows, &t.Bytes, &report,
-		&t.StartedAt, &t.FinishedAt, &t.ReportedAt, &t.BackupStartedAt)
+		&t.StartedAt, &t.FinishedAt, &t.ReportedAt, &t.BackupStartedAt, &t.Kind)
 	if err == nil && len(report) > 0 {
 		_ = json.Unmarshal(report, &t.Report)
 	}
@@ -394,7 +457,7 @@ func (s *Store) BackupTests(ctx context.Context, dbID string, limit int) ([]Back
 // still kept, or nil.
 func (s *Store) LastGoodTest(ctx context.Context, dbID string) (*BackupTest, error) {
 	t, err := scanTest(s.db(ctx).QueryRow(ctx, `SELECT `+testCols+testFrom+`WHERE t.database_id = $1::uuid
-		AND t.state IN ('passed', 'warned') AND b.state = 'done' ORDER BY b.started_at DESC, t.finished_at DESC LIMIT 1`, dbID))
+		AND t.kind = 'restore' AND t.state IN ('passed', 'warned') AND b.state = 'done' ORDER BY b.started_at DESC, t.finished_at DESC LIMIT 1`, dbID))
 	if errors.Is(err, caduceus.ErrNoRows) || notUUID(err) {
 		return nil, nil
 	}
@@ -409,7 +472,8 @@ func (s *Store) LastGoodTest(ctx context.Context, dbID string) (*BackupTest, err
 func (s *Store) UntestedBackup(ctx context.Context, dbID string) (DatabaseBackup, error) {
 	b, err := scanBackup(s.db(ctx).QueryRow(ctx, `SELECT `+backupCols+` FROM database_backups b
 		WHERE b.database_id = $1::uuid AND b.state = 'done' AND b.selection IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM database_backup_tests t WHERE t.backup_id = b.id AND t.state <> 'skipped')
+		  AND NOT EXISTS (SELECT 1 FROM database_backup_tests t WHERE t.backup_id = b.id AND t.kind = 'restore'
+		                  AND t.state <> 'skipped')
 		ORDER BY b.started_at DESC LIMIT 1`, dbID))
 	if errors.Is(err, caduceus.ErrNoRows) || notUUID(err) {
 		return b, ErrBackupNotFound
@@ -469,7 +533,7 @@ func (s *Store) HostBusy(ctx context.Context, assetID string) (bool, error) {
 		OR EXISTS (SELECT 1 FROM database_restores r JOIN databases d ON d.id = r.database_id
 			WHERE d.asset_id = $1::uuid AND r.state = 'running')
 		OR EXISTS (SELECT 1 FROM database_backup_tests t JOIN databases d ON d.id = t.database_id
-			WHERE d.asset_id = $1::uuid AND t.state = 'running')`, assetID).Scan(&busy)
+			WHERE d.asset_id = $1::uuid AND t.state = 'running' AND t.kind = 'restore')`, assetID).Scan(&busy)
 	return busy, err
 }
 
@@ -477,7 +541,7 @@ func (s *Store) HostBusy(ctx context.Context, assetID string) (bool, error) {
 // for a backup that must take their place.
 func (s *Store) RunningTestsOnHost(ctx context.Context, assetID string) ([]BackupTest, error) {
 	return scanTests(s.db(ctx).Query(ctx, `SELECT `+testCols+testFrom+`JOIN databases d ON d.id = t.database_id
-		WHERE d.asset_id = $1::uuid AND t.state = 'running'`, assetID))
+		WHERE d.asset_id = $1::uuid AND t.state = 'running' AND t.kind = 'restore'`, assetID))
 }
 
 // DueTestSchedules are schedules whose next test has passed.

@@ -55,9 +55,11 @@ type Row struct {
 	TargetID      runtime.Null[[16]byte]
 	Selection     runtime.Null[runtime.JSON]
 	NamePattern   string
+	VerifyAll     bool
+	Integrity     bool
 }
 
-const nCols = 33
+const nCols = 35
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -189,6 +191,10 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.raws[:], &q.nr, r.TargetID.V)
 	case 32:
 		ok = runtime.Stash(q.strs[:], &q.ns, r.NamePattern)
+	case 33:
+		ok = runtime.Stash(q.bools[:], &q.nbo, r.VerifyAll)
+	case 34:
+		ok = runtime.Stash(q.bools[:], &q.nbo, r.Integrity)
 	}
 	q.over = q.over || !ok
 }
@@ -379,6 +385,8 @@ var (
 	TargetID      = NullUUIDCol{30}
 	Selection     = NullJSONCol{31}
 	NamePattern   = TextCol{32}
+	VerifyAll     = BoolCol{33}
+	Integrity     = BoolCol{34}
 )
 
 // UUIDCol addresses a uuid column.
@@ -710,7 +718,7 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 30:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 1:
+		case 1, 33, 34:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		case 2, 6, 11, 13, 20, 25, 32:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
@@ -1020,8 +1028,12 @@ func (q Query) NamePatternNotIn(v ...string) Query         { return q.Where(Name
 func (q Query) NamePatternHasPrefix(v string) Query        { return q.Where(NamePattern.HasPrefix(v)) }
 func (q Query) NamePatternHasSuffix(v string) Query        { return q.Where(NamePattern.HasSuffix(v)) }
 func (q Query) NamePatternContains(v string) Query         { return q.Where(NamePattern.Contains(v)) }
+func (q Query) VerifyAllEq(v bool) Query                   { return q.Where(VerifyAll.Eq(v)) }
+func (q Query) VerifyAllNotEq(v bool) Query                { return q.Where(VerifyAll.NotEq(v)) }
+func (q Query) IntegrityEq(v bool) Query                   { return q.Where(Integrity.Eq(v)) }
+func (q Query) IntegrityNotEq(v bool) Query                { return q.Where(Integrity.NotEq(v)) }
 
-const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern" FROM "database_backup_schedules"`
+const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity" FROM "database_backup_schedules"`
 const countPrefix = `SELECT count(*) FROM "database_backup_schedules"`
 const existsPrefix = `SELECT 1 FROM "database_backup_schedules"`
 const existsSuffix = ` LIMIT 1`
@@ -1089,6 +1101,8 @@ var orderTable = [nCols][4]string{
 	{"\"target_id\"", "\"target_id\" DESC", "\"target_id\" ASC NULLS FIRST", "\"target_id\" DESC NULLS LAST"},
 	{"\"selection\"", "\"selection\" DESC", "\"selection\" ASC NULLS FIRST", "\"selection\" DESC NULLS LAST"},
 	{"\"name_pattern\"", "\"name_pattern\" DESC", "\"name_pattern\" ASC NULLS FIRST", "\"name_pattern\" DESC NULLS LAST"},
+	{"\"verify_all\"", "\"verify_all\" DESC", "\"verify_all\" ASC NULLS FIRST", "\"verify_all\" DESC NULLS LAST"},
+	{"\"integrity\"", "\"integrity\" DESC", "\"integrity\" ASC NULLS FIRST", "\"integrity\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1127,6 +1141,8 @@ var identTable = [nCols]string{
 	"\"target_id\"",
 	"\"selection\"",
 	"\"name_pattern\"",
+	"\"verify_all\"",
+	"\"integrity\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1149,7 +1165,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [33][34]runtime.Frag{
+var fragTable = [35][34]runtime.Frag{
 	{ // database_id
 		runtime.OpEq:    {A: "\"database_id\" = $"},
 		runtime.OpNotEq: {A: "\"database_id\" <> $"},
@@ -1506,6 +1522,14 @@ var fragTable = [33][34]runtime.Frag{
 		runtime.OpTextHasSuffix: {A: "\"name_pattern\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
 		runtime.OpTextContains:  {A: "\"name_pattern\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
 	},
+	{ // verify_all
+		runtime.OpEq:    {A: "\"verify_all\" = $"},
+		runtime.OpNotEq: {A: "\"verify_all\" <> $"},
+	},
+	{ // integrity
+		runtime.OpEq:    {A: "\"integrity\" = $"},
+		runtime.OpNotEq: {A: "\"integrity\" <> $"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1587,7 +1611,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\" FROM \"database_backup_schedules\""
+	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\" FROM \"database_backup_schedules\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1849,6 +1873,14 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	r.TargetID = runtime.Nullable(rv[30], runtime.UUID)
 	r.Selection = runtime.NullJSON(rv[31], sl)
 	r.NamePattern = sl.Str(rv[32])
+	if len(rv[33]) != 1 {
+		return runtime.ShapeErr("verify_all", "bool", 1, rv[33])
+	}
+	r.VerifyAll = runtime.Bool(rv[33])
+	if len(rv[34]) != 1 {
+		return runtime.ShapeErr("integrity", "bool", 1, rv[34])
+	}
+	r.Integrity = runtime.Bool(rv[34])
 	return nil
 }
 
@@ -1914,7 +1946,7 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0, 30:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 1:
+		case 1, 33, 34:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		case 2, 6, 11, 13, 20, 25, 32:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
@@ -2131,7 +2163,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern"`
+const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity"`
 
 const updatePrefix = `UPDATE "database_backup_schedules" SET `
 const deletePrefix = `DELETE FROM "database_backup_schedules"`
@@ -2171,9 +2203,11 @@ const (
 	dTargetID      uint64 = 1 << 29
 	dSelection     uint64 = 1 << 30
 	dNamePattern   uint64 = 1 << 31
+	dVerifyAll     uint64 = 1 << 32
+	dIntegrity     uint64 = 1 << 33
 )
 
-const nUpdatable = 32
+const nUpdatable = 34
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2209,6 +2243,8 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"target_id\" = $", B: ""},       // target_id
 	{A: "\"selection\" = $", B: ""},       // selection
 	{A: "\"name_pattern\" = $", B: ""},    // name_pattern
+	{A: "\"verify_all\" = $", B: ""},      // verify_all
+	{A: "\"integrity\" = $", B: ""},       // integrity
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2247,6 +2283,8 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                                    // target_id has no server-side form
 	{},                                                    // selection has no server-side form
 	{},                                                    // name_pattern has no server-side form
+	{},                                                    // verify_all has no server-side form
+	{},                                                    // integrity has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2287,6 +2325,8 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // target_id cannot be added to
 	{}, // selection cannot be added to
 	{}, // name_pattern cannot be added to
+	{}, // verify_all cannot be added to
+	{}, // integrity cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2331,9 +2371,11 @@ const (
 	iTargetID      uint64 = 1 << 30
 	iSelection     uint64 = 1 << 31
 	iNamePattern   uint64 = 1 << 32
+	iVerifyAll     uint64 = 1 << 33
+	iIntegrity     uint64 = 1 << 34
 )
 
-const nInsertable = 33
+const nInsertable = 35
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2370,6 +2412,8 @@ var insCols = [nInsertable]string{
 	"\"target_id\"",
 	"\"selection\"",
 	"\"name_pattern\"",
+	"\"verify_all\"",
+	"\"integrity\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2378,7 +2422,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_backup_schedules\""
-const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\""
+const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2397,7 +2441,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\""
+const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2989,6 +3033,18 @@ func (m *Mut) SetNamePattern(v string) {
 	m.expr &^= dNamePattern
 }
 
+func (m *Mut) SetVerifyAll(v bool) {
+	m.row.VerifyAll = v
+	m.dirty |= dVerifyAll
+	m.expr &^= dVerifyAll
+}
+
+func (m *Mut) SetIntegrity(v bool) {
+	m.row.Integrity = v
+	m.dirty |= dIntegrity
+	m.expr &^= dIntegrity
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -3086,6 +3142,10 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.Selection.Arg())
 		case 32:
 			args = append(args, n.row.NamePattern)
+		case 33:
+			args = append(args, n.row.VerifyAll)
+		case 34:
+			args = append(args, n.row.Integrity)
 		}
 	}
 	return args
@@ -3455,6 +3515,16 @@ func (n *Ins) SetNamePattern(v string) {
 	n.set |= iNamePattern
 }
 
+func (n *Ins) SetVerifyAll(v bool) {
+	n.row.VerifyAll = v
+	n.set |= iVerifyAll
+}
+
+func (n *Ins) SetIntegrity(v bool) {
+	n.row.Integrity = v
+	n.set |= iIntegrity
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -3490,7 +3560,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 32)
+	set := make([]string, 0, 34)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -3503,11 +3573,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34},
 }
 
 var assignNames = [1][]string{
-	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern"},
+	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity"},
 }
 
 // OnConflictDatabaseID upserts on the unique index over (database_id).
@@ -3619,6 +3689,8 @@ var assignFor = map[string]string{
 	"target_id":       "\"target_id\" = EXCLUDED.\"target_id\"",
 	"selection":       "\"selection\" = EXCLUDED.\"selection\"",
 	"name_pattern":    "\"name_pattern\" = EXCLUDED.\"name_pattern\"",
+	"verify_all":      "\"verify_all\" = EXCLUDED.\"verify_all\"",
+	"integrity":       "\"integrity\" = EXCLUDED.\"integrity\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3706,7 +3778,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x1ffffffff}
+		n := Ins{row: *r, set: 0x7ffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3719,7 +3791,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 33)
+	args := make([]any, 0, 35)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -3753,6 +3825,8 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.TargetID.Arg())
 	args = append(args, r.Selection.Arg())
 	args = append(args, r.NamePattern)
+	args = append(args, r.VerifyAll)
+	args = append(args, r.Integrity)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3812,13 +3886,15 @@ var copyCols = []string{
 	"target_id",
 	"selection",
 	"name_pattern",
+	"verify_all",
+	"integrity",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [33]any
+	buf  [35]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3863,6 +3939,8 @@ func (s *rowSource) Values() []any {
 	s.buf[30] = r.TargetID.Ptr()
 	s.buf[31] = r.Selection.Ptr()
 	s.buf[32] = &r.NamePattern
+	s.buf[33] = &r.VerifyAll
+	s.buf[34] = &r.Integrity
 	return s.buf[:]
 }
 
@@ -3883,7 +3961,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 33)
+	args := make([]any, 0, 35)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -3917,6 +3995,8 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.TargetID.Arg())
 	args = append(args, r.Selection.Arg())
 	args = append(args, r.NamePattern)
+	args = append(args, r.VerifyAll)
+	args = append(args, r.Integrity)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -4220,6 +4300,10 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.Selection.Arg())
 		case 31:
 			args = append(args, m.row.NamePattern)
+		case 32:
+			args = append(args, m.row.VerifyAll)
+		case 33:
+			args = append(args, m.row.Integrity)
 		}
 	}
 	return args

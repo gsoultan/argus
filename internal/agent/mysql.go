@@ -1333,7 +1333,7 @@ func discoverMySQL(ctx context.Context, sockets []string, d tunnel.GrantDiscover
 	for rows.Next() {
 		var name string
 		var size int64
-		if rows.Scan(&name, &size) != nil || tunnel.IsMySQLSystemDB(name) {
+		if rows.Scan(&name, &size) != nil || tunnel.IsMySQLSystemDB(name) || strings.HasPrefix(name, tunnel.TestDBPrefix) {
 			continue
 		}
 		if len(res.Databases) >= tunnel.MaxDiscovered {

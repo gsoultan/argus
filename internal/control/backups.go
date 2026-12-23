@@ -57,6 +57,11 @@ type BackupSchedule struct {
 	TestNextAt    *time.Time         `json:"testNextAt,omitempty"`
 	TestChecks    []tunnel.TestCheck `json:"testChecks"`
 	TestOverdueAt *time.Time         `json:"-"`
+	// VerifyAll verifies, with each scheduled test, every kept backup not
+	// verified within the test interval; Integrity checks the live
+	// database for corruption then too (backup_verify.go).
+	VerifyAll bool `json:"verifyAll"`
+	Integrity bool `json:"integrity"`
 	// DiffEvery and IncrEvery are the differential and incremental
 	// rhythms (off, hourly, daily, weekly), each at its own time. Either
 	// on makes the scheduled fulls whole-server (physical) backups, the
@@ -82,7 +87,7 @@ type BackupSchedule struct {
 func DefaultBackupSchedule(dbID string) BackupSchedule {
 	return BackupSchedule{DatabaseID: dbID, Enabled: false, Every: "daily", AtHour: 2,
 		Destination: tunnel.BackupDestServer, KeepLast: 14,
-		TestEvery: "weekly", TestHour: 4, TestWeekday: 0, TestChecks: []tunnel.TestCheck{},
+		TestEvery: "weekly", TestHour: 4, TestWeekday: 0, TestChecks: []tunnel.TestCheck{}, VerifyAll: true,
 		DiffEvery: "off", DiffHour: 2, IncrEvery: "off", IncrHour: 2}
 }
 
@@ -420,7 +425,8 @@ const scheduleCols = `database_id::text, enabled, every, at_hour, at_minute, wee
 	keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
 	test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks, test_overdue_at,
 	diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
-	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, coalesce(target_id::text, ''), selection, name_pattern`
+	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, coalesce(target_id::text, ''), selection, name_pattern,
+	verify_all, integrity`
 
 func scanSchedule(row rowScanner) (BackupSchedule, error) {
 	var b BackupSchedule
@@ -429,7 +435,8 @@ func scanSchedule(row rowScanner) (BackupSchedule, error) {
 		&b.KeepLast, &b.KeepDays, &b.NextRunAt, &b.Misses, &b.UpdatedBy, &b.UpdatedAt,
 		&b.TestEvery, &b.TestHour, &b.TestMinute, &b.TestWeekday, &b.TestNextAt, &checks, &b.TestOverdueAt,
 		&b.DiffEvery, &b.DiffHour, &b.DiffMinute, &b.DiffWeekday, &b.DiffNextAt,
-		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt, &b.TargetID, &sel, &b.NamePattern)
+		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt, &b.TargetID, &sel, &b.NamePattern,
+		&b.VerifyAll, &b.Integrity)
 	b.Selection = unmarshalSelection(sel)
 	b.Exists = err == nil
 	b.TestChecks = []tunnel.TestCheck{}
@@ -469,9 +476,9 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 			destination, keep_last, keep_days, next_run_at, misses, updated_by, updated_at,
 			test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks,
 			diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
-			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, target_id, selection, name_pattern)
+			incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, target_id, selection, name_pattern, verify_all, integrity)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, now(), $12, $13, $14, $15, $16, $17::jsonb,
-			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27, nullif($28, '')::uuid, $29::jsonb, $30)
+			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27, nullif($28, '')::uuid, $29::jsonb, $30, $31, $32)
 		ON CONFLICT (database_id) DO UPDATE SET enabled = EXCLUDED.enabled, every = EXCLUDED.every,
 			at_hour = EXCLUDED.at_hour, at_minute = EXCLUDED.at_minute, weekday = EXCLUDED.weekday,
 			destination = EXCLUDED.destination, keep_last = EXCLUDED.keep_last, keep_days = EXCLUDED.keep_days,
@@ -483,13 +490,14 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 			diff_weekday = EXCLUDED.diff_weekday, diff_next_at = EXCLUDED.diff_next_at,
 			incr_every = EXCLUDED.incr_every, incr_hour = EXCLUDED.incr_hour, incr_minute = EXCLUDED.incr_minute,
 			incr_weekday = EXCLUDED.incr_weekday, incr_next_at = EXCLUDED.incr_next_at,
-			target_id = EXCLUDED.target_id, selection = EXCLUDED.selection, name_pattern = EXCLUDED.name_pattern
+			target_id = EXCLUDED.target_id, selection = EXCLUDED.selection, name_pattern = EXCLUDED.name_pattern,
+			verify_all = EXCLUDED.verify_all, integrity = EXCLUDED.integrity
 		RETURNING `+scheduleCols,
 		b.DatabaseID, b.Enabled, b.Every, b.AtHour, b.AtMinute, b.Weekday, b.Destination, b.KeepLast, b.KeepDays,
 		next, actor, b.TestEvery, b.TestHour, b.TestMinute, b.TestWeekday, b.TestNextRun(now), string(checks),
 		b.DiffEvery, b.DiffHour, b.DiffMinute, b.DiffWeekday, b.KindNextRun(tunnel.BackupKindDifferential, now),
 		b.IncrEvery, b.IncrHour, b.IncrMinute, b.IncrWeekday, b.KindNextRun(tunnel.BackupKindIncremental, now),
-		b.TargetID, marshalSelection(b.Selection), b.NamePattern))
+		b.TargetID, marshalSelection(b.Selection), b.NamePattern, b.VerifyAll, b.Integrity))
 	if err != nil && (notUUID(err) || strings.Contains(err.Error(), "foreign key")) {
 		return b, ErrDatabaseNotFound
 	}

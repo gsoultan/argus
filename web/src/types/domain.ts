@@ -1355,6 +1355,11 @@ export interface BackupSchedule {
   testNextAt?: string | null
   /** An admin's checks, each one SELECT, run on the restored copy. */
   testChecks: TestCheck[]
+  /** With each scheduled test: verify every kept backup not verified within
+   *  the interval, and check the live database for corruption. Absent from
+   *  an older control plane. */
+  verifyAll?: boolean
+  integrity?: boolean
   /** Differential and incremental rhythms, each at its own time; either on
    *  makes the scheduled fulls whole-server backups. Absent from an older
    *  control plane, which reads as off. */
@@ -1410,9 +1415,13 @@ export interface TestReport {
   previousBytes?: number
 }
 
-/** One test restore: a backup restored into a throwaway copy, checked and dropped. */
+/** One test restore: a backup restored into a throwaway copy, checked and
+ *  dropped; or, kind verify, the quick check: its copies hash to what was
+ *  recorded and the engine's own tool reads it to the end, nothing restored. */
 export interface BackupTest {
   id: UUID
+  /** Absent from an older control plane, which only had test restores. */
+  kind?: 'restore' | 'verify'
   backupId: UUID
   databaseId: UUID
   startedBy: string
@@ -1567,6 +1576,35 @@ export interface BackupsView {
   testing: BackupTest | null
   /** The newest backup whose test passed; retention keeps it. */
   lastGood: BackupTest | null
+  /** A verify running now, and the latest corruption checks, newest first.
+   *  Absent from an older control plane. */
+  verifying?: BackupTest | null
+  integrity?: IntegrityCheck[]
+  /** Whether an admin's own checks run on this engine's test restores
+   *  (Postgres, MySQL, ClickHouse; not SQL Server). */
+  checksRun?: boolean
+}
+
+/** One corruption check of the live database with the engine's own checker
+ *  (pg_amcheck, CHECK TABLE, DBCC CHECKDB). */
+export interface IntegrityCheck {
+  id: UUID
+  databaseId: UUID
+  startedBy: string
+  state: 'running' | 'passed' | 'failed' | 'skipped'
+  stage: string
+  detail: string
+  error: string
+  tool: string
+  what: string
+  checked: number
+  /** What the checker reported, as it said it; at most 200. */
+  problems: string[]
+  /** What it could not check, and why. */
+  skipped: string[]
+  ms: number
+  startedAt: string
+  finishedAt?: string
 }
 
 /**

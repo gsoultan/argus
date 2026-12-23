@@ -50,6 +50,16 @@ var myDumpEnd = []byte("-- Dump completed")
 // myRun is run for a MySQL or MariaDB database.
 func (j *backupJob) myRun(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
 	switch j.b.Job {
+	case tunnel.BackupJobTest:
+		return j.engineTestRestore(ctx, data)
+	case tunnel.BackupJobDropTest:
+		return j.engineDropTest(ctx)
+	case tunnel.BackupJobVerify:
+		return j.verifyBackup(ctx, data)
+	case tunnel.BackupJobIntegrity:
+		return j.integrity(ctx)
+	case tunnel.BackupJobChecks:
+		return j.engineRunChecks(ctx)
 	case tunnel.BackupJobCatalog:
 		return j.myCatalog(ctx)
 	case tunnel.BackupJobPrune:
@@ -387,6 +397,11 @@ func (j *backupJob) mySourceFrom(ctx context.Context, a *mysqlAdmin, path string
 	stderr := &tailLine{}
 	j.progress("restoring", target, 0)
 	cmd := exec.CommandContext(ctx, "mysql", "--defaults-file="+defaults, "--binary-mode", "--database="+target)
+	if j.dumpSeen != nil {
+		// A test restore lists the tables the dump has data for as it
+		// goes past; only the full of a chain goes through here.
+		in = io.TeeReader(in, j.dumpSeen)
+	}
 	cmd.Stdin, cmd.Stderr = &countReader{r: unqualifyTriggers(in), job: j}, stderr
 	if err := cmd.Run(); err != nil {
 		why := stderr.last

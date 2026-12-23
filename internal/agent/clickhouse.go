@@ -1227,7 +1227,8 @@ func discoverClickHouse(ctx context.Context, d tunnel.GrantDiscover, defFile str
 	}
 	res := tunnel.DiscoverResult{OK: true, Version: admin.version}
 	for _, r := range rows {
-		if tunnel.IsClickHouseSystemDB(r[0]) {
+		// A test restore's throwaway copy is not a database to add.
+		if tunnel.IsClickHouseSystemDB(r[0]) || strings.HasPrefix(r[0], tunnel.TestDBPrefix) {
 			continue
 		}
 		if len(res.Databases) >= tunnel.MaxDiscovered {

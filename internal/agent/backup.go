@@ -129,7 +129,7 @@ func Backup(cfg BackupConfig) TunnelService {
 		// and a test restore, which copies a whole database, runs alone on
 		// the server.
 		switch b.Job {
-		case tunnel.BackupJobDump, tunnel.BackupJobRestore:
+		case tunnel.BackupJobDump, tunnel.BackupJobRestore, tunnel.BackupJobIntegrity:
 			if !busy.take(b.DatabaseID) {
 				call.Refuse("another backup, restore or test restore is still running on this server")
 				return
@@ -182,6 +182,10 @@ type backupJob struct {
 	bytes int64
 	// maintP is a maintenance run's latest progress sample (maint.go).
 	maintP *tunnel.MaintProgress
+	// dumpSeen and chSeen collect the tables a MySQL dump or a ClickHouse
+	// backup holds as a test restore loads it (backup_testrestore_engines.go).
+	dumpSeen *dumpTables
+	chSeen   *[]string
 }
 
 func (j *backupJob) send(typ byte, p []byte) error {
@@ -340,6 +344,10 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		return j.runChecks(ctx)
 	case tunnel.BackupJobDropTest:
 		return j.dropTest(ctx, j.b.Kept)
+	case tunnel.BackupJobVerify:
+		return j.verifyBackup(ctx, data)
+	case tunnel.BackupJobIntegrity:
+		return j.integrity(ctx)
 	case tunnel.BackupJobReplicaPrimary:
 		return j.replicaPrimary(ctx)
 	case tunnel.BackupJobReplicaClone:

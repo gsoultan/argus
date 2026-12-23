@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -106,7 +107,11 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 		return a.finishBackupTest(ctx, db, b, row, res, prev)
 	}
 
-	gb := tunnel.GrantBackup{Job: tunnel.BackupJobTest, BackupID: b.ID, Checks: sched.TestChecks, Reason: "test restore"}
+	checks := sched.TestChecks
+	if !checksRun(db.Engine) {
+		checks = nil
+	}
+	gb := tunnel.GrantBackup{Job: tunnel.BackupJobTest, BackupID: b.ID, Checks: checks, Reason: "test restore"}
 	source, stream, err := a.readGrant(ctx, b, &gb)
 	if err != nil {
 		return finish(tunnel.BackupResult{Stage: "start", Error: err.Error()})
@@ -287,9 +292,15 @@ func (a *API) makeWayForBackup(ctx context.Context, db Database) {
 // backupTestSweep is the test restores' part of the sweep: stale tests,
 // copies left behind, due tests, and tests overdue.
 func (a *API) backupTestSweep(ctx context.Context, now time.Time) {
+	if n, err := a.store.FailStaleIntegrity(ctx, integrityStaleAfter); err == nil && n > 0 {
+		a.log.Warn("corruption check: the agent stopped reporting", "checks", n)
+	}
 	if stale, err := a.store.FailStaleTests(ctx, testStaleAfter); err == nil {
 		for _, t := range stale {
 			a.log.Warn("backup test: the agent stopped reporting", "test", t.ID, "database", t.DatabaseID)
+			if t.Kind == "verify" {
+				continue
+			}
 			if db, err := a.store.Database(ctx, t.DatabaseID); err == nil {
 				a.auditDB(ctx, "db.backup_test_failed", "warn", t.StartedBy, db.Hostname,
 					fmt.Sprintf("Test restore %s of %s failed: the agent stopped reporting on it.", t.ID, db.Name))
@@ -321,18 +332,20 @@ func (a *API) backupTestSweep(ctx context.Context, now time.Time) {
 	a.overdueTests(ctx, now)
 }
 
-// dueTest starts, defers or skips one due test.
+// dueTest starts, defers or skips one due test, and the verifies and
+// corruption check the schedule runs with it (backup_verify.go).
 func (a *API) dueTest(ctx context.Context, s BackupSchedule, now time.Time) {
 	next := s.TestNextRun(now)
 	db, err := a.store.Database(ctx, s.DatabaseID)
-	if err != nil || db.Engine != tunnel.EnginePostgres {
+	if err != nil || !slices.Contains(backupEngines, db.Engine) {
 		_ = a.store.SetTestNext(ctx, s.DatabaseID, next)
 		return
 	}
 	b, err := a.store.UntestedBackup(ctx, db.ID)
 	if err != nil {
-		// Nothing new since the last test.
+		// Nothing new since the last test; the rest still runs.
 		_ = a.store.SetTestNext(ctx, db.ID, next)
+		go a.scheduledChecks(context.WithoutCancel(ctx), s, db, now)
 		return
 	}
 	by := "schedule:" + db.ID
@@ -349,13 +362,17 @@ func (a *API) dueTest(ctx context.Context, s BackupSchedule, now time.Time) {
 		_ = a.store.RecordSkippedTest(ctx, db.ID, b.ID, by, why)
 		a.auditDB(ctx, "db.backup_test_skipped", "notice", by, db.Hostname,
 			fmt.Sprintf("The scheduled test restore of %s was skipped: %s.", db.Name, why))
+		// The destinations' copies can still be hashed.
+		go a.scheduledChecks(context.WithoutCancel(ctx), s, db, now)
 		return
 	}
 	_ = a.store.SetTestNext(ctx, db.ID, next)
 	go func() {
-		if _, err := a.RunBackupTest(context.WithoutCancel(ctx), db, b, by); err != nil {
+		bctx := context.WithoutCancel(ctx)
+		if _, err := a.RunBackupTest(bctx, db, b, by); err != nil {
 			a.log.Warn("scheduled test restore did not pass", "database", db.ID, "error", err)
 		}
+		a.scheduledChecks(bctx, s, db, now)
 	}()
 }
 
@@ -401,6 +418,14 @@ func (a *API) overdueTests(ctx context.Context, now time.Time) {
 		t := now
 		_ = a.store.SetTestOverdue(ctx, db.ID, &t)
 	}
+}
+
+// checksRun says whether an admin's own checks run on an engine's test
+// restores: a SELECT in a read-only transaction on Postgres and MySQL, with
+// readonly = 1 on ClickHouse. SQL Server has no read-only transaction to
+// put one in, so its tests are Argus's own checks and DBCC CHECKDB.
+func checksRun(engine string) bool {
+	return engine == tunnel.EnginePostgres || engine == "" || engine == tunnel.EngineMySQL || engine == tunnel.EngineClickHouse
 }
 
 // errSelectiveTest refuses a test restore of a backup of part of a

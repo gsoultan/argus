@@ -2111,7 +2111,7 @@ export function versionBefore(a: string, b: string): boolean {
 
 /* ── Database backups ───────────────────────────────────────────────────── */
 
-const dbPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}`
+export const dbPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}`
 
 export async function databaseBackups(id: string): Promise<BackupsView> {
   return get(`${dbPath(id)}/backups`)
@@ -2211,6 +2211,7 @@ export async function backupSchedule(id: string): Promise<BackupSchedule> {
 export async function setBackupSchedule(id: string, input: Pick<BackupSchedule,
   'enabled' | 'every' | 'atHour' | 'atMinute' | 'weekday' | 'destination' | 'keepLast' | 'keepDays'>
   & Partial<Pick<BackupSchedule, 'targetId' | 'selection' | 'testEvery' | 'testHour' | 'testMinute' | 'testWeekday' | 'testChecks'
+    | 'verifyAll' | 'integrity'
     | 'diffEvery' | 'diffHour' | 'diffMinute' | 'diffWeekday' | 'incrEvery' | 'incrHour' | 'incrMinute' | 'incrWeekday'>>): Promise<BackupSchedule> {
   return send<BackupSchedule>('PUT', `${dbPath(id)}/backup-schedule`, input)
 }

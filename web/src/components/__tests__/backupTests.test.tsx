@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { BackupSettings, BackupsPanel, describeTests, dur, restoreNameOk, suggestName } from '~/components/DatabaseBackups'
 import { KIND_PLAIN } from '~/components/BackupKinds'
 import { renderWithProviders } from '~/test/render'
-import type { BackupSchedule, BackupTest, BackupsView, Database, DatabaseBackup } from '~/types/domain'
+import type { BackupSchedule, BackupTest, BackupsView, Database, DatabaseBackup, IntegrityCheck } from '~/types/domain'
 
 /**
  * Test restores in the console: the backups list says which backup is proven
@@ -20,6 +20,14 @@ const live = vi.hoisted(() => ({
   tryBackupChecks: vi.fn(),
   setBackupSchedule: vi.fn(),
 }))
+
+const checks = vi.hoisted(() => ({
+  verifyBackup: vi.fn(),
+  startIntegrityCheck: vi.fn(),
+  cancelIntegrityCheck: vi.fn(),
+}))
+
+vi.mock('~/lib/backupChecks', () => checks)
 
 vi.mock('~/lib/live', async (orig) => ({
   ...(await orig<typeof import('~/lib/live')>()),
@@ -141,28 +149,32 @@ describe('SQL Server backups', () => {
     expect(suggestName('Sales DB', 'mssql')).toMatch(/^Sales DB_\d{4}_\d{2}_\d{2}$/)
   })
 
-  it('has no test restores, and words the backup as SQL Server', async () => {
-    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
+  // SQL Server backups were never test-restored: the menu, the nudge and the
+  // settings were Postgres only, so a backup no one could restore went unseen.
+  it('test-restores and verifies, and words the backup as SQL Server', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null, checksRun: false, integrity: [] }))
     renderWithProviders(<BackupsPanel database={ms} level="dba" narrow={false} onBack={() => {}} admin />)
     expect(await screen.findAllByText('Restore')).toBeTruthy()
-    expect(screen.queryByText('never test-restored on a schedule')).toBeNull()
-    expect(screen.queryByText(/passed a test restore/)).toBeNull()
+    expect(screen.getByText('never test-restored on a schedule')).toBeTruthy()
+    expect(screen.getAllByText('Verify').length).toBe(2)
+    expect(screen.getByText(/with DBCC CHECKDB/)).toBeTruthy()
     fireEvent.click(screen.getByText('Back up now'))
     expect(await screen.findByText(/a copy-only BACKUP DATABASE, so the backups you already take/)).toBeTruthy()
   })
 
-  it('saves a schedule with test restores off and shows no test settings', async () => {
-    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }) }))
+  it('saves test restores with the corruption check, and offers no custom checks', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }), checksRun: false }))
     live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'SQL Server 16.0', restoreVersion: 'SQL Server 16.0',
       serverVersion: '16.0.4135.4', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'sqlserver' } })
     live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
     renderWithProviders(<BackupSettings db={ms} />)
     expect(await screen.findByText('16.0.4135.4 · compressed')).toBeTruthy()
-    expect(screen.queryByText('Test restores')).toBeNull()
-    fireEvent.click(screen.getByLabelText('Scheduled backups'))
+    expect(screen.getByText('Test restores')).toBeTruthy()
+    expect(screen.queryByText('Add a check')).toBeNull()
+    fireEvent.click(screen.getByRole('switch', { name: /Check the live database for corruption with DBCC CHECKDB/ }))
     fireEvent.click(screen.getByText('Save'))
     await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalled())
-    expect(live.setBackupSchedule.mock.calls[0]?.[1]).toMatchObject({ testEvery: 'off' })
+    expect(live.setBackupSchedule.mock.calls[0]?.[1]).toMatchObject({ testEvery: 'weekly', verifyAll: true, integrity: true })
   })
 })
 
@@ -190,14 +202,14 @@ describe('MySQL backups', () => {
 
   // MySQL took full backups only; incrementals and differentials now copy
   // the binary log, where the server keeps one Argus can use.
-  it('offers incrementals only where the binary log allows, and no test restores', async () => {
+  it('offers incrementals only where the binary log allows, and nudges for test restores', async () => {
     live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'off' }), tests: [], lastGood: null }))
     live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'mysqldump  Ver 8.4.13', restoreVersion: '8.4.13',
       serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd',
       physical: false, physicalWhy: 'binary logging is off (log_bin)' } })
     renderWithProviders(<BackupsPanel database={my} level="dba" narrow={false} onBack={() => {}} admin />)
     expect(await screen.findAllByText('Restore')).toBeTruthy()
-    expect(screen.queryByText('never test-restored on a schedule')).toBeNull()
+    expect(screen.getByText('never test-restored on a schedule')).toBeTruthy()
     fireEvent.click(screen.getByText('Back up now'))
     expect(await screen.findByText(/mysqldump --single-transaction/)).toBeTruthy()
     expect((await screen.findAllByText('Not on this server: binary logging is off (log_bin)')).length).toBe(2)
@@ -227,8 +239,8 @@ describe('MySQL backups', () => {
     expect(screen.getByText(/copied to Shop_before_restore_/)).toBeTruthy()
   })
 
-  it('saves a schedule with differentials and incrementals but no test restores', async () => {
-    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }) }))
+  it('saves a schedule with differentials, incrementals and test restores with checks', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }), checksRun: true }))
     live.backupCatalog.mockResolvedValue({ keyId: 'k', catalog: { dumpVersion: 'mysqldump  Ver 8.4.13', restoreVersion: '8.4.13',
       serverVersion: '8.4.13', freeBytes: 1 << 30, dir: '/var/lib/argus/backups', compression: 'zstd', physical: true } })
     live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
@@ -237,10 +249,68 @@ describe('MySQL backups', () => {
     expect(screen.getByText(/on, ROW: incrementals and restores to a moment work/)).toBeTruthy()
     expect(screen.getByLabelText('differential backups')).toBeTruthy()
     expect(screen.getByLabelText('incremental backups')).toBeTruthy()
-    expect(screen.queryByText('Test restores')).toBeNull()
-    fireEvent.click(screen.getByLabelText('Scheduled backups'))
+    expect(screen.getByText('Test restores')).toBeTruthy()
+    expect(screen.getByText('Add a check')).toBeTruthy()
+    fireEvent.click(screen.getByRole('switch', { name: /Verify every kept backup with each scheduled test/ }))
     fireEvent.click(screen.getByText('Save'))
     await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalled())
-    expect(live.setBackupSchedule.mock.calls[0]?.[1]).toMatchObject({ testEvery: 'off' })
+    expect(live.setBackupSchedule.mock.calls[0]?.[1]).toMatchObject({ testEvery: 'weekly', verifyAll: false, integrity: false })
+  })
+})
+
+describe('verifying backups and checking for corruption', () => {
+  const ch: Database = { ...db, engine: 'clickhouse', port: 9000, dbname: 'events', adminUser: '', configPath: '' }
+  const verify = (over: Partial<BackupTest>): BackupTest => test({
+    id: 'v1', kind: 'verify', backupId: 'b1', scratchName: '', restoreMs: 0, tables: 12, totalRows: 0, bytes: 0,
+    report: { steps: [
+      { name: 'Copy in s3-backups', ok: true, ms: 900, detail: 'SHA-256 4f2a… matches' },
+      { name: 'Readable', ok: true, ms: 1200, detail: '12 tables, every file\'s CRC checked' },
+    ], checks: null, tables: null, tablesTotal: 0, indexes: 0, invalidIndexes: 0, warnings: 0, needBytes: 0, freeBytes: 0, sourceBytes: 0 },
+    ...over,
+  })
+  const check = (over: Partial<IntegrityCheck>): IntegrityCheck => ({
+    id: 'i1', databaseId: 'db1', startedBy: 'schedule:db1', state: 'passed', stage: '', detail: '', error: '', tool: 'CHECK TABLE',
+    what: 'tables', checked: 12, problems: [], skipped: [], ms: 4_000, startedAt: '2026-11-02T04:10:00Z', finishedAt: '2026-11-02T04:10:04Z', ...over,
+  })
+
+  it('verifies a backup from its row', async () => {
+    live.databaseBackups.mockResolvedValue(view({ tests: [], lastGood: null, integrity: [] }))
+    checks.verifyBackup.mockResolvedValue({ state: 'starting' })
+    renderWithProviders(<BackupsPanel database={ch} level="owner" narrow={false} onBack={() => {}} admin={false} />)
+    fireEvent.click((await screen.findAllByText('Verify'))[1]!)
+    await waitFor(() => expect(checks.verifyBackup).toHaveBeenCalledWith('db1', 'b1'))
+  })
+
+  it('flags a backup whose verify failed and opens its report', async () => {
+    live.databaseBackups.mockResolvedValue(view({
+      tests: [verify({ state: 'failed', error: 'the copy in s3-backups no longer matches: SHA-256 9c… where 4f… was recorded' }), test({})],
+      integrity: [],
+    }))
+    live.backupTest.mockResolvedValue(verify({ state: 'failed', error: 'the copy in s3-backups no longer matches',
+      report: { ...verify({}).report, steps: [{ name: 'Copy in s3-backups', ok: false, ms: 900, detail: 'SHA-256 9c… where 4f… was recorded' }] } }))
+    renderWithProviders(<BackupsPanel database={ch} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('verify failed'))
+    expect(await screen.findByText('Copy in s3-backups')).toBeTruthy()
+    expect(screen.getByText(/read to the end with a CRC check of every file/)).toBeTruthy()
+    expect(screen.getByText(/A verify restores nothing/)).toBeTruthy()
+    // A verify is not a test restore: the tile still counts the last test.
+    expect(screen.getAllByText('Last known good:').length).toBe(1)
+  })
+
+  it('shows corruption the checker found, and runs it again', async () => {
+    live.databaseBackups.mockResolvedValue(view({ integrity: [check({ state: 'failed', problems: ['events.clicks: part 202611_1_1_0 checksum mismatch'] })] }))
+    checks.startIntegrityCheck.mockResolvedValue({ state: 'starting' })
+    renderWithProviders(<BackupsPanel database={ch} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText('corruption found')).toBeTruthy()
+    expect(screen.getByText(/1 problem: events.clicks: part 202611_1_1_0 checksum mismatch/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Check now'))
+    await waitFor(() => expect(checks.startIntegrityCheck).toHaveBeenCalledWith('db1'))
+  })
+
+  it('leaves the corruption card out for an older control plane', async () => {
+    live.databaseBackups.mockResolvedValue(view())
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText('Last known good:')).toBeTruthy()
+    expect(screen.queryByText('Corruption check')).toBeNull()
   })
 })

@@ -913,7 +913,7 @@ export const backupObjectsQuery = (id: string) =>
   queryOptions({ queryKey: ['database', id, 'backup-objects'] as const, queryFn: () => liveBackupObjects(id),
     enabled: isConfigured(), staleTime: 60_000, retry: false })
 
-function useBackupMutation<V, R>(fn: (v: V) => Promise<R>, idOf: (v: V) => string) {
+export function useBackupMutation<V, R>(fn: (v: V) => Promise<R>, idOf: (v: V) => string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,
