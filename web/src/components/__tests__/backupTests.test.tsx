@@ -19,9 +19,15 @@ const live = vi.hoisted(() => ({
   testBackup: vi.fn(),
   tryBackupChecks: vi.fn(),
   setBackupSchedule: vi.fn(),
+}))
+
+const checks = vi.hoisted(() => ({
   verifyBackup: vi.fn(),
   startIntegrityCheck: vi.fn(),
+  cancelIntegrityCheck: vi.fn(),
 }))
+
+vi.mock('~/lib/backupChecks', () => checks)
 
 vi.mock('~/lib/live', async (orig) => ({
   ...(await orig<typeof import('~/lib/live')>()),
@@ -269,10 +275,10 @@ describe('verifying backups and checking for corruption', () => {
 
   it('verifies a backup from its row', async () => {
     live.databaseBackups.mockResolvedValue(view({ tests: [], lastGood: null, integrity: [] }))
-    live.verifyBackup.mockResolvedValue({ state: 'starting' })
+    checks.verifyBackup.mockResolvedValue({ state: 'starting' })
     renderWithProviders(<BackupsPanel database={ch} level="owner" narrow={false} onBack={() => {}} admin={false} />)
     fireEvent.click((await screen.findAllByText('Verify'))[1]!)
-    await waitFor(() => expect(live.verifyBackup).toHaveBeenCalledWith('db1', 'b1'))
+    await waitFor(() => expect(checks.verifyBackup).toHaveBeenCalledWith('db1', 'b1'))
   })
 
   it('flags a backup whose verify failed and opens its report', async () => {
@@ -293,12 +299,12 @@ describe('verifying backups and checking for corruption', () => {
 
   it('shows corruption the checker found, and runs it again', async () => {
     live.databaseBackups.mockResolvedValue(view({ integrity: [check({ state: 'failed', problems: ['events.clicks: part 202611_1_1_0 checksum mismatch'] })] }))
-    live.startIntegrityCheck.mockResolvedValue({ state: 'starting' })
+    checks.startIntegrityCheck.mockResolvedValue({ state: 'starting' })
     renderWithProviders(<BackupsPanel database={ch} level="dba" narrow={false} onBack={() => {}} admin />)
     expect(await screen.findByText('corruption found')).toBeTruthy()
     expect(screen.getByText(/1 problem: events.clicks: part 202611_1_1_0 checksum mismatch/)).toBeTruthy()
     fireEvent.click(screen.getByText('Check now'))
-    await waitFor(() => expect(live.startIntegrityCheck).toHaveBeenCalledWith('db1'))
+    await waitFor(() => expect(checks.startIntegrityCheck).toHaveBeenCalledWith('db1'))
   })
 
   it('leaves the corruption card out for an older control plane', async () => {

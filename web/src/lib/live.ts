@@ -30,7 +30,7 @@ import type { MyServer,
   ServerAccount,
   TemporaryPasswordOutcome,
   User,
-  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, IntegrityCheck, CheckResult, DatabaseBackup, DatabaseReplica, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
+  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
   Database, DBAccess, DBAssignment, DBEngine, DBLabel, DBLevel, DBPolicy, DBPoolerSetup,
   StatementAsk, StatementItem, ChangeApproval,
 } from '~/types/domain'
@@ -2111,7 +2111,7 @@ export function versionBefore(a: string, b: string): boolean {
 
 /* ── Database backups ───────────────────────────────────────────────────── */
 
-const dbPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}`
+export const dbPath = (id: string) => `/api/v1/databases/${encodeURIComponent(id)}`
 
 export async function databaseBackups(id: string): Promise<BackupsView> {
   return get(`${dbPath(id)}/backups`)
@@ -2228,24 +2228,6 @@ export async function backupTest(id: string, testId: string): Promise<BackupTest
 
 export async function cancelBackupTest(id: string, testId: string): Promise<void> {
   await post(`${dbPath(id)}/backup-tests/${encodeURIComponent(testId)}/cancel`, {})
-}
-
-/** Verifies a backup now: its copies hash to what was recorded, and the engine's own tool reads it to the end. */
-export async function verifyBackup(id: string, backupId: string): Promise<BackupTest | { state: 'starting' }> {
-  return post(`${dbPath(id)}/backups/${encodeURIComponent(backupId)}/verify`, {})
-}
-
-/** Checks the live database for corruption now, with the engine's own checker. */
-export async function startIntegrityCheck(id: string): Promise<IntegrityCheck | { state: 'starting' }> {
-  return post(`${dbPath(id)}/integrity-checks`, {})
-}
-
-export async function integrityCheck(id: string, checkId: string): Promise<IntegrityCheck> {
-  return get(`${dbPath(id)}/integrity-checks/${encodeURIComponent(checkId)}`)
-}
-
-export async function cancelIntegrityCheck(id: string, checkId: string): Promise<void> {
-  await post(`${dbPath(id)}/integrity-checks/${encodeURIComponent(checkId)}/cancel`, {})
 }
 
 /** Runs checks against the live database, read only, so a typo shows before they are saved. */

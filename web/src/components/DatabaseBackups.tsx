@@ -20,10 +20,11 @@ import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { AGENT_LINK_COLOR, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import {
-  backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelIntegrityCheck, useCancelRestore,
-  useDeleteBackup, usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useStartIntegrityCheck, useTestBackup,
-  useTryBackupChecks, useUndoRestore, useVerifyBackup,
+  backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelRestore,
+  useDeleteBackup, usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useTestBackup,
+  useTryBackupChecks, useUndoRestore,
 } from '~/lib/queries'
+import { useCancelIntegrityCheck, useStartIntegrityCheck, useVerifyBackup } from '~/lib/backupChecksQueries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
 import {
   BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence,
@@ -199,6 +200,23 @@ function StateBadge({ state }: { state: DatabaseBackup['state'] | DatabaseRestor
 
 /* ── The panel in the workspace ─────────────────────────────────────────── */
 
+/**
+ * The backups list polled every 2 s while a verify or a corruption check runs
+ * too. Added here rather than in databaseBackupsQuery, which the first screen
+ * downloads and whose byte budget (e2e/weight.spec.ts) these would break.
+ */
+function withChecksPolled(q: ReturnType<typeof databaseBackupsQuery>): ReturnType<typeof databaseBackupsQuery> {
+  const base = q.refetchInterval
+  return {
+    ...q,
+    refetchInterval: (query) => {
+      const v = query.state.data
+      if (v?.verifying || (v?.integrity ?? []).some((c) => c.state === 'running')) return 2_000
+      return typeof base === 'function' ? base(query) : base
+    },
+  }
+}
+
 export function BackupsPanel({ database, level, narrow, onBack, admin }: {
   database: Database
   level: DBLevel | ''
@@ -207,7 +225,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
   /** The person is an admin, so the schedule link goes somewhere for them. */
   admin: boolean
 }) {
-  const { data, error, isPending, refetch, isFetching } = useQuery(databaseBackupsQuery(database.id))
+  const { data, error, isPending, refetch, isFetching } = useQuery(withChecksPolled(databaseBackupsQuery(database.id)))
   const cancel = useCancelBackup()
   const [starting, startNow] = useDisclosure(false)
   const [restoring, setRestoring] = useState<DatabaseBackup | null>(null)
