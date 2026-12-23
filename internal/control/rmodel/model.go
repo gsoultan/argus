@@ -1135,6 +1135,9 @@ type DatabaseBackupSchedule struct {
 	Target *BackupTarget
 	// What a full holds; nil is the whole database (migration 143).
 	Selection *storm.JSON
+	// What the copy off the server is called; '' is Argus's own naming
+	// (migration 144).
+	NamePattern string
 }
 
 func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
@@ -1193,6 +1196,7 @@ func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
 	t.Col(&m.Target).ConstraintName("database_backup_schedules_target_id_fkey")
 	t.Col(&m.Target).OnDelete(storm.SetNull)
 	t.Col(&m.Target).NoIndex()
+	t.Col(&m.NamePattern).Default("''::text")
 }
 
 // DatabaseBackupTest is table database_backup_tests: one test restore of a
@@ -1287,6 +1291,9 @@ type DatabaseBackup struct {
 	// the whole database (migration 143).
 	Selection *storm.JSON
 	KeepList  *storm.JSON
+	// The key the copy off the server was reserved under; nil is Argus's
+	// own naming (migration 144).
+	FileName *string
 }
 
 func (m *DatabaseBackup) Schema(t *storm.Table) {
@@ -1330,6 +1337,9 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 	t.Col(&m.Target).ConstraintName("database_backups_target_id_fkey")
 	t.Col(&m.Target).OnDelete(storm.SetNull)
 	t.Index(&m.Target).Where("target_id IS NOT NULL").Named("database_backups_target")
+	t.Index(storm.IndexExpr(&m.Target, "COALESCE((%s)::text, ''::text)"), &m.FileName).Unique().
+		Where("(file_name IS NOT NULL) AND (state = ANY (ARRAY['running'::text, 'done'::text]))").
+		Named("database_backups_file_name")
 }
 
 // BackupTarget is table backup_targets: an organization's S3-compatible

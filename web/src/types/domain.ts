@@ -1334,6 +1334,10 @@ export interface BackupSchedule {
   targetId?: string
   /** Scheduled fulls hold only this (Postgres); absent is the whole database. */
   selection?: BackupSelection | null
+  /** What the copy off the server is called, with placeholders such as
+   *  {db} {type} {YYYYMMDD}; '' (or absent, from an older control plane) is
+   *  Argus's own naming by the backup's id. */
+  namePattern?: string
   keepLast: number
   /** 0 keeps by count only. */
   keepDays: number
@@ -1452,6 +1456,8 @@ export interface BackupTargetChoice {
 export interface DatabaseBackup {
   id: UUID
   databaseId: UUID
+  /** The name the schedule's pattern gave the copy off the server; absent is Argus's own. */
+  fileName?: string
   /** An email, or schedule:<id> for a scheduled run. */
   startedBy: string
   reason: string

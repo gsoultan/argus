@@ -876,6 +876,7 @@ func _assertDatabaseBackupShape(m m0.DatabaseBackup) {
 		m.Target,
 		m.Selection,
 		m.KeepList,
+		m.FileName,
 	}
 }
 
@@ -916,6 +917,7 @@ func _assertDatabaseBackupScheduleShape(m m0.DatabaseBackupSchedule) {
 		m.IncrNextAt,
 		m.Target,
 		m.Selection,
+		m.NamePattern,
 	}
 }
 

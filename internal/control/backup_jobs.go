@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdh"
 	"crypto/sha256"
@@ -322,7 +323,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		defer spool.Close()
 	}
 	var received, spoolChecked int64
-	storageKey := ""
+	storageKey, uploaded := "", false
 	res, err := backupFrames(st, func(p tunnel.BackupProgress) {
 		_ = a.store.BackupProgress(ctx, row.ID, p.Stage, p.Detail, p.Bytes)
 	}, func(p []byte) error {
@@ -330,16 +331,10 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			return errors.New("the agent sent data for a backup that stays on the server")
 		}
 		if p == nil {
-			if err := spool.Sync(); err != nil {
-				return err
-			}
-			key := fmt.Sprintf("backups/%s/%s.argusdump", db.ID, row.ID)
-			k, err := files.PutKey(ctx, spool.Name(), key)
-			if err != nil {
-				return fmt.Errorf("storing the backup failed: %w", err)
-			}
-			storageKey = k
-			return nil
+			// Stored once the agent says what it wrote: the file's name
+			// can say its kind, which is only settled then.
+			uploaded = true
+			return spool.Sync()
 		}
 		if received-spoolChecked >= spoolCheckEvery {
 			spoolChecked = received
@@ -355,6 +350,13 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
 		if jctx.Err() != nil {
 			res.Error = "cancelled"
+		}
+	}
+	if err == nil && res.OK && uploaded {
+		row.Kind = cmp.Or(res.Kind, row.Kind)
+		storageKey, err = a.storeBackupFile(ctx, files, db, row, spool.Name())
+		if err != nil {
+			res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
 		}
 	}
 	// An agent from before selective backups dumps the whole database

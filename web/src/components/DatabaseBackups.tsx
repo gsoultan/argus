@@ -30,6 +30,7 @@ import {
 } from '~/components/BackupKinds'
 import { toLocalInput } from '~/components/DatabasePITR'
 import { SelectionBadge, SelectionPicker, describeSelection, selective } from '~/components/BackupSelection'
+import { FileNameField, namePatternError } from '~/components/BackupFileName'
 import { FS, SP, INK } from '~/theme'
 import type {
   BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupSelection, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
@@ -741,7 +742,10 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
             </Table.Td>
             <Table.Td><StateBadge state={b.state} /></Table.Td>
             <Table.Td><Text size={FS.meta}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
-            <Table.Td><Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text></Table.Td>
+            <Table.Td>
+              <Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text>
+              {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName}>{b.fileName}</Text>}
+            </Table.Td>
             <Table.Td>
               <TestedCell b={b} test={latestTest.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
             </Table.Td>
@@ -1245,9 +1249,15 @@ export function BackupSettings({ db }: { db: Database }) {
               <TargetPicker value={firstTarget(s.targetId, data)} onChange={(v) => patch({ targetId: v })} view={data} />
             </Box>
           )}
+          {s.destination !== 'server' && (
+            <Box mt="md">
+              <FileNameField s={s} db={db} partial={selective(s.selection)} onChange={(v) => patch({ namePattern: v })}
+                where={(data.targets ?? []).find((t) => t.id === firstTarget(s.targetId, data))?.name ?? "the control plane's storage"} />
+            </Box>
+          )}
         </SectionCard>
         <Group>
-          <Button onClick={() => void save()} disabled={!dirty || (s.selection != null && !selective(s.selection))} loading={set.isPending}>Save</Button>
+          <Button onClick={() => void save()} disabled={!dirty || (s.selection != null && !selective(s.selection)) || (s.destination !== 'server' && namePatternError(s.namePattern ?? '') !== null)} loading={set.isPending}>Save</Button>
           <Button variant="default" onClick={() => setForm(null)} disabled={!dirty}>Discard</Button>
         </Group>
       </Stack>
@@ -1305,6 +1315,7 @@ function pick(s: BackupSchedule) {
     diffEvery: s.diffEvery ?? 'off', diffHour: s.diffHour ?? 2, diffMinute: s.diffMinute ?? 0, diffWeekday: s.diffWeekday ?? 0,
     incrEvery: s.incrEvery ?? 'off', incrHour: s.incrHour ?? 2, incrMinute: s.incrMinute ?? 0, incrWeekday: s.incrWeekday ?? 0,
     selection: selective(s.selection) ? s.selection : null,
+    namePattern: s.namePattern ?? '',
   }
 }
 

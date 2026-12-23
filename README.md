@@ -564,7 +564,12 @@ Postgres's own local socket.
   signing required). The control plane does the upload, so a destination's
   key or password never reaches a database server; it is sealed at rest and
   never shown again. Saving one writes, reads back and deletes a test file.
-  A destination that holds backups cannot be moved or deleted. A Postgres
+  A destination that holds backups cannot be moved or deleted. A schedule's
+  File name pattern names the copy that leaves the server, with
+  placeholders such as `{db}_{type}_{YYYYMMDD}_{HHmmss}` (`{type}` is full,
+  diff, incr, or part for a selective full; times by the control plane's
+  clock); a name already used there is never overwritten, the backup's id
+  is added instead. Empty keeps Argus's own naming by backup id. A Postgres
   full can hold only some of the database: whole schemas, tables (with their
   data, indexes, constraints, triggers, partitions and the sequences they
   own) and functions, picked from what the agent lists. A function a picked

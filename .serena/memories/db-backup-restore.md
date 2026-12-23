@@ -394,3 +394,27 @@ file was purged.
   partitions, trigger function, FK to an unpicked table, schema with a
   space), `TestKeepList*`; control `TestSelectiveBackup*`,
   `TestScheduledSelectiveBackups*`; web `backupSelection.test.tsx`.
+
+## Backup file names (2026-12)
+
+- `database_backup_schedules.name_pattern` (migration 144, '' = Argus's own
+  `backups/<db>/<id>.argusdump`) names the copy off the server, for every
+  backup of the database (scheduled or by hand). Code:
+  `control/backup_name.go`, console `BackupFileName.tsx` (field, chips,
+  presets, preview) mirrors its validation and rendering.
+- Placeholders `{db} {server} {engine} {type} {id} {YYYYMMDD} {HHmmss}
+  {YYYY} {YY} {MM} {DD} {HH} {mm} {ss}`; `{type}` is full/diff/incr/part
+  (part = selective full). Values are cleaned to `[A-Za-z0-9_-]`; the
+  pattern may hold folders. Time = the backup's start, control plane local.
+- In a destination the name is relative to its folder; in the control
+  plane's storage it stays under `backups/<db>/`. The agent's own copy on
+  the server is still `<id>.argusdump` (it finds files and manifests by id).
+- The upload is placed only after the agent's result, so `{type}` is the kind
+  actually written (an incremental that fell back to a full says full).
+- Collisions: `database_backups.file_name` + unique index
+  `database_backups_file_name` over (target, file_name) for running/done
+  rows reserves the name; a probe `Get` on the destination counts anything
+  but not-found as taken. Taken → `name_<id8>`, then `name_<id>`, then
+  Argus's own naming. Never overwrites (SMB PutKey removes dst first).
+- Download uses the file's name. Tests: `backup_name_test.go`
+  (real Postgres for the store/upload ones), web `backupFileName.test.tsx`.
