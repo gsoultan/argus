@@ -202,8 +202,14 @@ const BUDGET_KB = {
    * its entry in the route tree, which the shell carries for every route.
    * The page, its query and its helpers are in its own lazy chunk, and the
    * Databases page's button in that route's.
+   * 332.204 kB (332.198 before) with backup verify and corruption checks: 6
+   * bytes, none of them code the overview runs. Their calls, hooks and the
+   * faster poll while one runs are in the DatabaseBackups chunk and two files
+   * it alone imports (lib/backupChecks*.ts); that chunk's new hash, named in
+   * the chunk maps the overview loads, compresses worse. Moving the same code
+   * around measured anywhere from 332.19 to 332.23: noise at this size.
    */
-  overview: 332.2,
+  overview: 332.3,
   /**
    * A deep link to a recording. 340.8 kB when this was set — the extra is
    * xterm.js and the replay player, which no other route pays for. This is the page most
