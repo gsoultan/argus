@@ -582,13 +582,15 @@ Postgres's own local socket.
   reads it to the end with the engine's own reader (`pg_restore --list`;
   each file of a whole-server backup against its `backup_manifest`; the
   dump to mysqldump's last line; `RESTORE VERIFYONLY … WITH CHECKSUM`; each
-  file of a ClickHouse backup against its CRC-32). Nothing is restored. A
+  file of a ClickHouse backup against its CRC-32; every collection of a
+  mongodump archive against its CRC-64). Nothing is restored. A
   **test restore** restores into a throwaway `argus_test_…` database on
   the same server, counts every table against what the backup holds and
   the live database's own estimate, runs the corruption check on the copy
   and the admin's own read-only checks (not on SQL Server), and drops it.
   The **corruption check** runs the engine's checker on the live database
-  (`pg_amcheck`, `CHECK TABLE`, `DBCC CHECKDB`, ClickHouse `CHECK TABLE`),
+  (`pg_amcheck`, `CHECK TABLE`, `DBCC CHECKDB`, ClickHouse `CHECK TABLE`,
+  MongoDB `validate`, in the background on a replica set),
   changing nothing. With a test schedule, each run also verifies every kept
   backup not verified within the interval and, if turned on, checks the
   live database. A failure flags the backup on the list, alerts admins and
@@ -642,8 +644,16 @@ Postgres's own local socket.
   then compressed, encrypted and deleted there; it is verified by reading it
   back to the zip's end record. It restores into a new database only, with
   `RESTORE DATABASE … AS`. ClickHouse in a container needs `backup_dir` set to
-  a folder the agent sees at the same path. MongoDB takes no backups in Argus
-  yet.
+  a folder the agent sees at the same path. On MongoDB, a backup is a full of
+  one database with `mongodump --archive` (collections, indexes, views and
+  time series; users and roles are not in it), compressed, encrypted, and
+  verified by reading every collection back against the archive's CRC-64.
+  Writes keep going, and each collection is copied as it stands when its
+  turn comes, so a backup is not one moment across collections. It restores
+  into a new database only, with `mongorestore --nsFrom … --nsTo` on the
+  replica set's primary; a failed restore drops what it made. The agent
+  needs MongoDB's Database Tools (the `mongodb-database-tools` package) and
+  signs them in through a 0600 config file, never the command line.
 - **Partitions** (Postgres, MySQL / MariaDB, SQL Server, ClickHouse) lists
   every partitioned table and its partitions with rows and size, and suggests
   which tables to partition, by which column and by what period, from how each

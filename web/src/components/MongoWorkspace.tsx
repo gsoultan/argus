@@ -3,7 +3,7 @@ import {
   ActionIcon, Badge, Box, Button, Drawer, Group, Loader, ScrollArea, Stack, Text, TextInput, UnstyledButton,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
-import { IconDatabaseShare, IconGauge, IconLayoutColumns, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconTool } from '@tabler/icons-react'
+import { IconArchive, IconDatabaseShare, IconGauge, IconLayoutColumns, IconLeaf, IconListTree, IconMenu2, IconNetwork, IconPlayerStop, IconPlus, IconRefresh, IconSearch, IconTool } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import type { DBAccess, DBLevel, Database } from '~/types/domain'
 import { JsonView } from '~/components/JsonView'
@@ -36,6 +36,7 @@ const MongoPartitions = lazy(() => import('~/components/partitions/MongoPartitio
 const MongoIndexes = lazy(() => import('~/components/indexes/MongoIndexes').then((m) => ({ default: m.MongoIndexes })))
 const MongoMaintenance = lazy(() => import('~/components/DatabaseMaintenance').then((m) => ({ default: m.MongoMaintenance })))
 const MongoCDC = lazy(() => import('~/components/DatabaseCDCLogs').then((m) => ({ default: m.MongoCDC })))
+const MongoBackups = lazy(() => import('~/components/DatabaseBackups').then((m) => ({ default: m.MongoBackups })))
 
 export interface MongoWorkspaceProps {
   database: Database
@@ -45,6 +46,8 @@ export interface MongoWorkspaceProps {
   onAskForAccess?: () => void
   /** A panel to open first, as ?panel=network does from a server's applications. */
   initialPanel?: string
+  /** The person is an organization admin: the backups panel links them to Settings. */
+  orgAdmin?: boolean
 }
 
 const kindBadge = { variant: 'outline', color: 'slate', radius: 'sm' } as const
@@ -99,7 +102,7 @@ function countText(n: number | undefined): string {
   return `${(n / 1_000_000).toFixed(1)}M`
 }
 
-export function MongoWorkspace({ database, access, getTicket, endpoint, onAskForAccess, initialPanel }: MongoWorkspaceProps) {
+export function MongoWorkspace({ database, access, getTicket, endpoint, onAskForAccess, initialPanel, orgAdmin }: MongoWorkspaceProps) {
   const narrow = useMediaQuery('(max-width: 48em)') ?? false
   const frame = useRef<HTMLDivElement>(null)
   const frameHeight = useFrameHeight(frame, Boolean(narrow), 'calc(100dvh - 120px)')
@@ -114,6 +117,7 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
   const [cdc, setCDC] = useState(initialPanel === 'cdc')
   const [parts, setParts] = useState(initialPanel === 'partitions')
   const [maint, setMaint] = useState(initialPanel === 'maintenance')
+  const [backups, setBackups] = useState(initialPanel === 'backups')
   const { data: cdcView } = useQuery({ ...databaseCDCQuery(database.id), refetchInterval: 300_000 })
 
   // Collections.
@@ -249,13 +253,15 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
     { key: 'partitions', label: 'Partitions', icon: IconLayoutColumns, hint: 'Time series collections and sharding, the ways MongoDB splits a collection, and the collections worth splitting', group: 'care' },
     { key: 'cdc', label: 'Change capture', icon: IconDatabaseShare, hint: 'Who reads change streams, and how long one that went away has before the oplog moves past it', group: 'care', count: cdcCount(cdcView) },
     { key: 'maintenance', label: 'Maintenance', icon: IconTool, hint: 'Validate, compact a member at a time, rebuild indexes and clear the plan cache, with plans that run in a window', group: 'care' },
+    { key: 'backups', label: 'Backups', icon: IconArchive, hint: 'Backups of this database, and putting one back', group: 'care' },
     ...(canNetwork ? [{ key: 'network', label: 'Network', icon: IconNetwork, hint: 'Where it listens and which machines can connect', group: 'dba' as const }] : []),
   ]
   // Performance and Network open over the collections, as before.
-  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : parts ? 'partitions' : cdc ? 'cdc' : maint ? 'maintenance' : network && canNetwork ? 'network' : 'collections'
+  const railKey = perf && canPerf ? 'performance' : indexes !== false ? 'indexes' : parts ? 'partitions' : cdc ? 'cdc' : maint ? 'maintenance' : backups ? 'backups' : network && canNetwork ? 'network' : 'collections'
   const pick = (key: string) => {
     setCDC(key === 'cdc')
     setMaint(key === 'maintenance')
+    setBackups(key === 'backups')
     setParts(key === 'partitions')
     setPerf(key === 'performance')
     setNetwork(key === 'network')
@@ -352,6 +358,11 @@ export function MongoWorkspace({ database, access, getTicket, endpoint, onAskFor
       {maint && (
         <Suspense fallback={null}>
           <MongoMaintenance database={database} level={level} opened onClose={() => setMaint(false)} narrow={narrow} />
+        </Suspense>
+      )}
+      {backups && (
+        <Suspense fallback={null}>
+          <MongoBackups database={database} level={level} opened onClose={() => setBackups(false)} narrow={narrow} admin={Boolean(orgAdmin)} />
         </Suspense>
       )}
       {network && canNetwork && (

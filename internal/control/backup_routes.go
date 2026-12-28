@@ -44,16 +44,18 @@ func engineProduct(engine string) string {
 		return "MySQL"
 	case tunnel.EngineClickHouse:
 		return "ClickHouse"
+	case tunnel.EngineMongoDB:
+		return "MongoDB"
 	}
 	return strings.TrimSuffix(engineName(engine), " database")
 }
 
 // backupEngines are the engines Argus backs up: Postgres with pg_dump, SQL
 // Server with BACKUP DATABASE, MySQL and MariaDB with mysqldump, ClickHouse
-// with its own BACKUP DATABASE. Each has verifies, test restores and
-// corruption checks (backup_verify.go); ClickHouse restores into a new
-// database only.
-var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineClickHouse}
+// with its own BACKUP DATABASE, MongoDB with mongodump. Each has verifies,
+// test restores and corruption checks (backup_verify.go); ClickHouse and
+// MongoDB restore into a new database only.
+var backupEngines = []string{tunnel.EnginePostgres, tunnel.EngineMSSQL, tunnel.EngineMySQL, tunnel.EngineClickHouse, tunnel.EngineMongoDB}
 
 // withPostgres is withDatabase for a feature named what, which only a
 // Postgres database has.
@@ -914,6 +916,10 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 	}
 	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineClickHouse {
 		writeErr(w, http.StatusBadRequest, "a ClickHouse restore goes into a new database for now; restore into a new one, then EXCHANGE TABLES or point the application at it")
+		return
+	}
+	if in.Mode == tunnel.RestoreReplace && db.Engine == tunnel.EngineMongoDB {
+		writeErr(w, http.StatusBadRequest, "a MongoDB restore goes into a new database for now; restore into a new one, check it, then point the application at it")
 		return
 	}
 	if !db.TunnelConnected {

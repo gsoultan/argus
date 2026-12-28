@@ -8,24 +8,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gsoultan/caduceus/clickhouse"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
 
 /*
-Test restores of MySQL, MariaDB, SQL Server and ClickHouse backups, as
+Test restores of MySQL, MariaDB, SQL Server, ClickHouse and MongoDB backups, as
 backup_testrestore.go does Postgres's:
 
 	room ─▶ the engine's own restore, into argus_test_<8 hex> ─▶ count and
 	check the copy ─▶ its corruption checker over the copy ─▶ DROP it
 
 The restore is the one a real restore into a new database runs (myRestore,
-msRestore, chRestore, chains included), with the scratch name as the new
+msRestore, chRestore, moRestore, chains included), with the scratch name as the new
 name, so a test proves the path a real restore would take. The hash is
 checked there before anything is restored. The copy is dropped before the
 result is sent, whatever happened; if this process dies first, the control
@@ -100,6 +103,8 @@ func (j *backupJob) engineTestRestore(ctx context.Context, data <-chan []byte) t
 			j.dumpSeen = seen
 		case tunnel.EngineClickHouse:
 			j.chSeen = &chSeen
+		case tunnel.EngineMongoDB:
+			j.moSeen = &moArchive{}
 		}
 	}
 	var res tunnel.BackupResult
@@ -110,6 +115,8 @@ func (j *backupJob) engineTestRestore(ctx context.Context, data <-chan []byte) t
 		res = j.msRestore(ctx, data)
 	case tunnel.EngineClickHouse:
 		res = j.chRestore(ctx, data)
+	case tunnel.EngineMongoDB:
+		res = j.moRestore(ctx, data)
 	default:
 		return finish(j.fail("start", fmt.Errorf("test restores of %s are not in this agent", j.b.Engine)))
 	}
@@ -145,6 +152,8 @@ func (j *backupJob) engineTestRestore(ctx context.Context, data <-chan []byte) t
 		if out.Expected == nil {
 			out.Expected = []string{}
 		}
+	case j.moSeen != nil:
+		out.Expected = j.moSeen.names()
 	}
 
 	// Count and check the copy.
@@ -177,7 +186,7 @@ func (j *backupJob) engineTestRestore(ctx context.Context, data <-chan []byte) t
 func (j *backupJob) restoreWords() string {
 	n := max(1, len(j.b.Parts))
 	what := map[string]string{tunnel.EngineMySQL: "mysql", tunnel.EngineMSSQL: "RESTORE DATABASE … WITH MOVE",
-		tunnel.EngineClickHouse: "RESTORE DATABASE … AS"}[j.b.Engine]
+		tunnel.EngineClickHouse: "RESTORE DATABASE … AS", tunnel.EngineMongoDB: "mongorestore --nsFrom … --nsTo"}[j.b.Engine]
 	if n > 1 {
 		return fmt.Sprintf("%s, %d backups of the chain in order, into the throwaway copy", what, n)
 	}
@@ -235,6 +244,22 @@ func (j *backupJob) testRoom(ctx context.Context) (testRoomOf, error) {
 			return testRoomOf{}, errors.New(chMessage(err))
 		}
 		return testRoomOf{source: chInt(rows[0][0]), free: chInt(rows[0][1]), where: "on ClickHouse's default disk"}, nil
+	case tunnel.EngineMongoDB:
+		_, c, _, err := j.moConn(ctx)
+		if err != nil {
+			return testRoomOf{}, err
+		}
+		defer func() { _ = c.Disconnect(context.WithoutCancel(ctx)) }()
+		var st struct {
+			Storage float64 `bson:"storageSize"`
+			Index   float64 `bson:"indexSize"`
+			FSUsed  float64 `bson:"fsUsedSize"`
+			FSTotal float64 `bson:"fsTotalSize"`
+		}
+		if err := c.Database(j.b.Name).RunCommand(ctx, bson.D{{Key: "dbStats", Value: 1}}).Decode(&st); err != nil {
+			return testRoomOf{}, errors.New(moMaintError(err))
+		}
+		return testRoomOf{source: int64(st.Storage + st.Index), free: int64(st.FSTotal - st.FSUsed), where: "on MongoDB's data volume"}, nil
 	}
 	return testRoomOf{}, fmt.Errorf("no room check for %s", j.b.Engine)
 }
@@ -283,8 +308,47 @@ func (j *backupJob) liveTables(ctx context.Context) ([]tunnel.TableRows, error) 
 			out = append(out, tunnel.TableRows{Name: r[0], Rows: n})
 		}
 		return out, nil
+	case tunnel.EngineMongoDB:
+		_, c, _, err := j.moConn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = c.Disconnect(context.WithoutCancel(ctx)) }()
+		colls, err := moCollections(ctx, c.Database(j.b.Name))
+		if err != nil {
+			return nil, err
+		}
+		var out []tunnel.TableRows
+		for _, name := range colls {
+			if len(out) >= testCountTables {
+				break
+			}
+			n, err := c.Database(j.b.Name).Collection(name).EstimatedDocumentCount(ctx)
+			if err != nil {
+				n = -1
+			}
+			out = append(out, tunnel.TableRows{Name: name, Rows: n})
+		}
+		return out, nil
 	}
 	return nil, nil
+}
+
+// moCollections are a database's collections and time series collections,
+// in name order: what holds documents, without views and system ones.
+func moCollections(ctx context.Context, db *mongo.Database) ([]string, error) {
+	names, err := db.ListCollectionNames(ctx, bson.D{{Key: "type", Value: bson.D{{Key: "$in", Value: bson.A{"collection", "timeseries"}}}}})
+	if err != nil {
+		return nil, errors.New(moMaintError(err))
+	}
+	out := names[:0]
+	for _, n := range names {
+		if !strings.HasPrefix(n, "system.") {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // mySQLRows reads (name, number) rows from a database/sql query, at most
@@ -412,6 +476,34 @@ func (j *backupJob) readScratch(ctx context.Context, scratch string) (tunnel.Tes
 			clickhouse.Named("db", scratch)); err == nil && len(res) == 1 {
 			d.Bytes = chInt(res[0][0])
 		}
+	case tunnel.EngineMongoDB:
+		// The copy is on the primary, where it was restored.
+		pr, err := j.moPrimary(ctx)
+		if err != nil {
+			return d, err
+		}
+		defer pr.close(ctx)
+		db := pr.c.Database(scratch)
+		colls, err := moCollections(ctx, db)
+		if err != nil {
+			return d, err
+		}
+		d.TablesTotal = len(colls)
+		for i, name := range colls {
+			count(i, name, func(cc context.Context) (int64, error) {
+				return db.Collection(name).CountDocuments(cc, bson.D{})
+			})
+			if specs, err := db.Collection(name).Indexes().ListSpecifications(ctx); err == nil {
+				d.Indexes += len(specs)
+			}
+		}
+		var st struct {
+			Storage float64 `bson:"storageSize"`
+			Index   float64 `bson:"indexSize"`
+		}
+		if err := db.RunCommand(ctx, bson.D{{Key: "dbStats", Value: 1}}).Decode(&st); err == nil {
+			d.Bytes = int64(st.Storage + st.Index)
+		}
 	default:
 		return d, fmt.Errorf("no test copy reader for %s", j.b.Engine)
 	}
@@ -448,6 +540,15 @@ func (j *backupJob) dropScratch(ctx context.Context, name string) error {
 		defer a.close()
 		if err := a.exec(ctx, "DROP DATABASE IF EXISTS "+tunnel.ClickHouseIdent(name)+" SYNC"); err != nil {
 			return errors.New(chMessage(err))
+		}
+	case tunnel.EngineMongoDB:
+		pr, err := j.moPrimary(ctx)
+		if err != nil {
+			return err
+		}
+		defer pr.close(ctx)
+		if err := pr.c.Database(name).Drop(ctx); err != nil {
+			return errors.New(moMaintError(err))
 		}
 	default:
 		return fmt.Errorf("no test copies on %s", j.b.Engine)

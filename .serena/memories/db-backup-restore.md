@@ -106,7 +106,7 @@ hides it) on the database's own server, checks it, and always drops it.
 ## Verify and corruption checks (2026-12)
 
 Every engine Argus backs up (Postgres, MySQL/MariaDB, SQL Server,
-ClickHouse; MongoDB has no backups) has test restores, a verify and a
+ClickHouse, MongoDB) has test restores, a verify and a
 corruption check.
 
 - Test restores of the other engines: `backup_testrestore_engines.go`
@@ -380,6 +380,37 @@ file was purged.
   MySQL, an incremental with a base, time in (base.StartedAt, FinishedAt]).
 - Tests: agent `TestMySQLChainBacksUpAndRestoresEachMoment` (both servers),
   `TestMySQLDumpPosition`, `TestMySQLGuardScan`.
+
+## MongoDB fulls (2026-12)
+
+`agent/backup_mongo.go`, format `mongodump-archive`. Full + logical only;
+tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
+
+- Tools: mongodump/mongorestore from `mongodb-database-tools`, signed in
+  with `--config=<0600 yaml in a 0700 temp dir>` holding `uri:` (password
+  never on argv; `moToolConfig`). `directConnection=true`.
+- Dump: refuses a database with no collections (MongoDB has no such
+  thing); `mongodump --db= --archive` piped through zstd, encrypted.
+- Archive (`mongo_archive.go`, `readMoArchive`): our own parser of the
+  mongo-tools archive spec (magic 0x8199e26d, header, metadata docs,
+  segments, EOF headers with CRC-64 ECMA). `mongorestore --dryRun` misses a
+  truncated archive, so verify and restore read it themselves. mongodump
+  100.9+ writes time-series data under the collection's own name (older:
+  `system.buckets.<name>`); views get empty segments. One database only.
+- Restore: new only, on the replica set's primary (`moPrimary`),
+  `--stopOnError --nsFrom=src.* --nsTo=new.*` (`moNSPattern` escapes `\`
+  and `*`); "N document(s) failed to restore" is an error; failure drops
+  the new database. Name rules `tunnel.ValidMongoDB` = web
+  `restoreNameOk(…, 'mongodb')`.
+- Test restore: Expected from the archive, room from dbStats, counts with
+  CountDocuments. Corruption check `validate`: background only on a
+  replica set (standalone refuses it), plain on a test copy.
+- MongoDB 8.3 refuses anonymous buildInfo: `adminClient` tolerates code 13
+  and reads the version after signing in.
+- Tests: agent `TestMongoBackupRestoreVerifyAndTestRestore` (needs
+  `ARGUS_TEST_MONGODB_PORT`, `ARGUS_TEST_MONGODB_ADMIN`), archive unit
+  tests in `mongo_archive_test.go`, control `mongo_backup_test.go`, vitest
+  in backupTests.test.tsx. Console: Backups rail item in MongoWorkspace.
 
 ## Backup destinations (2026-12)
 

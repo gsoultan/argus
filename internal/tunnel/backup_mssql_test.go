@@ -58,7 +58,7 @@ func TestSQLServerBackupGrants(t *testing.T) {
 // live database and nothing else.
 func TestVerifyAndIntegrityGrants(t *testing.T) {
 	id, sum := "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", strings.Repeat("a", 64)
-	for _, engine := range []string{EnginePostgres, EngineMySQL, EngineMSSQL, EngineClickHouse} {
+	for _, engine := range []string{EnginePostgres, EngineMySQL, EngineMSSQL, EngineClickHouse, EngineMongoDB} {
 		base := func(job string) *GrantBackup {
 			b := &GrantBackup{Job: job, Engine: engine, Name: "sales", Host: "127.0.0.1", Port: 5432, DatabaseID: "db-1"}
 			switch engine {

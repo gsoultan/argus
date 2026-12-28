@@ -186,6 +186,8 @@ type backupJob struct {
 	// backup holds as a test restore loads it (backup_testrestore_engines.go).
 	dumpSeen *dumpTables
 	chSeen   *[]string
+	// moSeen is what a MongoDB backup holds, read before it is restored.
+	moSeen *moArchive
 }
 
 func (j *backupJob) send(typ byte, p []byte) error {
@@ -307,13 +309,7 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	case tunnel.EngineClickHouse:
 		return j.chRun(ctx, data)
 	case tunnel.EngineMongoDB:
-		switch j.b.Job {
-		case tunnel.BackupJobMaint:
-			return j.moMaint(ctx)
-		case tunnel.BackupJobMaintSurvey:
-			return j.moMaintSurvey(ctx)
-		}
-		return j.mongoCDC(ctx)
+		return j.moRun(ctx, data)
 	case tunnel.EngineRedis:
 		if j.b.Job == tunnel.BackupJobMaintSurvey {
 			return j.rdMaintSurvey(ctx)

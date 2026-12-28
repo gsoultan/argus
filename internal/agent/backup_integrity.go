@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/gsoultan/caduceus/clickhouse"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/gsoultan/argus/internal/tunnel"
 )
@@ -25,6 +27,9 @@ extension it needs (in a schema of its own), and nothing else is written.
 	MySQL       CHECK TABLE of every base table
 	SQL Server  DBCC CHECKDB WITH NO_INFOMSGS, ALL_ERRORMSGS, TABLERESULTS
 	ClickHouse  CHECK TABLE of every table whose engine has a checker
+	MongoDB     validate of every collection: in the background on a replica
+	            set's live database, so writes go on; in full on a test copy
+	            and on a standalone server, which cannot do it otherwise
 
 What the checker reports is passed on as it said it, at most
 tunnel.MaxIntegrityProblems lines; the control plane judges.
@@ -58,6 +63,8 @@ func (j *backupJob) checkIntegrity(ctx context.Context, db string) (*tunnel.Inte
 		r, err = j.msIntegrity(ctx, db)
 	case tunnel.EngineClickHouse:
 		r, err = j.chIntegrity(ctx, db)
+	case tunnel.EngineMongoDB:
+		r, err = j.moIntegrity(ctx, db)
 	default:
 		r, err = j.pgIntegrity(ctx, db)
 	}
@@ -326,4 +333,91 @@ func (j *backupJob) chIntegrity(ctx context.Context, db string) (*tunnel.Integri
 // chCheckable says whether CHECK TABLE works on a table of this engine.
 func chCheckable(engine string) bool {
 	return strings.HasSuffix(engine, "MergeTree") || engine == "Log" || engine == "TinyLog" || engine == "StripeLog"
+}
+
+/* ── MongoDB ────────────────────────────────────────────────────────────── */
+
+// moIntegrity runs validate on every collection of db. The live database of
+// a replica set is validated in the background, which takes no exclusive
+// lock; a standalone server cannot do that, and validates each collection
+// in turn. A test copy, which nothing else uses, is validated in full on
+// the primary it was restored on.
+func (j *backupJob) moIntegrity(ctx context.Context, db string) (*tunnel.IntegrityResult, error) {
+	copyOf := tunnel.ValidTestDB.MatchString(db)
+	r := &tunnel.IntegrityResult{Tool: "validate", What: "every collection's documents and indexes, in the background"}
+	var c *mongo.Client
+	background := false
+	if copyOf {
+		r.What = "every collection's documents and indexes"
+		pr, err := j.moPrimary(ctx)
+		if err != nil {
+			return r, err
+		}
+		defer pr.close(ctx)
+		c = pr.c
+	} else {
+		_, mc, head, err := j.moConn(ctx)
+		if err != nil {
+			return r, err
+		}
+		defer func() { _ = mc.Disconnect(context.WithoutCancel(ctx)) }()
+		c = mc
+		// Only a replica set member validates in the background; a
+		// standalone server holds each collection's writes while it is
+		// validated.
+		background = head.replicaSet != ""
+		if !background {
+			r.What = "every collection's documents and indexes, one collection at a time (writes to it wait while it is checked)"
+		}
+	}
+	colls, err := moCollections(ctx, c.Database(db))
+	if err != nil {
+		return r, err
+	}
+	for _, name := range colls {
+		if ctx.Err() != nil {
+			return r, ctx.Err()
+		}
+		j.progress("checking", name, -1)
+		cmd := bson.D{{Key: "validate", Value: name}}
+		if background {
+			cmd = append(cmd, bson.E{Key: "background", Value: true})
+		}
+		cctx, cancel := context.WithTimeout(ctx, integrityTableTimeout)
+		raw, err := c.Database(db).RunCommand(cctx, cmd).Raw()
+		cancel()
+		if err != nil {
+			r.Skipped = append(r.Skipped, name+": "+moMaintError(err))
+			continue
+		}
+		r.Checked++
+		if err := moValidateAnswer(raw); err != nil {
+			r.Problems = append(r.Problems, name+": "+moValidateProblems(raw))
+		}
+	}
+	return r, nil
+}
+
+// moValidateProblems is what validate found wrong with one collection.
+func moValidateProblems(raw bson.Raw) string {
+	var out []string
+	if arr, ok := raw.Lookup("errors").ArrayOK(); ok {
+		vals, _ := arr.Values()
+		for _, v := range vals {
+			if s, ok := v.StringValueOK(); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	for _, k := range []string{"missingIndexEntries", "extraIndexEntries", "corruptRecords"} {
+		if arr, ok := raw.Lookup(k).ArrayOK(); ok {
+			if vals, _ := arr.Values(); len(vals) > 0 {
+				out = append(out, fmt.Sprintf("%d %s", len(vals), k))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return "validate says it is not valid"
+	}
+	return strings.Join(out, "; ")
 }

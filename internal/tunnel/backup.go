@@ -685,15 +685,22 @@ func (b *GrantBackup) Validate() error {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)
 		}
 	case EngineMongoDB:
-		// The change capture watch's reading and maintenance: MongoDB
-		// backups are not in Argus.
+		// mongodump of one database, full backups only; a restore goes into
+		// a new database (agent backup_mongo.go).
+		if (b.Kind != "" && b.Kind != BackupKindFull) || (b.Format != "" && b.Format != BackupFormatLogical) || len(b.Parts) > 0 {
+			return errors.New("MongoDB backups are full backups only, for now")
+		}
 		switch b.Job {
-		case BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey:
+		case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobCDC, BackupJobMaint, BackupJobMaintSurvey,
+			BackupJobTest, BackupJobDropTest, BackupJobVerify, BackupJobIntegrity:
 		default:
 			return fmt.Errorf("MongoDB has no %s job", b.Job)
 		}
-		if b.Kind != "" || b.Format != "" || len(b.Parts) > 0 || b.Restore != nil {
-			return errors.New("MongoDB backups are not in Argus")
+		if len(b.Checks) > 0 {
+			return errors.New("checks of your own are for Postgres, MySQL and ClickHouse test restores")
+		}
+		if b.Restore != nil && b.Restore.Mode != RestoreNew {
+			return errors.New("a MongoDB restore goes into a new database, for now")
 		}
 		if b.ConfigPath != "" && !ValidMongoAdminFile(b.ConfigPath) {
 			return fmt.Errorf("%s is not an admin file the agent will read", b.ConfigPath)

@@ -297,9 +297,9 @@ function Databases() {
                         <Text size={FS.micro} c="dimmed">{describeAccess(acc)}</Text>
                       </Group></Table.Td>
                       <Table.Td>
-                        {d.engine === 'postgres' || d.engine === 'mssql' || d.engine === 'mysql' || d.engine === 'clickhouse'
+                        {d.engine === 'postgres' || d.engine === 'mssql' || d.engine === 'mysql' || d.engine === 'clickhouse' || d.engine === 'mongodb'
                           ? <LastBackupCell b={data?.lastBackups?.[d.id]} />
-                          : <Text size={FS.meta} c="dimmed" title="Backups are for Postgres, SQL Server, MySQL and ClickHouse databases">—</Text>}
+                          : <Text size={FS.meta} c="dimmed" title="Backups are for Postgres, SQL Server, MySQL, ClickHouse and MongoDB databases">—</Text>}
                       </Table.Td>
                       <Table.Td>
                         <Group gap={6} wrap="nowrap">
