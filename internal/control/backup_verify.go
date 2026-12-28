@@ -502,6 +502,8 @@ func integrityTool(engine string) string {
 		return "CHECK TABLE"
 	case tunnel.EngineMSSQL:
 		return "DBCC CHECKDB"
+	case tunnel.EngineMongoDB:
+		return "validate"
 	}
 	return "pg_amcheck"
 }

@@ -210,12 +210,16 @@ func (s *mongoSession) adminClient(ctx context.Context) (*mongo.Client, error) {
 	var info bson.M
 	infoErr := anon.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&info)
 	_ = anon.Disconnect(context.WithoutCancel(ctx))
-	if infoErr != nil {
+	// MongoDB 8.3 answers buildInfo only to someone signed in; then the
+	// version is read once the administrator is.
+	if infoErr != nil && !mongoUnauthorized(infoErr) {
 		return nil, fmt.Errorf("could not reach MongoDB at %s: %w", mongoWhere(s.host, s.port), infoErr)
 	}
-	s.version, _ = info["version"].(string)
-	if !mongoVersionOK(s.version) {
-		return nil, fmt.Errorf("MongoDB %s is older than Argus supports; it needs 5.0 or later", s.version)
+	if infoErr == nil {
+		s.version, _ = info["version"].(string)
+		if !mongoVersionOK(s.version) {
+			return nil, fmt.Errorf("MongoDB %s is older than Argus supports; it needs 5.0 or later", s.version)
+		}
 	}
 	if open == nil {
 		return nil, errors.New("MongoDB on this server runs without access control, so anyone on the server can do anything " +
@@ -234,7 +238,26 @@ func (s *mongoSession) adminClient(ctx context.Context) (*mongo.Client, error) {
 		_ = c.Disconnect(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("MongoDB refused the administrator in %s: %w", s.file, err)
 	}
+	if s.version == "" {
+		info = nil
+		if err := c.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&info); err != nil {
+			_ = c.Disconnect(context.WithoutCancel(ctx))
+			return nil, fmt.Errorf("could not read MongoDB's version at %s: %w", mongoWhere(s.host, s.port), err)
+		}
+		s.version, _ = info["version"].(string)
+		if !mongoVersionOK(s.version) {
+			_ = c.Disconnect(context.WithoutCancel(ctx))
+			return nil, fmt.Errorf("MongoDB %s is older than Argus supports; it needs 5.0 or later", s.version)
+		}
+	}
 	return c, nil
+}
+
+// mongoUnauthorized says whether err is MongoDB refusing someone not
+// signed in (code 13, Unauthorized).
+func mongoUnauthorized(err error) bool {
+	var ce mongo.CommandError
+	return errors.As(err, &ce) && ce.Code == 13
 }
 
 func mongoWhere(host string, port int) string {

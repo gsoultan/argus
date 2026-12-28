@@ -35,7 +35,7 @@ func TestPGSlotDropText(t *testing.T) {
 }
 
 // MySQL and MongoDB may only be read: their cdc job has no step that
-// changes anything, and MongoDB has no other backup job at all.
+// changes anything.
 func TestCDCGrantByEngine(t *testing.T) {
 	g := func(engine, job, op string) GrantBackup {
 		b := GrantBackup{Job: job, Engine: engine, DatabaseID: "d", Name: "orders", Host: "127.0.0.1", Port: 3306}
@@ -58,7 +58,6 @@ func TestCDCGrantByEngine(t *testing.T) {
 	for _, b := range []GrantBackup{
 		g(EngineMySQL, BackupJobCDC, CDCDropSlot), g(EngineMySQL, BackupJobCDC, CDCStartJob),
 		g(EngineMongoDB, BackupJobCDC, CDCDropSlot), g(EngineMongoDB, BackupJobCDC, CDCStartAgent),
-		g(EngineMongoDB, BackupJobCatalog, ""), g(EngineMongoDB, BackupJobDump, ""),
 		func() GrantBackup { b := g(EngineMongoDB, BackupJobCDC, CDCStatus); b.Name = "a.b"; return b }(),
 		func() GrantBackup {
 			b := g(EngineMongoDB, BackupJobCDC, CDCStatus)

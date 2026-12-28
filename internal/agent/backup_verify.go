@@ -44,6 +44,8 @@ Verifying a backup: the quick check, with nothing restored.
     VERIFYONLY reads it, checksums included, then it is removed.
   - ClickHouse: the zip is written beside the agent's backups and every file
     in it is read back against its CRC-32, then it is removed.
+  - MongoDB: mongodump's archive is read to its end (mongo_archive.go):
+    every collection it lists ends, and its documents match their CRC-64.
 
 The hash is checked first, by archive, on whatever copy the control plane
 sent or on this server's own; a backup that does not hash to what was
@@ -109,6 +111,8 @@ func (j *backupJob) readArchive(ctx context.Context, path string, key []byte) (s
 		return j.msReadArchive(ctx, path, key)
 	case tunnel.EngineClickHouse:
 		return j.chReadArchive(ctx, path, key)
+	case tunnel.EngineMongoDB:
+		return j.moReadArchive(ctx, path, key)
 	}
 	if hdr, err := archiveHeader(path); err == nil && hdr.Format == physicalFormat {
 		files, err := j.checkManifest(ctx, path, key)
@@ -448,4 +452,27 @@ func isCHTableMetadata(name string) bool {
 		return false
 	}
 	return strings.Count(rest, "/") == 1
+}
+
+/* ── MongoDB ────────────────────────────────────────────────────────────── */
+
+// moReadArchive reads mongodump's archive to its end, each collection's
+// documents against the CRC-64 mongodump wrote after them.
+func (j *backupJob) moReadArchive(_ context.Context, path string, key []byte) (string, int, string, error) {
+	const tool = "mongodump archive CRC-64"
+	in, done, err := j.moReader(path, key)
+	if err != nil {
+		return tool, -1, "", err
+	}
+	defer done()
+	a, err := readMoArchive(&countReader{r: in, job: j})
+	if err != nil {
+		return tool, -1, "", err
+	}
+	detail := fmt.Sprintf("every collection reads to its end and matches its CRC-64: %d collections, %d documents",
+		len(a.Collections), a.docs())
+	if len(a.Views) > 0 {
+		detail += fmt.Sprintf(", and %d views", len(a.Views))
+	}
+	return tool, len(a.Collections), detail, nil
 }

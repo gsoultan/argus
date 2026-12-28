@@ -78,7 +78,9 @@ func TestMoMaintWeightAndGrant(t *testing.T) {
 			t.Fatalf("%s: %v", job, err)
 		}
 	}
-	if err := (&GrantBackup{Job: BackupJobDump, Engine: EngineMongoDB, Host: "127.0.0.1", Port: 27017, Name: "shop"}).Validate(); err == nil {
-		t.Fatal("a MongoDB backup was granted")
+	// MongoDB backups used not to exist; they do now, full ones only, and
+	// MongoDB keeps no renamed copy for a drop job to remove.
+	if err := (&GrantBackup{Job: BackupJobDrop, Engine: EngineMongoDB, Host: "127.0.0.1", Port: 27017, Name: "shop"}).Validate(); err == nil {
+		t.Fatal("a MongoDB drop was granted")
 	}
 }

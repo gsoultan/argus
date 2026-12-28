@@ -127,7 +127,7 @@ function DatabasePage() {
           onAskForAccess={access.approvable ? ask.open : undefined} initialPanel={panel} />
       ) : database.engine === 'mongodb' ? (
         <MongoWorkspace database={database} access={access} getTicket={getTicket} endpoint={postgresEndpoint}
-          onAskForAccess={access.approvable ? ask.open : undefined} initialPanel={panel} />
+          onAskForAccess={access.approvable ? ask.open : undefined} initialPanel={panel} orgAdmin={admin} />
       ) : (
         <DatabaseWorkspace
           database={database}

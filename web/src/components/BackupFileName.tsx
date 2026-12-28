@@ -21,7 +21,7 @@ export const NAME_PLACEHOLDERS: { token: string; what: string }[] = [
   { token: 'ss', what: 'second' },
   { token: 'YY', what: 'year, two digits' },
   { token: 'server', what: 'server name' },
-  { token: 'engine', what: 'postgres, mssql, mysql, clickhouse' },
+  { token: 'engine', what: 'postgres, mssql, mysql, clickhouse, mongodb' },
   { token: 'id', what: "the backup's id, 8 characters" },
 ]
 

@@ -309,6 +309,9 @@ type moMaintRun struct {
 	tag   string
 	res   *tunnel.MaintResult
 	phase string
+	// replicaSet is the set the server is in, "" for a standalone server,
+	// which refuses validate in the background.
+	replicaSet string
 }
 
 // send runs cmd on c, tagged with the run's comment, reading its progress
@@ -491,7 +494,7 @@ func (j *backupJob) moMaint(ctx context.Context) tunnel.BackupResult {
 		return out(j.fail("checking", err))
 	}
 
-	r := &moMaintRun{j: j, g: g, tag: tunnel.MaintRunTag(g.RunID), res: &res}
+	r := &moMaintRun{j: j, g: g, tag: tunnel.MaintRunTag(g.RunID), res: &res, replicaSet: head.replicaSet}
 	var cancelled bool
 	switch g.Kind {
 	case tunnel.MaintMoValidate:
@@ -522,12 +525,18 @@ func (j *backupJob) moMaint(ctx context.Context) tunnel.BackupResult {
 	return out(tunnel.BackupResult{OK: true, ServerVersion: head.version})
 }
 
-// validate runs validate in the background and fails the run when it finds
-// the collection or an index damaged.
+// validate runs validate, in the background on a replica set (a
+// standalone server refuses that, so there it holds the collection's writes
+// while it reads), and fails the run when it finds the collection or an
+// index damaged.
 func (r *moMaintRun) validate(ctx context.Context, c *mongo.Client) (bool, error) {
 	r.j.progress("running", "", -1)
 	r.phase = "validating"
-	raw, cancelled, err := r.send(ctx, c, r.g.Target.Schema, bson.D{{Key: "validate", Value: r.g.Target.Table}, {Key: "background", Value: true}}, false)
+	cmd := bson.D{{Key: "validate", Value: r.g.Target.Table}}
+	if r.replicaSet != "" {
+		cmd = append(cmd, bson.E{Key: "background", Value: true})
+	}
+	raw, cancelled, err := r.send(ctx, c, r.g.Target.Schema, cmd, false)
 	if cancelled || err != nil {
 		if err != nil {
 			err = errors.New(moMaintError(err))
