@@ -485,6 +485,11 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	// Streaming replicas of a managed Postgres; see db_replica.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelRead, a.getReplicas))
 	mux.HandleFunc("POST /api/v1/databases/{id}/replicas", a.withPostgres("replicas", tunnel.LevelDBA, a.postReplica))
+	// What each is for, and a standby's delay and pause; see db_replica_purpose.go.
+	mux.HandleFunc("PUT /api/v1/databases/{id}/replicas/{replica}", a.withPostgres("replicas", tunnel.LevelDBA, a.putReplica))
+	mux.HandleFunc("GET /api/v1/databases/{id}/replicas/{replica}/replay", a.withPostgres("replicas", tunnel.LevelDBA, a.getReplicaReplay))
+	mux.HandleFunc("POST /api/v1/databases/{id}/replicas/{replica}/pause", a.withPostgres("replicas", tunnel.LevelDBA, a.postReplicaPause))
+	mux.HandleFunc("POST /api/v1/databases/{id}/replicas/{replica}/resume", a.withPostgres("replicas", tunnel.LevelDBA, a.postReplicaResume))
 	// The change capture watch: slots, their readers, the bell; see cdc_watch.go.
 	mux.HandleFunc("GET /api/v1/databases/{id}/cdc", a.withEngines("change capture", tunnel.LevelRead, cdcEngines, a.getCDC))
 	mux.HandleFunc("POST /api/v1/databases/{id}/cdc/refresh", a.withEngines("change capture", tunnel.LevelDBA, cdcEngines, a.postCDCRefresh))

@@ -221,6 +221,35 @@ Argus made (`database_replicas`); tables `database_clusters`,
   real servers, pg_ctl as fake units), control
   `TestDatabaseClusterFailoverRejoinSwitchover` with fake agents.
 
+## Node purpose: standby or failover (2026-12)
+
+`control/db_replica_purpose.go`, migration 146, agent `pgstandby.go`.
+`database_replicas.purpose` is `standby` (reads, never promoted, may be
+delayed and paused) or `failover` (a cluster member, never delayed); the
+CHECK forbids a delay on failover. Existing cluster members and rejoins were
+backfilled to failover, everything else stayed standby, so `clusterCandidate`
+now counts failover nodes only.
+
+- At the end of `RunReplica`, after `done` (the candidate needs it),
+  `settlePurpose`: a delay goes to the standby itself as replica-primary op
+  `delay` (ALTER SYSTEM + reload, read back from `pg_settings`); failover joins
+  the cluster (`joinCluster`: probe, `addClusterMember`) or makes one
+  (`makeCluster`, shared with POST /cluster). Either failing leaves a standby
+  with no delay and says why in the detail: the row never claims what the
+  server did not confirm.
+- Ops `delay|pause|resume|replay` on the replica's own server refuse a server
+  not in recovery. A pause is only "paused" once
+  `pg_get_wal_replay_pause_state()` says `paused` (PG 14+): the request alone
+  can still apply the next change.
+- Lag watch: behind past `60 s + delay`; a pause from Argus silences it unless
+  not streaming. Read endpoint keeps delayed or paused standbys out.
+- `leaveCluster` refuses the primary, a busy cluster, and the last replica
+  (a cluster of one); delete the cluster instead.
+- Tests: control `TestReplicaPurposeStandbyDelayAndFailover` (clusterAgents
+  fake answers the standby ops), agent `TestPGStandbyDelayAndPause` (needs
+  ARGUS_TEST_PG_STANDBY_DSN, a real streaming standby of the super DSN; make
+  one with `pg_basebackup -R` on another port). Screens: `web/e2e/db-nodes.spec.ts`.
+
 ## Rolling upgrades (2026-11)
 
 `db_cluster_upgrade.go`, migration 122 (`database_clusters.upgrade` jsonb).

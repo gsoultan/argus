@@ -1,9 +1,9 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
-import { AskReplica, StreamingReplicas } from '~/components/DatabaseStreamingReplicas'
+import { AskReplica, ChangeNode, RecoverData, StreamingReplicas } from '~/components/DatabaseStreamingReplicas'
 import { renderWithProviders } from '~/test/render'
-import { endpointStatus, replicaHealth, replicaNameFor, replicaRefusal, replicaStage, serverAddresses, targetRefusal, validReplicaName } from '~/lib/managedReplicas'
+import { canRecover, endpointStatus, purposeLabel, replicaHealth, standbyHealth, replicaNameFor, replicaRefusal, replicaStage, serverAddresses, targetRefusal, validReplicaName } from '~/lib/managedReplicas'
 import type { Asset, Database, DatabaseReplica, ReadEndpoint, ReadEndpointChoice } from '~/types/domain'
 
 /**
@@ -20,6 +20,11 @@ const live = vi.hoisted(() => ({
   removeReadEndpoint: vi.fn(),
   assets: vi.fn(),
   me: vi.fn(),
+  changeReplica: vi.fn(),
+  standbyReplay: vi.fn(),
+  pauseStandby: vi.fn(),
+  // The cluster panel's reads, through clusterApi.
+  get: vi.fn(),
 }))
 
 vi.mock('~/lib/live', async (orig) => ({
@@ -68,6 +73,7 @@ const choice = (over: Partial<ReadEndpointChoice> = {}): ReadEndpointChoice => (
 beforeEach(() => {
   live.readEndpoint.mockResolvedValue({ endpoint: null, choices: [] })
   live.me.mockResolvedValue({ email: 'ann@example.com', role: 'admin' })
+  live.get.mockResolvedValue({ cluster: null, candidate: { eligible: false, replicas: [] } })
 })
 
 afterEach(() => vi.clearAllMocks())
@@ -158,7 +164,7 @@ describe('streaming replicas tab', () => {
   it('keeps the button off for a Postgres it cannot copy', async () => {
     live.databaseReplicas.mockResolvedValue([])
     renderWithProviders(<StreamingReplicas database={{ ...db, host: '10.0.3.4' }} narrow={false} />)
-    expect(screen.getByRole('button', { name: 'Add a read replica' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add a node' })).toBeDisabled()
     expect(screen.getByText(/another server’s PgBouncer/)).toBeInTheDocument()
   })
 })
@@ -241,9 +247,9 @@ describe('asking for a streaming replica', () => {
     live.askReplica.mockResolvedValue(replica({ state: 'pending' }))
     const onClose = vi.fn()
     renderWithProviders(<AskReplica database={db} replicas={[]} onClose={onClose} />)
-    const send = screen.getByRole('button', { name: 'Ask to add replica' })
+    const send = screen.getByRole('button', { name: 'Ask to add the node' })
     expect(send).toBeDisabled()
-    const pick = screen.getAllByLabelText('Replica server')[0]!
+    const pick = screen.getAllByLabelText('Server for the new node')[0]!
     await waitFor(() => expect(live.assets).toHaveBeenCalled())
     fireEvent.click(pick)
     const two = await screen.findByRole('option', { name: 'orders-db-02', hidden: true })
@@ -259,7 +265,104 @@ describe('asking for a streaming replica', () => {
     await waitFor(() => expect(live.askReplica).toHaveBeenCalled())
     expect(live.askReplica).toHaveBeenCalledWith('db1', {
       assetId: 'a2', name: 'orders_db_02', replicaAddress: '10.0.2.15', primaryAddress: undefined, reason: 'reports read the whole table',
+      purpose: 'standby', applyDelayS: 0,
     })
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  const fill = async () => {
+    live.assets.mockResolvedValue([asset('a1', 'orders-db-01', '10.0.1.10'), asset('a2', 'orders-db-02', '10.0.2.15')])
+    live.askReplica.mockResolvedValue(replica({ state: 'pending' }))
+    renderWithProviders(<AskReplica database={db} replicas={[]} onClose={vi.fn()} />)
+    await waitFor(() => expect(live.assets).toHaveBeenCalled())
+    fireEvent.click(screen.getAllByLabelText('Server for the new node')[0]!)
+    fireEvent.click(await screen.findByRole('option', { name: 'orders-db-02', hidden: true }))
+    fireEvent.change(screen.getByLabelText('Why (approvers see this)'), { target: { value: 'in case' } })
+  }
+
+  it('asks for a standby that applies changes an hour late, and says what that is for', async () => {
+    await fill()
+    fireEvent.click(screen.getAllByLabelText('Apply changes late')[0]!)
+    fireEvent.click(await screen.findByRole('option', { name: '1 hour', hidden: true }))
+    expect(screen.getByText(/reach this copy only 1 h later/)).toBeInTheDocument()
+    expect(screen.getByText(/set to apply changes 1 h late/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to add the node' }))
+    await waitFor(() => expect(live.askReplica).toHaveBeenCalledWith('db1', expect.objectContaining({ purpose: 'standby', applyDelayS: 3600 })))
+  })
+
+  it('asks for a failover node with no delay, saying it makes the cluster when there is none', async () => {
+    await fill()
+    fireEvent.click(screen.getAllByLabelText('Apply changes late')[0]!)
+    fireEvent.click(await screen.findByRole('option', { name: '4 hours', hidden: true }))
+    fireEvent.click(screen.getByTestId('purpose-failover'))
+    expect(screen.queryByTestId('standby-delay')).not.toBeInTheDocument()
+    expect(await screen.findByText(/Makes a cluster of orders-db-01 and this node/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to add the node' }))
+    await waitFor(() => expect(live.askReplica).toHaveBeenCalledWith('db1', expect.objectContaining({ purpose: 'failover', applyDelayS: 0 })))
+  })
+
+  it('names the cluster a failover node joins', async () => {
+    live.get.mockResolvedValue({ cluster: { members: [
+      { role: 'primary', hostname: 'orders-db-01' }, { role: 'replica', hostname: 'orders-db-03' },
+    ] } })
+    await fill()
+    fireEvent.click(screen.getByTestId('purpose-failover'))
+    expect(await screen.findByText('Joins the cluster of orders-db-01 and orders-db-03. Argus may promote it if orders-db-01 is lost.')).toBeInTheDocument()
+  })
+})
+
+describe('what a node is for', () => {
+  const late = (over: Partial<DatabaseReplica> = {}) => replica({ state: 'done', stage: 'done', detail: '', replicaDatabaseId: 'db2',
+    purpose: 'standby', applyDelayS: 3600, streaming: true, lagS: 3610, watchedAt: '2026-12-29T04:00:00Z', ...over })
+
+  it('labels each node, and counts a standby’s delay as on purpose', () => {
+    expect(purposeLabel({})).toBe('Standby')
+    expect(purposeLabel({ purpose: 'standby', applyDelayS: 1800 })).toBe('Standby · 30 min late')
+    expect(purposeLabel({ purpose: 'failover' })).toBe('Failover')
+    expect(standbyHealth(late())).toEqual({ words: 'Streaming, 1 h 0 min behind on purpose', color: 'teal' })
+    expect(standbyHealth(late({ lagS: 3600 + 600 }))).toEqual({ words: 'Streaming, 10 min behind beyond its delay', color: 'amber' })
+    expect(standbyHealth(late({ pausedAt: '2026-12-29T04:00:00Z', lagS: 9000 }))?.words).toBe('Replay paused, 2 h 30 min behind')
+    expect(standbyHealth(late({ streaming: false, lagS: -1 }))?.words).toBe('Not streaming')
+    expect(canRecover(late())).toBe(true)
+    expect(canRecover(late({ applyDelayS: 0 }))).toBe(false)
+    expect(canRecover(late({ purpose: 'failover', applyDelayS: 0 }))).toBe(false)
+  })
+
+  it('shows the purpose on each row, and Recover data only on a delayed standby', async () => {
+    live.databaseReplicas.mockResolvedValue([late(), late({ id: 'r2', hostname: 'orders-db-03', purpose: 'failover', applyDelayS: 0, lagS: 0 })])
+    renderWithProviders(<StreamingReplicas database={db} narrow={false} />)
+    const rows = await screen.findAllByTestId('streaming-replica')
+    expect(within(rows[0]!).getByTestId('replica-purpose')).toHaveTextContent('Standby · 1 h late')
+    expect(within(rows[0]!).getByText('Streaming, 1 h 0 min behind on purpose · as of', { exact: false })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('button', { name: 'Recover data' })).toBeInTheDocument()
+    expect(within(rows[1]!).getByTestId('replica-purpose')).toHaveTextContent('Failover')
+    expect(within(rows[1]!).queryByRole('button', { name: 'Recover data' })).not.toBeInTheDocument()
+  })
+
+  it('pauses a standby from Recover data, saying what it shows', async () => {
+    const r = late()
+    live.standbyReplay.mockResolvedValue({ replica: r, replay: { inRecovery: true, paused: false, applyDelayS: 3600, replayedAt: '2026-12-29T03:00:00Z' } })
+    live.pauseStandby.mockResolvedValue({ replica: { ...r, pausedAt: '2026-12-29T04:01:00Z' }, replay: { inRecovery: true, paused: true, applyDelayS: 3600 } })
+    renderWithProviders(<RecoverData database={db} replica={r} onClose={vi.fn()} />)
+    expect(await screen.findByText('Applying changes 1 h late')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('standby-now')).toHaveTextContent('It shows orders-db-01 as it was at'))
+    live.standbyReplay.mockResolvedValue({ replica: r, replay: { inRecovery: true, paused: true, applyDelayS: 3600, replayedAt: '2026-12-29T03:00:00Z' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Pause now' }))
+    await waitFor(() => expect(live.pauseStandby).toHaveBeenCalledWith('db1', 'r1', true))
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeInTheDocument()
+  })
+
+  it('switches a delayed standby to failover, saying its delay comes off first', async () => {
+    const r = late()
+    live.changeReplica.mockResolvedValue({ ...r, purpose: 'failover', applyDelayS: 0 })
+    const onClose = vi.fn()
+    renderWithProviders(<ChangeNode database={db} replica={r} onClose={onClose} />)
+    const save = screen.getByRole('button', { name: 'Save' })
+    expect(save).toBeDisabled()
+    fireEvent.click(screen.getByTestId('purpose-failover'))
+    expect(screen.getByText(/delay come off first/)).toBeInTheDocument()
+    fireEvent.click(save)
+    await waitFor(() => expect(live.changeReplica).toHaveBeenCalledWith('db1', 'r1', { purpose: 'failover', applyDelayS: 0 }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
 })

@@ -2257,7 +2257,7 @@ const MANAGE: { key: ManagePanel; label: string; icon: typeof IconTable; hint: s
   { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Create and change roles, grant and revoke privileges, and see what each role can do', dba: true, group: 'dba', only: 'postgres' },
   { key: 'roles', label: 'Roles & access', icon: IconUsersGroup, hint: 'Who holds this database’s privileges: accounts, roles, grant and revoke', dba: true, group: 'dba', only: 'mysql' },
   { key: 'extensions', label: 'Extensions', icon: IconPuzzle, hint: 'Installed and available extensions; install, update, remove', dba: true, group: 'dba' },
-  { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions and streaming replicas of this server', dba: true, group: 'dba', only: 'postgres' },
+  { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'Publications, subscriptions, and standby and failover nodes of this server', dba: true, group: 'dba', only: 'postgres' },
   { key: 'replication', label: 'Replication', icon: IconArrowsExchange, hint: 'The binary log and the replicas reading it; the sources this server replicates from, with lag and errors', dba: true, group: 'dba', only: 'mysql' },
   { key: 'events', label: 'Events', icon: IconClock, hint: 'Scheduled events in this database: what each runs and when, and turning one on or off', dba: true, group: 'dba', only: 'mysql' },
   { key: 'cluster', label: 'Cluster', icon: IconTopologyRing, hint: 'This server and its replicas failing over to one another: who is primary, failover, switchover, rejoin', dba: true, group: 'dba', only: 'postgres' },

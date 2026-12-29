@@ -303,7 +303,7 @@ export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess,
   return (
     <PanelFrame title="Replication" narrow={narrow} onBack={onBack}
       blurb={streaming
-        ? 'What this database publishes and subscribes to, and streaming replicas of its server. Every change runs through the server’s postgres account and is recorded.'
+        ? 'What this database publishes and subscribes to, and the standby and failover nodes of its server. Every change runs through the server’s postgres account and is recorded.'
         : 'What this database publishes and what it subscribes to. Logical replication only; every change runs through the server’s postgres account and is recorded.'}
       right={!form ? (
         <Group gap="xs" wrap="nowrap">
@@ -324,7 +324,7 @@ export function ReplicationPanel({ admin, level, narrow, onBack, onAskForAccess,
                 { value: 'publications', label: `Publications${pubs ? ` · ${pubs.length}` : ''}` },
                 { value: 'subscriptions', label: `Subscriptions${subs ? ` · ${subs.length}` : ''}` },
                 ...(streaming ? [{ value: 'slots', label: `Slots${slots ? ` · ${slots.length}` : ''}` }] : []),
-                ...(streaming ? [{ value: 'streaming', label: 'Streaming replicas' }] : []),
+                ...(streaming ? [{ value: 'streaming', label: 'Standby & failover' }] : []),
               ]} />
             {asOf && <Text size={FS.micro} c="dimmed" ml="auto">as of {asOf.toLocaleTimeString()}</Text>}
           </Group>

@@ -572,7 +572,9 @@ func (a *API) tendReadEndpoint(ctx context.Context, db Database) {
 
 	// The replicas.
 	for _, rep := range reps {
-		want := rep.State == "done" && !rep.BehindAlerted
+		// A delayed or paused standby shows old data on purpose: never in.
+		late := rep.ApplyDelayS > 0 || rep.PausedAt != nil
+		want := rep.State == "done" && !rep.BehindAlerted && !late
 		inst, note := rep.EndpointInstance, ""
 		switch {
 		case want && inst == "":
@@ -586,18 +588,29 @@ func (a *API) tendReadEndpoint(ctx context.Context, db Database) {
 			}
 		case !want && inst != "":
 			why := ": it is no longer a replica"
-			if rep.State == "done" {
+			switch {
+			case rep.State == "done" && late:
+				why = ": it applies changes late on purpose"
+			case rep.State == "done":
 				why = ": it has been behind for more than five minutes"
 			}
 			inst, note = move(false, inst, rep.Hostname, why)
 			if inst == "" && rep.State == "done" {
-				note = "out while it is behind"
+				note = outNote(late)
 			}
 		case !want && rep.State == "done":
-			note = "out while it is behind"
+			note = outNote(late)
 		}
 		if inst != rep.EndpointInstance || note != rep.EndpointNote {
 			_ = a.store.setReplicaEndpoint(ctx, rep.ID, inst, note)
 		}
 	}
+}
+
+// outNote says why a standing replica is out of the read endpoint.
+func outNote(late bool) string {
+	if late {
+		return "out: a delayed or paused standby shows old data"
+	}
+	return "out while it is behind"
 }

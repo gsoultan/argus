@@ -122,7 +122,7 @@ func TestClusterRollingUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := s.CreateReplica(ctx, DatabaseReplica{DatabaseID: primary.ID, AssetID: ra.ID, Name: "r1", ReplicaAddress: "10.0.3.20",
+	rep, err := s.CreateReplica(ctx, DatabaseReplica{DatabaseID: primary.ID, AssetID: ra.ID, Name: "r1", ReplicaAddress: "10.0.3.20", Purpose: PurposeFailover,
 		PrimaryAddress: "10.0.3.10", RequestedBy: admin, Reason: "reads"})
 	if err != nil {
 		t.Fatal(err)

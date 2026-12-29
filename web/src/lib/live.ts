@@ -30,7 +30,7 @@ import type { MyServer,
   ServerAccount,
   TemporaryPasswordOutcome,
   User,
-  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
+  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, ReplicaPurpose, StandbyReplay, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
   Database, DBAccess, DBAssignment, DBEngine, DBLabel, DBLevel, DBPolicy, DBPoolerSetup,
   StatementAsk, StatementItem, ChangeApproval,
 } from '~/types/domain'
@@ -2180,8 +2180,24 @@ export async function databaseReplicas(id: string): Promise<DatabaseReplica[]> {
 /** Asks for a streaming replica of the database's server on another server; it waits for an approver. */
 export async function askReplica(id: string, input: {
   assetId: string; name: string; replicaAddress?: string; primaryAddress?: string; reason: string
+  purpose: ReplicaPurpose; applyDelayS?: number
 }): Promise<DatabaseReplica> {
   return post<DatabaseReplica>(`${dbPath(id)}/replicas`, input)
+}
+
+/** Changes what a node is for, or a standby's delay. A failover node leaves or joins the cluster with it. */
+export async function changeReplica(id: string, replicaId: string, input: { purpose?: ReplicaPurpose; applyDelayS?: number }): Promise<DatabaseReplica> {
+  return send<DatabaseReplica>('PUT', `${dbPath(id)}/replicas/${encodeURIComponent(replicaId)}`, input)
+}
+
+/** Where a standby is, read from the standby itself. */
+export async function standbyReplay(id: string, replicaId: string): Promise<StandbyReplay> {
+  return get(`${dbPath(id)}/replicas/${encodeURIComponent(replicaId)}/replay`)
+}
+
+/** Stops or restarts a standby applying changes. */
+export async function pauseStandby(id: string, replicaId: string, pause: boolean): Promise<StandbyReplay> {
+  return post<StandbyReplay>(`${dbPath(id)}/replicas/${encodeURIComponent(replicaId)}/${pause ? 'pause' : 'resume'}`, {})
 }
 
 /** The database's read endpoint, if any, and the target groups it could be. */

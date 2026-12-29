@@ -183,7 +183,8 @@ func RunPGAdmin(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) PG
 		return pgCreateOp(ctx, conn, req)
 	case "database-size", "create-test", "drop-test", "test-checks", "run-checks", "live-tables":
 		return pgTestOp(ctx, conn, req)
-	case "replica-check", "replica-prepare", "replica-allow", "replica-drop", "replica-status":
+	case "replica-check", "replica-prepare", "replica-allow", "replica-drop", "replica-status",
+		"replica-delay", "replica-pause", "replica-resume", "replica-replay":
 		return pgReplicaOp(ctx, conn, req)
 	case "replica-local":
 		return pgReplicaLocal(ctx, conn)
