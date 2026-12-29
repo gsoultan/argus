@@ -61,17 +61,22 @@ export function StreamingReplicas({ database, narrow }: { database: Database; na
       {refusal && <Alert color="slate" variant="light" p="xs" mb="sm"><Text size={FS.meta}>{refusal}.</Text></Alert>}
       {error && <Alert color="rose" variant="light" p="xs" mb="sm"><Text size={FS.meta}>{String((error as Error).message ?? error)}</Text></Alert>}
       {(ep || rows.some((r) => r.state === 'done')) && (
-        <ReadEndpointSection database={database} endpoint={ep} choices={endpoint.data?.choices ?? []} pending={endpoint.data?.pending} />
+        <ReadEndpointSection database={database} narrow={narrow} endpoint={ep} choices={endpoint.data?.choices ?? []} pending={endpoint.data?.pending} />
       )}
       {isLoading ? <Loader size={16} /> : rows.length === 0 ? (
         <Text size={FS.meta} c="dimmed">No nodes of {database.hostname} were made from Argus yet.</Text>
+      ) : narrow ? (
+        <Stack gap="xs">
+          {rows.map((r) => <NodeCard key={r.id} r={r} endpoint={ep} expectedMs={r.state === 'running' ? expectFromRuns(r, rows) : null}
+            onRecover={() => setRecovering(r)} onChange={() => setChanging(r)} />)}
+        </Stack>
       ) : (
         <Table verticalSpacing={6} fz={12} striped>
           <Table.Thead>
-            <Table.Tr><Table.Th>Node</Table.Th><Table.Th>Where it is</Table.Th>{!narrow && <Table.Th>Asked</Table.Th>}<Table.Th></Table.Th></Table.Tr>
+            <Table.Tr><Table.Th>Node</Table.Th><Table.Th>Where it is</Table.Th><Table.Th>Asked</Table.Th><Table.Th></Table.Th></Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {rows.map((r) => <ReplicaRow key={r.id} r={r} narrow={narrow} endpoint={ep} expectedMs={r.state === 'running' ? expectFromRuns(r, rows) : null}
+            {rows.map((r) => <ReplicaRow key={r.id} r={r} endpoint={ep} expectedMs={r.state === 'running' ? expectFromRuns(r, rows) : null}
               onRecover={() => setRecovering(r)} onChange={() => setChanging(r)} />)}
           </Table.Tbody>
         </Table>
@@ -83,64 +88,107 @@ export function StreamingReplicas({ database, narrow }: { database: Database; na
   )
 }
 
-function ReplicaRow({ r, narrow, endpoint, expectedMs, onRecover, onChange }: {
-  r: DatabaseReplica; narrow: boolean; endpoint: ReadEndpoint | null; expectedMs: number | null; onRecover: () => void; onChange: () => void
-}) {
-  const words = r.state === 'running' && r.detail ? `${replicaStage(r)} · ${r.detail}` : replicaStage(r)
-  const health = standbyHealth(r)
-  const inEndpoint = endpointStatus(r, endpoint)
+type NodeProps = {
+  r: DatabaseReplica; endpoint: ReadEndpoint | null; expectedMs: number | null; onRecover: () => void; onChange: () => void
+}
+
+function ReplicaRow({ r, endpoint, expectedMs, onRecover, onChange }: NodeProps) {
   return (
     <Table.Tr data-testid="streaming-replica">
       <Table.Td>
         <Text size={FS.meta} fw={600}>{r.hostname}</Text>
-        <Group gap={4} my={2} wrap="nowrap">
-          <Badge size="sm" variant="outline" color="slate" radius="sm" tt="none" data-testid="replica-purpose">{purposeLabel(r)}</Badge>
-          {r.pausedAt && <Badge size="sm" variant="light" color="amber" radius="sm" tt="none">Paused</Badge>}
-        </Group>
+        <Group gap={4} my={2} wrap="nowrap"><NodeBadges r={r} /></Group>
         <Text size={FS.micro} c="dimmed" ff="monospace" style={{ whiteSpace: 'nowrap' }}>{r.name}</Text>
         <Text size={FS.micro} c="dimmed" ff="monospace">{r.replicaAddress}</Text>
       </Table.Td>
       <Table.Td>
         <Group gap={6} wrap="nowrap" align="flex-start">
-          <Badge size="sm" variant="light" radius="sm" color={REPLICA_STATE_COLOR[r.state]}
-            leftSection={r.state === 'running' ? <Loader size={8} color="azure" /> : undefined}>{r.state}</Badge>
-          <Box>
-            {!health && <Text size={FS.meta} lineClamp={2}>{words}</Text>}
-            {r.state === 'running' && (
-              <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs}
-                unknown="No replica of this database has finished being made yet, so there is nothing to go by." />
-            )}
-            {health && (
-              <Text size={FS.meta} c={health.color === 'teal' ? undefined : health.color} fw={health.color === 'teal' ? undefined : 600}>
-                {health.words}{r.watchedAt ? ` · as of ${relTime(r.watchedAt)}` : ''}
-              </Text>
-            )}
-            {health && !r.streaming && r.retainedBytes !== undefined && r.retainedBytes > 0 && (
-              <Text size={FS.micro} c="amber">Its slot keeps {bytes(r.retainedBytes)} of WAL on {r.primaryHostname}, growing until the replica is back.</Text>
-            )}
-            {inEndpoint && <Text size={FS.micro} c={inEndpoint.color} data-testid="replica-endpoint">{inEndpoint.words}</Text>}
-            {r.state === 'done' && r.watchError && <Text size={FS.micro} c="dimmed">Last check failed: {r.watchError}</Text>}
-            {r.state === 'done' && r.detail && <Text size={FS.micro} c="dimmed">{r.detail}</Text>}
-            {r.error && <Text size={FS.micro} c={r.state === 'failed' ? 'rose' : 'dimmed'}>{r.error}</Text>}
-          </Box>
+          <StateBadge r={r} />
+          <NodeStatus r={r} endpoint={endpoint} expectedMs={expectedMs} />
         </Group>
       </Table.Td>
-      {!narrow && (
-        <Table.Td>
-          <Text size={FS.micro}>{r.requestedBy} · {relTime(r.createdAt)}</Text>
-          <Text size={FS.micro} c="dimmed" lineClamp={1}>{r.reason}</Text>
-        </Table.Td>
-      )}
+      <Table.Td>
+        <Text size={FS.micro}>{r.requestedBy} · {relTime(r.createdAt)}</Text>
+        <Text size={FS.micro} c="dimmed" lineClamp={1}>{r.reason}</Text>
+      </Table.Td>
       <Table.Td ta="right">
-        <Stack gap={4} align="flex-end">
-          {canRecover(r) && <Button size="compact-xs" variant="light" onClick={onRecover}>Recover data</Button>}
-          {r.state === 'done' && r.replicaDatabaseId && <Button size="compact-xs" variant="subtle" onClick={onChange}>Change</Button>}
-          {r.replicaDatabaseId && (
-            <ButtonLink to="/databases/$dbId" params={{ dbId: r.replicaDatabaseId }} size="compact-xs" variant="subtle">Open</ButtonLink>
-          )}
-        </Stack>
+        <Stack gap={4} align="flex-end"><NodeActions r={r} onRecover={onRecover} onChange={onChange} /></Stack>
       </Table.Td>
     </Table.Tr>
+  )
+}
+
+// On a phone the table would be wider than the screen, so each node is a
+// card: name and state on top, what it is doing under it, buttons last.
+function NodeCard({ r, endpoint, expectedMs, onRecover, onChange }: NodeProps) {
+  return (
+    <Paper withBorder radius="md" p="sm" data-testid="streaming-replica">
+      <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
+        <Box miw={0}>
+          <Text size={FS.body} fw={600} truncate>{r.hostname}</Text>
+          <Text size={FS.micro} c="dimmed" ff="monospace" truncate>{r.name} · {r.replicaAddress}</Text>
+        </Box>
+        <StateBadge r={r} />
+      </Group>
+      <Group gap={4} mt={6}><NodeBadges r={r} /></Group>
+      <Box mt={6}><NodeStatus r={r} endpoint={endpoint} expectedMs={expectedMs} /></Box>
+      <Group gap="xs" mt="sm"><NodeActions r={r} onRecover={onRecover} onChange={onChange} /></Group>
+    </Paper>
+  )
+}
+
+function NodeBadges({ r }: { r: DatabaseReplica }) {
+  return (
+    <>
+      <Badge size="sm" variant="outline" color="slate" radius="sm" tt="none" data-testid="replica-purpose">{purposeLabel(r)}</Badge>
+      {r.pausedAt && <Badge size="sm" variant="light" color="amber" radius="sm" tt="none">Paused</Badge>}
+    </>
+  )
+}
+
+function StateBadge({ r }: { r: DatabaseReplica }) {
+  return (
+    <Badge size="sm" variant="light" radius="sm" color={REPLICA_STATE_COLOR[r.state]} style={{ flexShrink: 0 }}
+      leftSection={r.state === 'running' ? <Loader size={8} color="azure" /> : undefined}>{r.state}</Badge>
+  )
+}
+
+function NodeStatus({ r, endpoint, expectedMs }: { r: DatabaseReplica; endpoint: ReadEndpoint | null; expectedMs: number | null }) {
+  const words = r.state === 'running' && r.detail ? `${replicaStage(r)} · ${r.detail}` : replicaStage(r)
+  const health = standbyHealth(r)
+  const inEndpoint = endpointStatus(r, endpoint)
+  return (
+    <Box>
+      {!health && <Text size={FS.meta} lineClamp={2}>{words}</Text>}
+      {r.state === 'running' && (
+        <TimeLeft startedAt={r.startedAt} expectedMs={expectedMs}
+          unknown="No replica of this database has finished being made yet, so there is nothing to go by." />
+      )}
+      {health && (
+        <Text size={FS.meta} c={health.color === 'teal' ? undefined : health.color} fw={health.color === 'teal' ? undefined : 600}>
+          {health.words}{r.watchedAt ? ` · as of ${relTime(r.watchedAt)}` : ''}
+        </Text>
+      )}
+      {health && !r.streaming && r.retainedBytes !== undefined && r.retainedBytes > 0 && (
+        <Text size={FS.micro} c="amber">Its slot keeps {bytes(r.retainedBytes)} of WAL on {r.primaryHostname}, growing until the replica is back.</Text>
+      )}
+      {inEndpoint && <Text size={FS.micro} c={inEndpoint.color} data-testid="replica-endpoint">{inEndpoint.words}</Text>}
+      {r.state === 'done' && r.watchError && <Text size={FS.micro} c="dimmed">Last check failed: {r.watchError}</Text>}
+      {r.state === 'done' && r.detail && <Text size={FS.micro} c="dimmed">{r.detail}</Text>}
+      {r.error && <Text size={FS.micro} c={r.state === 'failed' ? 'rose' : 'dimmed'}>{r.error}</Text>}
+    </Box>
+  )
+}
+
+function NodeActions({ r, onRecover, onChange }: { r: DatabaseReplica; onRecover: () => void; onChange: () => void }) {
+  return (
+    <>
+      {canRecover(r) && <Button size="compact-xs" variant="light" onClick={onRecover}>Recover data</Button>}
+      {r.state === 'done' && r.replicaDatabaseId && <Button size="compact-xs" variant="subtle" onClick={onChange}>Change</Button>}
+      {r.replicaDatabaseId && (
+        <ButtonLink to="/databases/$dbId" params={{ dbId: r.replicaDatabaseId }} size="compact-xs" variant="subtle">Open</ButtonLink>
+      )}
+    </>
   )
 }
 
@@ -150,8 +198,8 @@ of a network load balancer that Argus keeps to the primary, if asked, and
 the replicas that are not behind. Setting it is an admin's, on top of DBA
 access to the database; the server says no to anyone else as well.
 */
-function ReadEndpointSection({ database, endpoint, choices, pending }: {
-  database: Database; endpoint: ReadEndpoint | null; choices: ReadEndpointChoice[]; pending?: ReadEndpointAsk
+function ReadEndpointSection({ database, narrow, endpoint, choices, pending }: {
+  database: Database; narrow: boolean; endpoint: ReadEndpoint | null; choices: ReadEndpointChoice[]; pending?: ReadEndpointAsk
 }) {
   const { data: me } = useQuery(meQuery())
   const admin = canSee(me?.role, 'admin')
@@ -172,7 +220,7 @@ function ReadEndpointSection({ database, endpoint, choices, pending }: {
   const primaryHealth = endpoint?.primaryInstance ? endpoint.health[endpoint.primaryInstance] : undefined
   return (
     <Paper withBorder p="sm" mb="sm" radius="md" data-testid="read-endpoint">
-      <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
+      <Group justify="space-between" align="flex-start" wrap={narrow ? 'wrap' : 'nowrap'} gap={narrow ? 'xs' : 'md'}>
         <Box>
           <Text size={FS.body} fw={600}>Read endpoint</Text>
           {pending && (
