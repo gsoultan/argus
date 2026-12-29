@@ -257,7 +257,8 @@ func (a *API) rejoin(ctx context.Context, c DatabaseCluster, m ClusterMember, by
 		return
 	}
 	rep, err := a.store.CreateReplica(ctx, DatabaseReplica{DatabaseID: prim.DatabaseID, AssetID: m.AssetID, Name: m.Name,
-		ReplicaAddress: m.Address, PrimaryAddress: prim.Address, RequestedBy: by, Reason: "rejoin after the primary moved to " + prim.Hostname})
+		ReplicaAddress: m.Address, PrimaryAddress: prim.Address, RequestedBy: by, Reason: "rejoin after the primary moved to " + prim.Hostname,
+		Purpose: PurposeFailover})
 	if err != nil {
 		done("degraded", "rejoining "+m.Hostname+": "+err.Error())
 		return

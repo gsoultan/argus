@@ -107,7 +107,7 @@ func (a *API) watchReplica(ctx context.Context, rep DatabaseReplica, now time.Ti
 		w.RetainedBytes = &st.RetainedBytes
 	}
 	lag := st.Lag()
-	behind := lag < 0 || lag > replicaBehindS
+	behind := replicaBehind(rep, lag)
 	switch {
 	case behind && w.BehindSince == nil:
 		w.BehindSince = &now
@@ -134,6 +134,19 @@ func (a *API) watchReplica(ctx context.Context, rep DatabaseReplica, now time.Ti
 	if err := a.store.setReplicaWatch(ctx, rep.ID, w, now); err != nil {
 		a.log.Error("replica watch: cannot record", "replica", rep.ID, "error", err)
 	}
+}
+
+// replicaBehind says whether a reading of lag seconds (-1: not streaming)
+// counts as behind. A delayed standby is behind on purpose by its delay, and
+// one paused from Argus as far as it likes: only not streaming counts then.
+func replicaBehind(rep DatabaseReplica, lag float64) bool {
+	switch {
+	case lag < 0:
+		return true
+	case rep.PausedAt != nil:
+		return false
+	}
+	return lag > float64(replicaBehindS+rep.ApplyDelayS)
 }
 
 // replicaBehindText words a replica that has been behind for d.

@@ -31,6 +31,10 @@ tunnel/pgreplica.go):
   - replica-status reads how far behind the replica is and how much WAL its
     slot keeps, for the lag watch. It edits nothing.
 
+And on the replica itself (pgstandby.go): replica-delay sets how late a
+standby applies changes, replica-pause and replica-resume stop and start
+applying them, and replica-replay reads where it is.
+
 A role or slot of the same name that Argus did not make is never touched.
 */
 
@@ -62,6 +66,12 @@ func pgReplicaOp(ctx context.Context, conn *caduceus.Conn, req PGAdminRequest) P
 		data, err = replicaDrop(ctx, conn, r)
 	case "replica-status":
 		data, err = replicaStatus(ctx, conn, r)
+	case "replica-delay":
+		data, err = standbyDelay(ctx, conn, r.ApplyDelayS)
+	case "replica-pause", "replica-resume":
+		data, err = standbyPause(ctx, conn, req.Op == "replica-pause")
+	case "replica-replay":
+		data, err = standbyReplay(ctx, conn)
 	default:
 		return PGAdminResult{Error: "unknown operation " + req.Op, Version: version}
 	}

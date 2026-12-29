@@ -65,13 +65,23 @@ func (a *API) clusterCandidate(ctx context.Context, db Database) ClusterCandidat
 		out.Why = err.Error()
 		return out
 	}
+	standbys := 0
 	for _, rep := range reps {
-		if rep.State == "done" && rep.ReplicaDatabaseID != nil {
-			out.Replicas = append(out.Replicas, rep)
+		if rep.State != "done" || rep.ReplicaDatabaseID == nil {
+			continue
 		}
+		// A standby is never promoted: only failover nodes are members.
+		if rep.Purpose != PurposeFailover {
+			standbys++
+			continue
+		}
+		out.Replicas = append(out.Replicas, rep)
 	}
 	if len(out.Replicas) == 0 {
-		out.Why = "a cluster needs at least one streaming replica; make one under Replication first"
+		out.Why = "a cluster needs at least one failover node; add one under Replication first"
+		if standbys > 0 {
+			out.Why = "a cluster needs at least one failover node; add one under Replication, or switch a standby there to failover"
+		}
 		return out
 	}
 	out.Eligible = true
@@ -80,20 +90,31 @@ func (a *API) clusterCandidate(ctx context.Context, db Database) ClusterCandidat
 
 // POST: make the cluster.
 func (a *API) postCluster(w http.ResponseWriter, r *http.Request, email string, db Database, _ string) {
-	ctx := r.Context()
-	if _, err := a.store.ClusterOf(ctx, db.ID); err == nil {
-		writeErr(w, http.StatusConflict, "this database is in a cluster already")
+	c, code, err := a.makeCluster(r.Context(), email, db)
+	if err != nil {
+		if code == http.StatusInternalServerError {
+			a.fail(w, "cluster", err)
+			return
+		}
+		writeErr(w, code, err.Error())
 		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"cluster": c})
+}
+
+// makeCluster makes a cluster of db and its failover replicas. A refusal
+// comes with the status to answer it with.
+func (a *API) makeCluster(ctx context.Context, email string, db Database) (DatabaseCluster, int, error) {
+	if _, err := a.store.ClusterOf(ctx, db.ID); err == nil {
+		return DatabaseCluster{}, http.StatusConflict, errors.New("this database is in a cluster already")
 	}
 	cand := a.clusterCandidate(ctx, db)
 	if !cand.Eligible {
-		writeErr(w, http.StatusConflict, cand.Why)
-		return
+		return DatabaseCluster{}, http.StatusConflict, errors.New(cand.Why)
 	}
 	asset, err := a.store.AssetByID(ctx, db.AssetID)
 	if err != nil {
-		a.fail(w, "cluster", err)
-		return
+		return DatabaseCluster{}, http.StatusInternalServerError, err
 	}
 	// The primary's address as its replicas reach it.
 	addr := cand.Replicas[0].PrimaryAddress
@@ -101,8 +122,7 @@ func (a *API) postCluster(w http.ResponseWriter, r *http.Request, email string, 
 		addr = asset.Address
 	}
 	if _, err := netip.ParseAddr(addr); err != nil {
-		writeErr(w, http.StatusConflict, "Argus does not know "+db.Hostname+"'s IP address, which a former primary rejoins with")
-		return
+		return DatabaseCluster{}, http.StatusConflict, errors.New("Argus does not know " + db.Hostname + "'s IP address, which a former primary rejoins with")
 	}
 	taken := map[string]bool{}
 	for _, rep := range cand.Replicas {
@@ -112,25 +132,19 @@ func (a *API) postCluster(w http.ResponseWriter, r *http.Request, email string, 
 	for _, rep := range cand.Replicas {
 		rdb, err := a.store.Database(ctx, *rep.ReplicaDatabaseID)
 		if err != nil {
-			a.fail(w, "cluster", err)
-			return
+			return DatabaseCluster{}, http.StatusInternalServerError, err
 		}
 		members = append(members, ClusterMember{DatabaseID: rdb.ID, Name: rep.Name, Address: rep.ReplicaAddress, Role: "replica", db: rdb})
 	}
 	// Every member must answer, and be able to do each step.
 	var problems []string
 	for _, m := range members {
-		p, err := a.clusterStep(ctx, email, m.db, tunnel.GrantCluster{Op: tunnel.ClusterProbe})
-		switch {
-		case err != nil:
-			problems = append(problems, m.db.Hostname+": "+err.Error())
-		case clusterProblem(m, p) != "":
-			problems = append(problems, clusterProblem(m, p))
+		if why := a.memberProblem(ctx, email, m); why != "" {
+			problems = append(problems, why)
 		}
 	}
 	if len(problems) > 0 {
-		writeErr(w, http.StatusConflict, "not yet: "+strings.Join(problems, "; "))
-		return
+		return DatabaseCluster{}, http.StatusConflict, errors.New("not yet: " + strings.Join(problems, "; "))
 	}
 	var setup error
 	switch db.Engine {
@@ -140,13 +154,11 @@ func (a *API) postCluster(w http.ResponseWriter, r *http.Request, email string, 
 		setup = a.mssqlClusterSetup(ctx, email, members)
 	}
 	if setup != nil {
-		writeErr(w, http.StatusConflict, "not yet: "+setup.Error())
-		return
+		return DatabaseCluster{}, http.StatusConflict, errors.New("not yet: " + setup.Error())
 	}
 	id, err := a.store.createCluster(ctx, db.ID, email, members)
 	if err != nil {
-		a.fail(w, "cluster", err)
-		return
+		return DatabaseCluster{}, http.StatusInternalServerError, err
 	}
 	names := make([]string, 0, len(members)-1)
 	for _, m := range members[1:] {
@@ -155,8 +167,21 @@ func (a *API) postCluster(w http.ResponseWriter, r *http.Request, email string, 
 	a.auditDB(ctx, "db.cluster_created", "notice", email, db.Hostname,
 		fmt.Sprintf("Made %s on %s a cluster with its replicas on %s. Automatic failover is off until it is turned on.",
 			db.Name, db.Hostname, strings.Join(names, ", ")))
-	c, _ := a.store.Cluster(ctx, id)
-	writeJSON(w, http.StatusCreated, map[string]any{"cluster": c})
+	c, err := a.store.Cluster(ctx, id)
+	if err != nil {
+		return c, http.StatusInternalServerError, err
+	}
+	return c, http.StatusCreated, nil
+}
+
+// memberProblem probes m through its agent and says why it cannot be a
+// member, or "".
+func (a *API) memberProblem(ctx context.Context, email string, m ClusterMember) string {
+	p, err := a.clusterStep(ctx, email, m.db, tunnel.GrantCluster{Op: tunnel.ClusterProbe})
+	if err != nil {
+		return m.db.Hostname + ": " + err.Error()
+	}
+	return clusterProblem(m, p)
 }
 
 // PUT: settings.

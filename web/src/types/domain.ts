@@ -1686,6 +1686,32 @@ export interface DatabaseReplica {
   endpointInstance?: string
   /** Why it is not in the read endpoint, when it should be or is held out. */
   endpointNote?: string
+  /**
+   * What the node is for: a standby keeps up and takes reads and is never promoted; a failover node is
+   * a member of the database's cluster. Older control planes leave it out: a standby.
+   */
+  purpose?: ReplicaPurpose
+  /** How late a standby applies the primary's changes, in seconds, as read back from it; 0 as they come. */
+  applyDelayS?: number
+  /** Replay paused from Argus (or found paused), and by whom. */
+  pausedAt?: ISOTime
+  pausedBy?: string
+}
+
+export type ReplicaPurpose = 'standby' | 'failover'
+
+/** Where a standby is in applying the primary's changes, as the standby itself says. */
+export interface StandbyReplay {
+  replica: DatabaseReplica
+  replay: {
+    inRecovery: boolean
+    paused: boolean
+    applyDelayS: number
+    /** When the last change it applied was made on the primary: what it shows is the primary as of then. */
+    replayedAt?: ISOTime
+    receivedLsn?: string
+    replayedLsn?: string
+  }
 }
 
 /** A database's read endpoint: a load balancer target group Argus keeps to the replicas that are not behind. */

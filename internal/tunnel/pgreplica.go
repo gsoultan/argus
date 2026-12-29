@@ -30,7 +30,16 @@ type PGReplica struct {
 	Verifier string `json:"verifier,omitempty"`
 	// By names who asked, for the comment on the role.
 	By string `json:"by,omitempty"`
+	// ApplyDelayS is how late a standby applies the primary's changes, in
+	// seconds, for replica-delay on the replica itself; 0 applies them as
+	// they come.
+	ApplyDelayS int `json:"applyDelayS,omitempty"`
 }
+
+// MaxApplyDelayS is the longest delay Argus sets on a standby: a week. The
+// standby keeps every change of the delay on its own disk until it applies
+// it.
+const MaxApplyDelayS = 7 * 24 * 3600
 
 var replicaName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
@@ -97,6 +106,42 @@ const (
 	ReplicaStatus = "status"
 )
 
+// Replica operations on the replica itself, for a replica-primary job sent
+// to the replica's server: a delayed standby is one that applies the
+// primary's changes late (recovery_min_apply_delay), so a table dropped or
+// rows updated by mistake can still be read on it. Each refuses a server
+// that is not in recovery.
+const (
+	// ReplicaDelay sets how late the standby applies changes: ALTER SYSTEM
+	// and a reload, never a restart.
+	ReplicaDelay = "delay"
+	// ReplicaPause stops applying changes (pg_wal_replay_pause), so what
+	// the standby shows stays as it is while someone reads from it; WAL
+	// still arrives and waits on its disk.
+	ReplicaPause = "pause"
+	// ReplicaResume applies changes again.
+	ReplicaResume = "resume"
+	// ReplicaReplay reads where the standby is. It edits nothing.
+	ReplicaReplay = "replay"
+)
+
+// PGReplicaReplay is where a standby is in applying the primary's changes,
+// as the standby itself says.
+type PGReplicaReplay struct {
+	InRecovery bool `json:"inRecovery"`
+	Paused     bool `json:"paused"`
+	// ApplyDelayS is the delay in force, in seconds.
+	ApplyDelayS int `json:"applyDelayS"`
+	// ReplayedAt is when the last change it applied was made on the
+	// primary, RFC 3339 in UTC; empty before it has applied any since it
+	// started. What it shows is the primary as it was then.
+	ReplayedAt string `json:"replayedAt,omitempty"`
+	// ReceivedLSN and ReplayedLSN: how far it has received WAL, and how far
+	// it has applied it.
+	ReceivedLSN string `json:"receivedLsn,omitempty"`
+	ReplayedLSN string `json:"replayedLsn,omitempty"`
+}
+
 // ReplicaStageVerifier is the progress stage in which a clone job hands the
 // control plane the verifier of the replication password it made, as the
 // progress detail. The password itself stays on the replica: the control
@@ -144,7 +189,11 @@ func (r *GrantReplica) Validate(job string) error {
 		return nil
 	}
 	switch r.Op {
-	case ReplicaCheck, ReplicaDrop, ReplicaStatus:
+	case ReplicaCheck, ReplicaDrop, ReplicaStatus, ReplicaPause, ReplicaResume, ReplicaReplay:
+	case ReplicaDelay:
+		if r.ApplyDelayS < 0 || r.ApplyDelayS > MaxApplyDelayS {
+			return errors.New("a standby's delay is between none and a week")
+		}
 	case ReplicaPrepare:
 		if r.Verifier == "" {
 			return errors.New("the grant carries no verifier for the replication role")

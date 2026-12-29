@@ -30,7 +30,7 @@ import type { MyServer,
   ServerAccount,
   TemporaryPasswordOutcome,
   User,
-  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
+  BackupCatalog, BackupDestination, BackupSelection, DatabaseObjects, BackupFormat, BackupKind, BackupSchedule, BackupTest, BackupsView, CheckResult, DatabaseBackup, DatabaseReplica, ReplicaPurpose, DatabaseRestore, ReadEndpoint, ReadEndpointAsk, ReadEndpointView, TestCheck,
   Database, DBAccess, DBAssignment, DBEngine, DBLabel, DBLevel, DBPolicy, DBPoolerSetup,
   StatementAsk, StatementItem, ChangeApproval,
 } from '~/types/domain'
@@ -2180,6 +2180,7 @@ export async function databaseReplicas(id: string): Promise<DatabaseReplica[]> {
 /** Asks for a streaming replica of the database's server on another server; it waits for an approver. */
 export async function askReplica(id: string, input: {
   assetId: string; name: string; replicaAddress?: string; primaryAddress?: string; reason: string
+  purpose: ReplicaPurpose; applyDelayS?: number
 }): Promise<DatabaseReplica> {
   return post<DatabaseReplica>(`${dbPath(id)}/replicas`, input)
 }

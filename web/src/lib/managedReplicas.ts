@@ -122,3 +122,51 @@ export function endpointStatus(
   if (r.endpointNote) return { words: `Not in ${endpoint.targetName}: ${r.endpointNote}`, color: 'rose' }
   return { words: `Not in ${endpoint.targetName} yet`, color: 'dimmed' }
 }
+
+/*
+ * What a node is for (db_replica_purpose.go). A standby keeps up and takes reads, and may apply the
+ * primary's changes late so a mistake there can still be read on it; a failover node is in the cluster.
+ */
+
+/** The delays offered for a standby, in seconds; 0 applies changes as they come. */
+export const DELAY_CHOICES: { value: number; label: string }[] = [
+  { value: 0, label: 'No delay' },
+  { value: 15 * 60, label: '15 minutes' },
+  { value: 30 * 60, label: '30 minutes' },
+  { value: 3600, label: '1 hour' },
+  { value: 4 * 3600, label: '4 hours' },
+  { value: 12 * 3600, label: '12 hours' },
+  { value: 24 * 3600, label: '24 hours' },
+]
+
+/** A delay in seconds in words: "30 min", "1 h", "90 s". */
+export function delayWords(s: number): string {
+  if (s >= 3600 && s % 3600 === 0) return `${s / 3600} h`
+  if (s >= 60 && s % 60 === 0) return `${s / 60} min`
+  return `${s} s`
+}
+
+/** What a node is for, as a short label: "Failover", "Standby", "Standby · 1 h late". */
+export function purposeLabel(r: Pick<DatabaseReplica, 'purpose' | 'applyDelayS'>): string {
+  if (r.purpose === 'failover') return 'Failover'
+  return r.applyDelayS ? `Standby · ${delayWords(r.applyDelayS)} late` : 'Standby'
+}
+
+/** Whether a finished node can be used to get back what a mistake on the primary changed. */
+export function canRecover(r: Pick<DatabaseReplica, 'state' | 'purpose' | 'applyDelayS' | 'pausedAt'>): boolean {
+  return r.state === 'done' && r.purpose !== 'failover' && (Boolean(r.applyDelayS) || Boolean(r.pausedAt))
+}
+
+/**
+ * How a finished replica is doing, counting a standby's delay and pause: a standby an hour late on
+ * purpose is not "behind", and a paused one is expected to fall further back.
+ */
+export function standbyHealth(r: Pick<DatabaseReplica, 'state' | 'streaming' | 'lagS' | 'watchedAt' | 'applyDelayS' | 'pausedAt'>): { words: string; color: string } | null {
+  const h = replicaHealth(r)
+  if (!h || !r.streaming || r.lagS === undefined || r.lagS < 0) return h
+  if (r.pausedAt) return { words: `Replay paused, ${lagWords(r.lagS)} behind`, color: 'amber' }
+  const delay = r.applyDelayS ?? 0
+  if (!delay) return h
+  if (r.lagS <= delay + 60) return { words: `Streaming, ${lagWords(r.lagS)} behind on purpose`, color: 'teal' }
+  return { words: `Streaming, ${lagWords(r.lagS - delay)} behind beyond its delay`, color: 'amber' }
+}

@@ -83,6 +83,14 @@ type DatabaseReplica struct {
 	// (db_read_endpoint.go).
 	EndpointInstance string `json:"endpointInstance"`
 	EndpointNote     string `json:"endpointNote"`
+	// Purpose is what the node is for: "standby" or "failover"; see
+	// db_replica_purpose.go. ApplyDelayS is how late a standby applies
+	// changes, as last set and read back from it.
+	Purpose     string `json:"purpose"`
+	ApplyDelayS int    `json:"applyDelayS"`
+	// PausedAt and PausedBy: replay paused from Argus, and by whom.
+	PausedAt *time.Time `json:"pausedAt,omitempty"`
+	PausedBy string     `json:"pausedBy,omitempty"`
 }
 
 // ErrReplicaNotFound is a replica that does not exist.
@@ -92,7 +100,7 @@ const replicaCols = `r.id::text, r.database_id::text, d.dbname, pa.hostname, r.a
 	r.replica_address, r.primary_address, r.requested_by, r.reason, r.request_id::text, r.state, r.stage, r.detail,
 	r.error, r.replica_database_id::text, r.created_at, r.started_at, r.finished_at,
 	r.streaming, r.lag_s, r.lag_bytes, r.retained_bytes, r.watched_at, r.watch_error, r.behind_since, r.behind_alerted,
-	r.endpoint_instance, r.endpoint_note, r.rejoin`
+	r.endpoint_instance, r.endpoint_note, r.rejoin, r.purpose, r.apply_delay_s, r.paused_at, r.paused_by`
 
 const replicaFrom = ` FROM database_replicas r JOIN databases d ON d.id = r.database_id
 	JOIN assets pa ON pa.id = d.asset_id JOIN assets ra ON ra.id = r.asset_id `
@@ -103,7 +111,7 @@ func scanReplica(row rowScanner) (DatabaseReplica, error) {
 		&r.ReplicaAddress, &r.PrimaryAddress, &r.RequestedBy, &r.Reason, &r.RequestID, &r.State, &r.Stage, &r.Detail,
 		&r.Error, &r.ReplicaDatabaseID, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
 		&r.Streaming, &r.LagS, &r.LagBytes, &r.RetainedBytes, &r.WatchedAt, &r.WatchError, &r.BehindSince, &r.BehindAlerted,
-		&r.EndpointInstance, &r.EndpointNote, &r.Rejoin)
+		&r.EndpointInstance, &r.EndpointNote, &r.Rejoin, &r.Purpose, &r.ApplyDelayS, &r.PausedAt, &r.PausedBy)
 	return r, err
 }
 
@@ -111,9 +119,12 @@ func scanReplica(row rowScanner) (DatabaseReplica, error) {
 // ErrReplicaTaken.
 func (s *Store) CreateReplica(ctx context.Context, r DatabaseReplica) (DatabaseReplica, error) {
 	var id string
+	if r.Purpose == "" {
+		r.Purpose = PurposeStandby
+	}
 	err := s.db(ctx).QueryRow(ctx, `INSERT INTO database_replicas (database_id, asset_id, name, replica_address,
-		primary_address, requested_by, reason) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7) RETURNING id::text`,
-		r.DatabaseID, r.AssetID, r.Name, r.ReplicaAddress, r.PrimaryAddress, r.RequestedBy, r.Reason).Scan(&id)
+		primary_address, requested_by, reason, purpose, apply_delay_s) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
+		r.DatabaseID, r.AssetID, r.Name, r.ReplicaAddress, r.PrimaryAddress, r.RequestedBy, r.Reason, r.Purpose, r.ApplyDelayS).Scan(&id)
 	var pe *wire.Error
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return r, ErrReplicaTaken
@@ -219,6 +230,9 @@ func (a *API) postReplica(w http.ResponseWriter, r *http.Request, email string, 
 		ReplicaAddress string `json:"replicaAddress"`
 		PrimaryAddress string `json:"primaryAddress"`
 		Reason         string `json:"reason"`
+		// What the node is for; standby when left out, as before.
+		Purpose     string `json:"purpose"`
+		ApplyDelayS int    `json:"applyDelayS"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -237,6 +251,19 @@ func (a *API) postReplica(w http.ResponseWriter, r *http.Request, email string, 
 	if err := (tunnel.PGReplica{Name: in.Name}).Check(); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if in.Purpose == "" {
+		in.Purpose = PurposeStandby
+	}
+	if err := checkPurpose(in.Purpose, in.ApplyDelayS); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if in.Purpose == PurposeFailover {
+		if why := a.failoverRefusal(ctx, db); why != "" {
+			writeErr(w, http.StatusConflict, why)
+			return
+		}
 	}
 	target, err := a.store.AssetByID(ctx, in.AssetID)
 	if err != nil {
@@ -280,7 +307,8 @@ func (a *API) postReplica(w http.ResponseWriter, r *http.Request, email string, 
 		return
 	}
 	row, err := a.store.CreateReplica(ctx, DatabaseReplica{DatabaseID: db.ID, AssetID: target.ID, Name: in.Name,
-		ReplicaAddress: in.ReplicaAddress, PrimaryAddress: in.PrimaryAddress, RequestedBy: email, Reason: in.Reason})
+		ReplicaAddress: in.ReplicaAddress, PrimaryAddress: in.PrimaryAddress, RequestedBy: email, Reason: in.Reason,
+		Purpose: in.Purpose, ApplyDelayS: in.ApplyDelayS})
 	if errors.Is(err, ErrReplicaTaken) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
@@ -291,7 +319,8 @@ func (a *API) postReplica(w http.ResponseWriter, r *http.Request, email string, 
 	}
 	req, err := a.store.CreateRequest(ctx, AccessRequest{RequesterEmail: email,
 		AssetHostnames: []string{db.Hostname, target.Hostname}, Principal: replicaPrincipal,
-		Justification:   fmt.Sprintf("Copy %s's Postgres to %s as a streaming replica (%s): %s", db.Hostname, target.Hostname, in.Name, in.Reason),
+		Justification: fmt.Sprintf("Copy %s's Postgres to %s as %s (%s): %s", db.Hostname, target.Hostname,
+			purposeWords(in.Purpose, in.ApplyDelayS), in.Name, in.Reason),
 		DurationMinutes: replicaApprovalMin})
 	if err != nil {
 		_ = a.store.setReplica(ctx, row.ID, "failed", "approval", "", err.Error())
@@ -303,8 +332,8 @@ func (a *API) postReplica(w http.ResponseWriter, r *http.Request, email string, 
 		return
 	}
 	a.auditDB(ctx, "db.replica_requested", "notice", email, db.Hostname,
-		fmt.Sprintf("Asked for a streaming replica of %s's Postgres on %s (%s): %s. Waiting for an approver (request %s).",
-			db.Hostname, target.Hostname, in.Name, in.Reason, req.ID))
+		fmt.Sprintf("Asked for %s of %s's Postgres on %s (%s): %s. Waiting for an approver (request %s).",
+			purposeWords(in.Purpose, in.ApplyDelayS), db.Hostname, target.Hostname, in.Name, in.Reason, req.ID))
 	if _, ok := a.approveByPolicy(ctx, req, db.Label,
 		"Made a streaming replica of "+db.Hostname+"'s Postgres on "+target.Hostname); !ok {
 		a.alertRequestWaiting(ctx, req)
@@ -521,6 +550,12 @@ func (a *API) RunReplica(ctx context.Context, rep DatabaseReplica) {
 	detail := fmt.Sprintf("Postgres %d, streaming from %s; the server's own empty data directory is kept at %s", cloned.Version/10000,
 		rep.PrimaryHostname, cloned.Kept)
 	_ = a.store.setReplica(ctx, rep.ID, "done", "done", detail, "")
+	// 6. What it is for: a standby's delay, or a place in the cluster,
+	// which counts only nodes that are done.
+	if more := a.settlePurpose(ctx, rep, primary, added); more != "" {
+		detail += "; " + more
+		_ = a.store.setReplica(ctx, rep.ID, "done", "done", detail, "")
+	}
 	msg := fmt.Sprintf("%s's Postgres is now a streaming replica of %s's (%s), added to Argus as %s on %s.",
 		rep.Hostname, rep.PrimaryHostname, rep.Name, primary.Name, rep.Hostname)
 	if len(given) > 0 {

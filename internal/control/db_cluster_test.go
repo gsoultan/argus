@@ -31,6 +31,9 @@ type labServer struct {
 	errant     bool
 	// SQL Server: the availability group and its cluster type.
 	group, clusterType string
+	// A standby's delay, in seconds, and whether its replay is paused.
+	delayS int
+	paused bool
 }
 
 // clusterAgents plays the agents of a cluster's servers.
@@ -164,8 +167,30 @@ func (f *clusterAgents) serve(c net.Conn, host string, b tunnel.GrantBackup) {
 		result(tunnel.BackupResult{OK: true, Cluster: p})
 	case tunnel.BackupJobReplicaPrimary:
 		f.log(host + " " + b.Replica.Op)
-		if b.Replica.Op == tunnel.ReplicaCheck {
+		switch b.Replica.Op {
+		case tunnel.ReplicaCheck:
 			data, _ := json.Marshal(tunnel.PGReplicaCheck{VersionNum: 160004, WalLevel: "replica", HBAOK: false})
+			result(tunnel.BackupResult{OK: true, Replica: data})
+			return
+		case tunnel.ReplicaDelay, tunnel.ReplicaPause, tunnel.ReplicaResume, tunnel.ReplicaReplay:
+			// On the standby itself, as agent/pgstandby.go does it.
+			f.mu.Lock()
+			if !s.recovery {
+				f.mu.Unlock()
+				result(tunnel.BackupResult{Error: "this Postgres is not a standby (it is not in recovery)"})
+				return
+			}
+			switch b.Replica.Op {
+			case tunnel.ReplicaDelay:
+				s.delayS = b.Replica.ApplyDelayS
+			case tunnel.ReplicaPause:
+				s.paused = true
+			case tunnel.ReplicaResume:
+				s.paused = false
+			}
+			data, _ := json.Marshal(tunnel.PGReplicaReplay{InRecovery: true, Paused: s.paused, ApplyDelayS: s.delayS,
+				ReplayedAt: "2026-12-29T03:00:00Z"})
+			f.mu.Unlock()
 			result(tunnel.BackupResult{OK: true, Replica: data})
 			return
 		}
@@ -220,7 +245,7 @@ func TestDatabaseClusterFailoverRejoinSwitchover(t *testing.T) {
 	}
 	dba := "dba-" + primary.ID[:8] + "@example.com"
 	_ = s.SetDBAssignment(ctx, DBAssignment{DatabaseID: primary.ID, UserEmail: &dba, Level: tunnel.LevelOwner}, admin)
-	rep, err := s.CreateReplica(ctx, DatabaseReplica{DatabaseID: primary.ID, AssetID: ra.ID, Name: "r1", ReplicaAddress: "10.0.2.20",
+	rep, err := s.CreateReplica(ctx, DatabaseReplica{DatabaseID: primary.ID, AssetID: ra.ID, Name: "r1", ReplicaAddress: "10.0.2.20", Purpose: PurposeFailover,
 		PrimaryAddress: "10.0.2.10", RequestedBy: admin, Reason: "reads"})
 	if err != nil {
 		t.Fatal(err)

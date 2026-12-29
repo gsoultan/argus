@@ -739,8 +739,22 @@ Postgres's own local socket.
   which is never written to. Copy a database out of it with **Backups**, or
   inspect it on the server. Turning archiving on needs one restart of
   Postgres. Argus does not replace an `archive_command` a server already has.
-- **Cluster** (DBA, Linux servers) makes a primary and the streaming
-  replicas Argus made of it fail over to one another. Each member's agent and
+- **Standby & failover** (under Replication; DBA, Postgres on Linux servers)
+  adds a node: a copy of the whole server on another server Argus manages,
+  made with `pg_basebackup` once a second person approves. You say what the
+  node is for. A **standby** takes reads and is never promoted; it can apply
+  the primary's changes late (15 minutes to 24 hours,
+  `recovery_min_apply_delay`, set with a reload and read back from the
+  standby), so a table dropped or rows updated by mistake can still be read on
+  it. **Recover data** pauses its replay, shows the moment it holds, and
+  resumes it; a delayed or paused standby is kept out of the read endpoint, and
+  its lag rings the bell only past its delay. A **failover** node is never
+  delayed: it joins the database's cluster once it streams, or makes one with
+  the primary when there is none. A node's purpose and delay can be changed
+  later; a failover node switched to standby leaves the cluster, except the
+  last one.
+- **Cluster** (DBA, Linux servers) makes a primary and the failover nodes
+  Argus made of it fail over to one another. Each member's agent and
   the control plane vote on whether the primary is reachable, and a replica is
   promoted only with a majority and only once the old primary has stopped:
   either the agent confirms it fenced the server, or the primary's lease ran
