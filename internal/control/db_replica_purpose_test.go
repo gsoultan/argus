@@ -68,9 +68,19 @@ func TestReplicaPurposeStandbyDelayAndFailover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.State == "done" || r.State == "failed" {
-				if r.State != "done" {
-					t.Fatalf("not made: %+v", r)
+			if r.State == "failed" {
+				t.Fatalf("not made: %+v", r)
+			}
+			// done is set before the node's purpose is settled (a cluster
+			// counts only nodes that are done), so wait for the run's last
+			// word: the db.replica_done audit, written after it. Reading at
+			// done alone raced the cluster step on a slow CI runner.
+			var finished bool
+			_ = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM audit_events WHERE action = 'db.replica_done' AND target = $1)`,
+				r.Hostname).Scan(&finished)
+			if r.State == "done" && finished {
+				if r, err = s.Replica(ctx, rep.ID); err != nil {
+					t.Fatal(err)
 				}
 				return r
 			}
