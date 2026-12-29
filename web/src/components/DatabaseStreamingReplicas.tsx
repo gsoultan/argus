@@ -7,9 +7,9 @@ import { AloneOr } from '~/components/ApproveOwn'
 import { absTime, bytes, relTime } from '~/components/primitives'
 import { notifyError, notifyOk } from '~/lib/notify'
 import {
-  assetsQuery, databaseReplicasQuery, meQuery, readEndpointQuery, standbyReplayQuery, useAskReplica, useChangeReplica, usePauseStandby,
-  useRemoveReadEndpoint, useSetReadEndpoint,
+  assetsQuery, databaseReplicasQuery, meQuery, readEndpointQuery, useAskReplica, useRemoveReadEndpoint, useSetReadEndpoint,
 } from '~/lib/queries'
+import { standbyReplayQuery, useChangeReplica, usePauseStandby } from '~/lib/standbyQueries'
 import { clusterQuery, type ClusterView } from '~/lib/clusterApi'
 import {
   DELAY_CHOICES, REPLICA_STATE_COLOR, canRecover, delayWords, endpointStatus, isIP, purposeLabel, replicaNameFor, replicaRefusal, replicaStage,

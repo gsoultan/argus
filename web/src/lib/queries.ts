@@ -47,9 +47,6 @@ import {
   tryBackupChecks as liveTryBackupChecks,
   databaseReplicas as liveDatabaseReplicas,
   askReplica as liveAskReplica,
-  changeReplica as liveChangeReplica,
-  standbyReplay as liveStandbyReplay,
-  pauseStandby as livePauseStandby,
   readEndpoint as liveReadEndpoint,
   setReadEndpoint as liveSetReadEndpoint,
   removeReadEndpoint as liveRemoveReadEndpoint,
@@ -63,7 +60,7 @@ import {
   checkControlUpdate as liveCheckControlUpdate,
   removeRecording as removeRecordingLive,
 } from '~/lib/live'
-import type { AccessRequest, Asset, AssetInput, BackupsView, DatabaseReplica, ReplicaPurpose, DirectSsh, PersonOwnSetting, Session, TeamAccess, User } from '~/types/domain'
+import type { AccessRequest, Asset, AssetInput, BackupsView, DatabaseReplica, DirectSsh, PersonOwnSetting, Session, TeamAccess, User } from '~/types/domain'
 
 export const qk = {
   me: ['me'] as const,
@@ -970,35 +967,6 @@ export function useAskReplica() {
     },
   })
 }
-
-function useReplicaMutation<V extends { id: string }, R>(fn: (v: V) => Promise<R>) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: fn,
-    onSettled: (_d, _e, v) => {
-      void qc.invalidateQueries({ queryKey: ['database', v.id, 'replicas'] })
-      void qc.invalidateQueries({ queryKey: ['database', v.id, 'cluster'] })
-    },
-  })
-}
-
-/** What a node is for, or a standby's delay. */
-export const useChangeReplica = () =>
-  useReplicaMutation(({ id, replicaId, ...input }: { id: string; replicaId: string; purpose?: ReplicaPurpose; applyDelayS?: number }) =>
-    liveChangeReplica(id, replicaId, input))
-
-/** Pause or resume a standby's replay. */
-export const usePauseStandby = () =>
-  useReplicaMutation(({ id, replicaId, pause }: { id: string; replicaId: string; pause: boolean }) => livePauseStandby(id, replicaId, pause))
-
-/** Where a standby is, from the standby; every 10 s while it is shown. */
-export const standbyReplayQuery = (id: string, replicaId: string, enabled = true) =>
-  queryOptions({
-    queryKey: ['database', id, 'replicas', replicaId, 'replay'] as const,
-    queryFn: () => liveStandbyReplay(id, replicaId),
-    enabled: isConfigured() && enabled,
-    refetchInterval: 10_000,
-  })
 
 /** A database's read endpoint and the target groups it could be; it follows the replicas' 30 s rhythm. */
 export const readEndpointQuery = (id: string, enabled = true) =>

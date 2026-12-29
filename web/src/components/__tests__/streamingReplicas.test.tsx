@@ -33,6 +33,13 @@ vi.mock('~/lib/live', async (orig) => ({
   ...live,
 }))
 
+// The Standby & failover tab's own calls, kept out of live.ts.
+vi.mock('~/lib/standbyApi', () => ({
+  changeReplica: live.changeReplica,
+  standbyReplay: live.standbyReplay,
+  pauseStandby: live.pauseStandby,
+}))
+
 vi.mock('~/lib/api', async (orig) => {
   const m = await orig<typeof import('~/lib/api')>()
   return { ...m, api: { ...m.api, assets: live.assets, me: live.me } }
