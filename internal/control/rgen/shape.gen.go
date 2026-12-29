@@ -1091,6 +1091,10 @@ func _assertDatabaseReplicaShape(m m0.DatabaseReplica) {
 		m.EndpointInstance,
 		m.EndpointNote,
 		m.Rejoin,
+		m.Purpose,
+		m.ApplyDelayS,
+		m.PausedAt,
+		m.PausedBy,
 	}
 }
 

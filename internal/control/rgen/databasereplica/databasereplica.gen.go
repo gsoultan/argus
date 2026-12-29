@@ -50,9 +50,13 @@ type Row struct {
 	EndpointInstance  string
 	EndpointNote      string
 	Rejoin            bool
+	Purpose           string
+	ApplyDelayS       int32
+	PausedAt          runtime.Null[time.Time]
+	PausedBy          string
 }
 
-const nCols = 28
+const nCols = 32
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -70,10 +74,11 @@ type Query struct {
 	bools                    [4]bool
 	ns, nn, nr, ntm, nf, nbo uint8
 
-	anyRaw          [3][][16]byte
-	anyStr          [3][]string
-	anyI64          [3][]int64
-	nar, nas, nai64 uint8
+	anyRaw                 [3][][16]byte
+	anyStr                 [3][]string
+	anyI32                 [3][]int32
+	anyI64                 [3][]int64
+	nar, nas, nai32, nai64 uint8
 
 	// Order terms, appended to the stream after the predicate tree.
 	otoks [4]runtime.Tok
@@ -178,6 +183,14 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.strs[:], &q.ns, r.EndpointNote)
 	case 27:
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.Rejoin)
+	case 28:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.Purpose)
+	case 29:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.ApplyDelayS))
+	case 30:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.PausedAt.V)
+	case 31:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.PausedBy)
 	}
 	q.over = q.over || !ok
 }
@@ -318,6 +331,7 @@ type Pred struct {
 	bol    bool
 	anyRaw [][16]byte
 	anyStr []string
+	anyI32 []int32
 	anyI64 []int64
 }
 
@@ -363,6 +377,10 @@ var (
 	EndpointInstance  = TextCol{25}
 	EndpointNote      = TextCol{26}
 	Rejoin            = BoolCol{27}
+	Purpose           = TextCol{28}
+	ApplyDelayS       = Int32Col{29}
+	PausedAt          = NullTimeCol{30}
+	PausedBy          = TextCol{31}
 )
 
 // UUIDCol addresses a uuid column.
@@ -528,6 +546,29 @@ func (h NullInt64Col) NotIn(v ...int64) Pred {
 func (h NullInt64Col) IsNull() Pred    { return Pred{col: h.c, op: runtime.OpIsNull} }
 func (h NullInt64Col) IsNotNull() Pred { return Pred{col: h.c, op: runtime.OpIsNotNull} }
 
+// Int32Col addresses a int4 column.
+type Int32Col struct{ c uint8 }
+
+func (h Int32Col) Asc() Sort           { return ord(runtime.Asc, h.c) }
+func (h Int32Col) Desc() Sort          { return ord(runtime.Desc, h.c) }
+func (h Int32Col) AscNullsFirst() Sort { return ord(runtime.AscNullsFirst, h.c) }
+func (h Int32Col) DescNullsLast() Sort { return ord(runtime.DescNullsLast, h.c) }
+
+func (h Int32Col) Eq(v int32) Pred    { return Pred{col: h.c, op: runtime.OpEq, num: int64(v)} }
+func (h Int32Col) NotEq(v int32) Pred { return Pred{col: h.c, op: runtime.OpNotEq, num: int64(v)} }
+func (h Int32Col) Gt(v int32) Pred    { return Pred{col: h.c, op: runtime.OpGt, num: int64(v)} }
+func (h Int32Col) Gte(v int32) Pred   { return Pred{col: h.c, op: runtime.OpGte, num: int64(v)} }
+func (h Int32Col) Lt(v int32) Pred    { return Pred{col: h.c, op: runtime.OpLt, num: int64(v)} }
+func (h Int32Col) Lte(v int32) Pred   { return Pred{col: h.c, op: runtime.OpLte, num: int64(v)} }
+func (h Int32Col) In(v ...int32) Pred {
+	return Pred{col: h.c, op: runtime.OpIn, anyI32: runtime.List(v)}
+}
+
+// NotIn is `<> ALL($1)`: a NULL in v matches no row, as NOT IN does.
+func (h Int32Col) NotIn(v ...int32) Pred {
+	return Pred{col: h.c, op: runtime.OpNotIn, anyI32: runtime.List(v)}
+}
+
 // Where applies predicates, ANDed together.
 func (q Query) Where(ps ...Pred) Query {
 	for i := range ps {
@@ -648,24 +689,26 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 1, 2, 8, 13:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26:
+		case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26, 28, 31:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 19, 20:
 			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
+		case 29:
+			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		}
 	default:
 		switch p.col {
 		case 0, 1, 2, 8, 13:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26:
+		case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26, 28, 31:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 14, 15, 16, 21, 23:
+		case 14, 15, 16, 21, 23, 30:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 17, 24, 27:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
 		case 18:
 			ok = runtime.Stash(q.f64s[:], &q.nf, p.f64)
-		case 19, 20:
+		case 19, 20, 29:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
 		}
 	}
@@ -947,8 +990,52 @@ func (q Query) EndpointNoteHasSuffix(v string) Query    { return q.Where(Endpoin
 func (q Query) EndpointNoteContains(v string) Query     { return q.Where(EndpointNote.Contains(v)) }
 func (q Query) RejoinEq(v bool) Query                   { return q.Where(Rejoin.Eq(v)) }
 func (q Query) RejoinNotEq(v bool) Query                { return q.Where(Rejoin.NotEq(v)) }
+func (q Query) PurposeEq(v string) Query                { return q.Where(Purpose.Eq(v)) }
+func (q Query) PurposeNotEq(v string) Query             { return q.Where(Purpose.NotEq(v)) }
+func (q Query) PurposeGt(v string) Query                { return q.Where(Purpose.Gt(v)) }
+func (q Query) PurposeGte(v string) Query               { return q.Where(Purpose.Gte(v)) }
+func (q Query) PurposeLt(v string) Query                { return q.Where(Purpose.Lt(v)) }
+func (q Query) PurposeLte(v string) Query               { return q.Where(Purpose.Lte(v)) }
+func (q Query) PurposeEqLower(v string) Query           { return q.Where(Purpose.EqLower(v)) }
+func (q Query) PurposeLike(v string) Query              { return q.Where(Purpose.Like(v)) }
+func (q Query) PurposeILike(v string) Query             { return q.Where(Purpose.ILike(v)) }
+func (q Query) PurposeIn(v ...string) Query             { return q.Where(Purpose.In(v...)) }
+func (q Query) PurposeNotIn(v ...string) Query          { return q.Where(Purpose.NotIn(v...)) }
+func (q Query) PurposeHasPrefix(v string) Query         { return q.Where(Purpose.HasPrefix(v)) }
+func (q Query) PurposeHasSuffix(v string) Query         { return q.Where(Purpose.HasSuffix(v)) }
+func (q Query) PurposeContains(v string) Query          { return q.Where(Purpose.Contains(v)) }
+func (q Query) ApplyDelaySEq(v int32) Query             { return q.Where(ApplyDelayS.Eq(v)) }
+func (q Query) ApplyDelaySNotEq(v int32) Query          { return q.Where(ApplyDelayS.NotEq(v)) }
+func (q Query) ApplyDelaySGt(v int32) Query             { return q.Where(ApplyDelayS.Gt(v)) }
+func (q Query) ApplyDelaySGte(v int32) Query            { return q.Where(ApplyDelayS.Gte(v)) }
+func (q Query) ApplyDelaySLt(v int32) Query             { return q.Where(ApplyDelayS.Lt(v)) }
+func (q Query) ApplyDelaySLte(v int32) Query            { return q.Where(ApplyDelayS.Lte(v)) }
+func (q Query) ApplyDelaySIn(v ...int32) Query          { return q.Where(ApplyDelayS.In(v...)) }
+func (q Query) ApplyDelaySNotIn(v ...int32) Query       { return q.Where(ApplyDelayS.NotIn(v...)) }
+func (q Query) PausedAtEq(v time.Time) Query            { return q.Where(PausedAt.Eq(v)) }
+func (q Query) PausedAtNotEq(v time.Time) Query         { return q.Where(PausedAt.NotEq(v)) }
+func (q Query) PausedAtGt(v time.Time) Query            { return q.Where(PausedAt.Gt(v)) }
+func (q Query) PausedAtGte(v time.Time) Query           { return q.Where(PausedAt.Gte(v)) }
+func (q Query) PausedAtLt(v time.Time) Query            { return q.Where(PausedAt.Lt(v)) }
+func (q Query) PausedAtLte(v time.Time) Query           { return q.Where(PausedAt.Lte(v)) }
+func (q Query) PausedAtIsNull() Query                   { return q.Where(PausedAt.IsNull()) }
+func (q Query) PausedAtIsNotNull() Query                { return q.Where(PausedAt.IsNotNull()) }
+func (q Query) PausedByEq(v string) Query               { return q.Where(PausedBy.Eq(v)) }
+func (q Query) PausedByNotEq(v string) Query            { return q.Where(PausedBy.NotEq(v)) }
+func (q Query) PausedByGt(v string) Query               { return q.Where(PausedBy.Gt(v)) }
+func (q Query) PausedByGte(v string) Query              { return q.Where(PausedBy.Gte(v)) }
+func (q Query) PausedByLt(v string) Query               { return q.Where(PausedBy.Lt(v)) }
+func (q Query) PausedByLte(v string) Query              { return q.Where(PausedBy.Lte(v)) }
+func (q Query) PausedByEqLower(v string) Query          { return q.Where(PausedBy.EqLower(v)) }
+func (q Query) PausedByLike(v string) Query             { return q.Where(PausedBy.Like(v)) }
+func (q Query) PausedByILike(v string) Query            { return q.Where(PausedBy.ILike(v)) }
+func (q Query) PausedByIn(v ...string) Query            { return q.Where(PausedBy.In(v...)) }
+func (q Query) PausedByNotIn(v ...string) Query         { return q.Where(PausedBy.NotIn(v...)) }
+func (q Query) PausedByHasPrefix(v string) Query        { return q.Where(PausedBy.HasPrefix(v)) }
+func (q Query) PausedByHasSuffix(v string) Query        { return q.Where(PausedBy.HasSuffix(v)) }
+func (q Query) PausedByContains(v string) Query         { return q.Where(PausedBy.Contains(v)) }
 
-const selectPrefix = `SELECT "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin" FROM "database_replicas"`
+const selectPrefix = `SELECT "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin", "purpose", "apply_delay_s", "paused_at", "paused_by" FROM "database_replicas"`
 const countPrefix = `SELECT count(*) FROM "database_replicas"`
 const existsPrefix = `SELECT 1 FROM "database_replicas"`
 const existsSuffix = ` LIMIT 1`
@@ -1011,6 +1098,10 @@ var orderTable = [nCols][4]string{
 	{"\"endpoint_instance\"", "\"endpoint_instance\" DESC", "\"endpoint_instance\" ASC NULLS FIRST", "\"endpoint_instance\" DESC NULLS LAST"},
 	{"\"endpoint_note\"", "\"endpoint_note\" DESC", "\"endpoint_note\" ASC NULLS FIRST", "\"endpoint_note\" DESC NULLS LAST"},
 	{"\"rejoin\"", "\"rejoin\" DESC", "\"rejoin\" ASC NULLS FIRST", "\"rejoin\" DESC NULLS LAST"},
+	{"\"purpose\"", "\"purpose\" DESC", "\"purpose\" ASC NULLS FIRST", "\"purpose\" DESC NULLS LAST"},
+	{"\"apply_delay_s\"", "\"apply_delay_s\" DESC", "\"apply_delay_s\" ASC NULLS FIRST", "\"apply_delay_s\" DESC NULLS LAST"},
+	{"\"paused_at\"", "\"paused_at\" DESC", "\"paused_at\" ASC NULLS FIRST", "\"paused_at\" DESC NULLS LAST"},
+	{"\"paused_by\"", "\"paused_by\" DESC", "\"paused_by\" ASC NULLS FIRST", "\"paused_by\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1044,6 +1135,10 @@ var identTable = [nCols]string{
 	"\"endpoint_instance\"",
 	"\"endpoint_note\"",
 	"\"rejoin\"",
+	"\"purpose\"",
+	"\"apply_delay_s\"",
+	"\"paused_at\"",
+	"\"paused_by\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1066,7 +1161,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [28][34]runtime.Frag{
+var fragTable = [32][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1387,6 +1482,58 @@ var fragTable = [28][34]runtime.Frag{
 		runtime.OpEq:    {A: "\"rejoin\" = $"},
 		runtime.OpNotEq: {A: "\"rejoin\" <> $"},
 	},
+	{ // purpose
+		runtime.OpEq:            {A: "\"purpose\" = $"},
+		runtime.OpNotEq:         {A: "\"purpose\" <> $"},
+		runtime.OpGt:            {A: "\"purpose\" > $"},
+		runtime.OpGte:           {A: "\"purpose\" >= $"},
+		runtime.OpLt:            {A: "\"purpose\" < $"},
+		runtime.OpLte:           {A: "\"purpose\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"purpose\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"purpose\" LIKE $"},
+		runtime.OpILike:         {A: "\"purpose\" ILIKE $"},
+		runtime.OpIn:            {A: "\"purpose\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"purpose\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"purpose\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"purpose\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"purpose\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
+	{ // apply_delay_s
+		runtime.OpEq:    {A: "\"apply_delay_s\" = $"},
+		runtime.OpNotEq: {A: "\"apply_delay_s\" <> $"},
+		runtime.OpGt:    {A: "\"apply_delay_s\" > $"},
+		runtime.OpGte:   {A: "\"apply_delay_s\" >= $"},
+		runtime.OpLt:    {A: "\"apply_delay_s\" < $"},
+		runtime.OpLte:   {A: "\"apply_delay_s\" <= $"},
+		runtime.OpIn:    {A: "\"apply_delay_s\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"apply_delay_s\" <> ALL($", B: ")"},
+	},
+	{ // paused_at
+		runtime.OpEq:        {A: "\"paused_at\" = $"},
+		runtime.OpNotEq:     {A: "\"paused_at\" <> $"},
+		runtime.OpGt:        {A: "\"paused_at\" > $"},
+		runtime.OpGte:       {A: "\"paused_at\" >= $"},
+		runtime.OpLt:        {A: "\"paused_at\" < $"},
+		runtime.OpLte:       {A: "\"paused_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"paused_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"paused_at\" IS NOT NULL"},
+	},
+	{ // paused_by
+		runtime.OpEq:            {A: "\"paused_by\" = $"},
+		runtime.OpNotEq:         {A: "\"paused_by\" <> $"},
+		runtime.OpGt:            {A: "\"paused_by\" > $"},
+		runtime.OpGte:           {A: "\"paused_by\" >= $"},
+		runtime.OpLt:            {A: "\"paused_by\" < $"},
+		runtime.OpLte:           {A: "\"paused_by\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"paused_by\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"paused_by\" LIKE $"},
+		runtime.OpILike:         {A: "\"paused_by\" ILIKE $"},
+		runtime.OpIn:            {A: "\"paused_by\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"paused_by\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"paused_by\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"paused_by\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"paused_by\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1468,7 +1615,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\" FROM \"database_replicas\""
+	distinctTail = ") \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\", \"purpose\", \"apply_delay_s\", \"paused_at\", \"paused_by\" FROM \"database_replicas\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1701,6 +1848,16 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("rejoin", "bool", 1, rv[27])
 	}
 	r.Rejoin = runtime.Bool(rv[27])
+	r.Purpose = sl.Str(rv[28])
+	if len(rv[29]) != 4 {
+		return runtime.ShapeErr("apply_delay_s", "int4", 4, rv[29])
+	}
+	r.ApplyDelayS = runtime.Int4(rv[29])
+	if b := rv[30]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("paused_at", "timestamptz", 8, b)
+	}
+	r.PausedAt = runtime.Nullable(rv[30], runtime.Timestamptz)
+	r.PausedBy = sl.Str(rv[31])
 	return nil
 }
 
@@ -1714,6 +1871,7 @@ type binder struct {
 	bools  [4]bool
 	anyRaw [3][][16]byte
 	anyStr [3][]string
+	anyI32 [3][]int32
 	anyI64 [3][]int64
 	limit  int64
 	offset int64
@@ -1734,6 +1892,7 @@ func putBinder(b *binder) {
 	clear(b.strs[:])
 	clear(b.anyRaw[:])
 	clear(b.anyStr[:])
+	clear(b.anyI32[:])
 	clear(b.anyI64[:])
 	binders.Put(b)
 }
@@ -1742,7 +1901,7 @@ func putBinder(b *binder) {
 // own copies. Count and Exists stop here: they have no LIMIT or OFFSET.
 func (q Query) bindPreds(b *binder) []any {
 	v := b.vals[:0]
-	var ns, nn, nr, ntm, nf, nbo, nar, nas, nai64 uint8
+	var ns, nn, nr, ntm, nf, nbo, nar, nas, nai32, nai64 uint8
 	for i := uint8(0); i < q.nt; i++ {
 		t := q.toks[i]
 		// A predicate's value or a keyset cursor's: both use the arenas.
@@ -1756,25 +1915,27 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0, 1, 2, 8, 13:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26:
+			case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26, 28, 31:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 19, 20:
 				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
+			case 29:
+				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
 			}
 			continue
 		}
 		switch t.Col() {
 		case 0, 1, 2, 8, 13:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26:
+		case 3, 4, 5, 6, 7, 9, 10, 11, 12, 22, 25, 26, 28, 31:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 14, 15, 16, 21, 23:
+		case 14, 15, 16, 21, 23, 30:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 17, 24, 27:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
 		case 18:
 			v = runtime.Bind(v, b.f64s[:], q.f64s[:], &nf)
-		case 19, 20:
+		case 19, 20, 29:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
 		}
 	}
@@ -1983,7 +2144,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_replicas" ("id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) RETURNING "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin"`
+const insertSQL = `INSERT INTO "database_replicas" ("id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin", "purpose", "apply_delay_s", "paused_at", "paused_by") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32) RETURNING "id", "database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin", "purpose", "apply_delay_s", "paused_at", "paused_by"`
 
 const updatePrefix = `UPDATE "database_replicas" SET `
 const deletePrefix = `DELETE FROM "database_replicas"`
@@ -2018,9 +2179,13 @@ const (
 	dEndpointInstance  uint64 = 1 << 24
 	dEndpointNote      uint64 = 1 << 25
 	dRejoin            uint64 = 1 << 26
+	dPurpose           uint64 = 1 << 27
+	dApplyDelayS       uint64 = 1 << 28
+	dPausedAt          uint64 = 1 << 29
+	dPausedBy          uint64 = 1 << 30
 )
 
-const nUpdatable = 27
+const nUpdatable = 31
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2051,6 +2216,10 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"endpoint_instance\" = $", B: ""},   // endpoint_instance
 	{A: "\"endpoint_note\" = $", B: ""},       // endpoint_note
 	{A: "\"rejoin\" = $", B: ""},              // rejoin
+	{A: "\"purpose\" = $", B: ""},             // purpose
+	{A: "\"apply_delay_s\" = $", B: ""},       // apply_delay_s
+	{A: "\"paused_at\" = $", B: ""},           // paused_at
+	{A: "\"paused_by\" = $", B: ""},           // paused_by
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2084,6 +2253,49 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                                        // endpoint_instance has no server-side form
 	{},                                                        // endpoint_note has no server-side form
 	{},                                                        // rejoin has no server-side form
+	{},                                                        // purpose has no server-side form
+	{A: "\"apply_delay_s\" = \"apply_delay_s\" + 1", B: ""}, // apply_delay_s = its own value plus one
+	{A: "\"paused_at\" = now()", B: ""},                     // paused_at = the database's clock
+	{},                                                      // paused_by has no server-side form
+}
+
+// addFrags adds a bound amount to a counter's own value. A column set
+// this way carries BOTH its dirty and its expr bit — a pair no setter
+// can otherwise produce, because each clears the other's — so the
+// statement key needs no third mask. A zero Frag means the column
+// cannot be added to.
+var addFrags = [nUpdatable]runtime.Frag{
+	{}, // database_id cannot be added to
+	{}, // asset_id cannot be added to
+	{}, // name cannot be added to
+	{}, // replica_address cannot be added to
+	{}, // primary_address cannot be added to
+	{}, // requested_by cannot be added to
+	{}, // reason cannot be added to
+	{}, // request_id cannot be added to
+	{}, // state cannot be added to
+	{}, // stage cannot be added to
+	{}, // detail cannot be added to
+	{}, // error cannot be added to
+	{}, // replica_database_id cannot be added to
+	{}, // created_at cannot be added to
+	{}, // started_at cannot be added to
+	{}, // finished_at cannot be added to
+	{}, // streaming cannot be added to
+	{}, // lag_s cannot be added to
+	{}, // lag_bytes cannot be added to
+	{}, // retained_bytes cannot be added to
+	{}, // watched_at cannot be added to
+	{}, // watch_error cannot be added to
+	{}, // behind_since cannot be added to
+	{}, // behind_alerted cannot be added to
+	{}, // endpoint_instance cannot be added to
+	{}, // endpoint_note cannot be added to
+	{}, // rejoin cannot be added to
+	{}, // purpose cannot be added to
+	{A: "\"apply_delay_s\" = \"apply_delay_s\" + $", B: ""}, // apply_delay_s = its own value plus an amount
+	{}, // paused_at cannot be added to
+	{}, // paused_by cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2123,9 +2335,13 @@ const (
 	iEndpointInstance  uint64 = 1 << 25
 	iEndpointNote      uint64 = 1 << 26
 	iRejoin            uint64 = 1 << 27
+	iPurpose           uint64 = 1 << 28
+	iApplyDelayS       uint64 = 1 << 29
+	iPausedAt          uint64 = 1 << 30
+	iPausedBy          uint64 = 1 << 31
 )
 
-const nInsertable = 28
+const nInsertable = 32
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2157,6 +2373,10 @@ var insCols = [nInsertable]string{
 	"\"endpoint_instance\"",
 	"\"endpoint_note\"",
 	"\"rejoin\"",
+	"\"purpose\"",
+	"\"apply_delay_s\"",
+	"\"paused_at\"",
+	"\"paused_by\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2165,7 +2385,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_replicas\""
-const insReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\""
+const insReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\", \"purpose\", \"apply_delay_s\", \"paused_at\", \"paused_by\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2184,7 +2404,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\""
+const updReturning = " RETURNING \"id\", \"database_id\", \"asset_id\", \"name\", \"replica_address\", \"primary_address\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"replica_database_id\", \"created_at\", \"started_at\", \"finished_at\", \"streaming\", \"lag_s\", \"lag_bytes\", \"retained_bytes\", \"watched_at\", \"watch_error\", \"behind_since\", \"behind_alerted\", \"endpoint_instance\", \"endpoint_note\", \"rejoin\", \"purpose\", \"apply_delay_s\", \"paused_at\", \"paused_by\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2513,6 +2733,61 @@ func (m *Mut) SetRejoin(v bool) {
 	m.expr &^= dRejoin
 }
 
+func (m *Mut) SetPurpose(v string) {
+	m.row.Purpose = v
+	m.dirty |= dPurpose
+	m.expr &^= dPurpose
+}
+
+func (m *Mut) SetApplyDelayS(v int32) {
+	m.row.ApplyDelayS = v
+	m.dirty |= dApplyDelayS
+	m.expr &^= dApplyDelayS
+}
+
+// IncApplyDelayS adds one to the column's own value, in the database.
+func (m *Mut) IncApplyDelayS() {
+	m.expr |= dApplyDelayS
+	m.dirty &^= dApplyDelayS
+}
+
+// AddApplyDelayS adds n to the column's OWN value, in the database, for
+// the same reason IncApplyDelayS does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddApplyDelayS(n int32) {
+	m.row.ApplyDelayS = n
+	m.dirty |= dApplyDelayS
+	m.expr |= dApplyDelayS
+}
+
+func (m *Mut) SetPausedAt(v time.Time) {
+	m.row.PausedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dPausedAt
+	m.expr &^= dPausedAt
+}
+
+// SetPausedAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetPausedAtNow() {
+	m.expr |= dPausedAt
+	m.dirty &^= dPausedAt
+}
+
+// SetPausedAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetPausedAtNull() {
+	m.row.PausedAt = runtime.Null[time.Time]{}
+	m.dirty |= dPausedAt
+	m.expr &^= dPausedAt
+}
+
+func (m *Mut) SetPausedBy(v string) {
+	m.row.PausedBy = v
+	m.dirty |= dPausedBy
+	m.expr &^= dPausedBy
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2525,6 +2800,10 @@ type Ins struct {
 	// — which is the right default: silently updating a row you meant to
 	// create is a data-loss bug that looks like success.
 	conflict uint8
+
+	// add marks the assigned columns an upsert ACCUMULATES into rather
+	// than overwrites. Part of the statement key, beside the mask.
+	add uint64
 }
 
 // Create stages a new row.
@@ -2596,6 +2875,14 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.EndpointNote)
 		case 27:
 			args = append(args, n.row.Rejoin)
+		case 28:
+			args = append(args, n.row.Purpose)
+		case 29:
+			args = append(args, n.row.ApplyDelayS)
+		case 30:
+			args = append(args, n.row.PausedAt.Arg())
+		case 31:
+			args = append(args, n.row.PausedBy)
 		}
 	}
 	return args
@@ -2804,13 +3091,54 @@ func (n *Ins) SetRejoin(v bool) {
 	n.set |= iRejoin
 }
 
+func (n *Ins) SetPurpose(v string) {
+	n.row.Purpose = v
+	n.set |= iPurpose
+}
+
+func (n *Ins) SetApplyDelayS(v int32) {
+	n.row.ApplyDelayS = v
+	n.set |= iApplyDelayS
+	n.add &^= iApplyDelayS
+}
+
+// AddApplyDelaySOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetApplyDelayS.
+func (n *Ins) AddApplyDelaySOnConflict(v int32) {
+	n.row.ApplyDelayS = v
+	n.set |= iApplyDelayS
+	n.add |= iApplyDelayS
+}
+
+func (n *Ins) SetPausedAt(v time.Time) {
+	n.row.PausedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iPausedAt
+}
+
+// SetPausedAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetPausedAtNull() {
+	n.row.PausedAt = runtime.Null[time.Time]{}
+	n.set |= iPausedAt
+}
+
+func (n *Ins) SetPausedBy(v string) {
+	n.row.PausedBy = v
+	n.set |= iPausedBy
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
 
 // upsertTail builds the ON CONFLICT clause for one encoded conflict and
 // insert mask. Only ASSIGNED columns are overwritten.
-func upsertTail(conflict uint8, mask uint64) string {
+//
+// add marks the assigned columns that ACCUMULATE instead: the row
+// that already exists keeps its value plus the one this insert
+// carried. See the Add…OnConflict setters.
+func upsertTail(conflict uint8, mask uint64, add uint64) string {
 	if conflict == conflictAny {
 		return " ON CONFLICT DO NOTHING"
 	}
@@ -2824,7 +3152,7 @@ func upsertTail(conflict uint8, mask uint64) string {
 		// SQL, and leaving the row alone is what the caller asked for.
 		return spec + " DO NOTHING"
 	}
-	return spec + " DO UPDATE SET " + joinAssign(set)
+	return spec + " DO UPDATE SET " + joinAssign(set, add)
 }
 
 // conflictSpecs is one inference specification per target; a partial
@@ -2836,7 +3164,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 27)
+	set := make([]string, 0, 31)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2849,13 +3177,13 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [2][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27},
-	{2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
+	{2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
 }
 
 var assignNames = [2][]string{
-	{"database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin"},
-	{"asset_id", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin"},
+	{"database_id", "asset_id", "name", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin", "purpose", "apply_delay_s", "paused_at", "paused_by"},
+	{"asset_id", "replica_address", "primary_address", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "replica_database_id", "created_at", "started_at", "finished_at", "streaming", "lag_s", "lag_bytes", "retained_bytes", "watched_at", "watch_error", "behind_since", "behind_alerted", "endpoint_instance", "endpoint_note", "rejoin", "purpose", "apply_delay_s", "paused_at", "paused_by"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2886,15 +3214,31 @@ func (n *Ins) DoNothing() *Ins {
 
 // joinAssign renders the DO UPDATE SET list for the columns the caller
 // assigned. The punctuation comes from the back end, never from here.
-func joinAssign(set []string) string {
+func joinAssign(set []string, add uint64) string {
 	out := ""
 	for i, c := range set {
 		if i > 0 {
 			out += ", "
 		}
+		if a, ok := assignAdded(c, add); ok {
+			out += a
+			continue
+		}
 		out += assignExcluded(c)
 	}
 	return out
+}
+
+// assignAdded is the accumulating assignment for column c, when the
+// caller asked for one: the existing row's value plus the rejected
+// row's, added by the database in the same statement, so two
+// concurrent upserts both land rather than one overwriting the other.
+func assignAdded(c string, add uint64) (string, bool) {
+	switch c {
+	case "apply_delay_s":
+		return "\"apply_delay_s\" = \"database_replicas\".\"apply_delay_s\" + EXCLUDED.\"apply_delay_s\"", add&iApplyDelayS != 0
+	}
+	return "", false
 }
 
 var assignFor = map[string]string{
@@ -2925,15 +3269,26 @@ var assignFor = map[string]string{
 	"endpoint_instance":   "\"endpoint_instance\" = EXCLUDED.\"endpoint_instance\"",
 	"endpoint_note":       "\"endpoint_note\" = EXCLUDED.\"endpoint_note\"",
 	"rejoin":              "\"rejoin\" = EXCLUDED.\"rejoin\"",
+	"purpose":             "\"purpose\" = EXCLUDED.\"purpose\"",
+	"apply_delay_s":       "\"apply_delay_s\" = EXCLUDED.\"apply_delay_s\"",
+	"paused_at":           "\"paused_at\" = EXCLUDED.\"paused_at\"",
+	"paused_by":           "\"paused_by\" = EXCLUDED.\"paused_by\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
 
-func stmtForInsert(mask uint64, conflict uint8) *runtime.Stmt {
+func stmtForInsert(mask uint64, conflict uint8, add uint64) *runtime.Stmt {
 	// The conflict clause is part of the statement, so it must be part of
 	// the key. Packing it above the column bits keeps one cache for both.
 	key := mask | uint64(conflict)<<nInsertable
-	if st := insCache.Get(runtime.MaskKey{Dirty: key}); st != nil {
+	// Accumulating only means something in a DO UPDATE (an even code
+	// from 2): anywhere else it is an ordinary insert of the value, and
+	// keying it apart would compile the same statement twice.
+	if conflict < 2 || conflict%2 == 1 {
+		add = 0
+	}
+	add &= mask
+	if st := insCache.Get(runtime.MaskKey{Dirty: key, Expr: add}); st != nil {
 		return st
 	}
 	cols := make([]string, 0, nInsertable)
@@ -2944,9 +3299,9 @@ func stmtForInsert(mask uint64, conflict uint8) *runtime.Stmt {
 	}
 	suffix := insReturning
 	if conflict > 0 {
-		suffix = upsertTail(conflict, mask) + insReturning
+		suffix = upsertTail(conflict, mask, add) + insReturning
 	}
-	return insCache.Put(runtime.MaskKey{Dirty: key}, runtime.SpliceInsertWith(insPrefix, insParts, cols, insPlaceholder, suffix))
+	return insCache.Put(runtime.MaskKey{Dirty: key, Expr: add}, runtime.SpliceInsertWith(insPrefix, insParts, cols, insPlaceholder, suffix))
 }
 
 // Insert writes the assigned columns and reads every column back, so
@@ -2967,7 +3322,7 @@ func (n *Ins) insert(ctx context.Context, ex runtime.Executor) (Row, error) {
 	if n.set == 0 {
 		return Row{}, runtime.ErrNothingAssigned
 	}
-	st := stmtForInsert(n.set, n.conflict)
+	st := stmtForInsert(n.set, n.conflict, n.add)
 	if st.Err != nil {
 		// A malformed token stream is a codegen bug: never run it.
 		return Row{}, st.Err
@@ -3005,7 +3360,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0xfffffff}
+		n := Ins{row: *r, set: 0xffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3018,7 +3373,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 28)
+	args := make([]any, 0, 32)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.AssetID)
@@ -3047,6 +3402,10 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.EndpointInstance)
 	args = append(args, r.EndpointNote)
 	args = append(args, r.Rejoin)
+	args = append(args, r.Purpose)
+	args = append(args, r.ApplyDelayS)
+	args = append(args, r.PausedAt.Arg())
+	args = append(args, r.PausedBy)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3101,13 +3460,17 @@ var copyCols = []string{
 	"endpoint_instance",
 	"endpoint_note",
 	"rejoin",
+	"purpose",
+	"apply_delay_s",
+	"paused_at",
+	"paused_by",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [28]any
+	buf  [32]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3147,6 +3510,10 @@ func (s *rowSource) Values() []any {
 	s.buf[25] = &r.EndpointInstance
 	s.buf[26] = &r.EndpointNote
 	s.buf[27] = &r.Rejoin
+	s.buf[28] = &r.Purpose
+	s.buf[29] = &r.ApplyDelayS
+	s.buf[30] = r.PausedAt.Ptr()
+	s.buf[31] = &r.PausedBy
 	return s.buf[:]
 }
 
@@ -3166,8 +3533,8 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 // column, so a batch shares one statement, and reports a count, not rows.
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
-	st := stmtForInsertNoReturn(mask, 0)
-	args := make([]any, 0, 28)
+	st := stmtForInsertNoReturn(mask, 0, 0)
+	args := make([]any, 0, 32)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.AssetID)
@@ -3196,6 +3563,10 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.EndpointInstance)
 	args = append(args, r.EndpointNote)
 	args = append(args, r.Rejoin)
+	args = append(args, r.Purpose)
+	args = append(args, r.ApplyDelayS)
+	args = append(args, r.PausedAt.Arg())
+	args = append(args, r.PausedBy)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3206,7 +3577,7 @@ func (n *Ins) Op() (runtime.BatchOp, error) {
 	if n.set == 0 {
 		return runtime.BatchOp{}, runtime.ErrNothingAssigned
 	}
-	st := stmtForInsertNoReturn(n.set, n.conflict)
+	st := stmtForInsertNoReturn(n.set, n.conflict, n.add)
 	if st.Err != nil {
 		return runtime.BatchOp{}, st.Err
 	}
@@ -3218,9 +3589,18 @@ func (n *Ins) Op() (runtime.BatchOp, error) {
 // stmtForInsertNoReturn is stmtForInsert without RETURNING, for the
 // batch path. Its own cache: the two differ by a suffix, and sharing
 // one would hand a batch the statement that asks for rows back.
-func stmtForInsertNoReturn(mask uint64, conflict uint8) *runtime.Stmt {
+func stmtForInsertNoReturn(mask uint64, conflict uint8, add uint64) *runtime.Stmt {
+	// The conflict clause is part of the statement, so it must be part of
+	// the key. Packing it above the column bits keeps one cache for both.
 	key := mask | uint64(conflict)<<nInsertable
-	if st := insOpCache.Get(runtime.MaskKey{Dirty: key}); st != nil {
+	// Accumulating only means something in a DO UPDATE (an even code
+	// from 2): anywhere else it is an ordinary insert of the value, and
+	// keying it apart would compile the same statement twice.
+	if conflict < 2 || conflict%2 == 1 {
+		add = 0
+	}
+	add &= mask
+	if st := insOpCache.Get(runtime.MaskKey{Dirty: key, Expr: add}); st != nil {
 		return st
 	}
 	cols := make([]string, 0, nInsertable)
@@ -3231,9 +3611,9 @@ func stmtForInsertNoReturn(mask uint64, conflict uint8) *runtime.Stmt {
 	}
 	suffix := ""
 	if conflict > 0 {
-		suffix = upsertTail(conflict, mask)
+		suffix = upsertTail(conflict, mask, add)
 	}
-	return insOpCache.Put(runtime.MaskKey{Dirty: key}, runtime.SpliceInsertWith(insPrefix, insParts, cols, insPlaceholder, suffix))
+	return insOpCache.Put(runtime.MaskKey{Dirty: key, Expr: add}, runtime.SpliceInsertWith(insPrefix, insParts, cols, insPlaceholder, suffix))
 }
 
 // UpdateOp is this Mut's update as a queueable statement. Check the count the
@@ -3276,6 +3656,8 @@ func stmtForKey(k runtime.MaskKey, ret bool) *runtime.Stmt {
 		// An expression wins: a column set both ways cannot happen,
 		// because each setter clears the other's bit.
 		switch {
+		case k.Expr&k.Dirty&(1<<uint(i)) != 0:
+			set = append(set, addFrags[i])
 		case k.Expr&(1<<uint(i)) != 0:
 			set = append(set, exprFrags[i])
 		case k.Dirty&(1<<uint(i)) != 0:
@@ -3478,6 +3860,14 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.EndpointNote)
 		case 26:
 			args = append(args, m.row.Rejoin)
+		case 27:
+			args = append(args, m.row.Purpose)
+		case 28:
+			args = append(args, m.row.ApplyDelayS)
+		case 29:
+			args = append(args, m.row.PausedAt.Arg())
+		case 30:
+			args = append(args, m.row.PausedBy)
 		}
 	}
 	return args
@@ -3514,6 +3904,8 @@ func updHead(k runtime.MaskKey) *runtime.Stmt {
 	set := make([]runtime.Frag, 0, nUpdatable+1)
 	for i := 0; i < nUpdatable; i++ {
 		switch {
+		case k.Expr&k.Dirty&(1<<uint(i)) != 0:
+			set = append(set, addFrags[i])
 		case k.Expr&(1<<uint(i)) != 0:
 			set = append(set, exprFrags[i])
 		case k.Dirty&(1<<uint(i)) != 0:

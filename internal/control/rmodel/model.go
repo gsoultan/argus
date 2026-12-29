@@ -1473,6 +1473,12 @@ type DatabaseReplica struct {
 	EndpointNote     string
 	// A replica made of a former primary of a cluster (migration 121).
 	Rejoin bool
+	// What the node is for: standby or failover, a standby's apply delay,
+	// and who paused its replay (migration 146).
+	Purpose     string
+	ApplyDelayS int32
+	PausedAt    *time.Time
+	PausedBy    string
 }
 
 func (m *DatabaseReplica) Schema(t *storm.Table) {
@@ -1505,6 +1511,11 @@ func (m *DatabaseReplica) Schema(t *storm.Table) {
 	t.CheckNamed("database_replicas_state_check",
 		"state = ANY (ARRAY['pending'::text, 'denied'::text, 'cancelled'::text, 'running'::text, 'done'::text, 'failed'::text, 'promoted'::text])")
 	t.Col(&m.Rejoin).Default("false")
+	t.Col(&m.Purpose).Default("'standby'::text")
+	t.Col(&m.ApplyDelayS).Default("0")
+	t.Col(&m.PausedBy).Default("''::text")
+	t.CheckNamed("database_replicas_purpose_check",
+		"((purpose = ANY (ARRAY['standby'::text, 'failover'::text])) AND ((apply_delay_s >= 0) AND (apply_delay_s <= 604800)) AND ((purpose = 'standby'::text) OR (apply_delay_s = 0)))")
 	t.Index(&m.Asset).Named("database_replicas_asset_idx")
 	t.Index(&m.Request).Named("database_replicas_request_idx")
 }
