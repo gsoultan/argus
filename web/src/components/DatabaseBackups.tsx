@@ -1351,14 +1351,16 @@ export function BackupSettings({ db }: { db: Database }) {
   const [form, setForm] = useState<BackupSchedule | null>(null)
   const saved = data?.schedule
   const s = form ?? saved
-  useEffect(() => { if (saved && !form) setForm(saved) }, [saved, form])
   if (!s || !data) return <Loader size="sm" />
   const patch = (p: Partial<BackupSchedule>) => setForm({ ...s, ...p })
   const dirty = JSON.stringify(pick(s)) !== JSON.stringify(pick(saved!))
   const last = data.backups.find((b) => b.state === 'done')
   const save = async () => {
     try {
-      await set.mutateAsync({ id: db.id, ...pick(s) })
+      const input = pick(s)
+      // What the picker shows is what is saved, whether or not it was touched.
+      if (s.destination !== 'server') input.targetId = firstTarget(s.targetId, data)
+      await set.mutateAsync({ id: db.id, ...input })
       setForm(null)
       notifyOk('Saved', s.enabled
         ? `${describeSchedule(s)}, keeping the last ${s.keepLast}${s.testEvery !== 'off' ? `; ${describeTests(s)}` : ''}.`

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { BackupSettings, BackupsPanel } from '~/components/DatabaseBackups'
@@ -119,6 +119,42 @@ describe('backup destinations in the backup forms', () => {
     fireEvent.click(screen.getByText('Save'))
     await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
       expect.objectContaining({ destination: 'control', targetId: 't-r2' })))
+  })
+
+  // The picker shows the first destination when there is no control plane
+  // storage, but Save sent '' (the storage that is not there), and the control
+  // plane refused a schedule that looked complete.
+  it('saves the destination the picker shows when none was picked by hand', async () => {
+    live.databaseBackups.mockResolvedValue(view())
+    live.backupCatalog.mockResolvedValue(catalog)
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
+    renderWithProviders(<BackupSettings db={db} />)
+    fireEvent.click(await screen.findByLabelText('Off the server'))
+    expect(await screen.findByDisplayValue('Office NAS · SMB share')).toBeTruthy()
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
+      expect.objectContaining({ destination: 'control', targetId: 't-nas' })))
+  })
+
+  // After a save the form went back to the schedule from before it, with Save
+  // lit: pressing it again undid what was just saved.
+  it('keeps showing what was saved', async () => {
+    let now = schedule()
+    // Reading it again takes longer than the save's own answer, as over a network.
+    live.databaseBackups.mockResolvedValueOnce(view()).mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+      return view({ schedule: now })
+    })
+    live.backupCatalog.mockResolvedValue(catalog)
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => (now = { ...now, ...s }))
+    renderWithProviders(<BackupSettings db={db} />)
+    fireEvent.click(await screen.findByLabelText('Off the server'))
+    fireEvent.click(screen.getByText('Save'))
+    // Settled: saved, read again, and the button no longer loading.
+    await waitFor(() => expect(live.databaseBackups.mock.calls.length).toBeGreaterThan(1))
+    await act(() => new Promise((r) => setTimeout(r, 100)))
+    expect(screen.getByText('Save').closest('button')!.disabled).toBe(true)
+    expect((screen.getByLabelText('Off the server') as HTMLInputElement).checked).toBe(true)
   })
 })
 
