@@ -80,10 +80,14 @@ type PGBackupRequest struct {
 	// Schemas and Exclude make dump a selective one; Keep makes restore
 	// apply only those entries of the archive; Verbose makes toc print
 	// what each entry depends on (backup_selection.go).
-	Schemas []string              `json:"schemas,omitempty"`
-	Exclude []tunnel.BackupObject `json:"exclude,omitempty"`
-	Keep    []int                 `json:"keep,omitempty"`
-	Verbose bool                  `json:"verbose,omitempty"`
+	// All dumps every schema, leaving out only Exclude and the rows of
+	// ExcludeData.
+	Schemas     []string              `json:"schemas,omitempty"`
+	All         bool                  `json:"all,omitempty"`
+	Exclude     []tunnel.BackupObject `json:"exclude,omitempty"`
+	ExcludeData []tunnel.BackupObject `json:"excludeData,omitempty"`
+	Keep        []int                 `json:"keep,omitempty"`
+	Verbose     bool                  `json:"verbose,omitempty"`
 }
 
 // EncodePGBackupRequest and DecodePGBackupRequest carry it on the command line.
@@ -165,10 +169,13 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 		}
 		args := append([]string{"--format=custom", "--compress=" + dumpCompress(req.Method, req.Compression), "--verbose",
 			"--dbname=" + req.Database}, conn...)
-		if len(req.Exclude) > 0 && len(req.Schemas) == 0 {
+		if len(req.Exclude)+len(req.ExcludeData) > 0 && len(req.Schemas) == 0 && !req.All {
 			return errors.New("a selective dump names its schemas")
 		}
-		args = append(args, selectionArgs(req.Schemas, req.Exclude)...)
+		if req.All && len(req.Schemas) > 0 {
+			return errors.New("a dump of every schema names none")
+		}
+		args = append(args, selectionArgs(req.Schemas, req.Exclude, req.ExcludeData)...)
 		return runTool(ctx, bin, args, nil, stdout, stderr)
 	case "toc":
 		bin, err := pgTool("pg_restore")

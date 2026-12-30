@@ -20,6 +20,14 @@ of entries a restore applies (Keep): functions of a partly picked schema
 that were not picked, and nothing a picked object needs, are left out, and
 so is a foreign key to a table not in the backup. A restore of a selective
 backup goes into a new database only, with pg_restore --use-list.
+
+A selection can instead keep everything but some tables: ExcludeTables are
+left out with what only they need (their partitions, the sequences they
+own, the views built on them), and ExcludeData keeps a table's definition
+but none of its rows (pg_dump --exclude-table-data), for logs and caches.
+A foreign key that would point at a table left out, or at rows not in the
+backup, is left out and named. Picking and leaving out do not mix: a
+selection is one or the other.
 */
 
 // BackupJobObjects lists what a database holds, for the console's picker.
@@ -46,15 +54,30 @@ type BackupSelection struct {
 	Schemas   []string       `json:"schemas,omitempty"`
 	Tables    []BackupObject `json:"tables,omitempty"`
 	Functions []BackupObject `json:"functions,omitempty"`
+	// ExcludeTables and ExcludeData make it everything but these: tables
+	// left out, and tables kept without their rows.
+	ExcludeTables []BackupObject `json:"excludeTables,omitempty"`
+	ExcludeData   []BackupObject `json:"excludeData,omitempty"`
 }
 
-// Empty says it picks nothing, which is the whole database.
+// Empty says it picks nothing and leaves nothing out, which is the whole
+// database.
 func (s *BackupSelection) Empty() bool {
-	return s == nil || len(s.Schemas)+len(s.Tables)+len(s.Functions) == 0
+	return s == nil || s.picks()+s.excludes() == 0
 }
 
-// Whole says the schema is picked whole.
-func (s *BackupSelection) Whole(schema string) bool { return slices.Contains(s.Schemas, schema) }
+func (s *BackupSelection) picks() int { return len(s.Schemas) + len(s.Tables) + len(s.Functions) }
+
+func (s *BackupSelection) excludes() int { return len(s.ExcludeTables) + len(s.ExcludeData) }
+
+// Except says it is the whole database but what it leaves out.
+func (s *BackupSelection) Except() bool { return s != nil && s.picks() == 0 && s.excludes() > 0 }
+
+// Whole says the schema is picked whole; every schema is, in a selection
+// that only leaves things out.
+func (s *BackupSelection) Whole(schema string) bool {
+	return s.Except() || slices.Contains(s.Schemas, schema)
+}
 
 // Touched is every schema the selection reaches, whole or in part, sorted.
 func (s *BackupSelection) Touched() []string {
@@ -89,6 +112,18 @@ func (s *BackupSelection) Normal() *BackupSelection {
 		return slices.Compact(o)
 	}
 	out.Tables, out.Functions = part(s.Tables), part(s.Functions)
+	sorted := func(in []BackupObject) []BackupObject {
+		o := slices.Clone(in)
+		slices.SortFunc(o, func(a, b BackupObject) int { return strings.Compare(a.String(), b.String()) })
+		return slices.Compact(o)
+	}
+	out.ExcludeTables = sorted(s.ExcludeTables)
+	// A table left out has no rows to leave out.
+	for _, o := range sorted(s.ExcludeData) {
+		if !slices.Contains(out.ExcludeTables, o) {
+			out.ExcludeData = append(out.ExcludeData, o)
+		}
+	}
 	return out
 }
 
@@ -97,8 +132,22 @@ func (s *BackupSelection) Validate() error {
 	if s.Empty() {
 		return nil
 	}
-	if len(s.Schemas)+len(s.Tables)+len(s.Functions) > MaxSelected {
+	if s.picks() > 0 && s.excludes() > 0 {
+		return errors.New("pick what the backup holds or leave tables out of the whole database, not both")
+	}
+	if s.picks() > MaxSelected {
 		return fmt.Errorf("pick at most %d schemas, tables and functions; a whole schema counts as one", MaxSelected)
+	}
+	if s.excludes() > MaxSelected {
+		return fmt.Errorf("leave out at most %d tables", MaxSelected)
+	}
+	for _, o := range slices.Concat(s.ExcludeTables, s.ExcludeData) {
+		if err := pgName("schema", o.Schema, 63); err != nil {
+			return err
+		}
+		if err := pgName("table", o.Name, 63); err != nil {
+			return err
+		}
 	}
 	for _, n := range s.Schemas {
 		if err := pgName("schema", n, 63); err != nil {
@@ -149,6 +198,17 @@ func (s *BackupSelection) Describe() string {
 			parts = append(parts, fmt.Sprintf("%d %s", n, many))
 		}
 	}
+	if s.Except() {
+		if n := len(s.ExcludeTables); n > 0 {
+			parts = append(parts, fmt.Sprintf("everything but %d table%s", n, plural(n)))
+		} else {
+			parts = append(parts, "everything")
+		}
+		if n := len(s.ExcludeData); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d table%s without rows", n, plural(n)))
+		}
+		return strings.Join(parts, ", ")
+	}
 	count(len(s.Schemas), "schema", "schemas")
 	count(len(s.Tables), "table", "tables")
 	count(len(s.Functions), "function", "functions")
@@ -186,4 +246,11 @@ func (b *GrantBackup) validateSelection() error {
 		}
 	}
 	return nil
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }

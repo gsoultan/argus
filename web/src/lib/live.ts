@@ -2126,8 +2126,10 @@ export async function startBackup(id: string, input: {
   reason?: string; destination?: BackupDestination; kind?: BackupKind; format?: BackupFormat
   /** The backup destination; '' is the control plane's storage, left out the schedule's. */
   target?: string
-  /** Back up only this (a Postgres logical full); left out, the whole database. */
+  /** Back up only this, or everything but these tables' rows (a Postgres logical full); left out, the whole database. */
   selection?: BackupSelection | null
+  /** What the copy off the server is called, for this backup only; left out, the schedule's pattern; '' Argus's own naming. */
+  namePattern?: string
 }): Promise<DatabaseBackup> {
   return post<DatabaseBackup>(`${dbPath(id)}/backups`, input)
 }

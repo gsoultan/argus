@@ -569,13 +569,20 @@ Postgres's own local socket.
   placeholders such as `{db}_{type}_{YYYYMMDD}_{HHmmss}` (`{type}` is full,
   diff, incr, or part for a selective full; times by the control plane's
   clock); a name already used there is never overwritten, the backup's id
-  is added instead. Empty keeps Argus's own naming by backup id. A Postgres
+  is added instead. Empty keeps Argus's own naming by backup id. Back up now
+  starts with the schedule's pattern and can name that one backup by its
+  own, from the same placeholders and suggestions. A Postgres
   full can hold only some of the database: whole schemas, tables (with their
   data, indexes, constraints, triggers, partitions and the sequences they
   own) and functions, picked from what the agent lists. A function a picked
   table needs comes along; a foreign key to a table left out is dropped and
   the backup says so. Such a backup restores into a new database only, is
   not test-restored, and a schedule can take one when it runs fulls only.
+  A Postgres full can instead exclude tables: each excluded table stays in
+  the backup with its columns, indexes, keys and triggers but none of its
+  rows (a partitioned table's partitions too), for logs, sessions and
+  caches; a foreign key pointing at one is dropped and named. The same rules
+  apply: a new database only, fulls only, no test restores.
   Every engine's backups can be proven, three ways. **Verify** (Owner and
   above, a button on each backup) hashes every copy, on the server and in
   the destination, against the SHA-256 recorded when it was taken, then

@@ -432,9 +432,13 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		// Target is the backup destination the copy off the server goes
 		// to; nil is the schedule's, "" the control plane's storage.
 		Target *string `json:"target"`
-		// Selection backs up only these schemas, tables and functions
-		// (a Postgres logical full); nil is the whole database.
+		// Selection backs up only these schemas, tables and functions,
+		// or everything but some tables (a Postgres logical full); nil is
+		// the whole database.
 		Selection *tunnel.BackupSelection `json:"selection"`
+		// NamePattern names the copy off the server for this backup; nil
+		// is the schedule's pattern, "" Argus's own naming.
+		NamePattern *string `json:"namePattern"`
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &in); err != nil {
@@ -472,6 +476,14 @@ func (a *API) postBackup(w http.ResponseWriter, r *http.Request, email string, d
 		return
 	}
 	plan.Target = *in.Target
+	if in.NamePattern != nil {
+		p := strings.TrimSpace(*in.NamePattern)
+		if err := ValidBackupNamePattern(p); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		plan.NamePattern = &p
+	}
 	if !in.Selection.Empty() {
 		if !selectable(db.Engine, plan) {
 			writeErr(w, http.StatusBadRequest, errNotSelectable)
@@ -724,7 +736,7 @@ func (a *API) putBackupSchedule(w http.ResponseWriter, r *http.Request, actor st
 		next.Selection = sel
 	}
 	if !next.Selection.Empty() && db.Engine != tunnel.EnginePostgres {
-		writeErr(w, http.StatusBadRequest, "picking what to back up is for Postgres databases, for now; "+db.Name+" is "+engineName(db.Engine))
+		writeErr(w, http.StatusBadRequest, "picking or leaving out tables is for Postgres databases, for now; "+db.Name+" is "+engineName(db.Engine))
 		return
 	}
 	for _, f := range []struct {
@@ -1120,6 +1132,15 @@ func describeSelection(sel *tunnel.BackupSelection) string {
 	}
 	if len(sel.Functions) > 0 {
 		parts = append(parts, "functions "+names(sel.Functions))
+	}
+	if sel.Except() {
+		parts = append(parts, "everything")
+	}
+	if len(sel.ExcludeTables) > 0 {
+		parts = append(parts, "but tables "+names(sel.ExcludeTables))
+	}
+	if len(sel.ExcludeData) > 0 {
+		parts = append(parts, "without the rows of "+names(sel.ExcludeData))
 	}
 	return strings.Join(parts, "; ")
 }

@@ -82,21 +82,19 @@ function examples(s: BackupSchedule, db: Database, partial: boolean): { kind: st
   return out
 }
 
-export function FileNameField({ s, db, partial, where, onChange }: {
-  s: BackupSchedule; db: Database; partial: boolean; where: string; onChange: (pattern: string) => void
+/** The pattern's text box, its placeholders and the suggested patterns. */
+function PatternInput({ value, onChange, presets, description, placeholder = "Argus's own: the backup's id" }: {
+  value: string; onChange: (pattern: string) => void; presets: string[]; description: string; placeholder?: string
 }) {
-  const p = s.namePattern ?? ''
-  const err = namePatternError(p)
-  const insert = (token: string) => onChange(`${p}{${token}}`)
-  const noDb = p !== '' && !p.includes('{db}')
-  const noType = p !== '' && !p.includes('{type}') && ((s.diffEvery ?? 'off') !== 'off' || (s.incrEvery ?? 'off') !== 'off')
+  const err = namePatternError(value)
+  const insert = (token: string) => onChange(`${value}{${token}}`)
   return (
-    <Stack gap={6}>
-      <TextInput label="File name" placeholder="Argus's own: the backup's id" value={p}
+    <>
+      <TextInput label="File name" placeholder={placeholder} value={value}
         styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
         onChange={(e) => onChange(e.currentTarget.value.trim())} error={err ?? undefined} maxLength={MAX}
         rightSection={<Text size={FS.micro} c="dimmed">.argusdump</Text>} rightSectionWidth={84}
-        description="Placeholders are filled in when each backup starts, by the control plane's clock." />
+        description={description} />
       <Group gap={4}>
         {NAME_PLACEHOLDERS.map((ph) => (
           <Tooltip key={ph.token} label={ph.what} withArrow>
@@ -107,11 +105,26 @@ export function FileNameField({ s, db, partial, where, onChange }: {
       </Group>
       <Group gap={4}>
         <Text size={FS.micro} c="dimmed">Try</Text>
-        {NAME_PRESETS.map((x) => (
-          <Button key={x} size="compact-xs" variant={p === x ? 'light' : 'subtle'} ff="monospace" onClick={() => onChange(x)}>{x}</Button>
+        {presets.map((x) => (
+          <Button key={x} size="compact-xs" variant={value === x ? 'light' : 'subtle'} ff="monospace" onClick={() => onChange(x)}>{x}</Button>
         ))}
-        {p !== '' && <Button size="compact-xs" variant="subtle" color="slate" onClick={() => onChange('')}>Argus's own</Button>}
+        {value !== '' && <Button size="compact-xs" variant="subtle" color="slate" onClick={() => onChange('')}>Argus's own</Button>}
       </Group>
+    </>
+  )
+}
+
+export function FileNameField({ s, db, partial, where, onChange }: {
+  s: BackupSchedule; db: Database; partial: boolean; where: string; onChange: (pattern: string) => void
+}) {
+  const p = s.namePattern ?? ''
+  const err = namePatternError(p)
+  const noDb = p !== '' && !p.includes('{db}')
+  const noType = p !== '' && !p.includes('{type}') && ((s.diffEvery ?? 'off') !== 'off' || (s.incrEvery ?? 'off') !== 'off')
+  return (
+    <Stack gap={6}>
+      <PatternInput value={p} onChange={onChange} presets={NAME_PRESETS}
+        description="Placeholders are filled in when each backup starts, by the control plane's clock." />
       <Stack gap={2} aria-label="File name preview" p="xs" style={{ border: '1px solid var(--color-line)', borderRadius: 6 }}>
         <Text size={FS.micro} c="dimmed">In {where}, backups taken today at their scheduled times would be called:</Text>
         {p === '' || err
@@ -126,9 +139,43 @@ export function FileNameField({ s, db, partial, where, onChange }: {
         {noType && <Text size={FS.micro} c="amber">Without {'{type}'}, fulls, differentials and incrementals look alike.</Text>}
         <Text size={FS.micro} c="dimmed">
           A name already in use there is never overwritten: Argus adds the backup's id, as in <Code>…_3f9c2a71</Code>.
-          Backups started by hand are named the same way. The copy on {db.hostname} itself keeps Argus's own name.
+          Backups started by hand are named the same way unless Back up now is given a name of its own.
+          The copy on {db.hostname} itself keeps Argus's own name.
         </Text>
       </Stack>
+    </Stack>
+  )
+}
+
+/** Suggestions for a backup started by hand. */
+export const NOW_PRESETS = [
+  '{db}_{type}_{YYYYMMDD}_{HHmmss}',
+  '{db}_manual_{YYYYMMDD}_{HHmmss}',
+  '{db}/{YYYY}/{MM}/{db}_{type}_{YYYYMMDD}_{HHmmss}',
+]
+
+/**
+ * The file name of one backup started now. It starts as the schedule's
+ * pattern; changing it names this backup only.
+ */
+export function BackupNowFileName({ db, value, schedulePattern, kind, partial, where, onChange }: {
+  db: Database; value: string; schedulePattern: string; kind: BackupKind; partial: boolean; where: string
+  onChange: (pattern: string) => void
+}) {
+  const err = namePatternError(value)
+  const presets = [...new Set([...(schedulePattern ? [schedulePattern] : []), ...NOW_PRESETS])]
+  const name = value === '' || err ? null
+    : renderBackupName(value, { db: db.dbname, server: db.hostname, engine: db.engine, id: '3f9c2a71', type: typeWord(kind, partial), at: new Date() })
+  return (
+    <Stack gap={6}>
+      <PatternInput value={value} onChange={onChange} presets={presets}
+        description={value === schedulePattern ? "The schedule's file name. Change it to name this backup only; the schedule keeps its own."
+          : 'For this backup only. Placeholders are filled in when it starts, by the control plane\'s clock.'} />
+      <Group gap="xs" wrap="nowrap" aria-label="File name preview" p="xs" style={{ border: '1px solid var(--color-line)', borderRadius: 6 }}>
+        <Text size={FS.micro} c="dimmed" style={{ flex: 'none' }}>In {where}, about:</Text>
+        {name ? <Code style={{ wordBreak: 'break-all' }}>{name}.argusdump</Code>
+          : <Text size={FS.meta} ff="monospace">backups/{db.id.slice(0, 8)}…/3f9c2a71-….argusdump</Text>}
+      </Group>
     </Stack>
   )
 }

@@ -1355,6 +1355,9 @@ type DatabaseBackup struct {
 	// The key the copy off the server was reserved under; nil is Argus's
 	// own naming (migration 144).
 	FileName *string
+	// The file name pattern asked for when it was started by hand; nil is
+	// the schedule's (migration 147).
+	NamePattern *string
 }
 
 func (m *DatabaseBackup) Schema(t *storm.Table) {

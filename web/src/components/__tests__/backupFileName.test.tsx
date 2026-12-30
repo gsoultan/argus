@@ -126,4 +126,37 @@ describe('backup file names', () => {
     renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
     expect(await screen.findByText('orders_full_20261105_020000.argusdump')).toBeTruthy()
   })
+
+  it('names a backup started by hand: the schedule\'s pattern to start with, a suggestion or its own for this run', async () => {
+    const pattern = '{db}_{type}_{YYYYMMDD}_{HHmmss}'
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ destination: 'control', targetId: 't-nas', namePattern: pattern }) }))
+    live.backupCatalog.mockResolvedValue(catalog)
+    live.startBackup.mockResolvedValue(backup('n', { state: 'running' }))
+    const { unmount } = renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    const dialog = await screen.findByRole('dialog')
+    const field = within(dialog).getByLabelText('File name') as HTMLInputElement
+    expect(field.value).toBe(pattern)
+    expect(within(dialog).getByText(/The schedule's file name. Change it to name this backup only/)).toBeTruthy()
+    const preview = within(dialog).getByLabelText('File name preview')
+    expect(preview.textContent).toMatch(/In Office NAS, about:orders_full_\d{8}_\d{6}\.argusdump/)
+    // Untouched, the control plane uses the schedule's own.
+    fireEvent.click(within(dialog).getByText('Back up everything now'))
+    await waitFor(() => expect(live.startBackup).toHaveBeenCalledWith('db1', expect.objectContaining({ namePattern: undefined })))
+    unmount()
+    live.startBackup.mockClear()
+
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    const d2 = await screen.findByRole('dialog')
+    fireEvent.click(within(d2).getByText('{db}_manual_{YYYYMMDD}_{HHmmss}'))
+    expect(within(d2).getByLabelText('File name preview').textContent).toMatch(/orders_manual_\d{8}_\d{6}\.argusdump/)
+    // A placeholder the control plane does not know keeps the button off.
+    fireEvent.change(within(d2).getByLabelText('File name'), { target: { value: 'before_upgrade_{date}' } })
+    expect(within(d2).getByText('Back up everything now').closest('button')!.disabled).toBe(true)
+    fireEvent.change(within(d2).getByLabelText('File name'), { target: { value: 'before_upgrade_' } })
+    fireEvent.click(within(d2).getByLabelText('Add {YYYYMMDD}'))
+    fireEvent.click(within(d2).getByText('Back up everything now'))
+    await waitFor(() => expect(live.startBackup).toHaveBeenCalledWith('db1', expect.objectContaining({ namePattern: 'before_upgrade_{YYYYMMDD}' })))
+  })
 })

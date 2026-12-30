@@ -364,10 +364,13 @@ type DatabaseBackup struct {
 	// server; "" is Argus's own naming.
 	FileName string `json:"fileName,omitempty"`
 	// not sent to the console
-	keep       []int
-	localPath  string
-	storageKey string
-	wrappedKey string
+	// namePattern is the file name pattern asked for when it was started
+	// by hand; nil is the schedule's.
+	namePattern *string
+	keep        []int
+	localPath   string
+	storageKey  string
+	wrappedKey  string
 }
 
 // StorageKey and LocalPath are where the file is.
@@ -569,7 +572,7 @@ func (s *Store) CountScheduledOutcome(ctx context.Context, dbID string, ok bool)
 const backupCols = `id::text, database_id::text, started_by, reason, state, stage, detail, error, destination,
 	local_path, storage_key, bytes, sha256, wrapped_key, key_id, server_version, dump_version, verified, pinned,
 	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note,
-	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, '')`
+	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, ''), name_pattern`
 
 func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	var b DatabaseBackup
@@ -577,7 +580,7 @@ func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	err := row.Scan(&b.ID, &b.DatabaseID, &b.StartedBy, &b.Reason, &b.State, &b.Stage, &b.Detail, &b.Error,
 		&b.Destination, &b.localPath, &b.storageKey, &b.Bytes, &b.SHA256, &b.wrappedKey, &b.KeyID,
 		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt,
-		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName)
+		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName, &b.namePattern)
 	b.Selection = unmarshalSelection(sel)
 	b.FileName = strings.TrimPrefix(b.FileName, "backups/"+b.DatabaseID+"/")
 	if len(keep) > 0 {
@@ -604,9 +607,9 @@ func (s *Store) StartBackupPlan(ctx context.Context, dbID, by, reason, destinati
 		base = &plan.BaseID
 	}
 	b, err := scanBackup(s.db(ctx).QueryRow(ctx, `
-		INSERT INTO database_backups (database_id, started_by, reason, destination, kind, format, base_id, note, target_id, selection)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, nullif($9, '')::uuid, $10::jsonb) RETURNING `+backupCols,
-		dbID, by, reason, destination, plan.Kind, plan.Format, base, plan.Note, plan.Target, marshalSelection(plan.Selection)))
+		INSERT INTO database_backups (database_id, started_by, reason, destination, kind, format, base_id, note, target_id, selection, name_pattern)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, nullif($9, '')::uuid, $10::jsonb, $11) RETURNING `+backupCols,
+		dbID, by, reason, destination, plan.Kind, plan.Format, base, plan.Note, plan.Target, marshalSelection(plan.Selection), plan.NamePattern))
 	if err != nil {
 		switch {
 		case strings.Contains(err.Error(), "database_backups_one_running"):
@@ -1069,6 +1072,9 @@ type BackupPlan struct {
 	Target string `json:"target,omitempty"`
 	// Selection makes it a selective backup: a Postgres logical full.
 	Selection *tunnel.BackupSelection `json:"selection,omitempty"`
+	// NamePattern names the copy off the server for this one backup; nil
+	// is the schedule's pattern, "" Argus's own naming (backup_name.go).
+	NamePattern *string `json:"namePattern,omitempty"`
 }
 
 func (p BackupPlan) normal() BackupPlan {

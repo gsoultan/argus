@@ -59,3 +59,41 @@ func TestSelectionNormalFoldsTablesIntoWholeSchemas(t *testing.T) {
 }
 
 func slicesEq(a, b []string) bool { return strings.Join(a, ",") == strings.Join(b, ",") }
+
+func TestExceptSelection(t *testing.T) {
+	logs, cache := BackupObject{Schema: "app", Name: "logs"}, BackupObject{Schema: "app", Name: "cache"}
+	s := &BackupSelection{ExcludeTables: []BackupObject{logs, logs}, ExcludeData: []BackupObject{cache, logs}}
+	if s.Empty() || !s.Except() || !s.Whole("anything") {
+		t.Fatalf("leaving tables out is a selection of everything else: %+v", s)
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	n := s.Normal()
+	// A table left out has no rows to leave out, and repeats go.
+	if len(n.ExcludeTables) != 1 || len(n.ExcludeData) != 1 || n.ExcludeData[0] != cache {
+		t.Fatalf("normal: %+v", n)
+	}
+	if got := n.Describe(); got != "everything but 1 table, 1 table without rows" {
+		t.Fatalf("describe: %q", got)
+	}
+	if got := (&BackupSelection{ExcludeData: []BackupObject{cache}}).Describe(); got != "everything, 1 table without rows" {
+		t.Fatalf("describe: %q", got)
+	}
+}
+
+// Picking and leaving out would each say what the backup holds, and could
+// disagree; a selection is one or the other.
+func TestSelectionRefusesPickingAndLeavingOut(t *testing.T) {
+	s := &BackupSelection{Schemas: []string{"app"}, ExcludeTables: []BackupObject{{Schema: "app", Name: "logs"}}}
+	if err := s.Validate(); err == nil {
+		t.Fatal("a selection that picks and leaves out was accepted")
+	}
+	if s.Except() {
+		t.Fatal("a selection that picks is not everything but")
+	}
+	bad := &BackupSelection{ExcludeTables: []BackupObject{{Schema: "app", Name: "a\nb"}}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("a table name with a newline was accepted")
+	}
+}

@@ -474,7 +474,7 @@ func (j *backupJob) logicalDump(ctx context.Context, note string) tunnel.BackupR
 		},
 		produce: func(ctx context.Context, w io.Writer) error {
 			return j.cfg.Tool(ctx, PGBackupRequest{Op: "dump", Socket: j.socket(), Port: j.b.Port,
-				User: j.b.AdminUser, Database: j.b.Name, Method: method, Schemas: plan.Schemas, Exclude: plan.Exclude}, nil, w, errLines)
+				User: j.b.AdminUser, Database: j.b.Name, Method: method, Schemas: plan.dumpSchemas(), All: plan.All, Exclude: plan.Exclude, ExcludeData: plan.ExcludeData}, nil, w, errLines)
 		},
 		failed: func(err error) error {
 			why := strings.TrimSpace(errLines.last)
@@ -492,7 +492,7 @@ func (j *backupJob) logicalDump(ctx context.Context, note string) tunnel.BackupR
 	res.Kind, res.Format, res.Note = tunnel.BackupKindFull, tunnel.BackupFormatLogical, note
 	if !sel.Empty() {
 		res.Selected, res.Keep = true, keep
-		res.Note = joinNotes(res.Note, droppedFKNote(plan.DropFKs))
+		res.Note = joinNotes(res.Note, droppedFKNote(plan.DropFKs), alsoOutNote(plan.AlsoOut), goneNote(plan.Gone))
 	}
 	return j.ship(ctx, res)
 }
@@ -510,14 +510,44 @@ func droppedFKNote(fks []tunnel.BackupObject) string {
 	if len(names) > 5 {
 		names = append(names[:5], fmt.Sprintf("and %d more", len(fks)-5))
 	}
-	return "Left out foreign keys to tables not in this backup: " + strings.Join(names, ", ") + "."
+	return "Left out foreign keys to tables or rows not in this backup: " + strings.Join(names, ", ") + "."
 }
 
-func joinNotes(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
+func joinNotes(notes ...string) string {
+	var out []string
+	for _, n := range notes {
+		if n != "" {
+			out = append(out, n)
+		}
 	}
-	return a + " " + b
+	return strings.Join(out, " ")
+}
+
+// alsoOutNote names the views left out because a table they read was.
+func alsoOutNote(objs []tunnel.BackupObject) string {
+	if len(objs) == 0 {
+		return ""
+	}
+	return "Also left out, because they read a table that was: " + fewNames(objs) + "."
+}
+
+// goneNote names tables asked to be left out that the database no longer has.
+func goneNote(objs []tunnel.BackupObject) string {
+	if len(objs) == 0 {
+		return ""
+	}
+	return "Asked to leave out tables the database no longer has: " + fewNames(objs) + "."
+}
+
+func fewNames(objs []tunnel.BackupObject) string {
+	names := make([]string, 0, len(objs))
+	for _, o := range objs {
+		names = append(names, o.String())
+	}
+	if len(names) > 5 {
+		names = append(names[:5], fmt.Sprintf("and %d more", len(objs)-5))
+	}
+	return strings.Join(names, ", ")
 }
 
 // archiveSpec is how one kind of backup is written: what produces the plain

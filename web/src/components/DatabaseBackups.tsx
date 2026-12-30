@@ -31,8 +31,8 @@ import {
   stopAtCheck, stopWindow, wholeServer,
 } from '~/components/BackupKinds'
 import { toLocalInput } from '~/components/DatabasePITR'
-import { SelectionBadge, SelectionPicker, describeSelection, selective } from '~/components/BackupSelection'
-import { FileNameField, namePatternError } from '~/components/BackupFileName'
+import { SelectionBadge, SelectionPicker, describeSelection, excluding, selective } from '~/components/BackupSelection'
+import { BackupNowFileName, FileNameField, namePatternError } from '~/components/BackupFileName'
 import { FS, SP, INK } from '~/theme'
 import type {
   BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupSelection, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
@@ -403,7 +403,7 @@ function ScheduleLine({ s, database, admin, storage, targets }: {
       <Badge size="xs" variant="light" color={s.enabled ? 'teal' : 'slate'} radius="sm">{s.enabled ? 'Scheduled' : 'Not scheduled'}</Badge>
       {s.enabled ? (
         <Text size={FS.meta}>
-          <b>{describeSchedule(s)}</b>{selective(s.selection) ? <> of <b>{describeSelection(s.selection)}</b></> : ''} · keep the last {s.keepLast} · {where}
+          <b>{describeSchedule(s)}</b>{selective(s.selection) ? (excluding(s.selection) ? <> with <b>{describeSelection(s.selection).replace(/^everything, /, '')}</b></> : <> of <b>{describeSelection(s.selection)}</b></>) : ''} · keep the last {s.keepLast} · {where}
           {s.testEvery !== 'off' && <> · <b>{describeTests(s)}</b>{s.verifyAll !== false ? ', every kept backup verified' : ''}{s.integrity ? `, ${checkerOf(database.engine)} on the live database` : ''}</>}
         </Text>
       ) : (
@@ -1012,6 +1012,8 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
   const [kind, setKind] = useState<BackupKind>('full')
   const [server, setServer] = useState(false)
   const [sel, setSel] = useState<BackupSelection | null>(null)
+  // null: the schedule's file name, untouched.
+  const [name, setName] = useState<string | null>(null)
   const [guide, showGuide] = useDisclosure(false)
   const dflt = view?.schedule.destination ?? 'server'
   const tgt = target ?? firstTarget(view?.schedule.targetId, view)
@@ -1033,19 +1035,26 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
     : format !== 'logical' ? 'A whole-server full holds everything. Choose This database below to pick.' : ''
   const picked = isPG(database) && !selWhy && selective(sel) ? sel : null
   const pickedNothing = isPG(database) && !selWhy && sel !== null && !picked
-  const label = picked ? `Back up ${describeSelection(picked)} now` : kind === 'full' ? 'Back up everything now'
+  const schedName = view?.schedule.namePattern ?? ''
+  const fileName = name ?? schedName
+  const leaves = (dest || dflt) !== 'server'
+  const nameBad = leaves && namePatternError(fileName) !== null
+  const emptied = picked && excluding(picked) ? picked.excludeData?.length ?? 0 : 0
+  const label = emptied ? `Back up now, ${emptied === 1 ? '1 table' : `${emptied} tables`} without rows`
+    : picked ? `Back up ${describeSelection(picked)} now` : kind === 'full' ? 'Back up everything now'
     : base ? `Back up changes since ${absTime((kind === 'differential' ? base : base).startedAt)}` : 'Back up everything now (nothing to build on yet)'
   const submit = async () => {
     try {
       await start.mutateAsync({ id: database.id, reason: reason.trim(), destination: (dest || dflt) as BackupDestination,
-        kind, format, target: (dest || dflt) === 'server' ? '' : tgt, selection: picked })
+        kind, format, target: (dest || dflt) === 'server' ? '' : tgt, selection: picked,
+        namePattern: leaves && fileName !== schedName ? fileName : undefined })
       notifyOk('Backing up', isCH(database) ? `BACKUP DATABASE is running on ${database.hostname}. The list shows its progress.`
         : isMo(database) ? `mongodump is running on ${database.hostname}. The list shows its progress.`
         : my ? `${kind === 'full' ? 'mysqldump' : 'mysqlbinlog'} is running on ${database.hostname}. The list shows its progress.`
         : ms ? `${kind === 'incremental' ? 'BACKUP LOG' : 'BACKUP DATABASE'} is running on ${database.hostname}. The list shows its progress.`
         : format === 'physical' ? `pg_basebackup is copying ${kind === 'full' ? 'the whole server' : 'what changed'} on ${database.hostname}. The list shows its progress.`
           : `pg_dump is running on ${database.hostname}. The list shows its progress.`)
-      onClose(); setReason('')
+      onClose(); setReason(''); setName(null)
     } catch (err) {
       notifyError('Not started', err)
     }
@@ -1100,7 +1109,11 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
               data={[{ label: 'On the server', value: 'server' }, { label: 'Off the server', value: 'control', disabled: !canLeave(view) }, { label: 'Both', value: 'both', disabled: !canLeave(view) }]} />
           </Box>
         </Group>
-        {(dest || dflt) !== 'server' && <TargetPicker value={tgt} onChange={setTarget} view={view} label="Off the server, kept in" />}
+        {leaves && <TargetPicker value={tgt} onChange={setTarget} view={view} label="Off the server, kept in" />}
+        {leaves && (
+          <BackupNowFileName db={database} value={fileName} schedulePattern={schedName} kind={kind} partial={Boolean(picked)} onChange={setName}
+            where={(view?.targets ?? []).find((t) => t.id === tgt)?.name ?? "the control plane's storage"} />
+        )}
         <Box p="xs" style={{ border: '1px dashed var(--color-line)', borderRadius: 8 }}>
           <Text size={FS.micro} c="dimmed">Details: {details(database.engine, kind, format, database, cat?.catalog.compression)}</Text>
           {kind === 'full' && physical && (
@@ -1119,7 +1132,7 @@ function StartModal({ database, opened, onClose, view }: { database: Database; o
         </Box>
         <Group justify="space-between">
           <Group gap="xs">
-            <Button onClick={() => void submit()} loading={start.isPending} disabled={pickedNothing}>{label}</Button>
+            <Button onClick={() => void submit()} loading={start.isPending} disabled={pickedNothing || nameBad}>{label}</Button>
             <Button variant="default" onClick={onClose}>Cancel</Button>
           </Group>
           <Text size={FS.micro} c="dimmed">One backup at a time on {database.hostname}</Text>
@@ -1287,7 +1300,9 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
             </Box>
             {part ? (
               <Text size={FS.micro} c="dimmed">
-                This backup holds only {describeSelection(picked.selection)}, so it restores into a new database, never over {database.dbname}: a replace would drop everything it does not hold. Copy what you need across from the new database.
+                {excluding(picked.selection)
+                  ? <>This backup holds {database.dbname} with {describeSelection(picked.selection).replace(/^everything, /, '')}, so it restores into a new database, never over {database.dbname}: a replace would empty those tables. Copy what you need across from the new database.</>
+                  : <>This backup holds only {describeSelection(picked.selection)}, so it restores into a new database, never over {database.dbname}: a replace would drop everything it does not hold. Copy what you need across from the new database.</>}
               </Text>
             ) : ch ? (
               <Text size={FS.micro} c="dimmed">

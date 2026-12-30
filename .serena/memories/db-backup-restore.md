@@ -504,6 +504,26 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   space), `TestKeepList*`; control `TestSelectiveBackup*`,
   `TestScheduledSelectiveBackups*`; web `backupSelection.test.tsx`.
 
+- Excluding tables (2026-12): `BackupSelection.ExcludeData` (what the
+  console offers as "Exclude tables": the table is kept, its rows are not,
+  pg_dump `--exclude-table-data`) and `ExcludeTables` (left out altogether,
+  API only). `Except()` = excludes and no picks; mixing picks and excludes
+  is refused by Validate. `Whole()` is true for every schema in an except
+  selection, so keepList keeps every function. Agent `pgExceptPlan`: no
+  `--schema` (`plan.All`, so extensions still dump); an excluded table
+  brings its partitions/children, its owned sequences unless a kept
+  table's default uses one, and every view built on it (recursive
+  pg_rewrite, named in the note as AlsoOut); excluded-data trees are
+  expanded to each partition (pg_dump before 16 does not follow
+  partitions); FKs of kept tables to a left-out table, or to an emptied
+  one from a table not emptied, are DropFKs. A table no longer there is
+  named (`Gone`), not refused, so a schedule survives a dropped table.
+  Same rules as other selections: Selected, new database only, fulls only,
+  no tests. Tests: agent `TestExceptBackupLeavesOutWhatWasExcluded` (real
+  Postgres), tunnel `TestExceptSelection`, control
+  `TestScheduledBackupsCanExcludeTablesRows`, web backupSelection.test.tsx,
+  e2e `backup-excludes.spec.ts`.
+
 ## Backup file names (2026-12)
 
 - `database_backup_schedules.name_pattern` (migration 144, '' = Argus's own
@@ -525,5 +545,10 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   rows reserves the name; a probe `Get` on the destination counts anything
   but not-found as taken. Taken → `name_<id8>`, then `name_<id>`, then
   Argus's own naming. Never overwrites (SMB PutKey removes dst first).
+- Back up now can name one backup: `BackupPlan.NamePattern` (POST
+  `namePattern`; nil = schedule's, '' = Argus's own), kept on the row as
+  `database_backups.name_pattern` (migration 147) because the name is
+  rendered only after the agent's result. Console `BackupNowFileName`
+  starts from the schedule's pattern and sends it only when changed.
 - Download uses the file's name. Tests: `backup_name_test.go`
   (real Postgres for the store/upload ones), web `backupFileName.test.tsx`.
