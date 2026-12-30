@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gsoultan/argus/internal/tunnel"
+	"github.com/gsoultan/caduceus"
 )
 
 // HostFacts is what an agent reports about the machine it runs on.
@@ -183,7 +184,8 @@ func (s *Store) RecordFacts(ctx context.Context, hostname string, f HostFacts) e
 	if f.OS != "" {
 		if _, err := tx.Exec(ctx, `
 			UPDATE assets SET os = $2, updated_at = now()
-			WHERE (hostname = $1
+			WHERE archived_at IS NULL
+			  AND (hostname = $1
 			    OR agent_hostname = $1
 			    OR split_part(hostname, '.', 1) = $1)
 			  AND os IS DISTINCT FROM $2`, hostname, f.OS); err != nil {
@@ -374,6 +376,10 @@ func (s *Store) enrol(
 		port = ports[0]
 	}
 
+	if err := reviveRemoved(ctx, tx, assetName); err != nil {
+		return "", err
+	}
+
 	var id string
 	// Owned by the console from here on. Enrolling is an administrator deciding
 	// this host is ours to manage, so a gateway publishing a file entry for the
@@ -387,6 +393,7 @@ func (s *Store) enrol(
 		ON CONFLICT (hostname) DO UPDATE SET
 			agent_hostname = EXCLUDED.agent_hostname,
 			source         = 'console',
+			archived_at    = NULL,
 			-- A device row keeps its kind: what makes it a device is how it
 			-- is stored, which this path does not write.
 			kind           = CASE WHEN assets.kind = 'android' THEN assets.kind ELSE EXCLUDED.kind END,
@@ -409,6 +416,7 @@ func (s *Store) enrol(
 		ON CONFLICT (hostname) DO UPDATE SET
 			agent_hostname = EXCLUDED.agent_hostname,
 			source         = 'console',
+			archived_at    = NULL,
 			principals     = EXCLUDED.principals,
 			protocol       = 'rdp',
 			desktop_mode   = 'screen',
@@ -514,4 +522,34 @@ func nonNilInts(v []int) []int {
 		return []int{}
 	}
 	return v
+}
+
+// reviveRemoved readies a server removed from Argus to be added again under
+// the same name. Its row stays, so its recordings and audit still name one
+// server; the enrolment's upsert brings it back. What it granted does not
+// come back with it: the admin adding it now says who may use it, and the
+// agent's uninstall already locked the logins made on it from the console.
+func reviveRemoved(ctx context.Context, tx *caduceus.Tx, hostname string) error {
+	var id string
+	err := tx.QueryRow(ctx, `
+		SELECT id::text FROM assets WHERE hostname = $1 AND archived_at IS NOT NULL
+		FOR UPDATE`, hostname).Scan(&id)
+	if errors.Is(err, caduceus.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM asset_assignments WHERE asset_id = $1::uuid`,
+		`DELETE FROM asset_team_assignments WHERE asset_id = $1::uuid`,
+		`UPDATE server_logins SET state = 'locked', changed_by = 'argus', changed_at = now()
+		  WHERE asset_id = $1::uuid AND state = 'active'`,
+		`UPDATE assets SET principals = '{}' WHERE id = $1::uuid`,
+	} {
+		if _, err := tx.Exec(ctx, q, id); err != nil {
+			return fmt.Errorf("add a removed server again: %w", err)
+		}
+	}
+	return nil
 }

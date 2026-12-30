@@ -128,6 +128,37 @@ func TestAnEnrollmentTokenWorksOnce(t *testing.T) {
 	}
 }
 
+// One token used on two servers left the second one's agent running unlinked:
+// the refusal was a log line, so the server was in no list and whoever ran
+// the install looked for it in Assets in vain. The refusal is an alert now.
+func TestATokenUsedTwiceTellsTheAdmins(t *testing.T) {
+	_, s, h, _ := enrollAPI(t)
+	host := unique("enr-twice")
+	cleanEnrollment(t, s, host)
+	tok := mint(t, h, "")
+	if w := enroll(t, h, tok, host); w.Code != http.StatusOK {
+		t.Fatalf("first use refused: %d %s", w.Code, w.Body)
+	}
+	other := unique("enr-twice-b")
+	cleanEnrollment(t, s, other)
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(),
+			`DELETE FROM console_alerts WHERE title = $1`, other+" could not join Argus")
+	})
+	if w := enroll(t, h, tok, other); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a used token enrolled a second host: %d %s", w.Code, w.Body)
+	}
+	var detail string
+	err := s.pool.QueryRow(context.Background(),
+		`SELECT detail FROM console_alerts WHERE title = $1`, other+" could not join Argus").Scan(&detail)
+	if err != nil {
+		t.Fatalf("no alert for a server refused with a used token: %v", err)
+	}
+	if !strings.Contains(detail, "already used") || !strings.Contains(detail, "Add a server") {
+		t.Errorf("the alert should say why and what to do: %s", detail)
+	}
+}
+
 func TestTwoAgentsRacingOneTokenEnrollOne(t *testing.T) {
 	_, s, h, _ := enrollAPI(t)
 	tok := mint(t, h, "")

@@ -875,7 +875,10 @@ func (s *Store) Heartbeat(ctx context.Context, hostname, version string,
 	// new row version and its WAL, 33 times a second for a thousand agents.
 	//
 	// Match on the inventory hostname, the explicit agent_hostname mapping, or
-	// the short name. An agent rarely knows the fully qualified name the
+	// the short name, of a live server only. A server removed from Argus keeps
+	// its row; matching it made an agent installed there again count as
+	// matched, so it never waited to be added while Assets hid the row: a
+	// running agent nobody could see. An agent rarely knows the fully qualified name the
 	// inventory uses. Each of the three has an index (migration 036), so this
 	// is three index probes and not a scan of the inventory per heartbeat.
 	tag, err := tx.Exec(ctx, `
@@ -887,14 +890,26 @@ func (s *Store) Heartbeat(ctx context.Context, hostname, version string,
 			agent_console_only    = $4,
 			agent_direct_ssh      = $5,
 			updated_at            = now()
-		WHERE hostname = $1
+		WHERE archived_at IS NULL
+		  AND (hostname = $1
 		   OR agent_hostname = $1
-		   OR split_part(hostname, '.', 1) = $1`, hostname, rating, unmanaged, appliedConsoleOnly,
+		   OR split_part(hostname, '.', 1) = $1)`, hostname, rating, unmanaged, appliedConsoleOnly,
 		appliedDirectSSH)
 	if err != nil {
 		return err
 	}
 	matched := tag.RowsAffected() > 0
+	// The agent of a server just removed checks in until it has taken the
+	// order to uninstall. It is leaving, not waiting to be added.
+	leaving := false
+	if !matched {
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM agent_credentials
+			                WHERE lower(hostname) = lower($1) AND revoked_at IS NULL
+			                  AND uninstall_requested_at IS NOT NULL)`, hostname).Scan(&leaving); err != nil {
+			return err
+		}
+	}
 
 	// Posture is a few KB of JSON that is the same on nearly every beat.
 	// Keeping the stored value when it is equal keeps its TOAST pointer, so
@@ -916,6 +931,14 @@ func (s *Store) Heartbeat(ctx context.Context, hostname, version string,
 			exec_reason     = EXCLUDED.exec_reason,
 			updated_at      = now(),
 			matched_asset   = EXCLUDED.matched_asset,
+			-- Added once, and then its server was removed: it waits to be
+			-- added again rather than being enrolled to nothing, which no
+			-- list shows. Ignored stays ignored; that was a decision.
+			enrollment_state = CASE
+			                     WHEN NOT EXCLUDED.matched_asset
+			                      AND agents.enrollment_state = 'enrolled' THEN 'unreviewed'
+			                     ELSE agents.enrollment_state
+			                   END,
 			usage           = CASE
 			                    WHEN EXCLUDED.usage IS NULL
 			                      OR (agents.usage_at IS NOT NULL AND EXCLUDED.usage_at <= agents.usage_at)
@@ -926,7 +949,7 @@ func (s *Store) Heartbeat(ctx context.Context, hostname, version string,
 			                      OR (agents.usage_at IS NOT NULL AND EXCLUDED.usage_at <= agents.usage_at)
 			                    THEN agents.usage_at ELSE EXCLUDED.usage_at
 			                  END`,
-		hostname, version, activeSessions, postureJSON, execTracing, execReason, matched,
+		hostname, version, activeSessions, postureJSON, execTracing, execReason, matched || leaving,
 		usageJSON, usageAt); err != nil {
 		return err
 	}

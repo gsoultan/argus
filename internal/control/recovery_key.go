@@ -112,7 +112,8 @@ func (s *Store) RekeyOrder(ctx context.Context, tenantID string) (string, error)
 // writing only when it changed.
 func (s *Store) NoteAgentRecoveryKey(ctx context.Context, hostname, fingerprint string) error {
 	_, err := s.db(ctx).Exec(ctx, `UPDATE assets SET agent_recovery_key = $2
-		WHERE (hostname = $1 OR agent_hostname = $1 OR split_part(hostname, '.', 1) = $1)
+		WHERE archived_at IS NULL
+		  AND (hostname = $1 OR agent_hostname = $1 OR split_part(hostname, '.', 1) = $1)
 		  AND agent_recovery_key IS DISTINCT FROM $2`, hostname, fingerprint)
 	return err
 }

@@ -393,3 +393,91 @@ func TestRecordFactsKeepsAssetOSCurrent(t *testing.T) {
 		t.Errorf("OS after an empty report = %q; it must keep the last known value", got)
 	}
 }
+
+// A server removed from Argus keeps its row, archived, so its recordings still
+// name it. Installing the agent on it again used to be invisible: the
+// heartbeat matched the archived row, so the host was "matched" and never
+// waited to be added, while Assets hides archived rows. The agent ran and
+// nobody could see it. A removed server's agent must wait to be added again.
+func TestAReinstalledAgentOnARemovedServerWaitsToBeAdded(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	cleanHost(t, s, "disc-back")
+	seedDiscovered(t, s, "disc-back")
+
+	id, err := s.EnrolHost(ctx, "disc-back", "admin@northwind.id", []string{"ops"},
+		[]string{"old@northwind.id"}, nil, false)
+	if err != nil {
+		t.Fatalf("EnrolHost: %v", err)
+	}
+	if err := s.ArchiveAsset(ctx, id); err != nil {
+		t.Fatalf("ArchiveAsset: %v", err)
+	}
+
+	// The agent is installed again and checks in.
+	err = s.Heartbeat(ctx, "disc-back", "1.9.9", 0, nil, false, "", nil, nil, nil)
+	if !errors.Is(err, ErrAgentUnmatched) {
+		t.Fatalf("Heartbeat = %v; a removed server must not count as the agent's asset", err)
+	}
+	hosts, err := s.DiscoveredHosts(ctx, "unreviewed")
+	if err != nil {
+		t.Fatalf("DiscoveredHosts: %v", err)
+	}
+	if !slices.ContainsFunc(hosts, func(h DiscoveredHost) bool { return h.Hostname == "disc-back" }) {
+		t.Fatal("the reinstalled agent is neither in Assets nor waiting to be added")
+	}
+
+	// Adding it again brings the server back, granting only what the admin
+	// picks now: whoever could reach it before it was removed cannot.
+	again, err := s.EnrolHost(ctx, "disc-back", "admin@northwind.id", nil, nil, nil, false)
+	if err != nil {
+		t.Fatalf("EnrolHost again: %v", err)
+	}
+	if _, err := s.AssetByID(ctx, again); err != nil {
+		t.Fatalf("the server added again is not live: %v", err)
+	}
+	var n int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM asset_assignments WHERE asset_id = $1::uuid`, again).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d assignments from before the removal came back", n)
+	}
+	if err := s.Heartbeat(ctx, "disc-back", "1.9.9", 0, nil, false, "", nil, nil, nil); err != nil {
+		t.Errorf("Heartbeat after adding it again = %v", err)
+	}
+}
+
+// Removing a server asks its agent to uninstall, which it does at its next
+// check-in or two. Until then it is leaving, not a server to be added.
+func TestAnAgentStillUninstallingIsNotWaitingToBeAdded(t *testing.T) {
+	_, s, h, _ := enrollAPI(t)
+	ctx := context.Background()
+	host := unique("disc-leaving")
+	cleanEnrollment(t, s, host)
+	enrolled(t, s, h, host)
+	seedDiscovered(t, s, host)
+	id, err := s.EnrolHost(ctx, host, "admin@northwind.id", nil, nil, nil, false)
+	if err != nil {
+		t.Fatalf("EnrolHost: %v", err)
+	}
+	if err := s.ArchiveAsset(ctx, id); err != nil {
+		t.Fatalf("ArchiveAsset: %v", err)
+	}
+	if asked, err := s.RequestAgentUninstall(ctx, host, "admin@northwind.id"); err != nil || !asked {
+		t.Fatalf("RequestAgentUninstall = %v, %v", asked, err)
+	}
+
+	err = s.Heartbeat(ctx, host, "1.9.9", 0, nil, false, "", nil, nil, nil)
+	if !errors.Is(err, ErrAgentUnmatched) {
+		t.Fatalf("Heartbeat = %v", err)
+	}
+	hosts, err := s.DiscoveredHosts(ctx, "unreviewed")
+	if err != nil {
+		t.Fatalf("DiscoveredHosts: %v", err)
+	}
+	if slices.ContainsFunc(hosts, func(h DiscoveredHost) bool { return h.Hostname == host }) {
+		t.Error("an agent on its way out is offered to be added again")
+	}
+}
