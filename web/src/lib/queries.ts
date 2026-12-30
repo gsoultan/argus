@@ -935,8 +935,8 @@ export const useDeleteBackup = () =>
 export const usePinBackup = () =>
   useBackupMutation((v: { id: string; backupId: string; pinned: boolean }) => livePinBackup(v.id, v.backupId, v.pinned), (v) => v.id)
 export const useRestoreBackup = () =>
-  useBackupMutation((v: { id: string; backupId: string } & Parameters<typeof liveRestoreBackup>[2]) =>
-    liveRestoreBackup(v.id, v.backupId, v), (v) => v.id)
+  useBackupMutation(({ id, backupId, ...input }: { id: string; backupId: string } & Parameters<typeof liveRestoreBackup>[2]) =>
+    liveRestoreBackup(id, backupId, input), (v) => v.id)
 export const useCancelRestore = () =>
   useBackupMutation((v: { id: string; restoreId: string }) => liveCancelRestore(v.id, v.restoreId), (v) => v.id)
 export const useUndoRestore = () =>
@@ -993,6 +993,12 @@ export const useSetReadEndpoint = () =>
 export const useRemoveReadEndpoint = () =>
   useReadEndpointMutation((v: { id: string }) => liveRemoveReadEndpoint(v.id))
 
-export const useSetBackupSchedule = () =>
-  useBackupMutation((v: { id: string } & Parameters<typeof liveSetBackupSchedule>[1]) =>
-    liveSetBackupSchedule(v.id, v), (v) => v.id)
+export function useSetBackupSchedule() {
+  const qc = useQueryClient()
+  return useBackupMutation(async ({ id, ...input }: { id: string } & Parameters<typeof liveSetBackupSchedule>[1]) => {
+    const schedule = await liveSetBackupSchedule(id, input)
+    // The form shows what was saved at once, not the old schedule until the refetch.
+    qc.setQueryData<BackupsView>(backupqk.backups(id), (v) => v && { ...v, schedule })
+    return schedule
+  }, (v) => v.id)
+}
