@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gsoultan/argus/internal/tunnel"
 )
 
 /*
@@ -510,5 +512,70 @@ func TestOnlyAnAgentsOwnCredentialDeregistersIt(t *testing.T) {
 	}
 	if w := heartbeatAs(t, h, otherCred, other); w.Code != http.StatusOK {
 		t.Errorf("a refused attempt revoked the caller's own credential: %d", w.Code)
+	}
+}
+
+func heartbeatFrom(t *testing.T, h http.Handler, credential, hostname, machine string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/report/heartbeat",
+		strings.NewReader(`{"hostname":"`+hostname+`","version":"2.0.0","active_sessions":0}`))
+	req.Header.Set("Authorization", "Bearer "+credential)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(tunnel.MachineHeader, machine)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+// A server cloned from an enrolled one carries its credential and reported as
+// the original, two machines under one name. The second is refused while the
+// first still reports, and the admins are told.
+func TestACloneIsRefusedWhileTheOriginalReports(t *testing.T) {
+	_, s, h, _ := enrollAPI(t)
+	ctx := context.Background()
+	host := unique("enr-clone")
+	cleanEnrollment(t, s, host)
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM console_alerts WHERE title LIKE '%' || $1 || '%'`, host)
+	})
+	cred, _ := enrolled(t, s, h, host)
+	alerts := func() (n int) {
+		if err := s.pool.QueryRow(ctx,
+			`SELECT count(*) FROM console_alerts WHERE title = $1`, "A copy of "+host+" tried to report").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	if w := heartbeatFrom(t, h, cred, host, "original"); w.Code != http.StatusOK {
+		t.Fatalf("original: %d %s", w.Code, w.Body)
+	}
+	for range 2 {
+		w := heartbeatFrom(t, h, cred, host, "clone")
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "cloned") {
+			t.Fatalf("clone: %d %s", w.Code, w.Body)
+		}
+	}
+	if n := alerts(); n != 1 {
+		t.Errorf("%d alerts about the clone, want one", n)
+	}
+	if w := heartbeatFrom(t, h, cred, host, "original"); w.Code != http.StatusOK {
+		t.Fatalf("original after the clone: %d %s", w.Code, w.Body)
+	}
+	// An agent from before this names no machine, and is let through.
+	if w := heartbeatAs(t, h, cred, host); w.Code != http.StatusOK {
+		t.Fatalf("old agent: %d %s", w.Code, w.Body)
+	}
+
+	// A server restored onto new hardware: the old one has gone quiet.
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_credentials SET machine_seen_at = now() - interval '10 minutes'
+		WHERE hostname = $1`, host); err != nil {
+		t.Fatal(err)
+	}
+	if w := heartbeatFrom(t, h, cred, host, "restored"); w.Code != http.StatusOK {
+		t.Fatalf("restored server refused: %d %s", w.Code, w.Body)
+	}
+	if w := heartbeatFrom(t, h, cred, host, "original"); w.Code != http.StatusForbidden {
+		t.Fatalf("two machines at once again: %d %s", w.Code, w.Body)
 	}
 }

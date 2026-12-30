@@ -158,6 +158,44 @@ func TestATunnelConnectsOnlyAsItsOwnHost(t *testing.T) {
 	}
 }
 
+// A cloned server's tunnel took the original's place, so a session the console
+// opened on the original landed on the clone.
+func TestAClonesTunnelIsRefused(t *testing.T) {
+	e := newTunnelEnv(t)
+	e.withQUIC(t)
+	host := unique("tun-clone")
+	cleanEnrollment(t, e.store, host)
+	t.Cleanup(func() {
+		_, _ = e.store.pool.Exec(context.Background(),
+			`DELETE FROM console_alerts WHERE title LIKE '%' || $1 || '%'`, host)
+	})
+	cred, _ := enrolled(t, e.store, e.h, host)
+	if w := heartbeatFrom(t, e.h, cred, host, "original"); w.Code != http.StatusOK {
+		t.Fatalf("original: %d %s", w.Code, w.Body)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	clone := e.dial(cred, host)
+	clone.Machine = "clone"
+	if _, _, err := tunnel.DialUpgrade(ctx, clone); !tunnel.IsRefused(err) {
+		t.Errorf("HTTPS: a clone connected: %v", err)
+	}
+	if _, err := tunnel.DialWebSocket(ctx, clone); err == nil {
+		t.Error("WebSocket: a clone connected")
+	}
+	if _, err := tunnel.DialQUIC(ctx, clone, e.api.Tunnels.QUICPort); !tunnel.IsRefused(err) {
+		t.Errorf("QUIC: a clone connected: %v", err)
+	}
+	original := e.dial(cred, host)
+	original.Machine = "original"
+	sess, err := tunnel.DialQUIC(ctx, original, e.api.Tunnels.QUICPort)
+	if err != nil {
+		t.Fatalf("the original was refused: %v", err)
+	}
+	_ = sess.Close()
+}
+
 func TestRevokingAnAgentClosesItsTunnel(t *testing.T) {
 	e := newTunnelEnv(t)
 	host := unique("tun-revoke")

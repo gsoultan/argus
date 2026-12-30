@@ -116,6 +116,9 @@ func _assertAgentCredentialShape(m m0.AgentCredential) {
 		m.UpdateRequestedBy,
 		m.FirstConnectedAt,
 		m.ControlHost,
+		m.Machine,
+		m.MachineSeenAt,
+		m.MachineRefusedAt,
 	}
 }
 

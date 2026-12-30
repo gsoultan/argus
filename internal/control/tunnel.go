@@ -359,6 +359,12 @@ func (a *API) handleTunnelUpgrade(w http.ResponseWriter, r *http.Request) {
 			"this agent is enrolled as "+host+" and may only connect as that host")
 		return
 	}
+	// A clone's tunnel would take the original's place, and the console's
+	// sessions to it with it.
+	if !a.admitMachine(r, hashSecret(bearer(r)), host, r.Header.Get(tunnel.MachineHeader)) {
+		writeErr(w, http.StatusForbidden, copiedCredential(host))
+		return
+	}
 
 	if ws {
 		// Through a proxy that forwards WebSockets only; see
@@ -453,6 +459,10 @@ func (a *API) admitQUIC(ctx context.Context, sess tunnel.Session) {
 	}
 	if hello.Hostname != "" && !strings.EqualFold(hello.Hostname, host) {
 		refuse("this agent is enrolled as " + host + " and may only connect as that host")
+		return
+	}
+	if !a.admitQUICMachine(tctx, sess, hello, host) {
+		refuse(copiedCredential(host))
 		return
 	}
 	if err := tunnel.WriteJSON(st, tunnel.Answer{OK: true,

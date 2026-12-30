@@ -128,8 +128,10 @@ type DialOptions struct {
 	// ControlURL is the control plane's https:// address.
 	ControlURL string
 	Credential string
-	Hostname   string
-	Version    string
+	// Machine is the fingerprint of this machine (MachineHeader).
+	Machine  string
+	Hostname string
+	Version  string
 	// TLS verifies the control plane. Nil means the system trust store.
 	TLS *tls.Config
 }
@@ -168,7 +170,7 @@ func hello(ctx context.Context, s Session, o DialOptions) (string, error) {
 	}
 	defer st.Close()
 	_ = st.SetDeadline(time.Now().Add(HeaderTimeout))
-	if err := WriteJSON(st, Hello{Credential: o.Credential, Hostname: o.Hostname,
+	if err := WriteJSON(st, Hello{Credential: o.Credential, Machine: o.Machine, Hostname: o.Hostname,
 		Version: o.Version}); err != nil {
 		return "", err
 	}
@@ -226,6 +228,7 @@ func DialUpgrade(ctx context.Context, o DialOptions) (Session, int, error) {
 	req.Header.Set("Authorization", "Bearer "+o.Credential)
 	req.Header.Set("Argus-Hostname", o.Hostname)
 	req.Header.Set("Argus-Version", o.Version)
+	req.Header.Set(MachineHeader, o.Machine)
 	if err := req.Write(conn); err != nil {
 		_ = conn.Close()
 		return nil, 0, err

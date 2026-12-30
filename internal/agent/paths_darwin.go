@@ -30,6 +30,8 @@ const (
 	// macOS has neither; osName and machineID ask sw_vers and ioreg instead.
 	osReleasePath = ""
 	machineIDPath = ""
+	// productUUIDPath: platformMachineID is the hardware\'s here.
+	productUUIDPath = ""
 
 	sshdConfigPath = "/etc/ssh/sshd_config"
 	// adminKeysFile is an authorized_keys file outside any home; none here.

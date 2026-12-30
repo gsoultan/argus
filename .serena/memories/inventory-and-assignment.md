@@ -163,6 +163,17 @@ and refused every terminal, desktop, file and database session.
   used, expired or for another host raises "<host> could not join Argus".
   The usual cause is one token on two servers or a clone; the agent runs
   unlinked and is in no list. An unknown token raises nothing.
+- **A clone is refused while the original reports** (`agent_machine.go`,
+  migration 147). The daemon sends `X-Argus-Machine` (`MachineFingerprint`:
+  machine-id + DMI UUID) on reports, uninstall and every tunnel transport.
+  A second fingerprint on one credential is refused and alerted once a day;
+  if the holder has been silent for `machineQuiet` (3 min) it is a restore or
+  move, so the new one takes over, with an alert. A changed fingerprint alone
+  never refuses for longer than that. No header (older agents) skips it.
+  Only root processes may send it: the DMI UUID is root-only, so another
+  account computes a different fingerprint. A clone is added with its own
+  hostname, `enroll --force` and a new token; the copied credential never
+  gets it a new one.
 
 ## Changing the server's own hostname (2026-12)
 
