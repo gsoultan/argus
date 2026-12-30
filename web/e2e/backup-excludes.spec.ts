@@ -119,7 +119,6 @@ test('Back up now excludes tables, keeping them without rows, under a file name 
   }
   await dialog.getByRole('button', { name: '{db}_manual_{YYYYMMDD}_{HHmmss}' }).click()
   await expect(dialog.getByLabel('File name preview')).toContainText(/freya_db_manual_\d{8}_\d{6}\.argusdump/)
-  await dialog.getByText('What it holds').click()
   if (SHOTS) {
     await page.setViewportSize({ width: 1400, height: 1500 })
     await shoot(page, 'backup-now')
@@ -145,7 +144,7 @@ test('Back up now on a phone', async ({ page }) => {
   await dialog.getByText('Exclude tables').click()
   await dialog.getByRole('combobox', { name: 'Tables to exclude' }).click()
   await page.getByRole('option', { name: 'public.audit_log' }).click()
-  await dialog.getByText('What it holds').click()
+  await page.keyboard.press('Escape')
   await expect(dialog.getByText('Back up now, 1 table without rows')).toBeVisible()
   await shoot(page, 'backup-now-phone')
 })
