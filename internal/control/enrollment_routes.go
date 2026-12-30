@@ -302,6 +302,7 @@ func (a *API) postEnroll(w http.ResponseWriter, r *http.Request) {
 		a.RecordAuthFailure(r)
 		a.log.Warn("enrollment refused", "hostname", in.Hostname,
 			"remote", a.clientAddr(r), "reason", err.Error())
+		a.enrollRefused(r, in.Hostname, err)
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return
 	case err != nil && strings.Contains(err.Error(), "hostname is required"):
@@ -332,6 +333,39 @@ func (a *API) postEnroll(w http.ResponseWriter, r *http.Request) {
 		out["caPem"] = string(a.Enroll.CAPEM)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// enrollRefused tells administrators a server tried to join with a token of
+// theirs that is spent, out of date or for another server.
+//
+// It was only a log line. The install stops, but a package that was already
+// on the server, or an agent started by hand, runs on unlinked: recording
+// locally, reporting nothing, in no list. The usual cause is one token used
+// on two servers, or a server cloned from one that was added, and whoever
+// ran it is looking in Assets for a server that will never come. An unknown
+// token raises nothing: anyone can send one.
+func (a *API) enrollRefused(r *http.Request, hostname string, err error) {
+	why := "its token was already used to add another server"
+	switch {
+	case errors.Is(err, ErrEnrollTokenExpired):
+		why = "its token had run out"
+	case errors.Is(err, ErrEnrollTokenWrongHost):
+		why = "its token was made for a different server"
+	case errors.Is(err, ErrEnrollTokenInvalid):
+		return
+	}
+	host := strings.TrimSpace(hostname)
+	if len(host) > 253 {
+		host = host[:253]
+	}
+	if host == "" {
+		host = "A server"
+	}
+	a.alertServer(r.Context(), "", host+" could not join Argus",
+		"It tried to link from "+a.clientAddr(r)+", but "+why+". A token adds one "+
+			"server, once. Its agent may be running, but nothing it records reaches "+
+			"Argus until it is linked: make a new token under Assets > Add a server "+
+			"and run the line it gives on "+host+".")
 }
 
 // agentEnrolled is the audit entry and alert for an agent someone enrolled.

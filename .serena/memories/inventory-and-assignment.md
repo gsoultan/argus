@@ -150,6 +150,19 @@ and refused every terminal, desktop, file and database session.
   name they were made under.
 - A removed server keeps its name (`hostname` is unique across archived
   rows); renaming to it says so (`hostnameTaken`).
+- **An agent never matches a removed server.** `Heartbeat`, `RecordFacts`'
+  OS write and `NoteAgentRecoveryKey` match `archived_at IS NULL`, like every
+  other agent-to-asset lookup. Matching the archived row made an agent
+  reinstalled there "matched": never waiting to be added, while Assets hid
+  the row. An unmatched heartbeat also turns `enrolled` back into
+  `unreviewed`, so it waits again. Adding it again (`enrol` →
+  `reviveRemoved`) un-archives the same row, under the same name and
+  history, but drops its old assignments and team assignments and locks its
+  active server logins: only what the admin grants now applies.
+- **A refused enrollment is an alert** (`enrollRefused`): a token already
+  used, expired or for another host raises "<host> could not join Argus".
+  The usual cause is one token on two servers or a clone; the agent runs
+  unlinked and is in no list. An unknown token raises nothing.
 
 ## Changing the server's own hostname (2026-12)
 
