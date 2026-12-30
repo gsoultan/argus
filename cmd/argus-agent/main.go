@@ -358,6 +358,8 @@ func runDaemon(args []string) int {
 	}
 	rep := reporter.NewWithTLS(*controlURL, *controlToken,
 		*stateDir+"/report-spool.jsonl", clientTLS, log)
+	machine := agent.MachineFingerprint()
+	rep.Machine = machine
 	if strings.HasPrefix(*controlURL, "http://") {
 		log.Warn("control plane URL is plaintext http://",
 			"detail", "captured session records cross this link in the clear")
@@ -643,6 +645,7 @@ func runDaemon(args []string) int {
 			Dial: tunnel.DialOptions{
 				ControlURL: *controlURL,
 				Credential: *controlToken,
+				Machine:    machine,
 				Hostname:   hostname,
 				Version:    version,
 				TLS:        clientTLS,

@@ -96,6 +96,7 @@ func DialWebSocket(ctx context.Context, o DialOptions) (Session, error) {
 	h.Set("Authorization", "Bearer "+o.Credential)
 	h.Set("Argus-Hostname", o.Hostname)
 	h.Set("Argus-Version", o.Version)
+	h.Set(MachineHeader, o.Machine)
 
 	// The context bounds the handshake only; the connection outlives it.
 	c, resp, err := websocket.Dial(ctx, target.String(), &websocket.DialOptions{

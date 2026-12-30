@@ -186,6 +186,9 @@ func runUninstall(args []string) int {
 		}
 		rep = reporter.NewWithTLS(enr.ControlURL, enr.Credential,
 			filepath.Join(*stateDir, "report-spool.jsonl"), tlsCfg, log)
+		// A clone uninstalling itself must not revoke the original's
+		// credential, so it says which machine is asking.
+		rep.Machine = agent.MachineFingerprint()
 		step("shipping what has not reached the control plane yet")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		rep.Drain(ctx)

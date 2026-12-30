@@ -24,6 +24,8 @@ const (
 	systemShadow  = "/etc/shadow"
 	osReleasePath = "/etc/os-release"
 	machineIDPath = "/etc/machine-id"
+	// productUUIDPath is the hardware's UUID; readable by root alone.
+	productUUIDPath = "/sys/class/dmi/id/product_uuid"
 
 	sshdConfigPath = "/etc/ssh/sshd_config"
 	// adminKeysFile is an authorized_keys file outside any home; none here.

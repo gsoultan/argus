@@ -44,9 +44,12 @@ type Row struct {
 	UpdateRequestedBy    runtime.Null[string]
 	FirstConnectedAt     runtime.Null[time.Time]
 	ControlHost          bool
+	Machine              runtime.Null[string]
+	MachineSeenAt        runtime.Null[time.Time]
+	MachineRefusedAt     runtime.Null[time.Time]
 }
 
-const nCols = 22
+const nCols = 25
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -159,6 +162,12 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.FirstConnectedAt.V)
 	case 21:
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.ControlHost)
+	case 22:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.Machine.V)
+	case 23:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.MachineSeenAt.V)
+	case 24:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.MachineRefusedAt.V)
 	}
 	q.over = q.over || !ok
 }
@@ -337,6 +346,9 @@ var (
 	UpdateRequestedBy    = NullTextCol{19}
 	FirstConnectedAt     = NullTimeCol{20}
 	ControlHost          = BoolCol{21}
+	Machine              = NullTextCol{22}
+	MachineSeenAt        = NullTimeCol{23}
+	MachineRefusedAt     = NullTimeCol{24}
 )
 
 // UUIDCol addresses a uuid column.
@@ -619,7 +631,7 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 3:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 1, 2, 6, 7, 8, 13, 14, 15, 19:
+		case 1, 2, 6, 7, 8, 13, 14, 15, 19, 22:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 11:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
@@ -628,9 +640,9 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 3:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 1, 2, 6, 7, 8, 13, 14, 15, 19:
+		case 1, 2, 6, 7, 8, 13, 14, 15, 19, 22:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 4, 5, 9, 10, 12, 18, 20:
+		case 4, 5, 9, 10, 12, 18, 20, 23, 24:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 11:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
@@ -909,8 +921,41 @@ func (q Query) FirstConnectedAtIsNull() Query           { return q.Where(FirstCo
 func (q Query) FirstConnectedAtIsNotNull() Query        { return q.Where(FirstConnectedAt.IsNotNull()) }
 func (q Query) ControlHostEq(v bool) Query              { return q.Where(ControlHost.Eq(v)) }
 func (q Query) ControlHostNotEq(v bool) Query           { return q.Where(ControlHost.NotEq(v)) }
+func (q Query) MachineEq(v string) Query                { return q.Where(Machine.Eq(v)) }
+func (q Query) MachineNotEq(v string) Query             { return q.Where(Machine.NotEq(v)) }
+func (q Query) MachineGt(v string) Query                { return q.Where(Machine.Gt(v)) }
+func (q Query) MachineGte(v string) Query               { return q.Where(Machine.Gte(v)) }
+func (q Query) MachineLt(v string) Query                { return q.Where(Machine.Lt(v)) }
+func (q Query) MachineLte(v string) Query               { return q.Where(Machine.Lte(v)) }
+func (q Query) MachineEqLower(v string) Query           { return q.Where(Machine.EqLower(v)) }
+func (q Query) MachineLike(v string) Query              { return q.Where(Machine.Like(v)) }
+func (q Query) MachineILike(v string) Query             { return q.Where(Machine.ILike(v)) }
+func (q Query) MachineIn(v ...string) Query             { return q.Where(Machine.In(v...)) }
+func (q Query) MachineNotIn(v ...string) Query          { return q.Where(Machine.NotIn(v...)) }
+func (q Query) MachineHasPrefix(v string) Query         { return q.Where(Machine.HasPrefix(v)) }
+func (q Query) MachineHasSuffix(v string) Query         { return q.Where(Machine.HasSuffix(v)) }
+func (q Query) MachineContains(v string) Query          { return q.Where(Machine.Contains(v)) }
+func (q Query) MachineIsNull() Query                    { return q.Where(Machine.IsNull()) }
+func (q Query) MachineIsNotNull() Query                 { return q.Where(Machine.IsNotNull()) }
+func (q Query) MachineIsNullOrEmpty() Query             { return q.Where(Machine.IsNullOrEmpty()) }
+func (q Query) MachineSeenAtEq(v time.Time) Query       { return q.Where(MachineSeenAt.Eq(v)) }
+func (q Query) MachineSeenAtNotEq(v time.Time) Query    { return q.Where(MachineSeenAt.NotEq(v)) }
+func (q Query) MachineSeenAtGt(v time.Time) Query       { return q.Where(MachineSeenAt.Gt(v)) }
+func (q Query) MachineSeenAtGte(v time.Time) Query      { return q.Where(MachineSeenAt.Gte(v)) }
+func (q Query) MachineSeenAtLt(v time.Time) Query       { return q.Where(MachineSeenAt.Lt(v)) }
+func (q Query) MachineSeenAtLte(v time.Time) Query      { return q.Where(MachineSeenAt.Lte(v)) }
+func (q Query) MachineSeenAtIsNull() Query              { return q.Where(MachineSeenAt.IsNull()) }
+func (q Query) MachineSeenAtIsNotNull() Query           { return q.Where(MachineSeenAt.IsNotNull()) }
+func (q Query) MachineRefusedAtEq(v time.Time) Query    { return q.Where(MachineRefusedAt.Eq(v)) }
+func (q Query) MachineRefusedAtNotEq(v time.Time) Query { return q.Where(MachineRefusedAt.NotEq(v)) }
+func (q Query) MachineRefusedAtGt(v time.Time) Query    { return q.Where(MachineRefusedAt.Gt(v)) }
+func (q Query) MachineRefusedAtGte(v time.Time) Query   { return q.Where(MachineRefusedAt.Gte(v)) }
+func (q Query) MachineRefusedAtLt(v time.Time) Query    { return q.Where(MachineRefusedAt.Lt(v)) }
+func (q Query) MachineRefusedAtLte(v time.Time) Query   { return q.Where(MachineRefusedAt.Lte(v)) }
+func (q Query) MachineRefusedAtIsNull() Query           { return q.Where(MachineRefusedAt.IsNull()) }
+func (q Query) MachineRefusedAtIsNotNull() Query        { return q.Where(MachineRefusedAt.IsNotNull()) }
 
-const selectPrefix = `SELECT "id", "hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host" FROM "agent_credentials"`
+const selectPrefix = `SELECT "id", "hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host", "machine", "machine_seen_at", "machine_refused_at" FROM "agent_credentials"`
 const countPrefix = `SELECT count(*) FROM "agent_credentials"`
 const existsPrefix = `SELECT 1 FROM "agent_credentials"`
 const existsSuffix = ` LIMIT 1`
@@ -967,6 +1012,9 @@ var orderTable = [nCols][4]string{
 	{"\"update_requested_by\"", "\"update_requested_by\" DESC", "\"update_requested_by\" ASC NULLS FIRST", "\"update_requested_by\" DESC NULLS LAST"},
 	{"\"first_connected_at\"", "\"first_connected_at\" DESC", "\"first_connected_at\" ASC NULLS FIRST", "\"first_connected_at\" DESC NULLS LAST"},
 	{"\"control_host\"", "\"control_host\" DESC", "\"control_host\" ASC NULLS FIRST", "\"control_host\" DESC NULLS LAST"},
+	{"\"machine\"", "\"machine\" DESC", "\"machine\" ASC NULLS FIRST", "\"machine\" DESC NULLS LAST"},
+	{"\"machine_seen_at\"", "\"machine_seen_at\" DESC", "\"machine_seen_at\" ASC NULLS FIRST", "\"machine_seen_at\" DESC NULLS LAST"},
+	{"\"machine_refused_at\"", "\"machine_refused_at\" DESC", "\"machine_refused_at\" ASC NULLS FIRST", "\"machine_refused_at\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -994,6 +1042,9 @@ var identTable = [nCols]string{
 	"\"update_requested_by\"",
 	"\"first_connected_at\"",
 	"\"control_host\"",
+	"\"machine\"",
+	"\"machine_seen_at\"",
+	"\"machine_refused_at\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1016,7 +1067,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [22][34]runtime.Frag{
+var fragTable = [25][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1286,6 +1337,45 @@ var fragTable = [22][34]runtime.Frag{
 		runtime.OpEq:    {A: "\"control_host\" = $"},
 		runtime.OpNotEq: {A: "\"control_host\" <> $"},
 	},
+	{ // machine
+		runtime.OpEq:            {A: "\"machine\" = $"},
+		runtime.OpNotEq:         {A: "\"machine\" <> $"},
+		runtime.OpGt:            {A: "\"machine\" > $"},
+		runtime.OpGte:           {A: "\"machine\" >= $"},
+		runtime.OpLt:            {A: "\"machine\" < $"},
+		runtime.OpLte:           {A: "\"machine\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"machine\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"machine\" LIKE $"},
+		runtime.OpILike:         {A: "\"machine\" ILIKE $"},
+		runtime.OpIn:            {A: "\"machine\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"machine\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"machine\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"machine\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"machine\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpIsNull:        {A: "\"machine\" IS NULL"},
+		runtime.OpIsNotNull:     {A: "\"machine\" IS NOT NULL"},
+		runtime.OpNullOrEmpty:   {A: "COALESCE(\"machine\", '') = ''"},
+	},
+	{ // machine_seen_at
+		runtime.OpEq:        {A: "\"machine_seen_at\" = $"},
+		runtime.OpNotEq:     {A: "\"machine_seen_at\" <> $"},
+		runtime.OpGt:        {A: "\"machine_seen_at\" > $"},
+		runtime.OpGte:       {A: "\"machine_seen_at\" >= $"},
+		runtime.OpLt:        {A: "\"machine_seen_at\" < $"},
+		runtime.OpLte:       {A: "\"machine_seen_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"machine_seen_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"machine_seen_at\" IS NOT NULL"},
+	},
+	{ // machine_refused_at
+		runtime.OpEq:        {A: "\"machine_refused_at\" = $"},
+		runtime.OpNotEq:     {A: "\"machine_refused_at\" <> $"},
+		runtime.OpGt:        {A: "\"machine_refused_at\" > $"},
+		runtime.OpGte:       {A: "\"machine_refused_at\" >= $"},
+		runtime.OpLt:        {A: "\"machine_refused_at\" < $"},
+		runtime.OpLte:       {A: "\"machine_refused_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"machine_refused_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"machine_refused_at\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1367,7 +1457,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"hostname\", \"secret_hash\", \"token_id\", \"created_at\", \"revoked_at\", \"revoked_by\", \"tunnel_transport\", \"tunnel_replica\", \"tunnel_connected_at\", \"tunnel_seen_at\", \"tunnel_rtt_us\", \"uninstall_requested_at\", \"uninstall_requested_by\", \"update_id\", \"update_version\", \"update_now\", \"update_restart\", \"update_requested_at\", \"update_requested_by\", \"first_connected_at\", \"control_host\" FROM \"agent_credentials\""
+	distinctTail = ") \"id\", \"hostname\", \"secret_hash\", \"token_id\", \"created_at\", \"revoked_at\", \"revoked_by\", \"tunnel_transport\", \"tunnel_replica\", \"tunnel_connected_at\", \"tunnel_seen_at\", \"tunnel_rtt_us\", \"uninstall_requested_at\", \"uninstall_requested_by\", \"update_id\", \"update_version\", \"update_now\", \"update_restart\", \"update_requested_at\", \"update_requested_by\", \"first_connected_at\", \"control_host\", \"machine\", \"machine_seen_at\", \"machine_refused_at\" FROM \"agent_credentials\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1585,6 +1675,15 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("control_host", "bool", 1, rv[21])
 	}
 	r.ControlHost = runtime.Bool(rv[21])
+	r.Machine = runtime.NullText(rv[22], sl)
+	if b := rv[23]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("machine_seen_at", "timestamptz", 8, b)
+	}
+	r.MachineSeenAt = runtime.Nullable(rv[23], runtime.Timestamptz)
+	if b := rv[24]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("machine_refused_at", "timestamptz", 8, b)
+	}
+	r.MachineRefusedAt = runtime.Nullable(rv[24], runtime.Timestamptz)
 	return nil
 }
 
@@ -1639,7 +1738,7 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0, 3:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 1, 2, 6, 7, 8, 13, 14, 15, 19:
+			case 1, 2, 6, 7, 8, 13, 14, 15, 19, 22:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 11:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
@@ -1649,9 +1748,9 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0, 3:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 1, 2, 6, 7, 8, 13, 14, 15, 19:
+		case 1, 2, 6, 7, 8, 13, 14, 15, 19, 22:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 4, 5, 9, 10, 12, 18, 20:
+		case 4, 5, 9, 10, 12, 18, 20, 23, 24:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 11:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
@@ -1864,7 +1963,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "agent_credentials" ("id", "hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING "id", "hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host"`
+const insertSQL = `INSERT INTO "agent_credentials" ("id", "hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host", "machine", "machine_seen_at", "machine_refused_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) RETURNING "id", "hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host", "machine", "machine_seen_at", "machine_refused_at"`
 
 const updatePrefix = `UPDATE "agent_credentials" SET `
 const deletePrefix = `DELETE FROM "agent_credentials"`
@@ -1893,9 +1992,12 @@ const (
 	dUpdateRequestedBy    uint64 = 1 << 18
 	dFirstConnectedAt     uint64 = 1 << 19
 	dControlHost          uint64 = 1 << 20
+	dMachine              uint64 = 1 << 21
+	dMachineSeenAt        uint64 = 1 << 22
+	dMachineRefusedAt     uint64 = 1 << 23
 )
 
-const nUpdatable = 21
+const nUpdatable = 24
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1920,6 +2022,9 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"update_requested_by\" = $", B: ""},    // update_requested_by
 	{A: "\"first_connected_at\" = $", B: ""},     // first_connected_at
 	{A: "\"control_host\" = $", B: ""},           // control_host
+	{A: "\"machine\" = $", B: ""},                // machine
+	{A: "\"machine_seen_at\" = $", B: ""},        // machine_seen_at
+	{A: "\"machine_refused_at\" = $", B: ""},     // machine_refused_at
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1947,6 +2052,9 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{}, // update_requested_by has no server-side form
 	{A: "\"first_connected_at\" = now()", B: ""}, // first_connected_at = the database's clock
 	{}, // control_host has no server-side form
+	{}, // machine has no server-side form
+	{A: "\"machine_seen_at\" = now()", B: ""},    // machine_seen_at = the database's clock
+	{A: "\"machine_refused_at\" = now()", B: ""}, // machine_refused_at = the database's clock
 }
 
 // pkFrags addresses one row.
@@ -1980,9 +2088,12 @@ const (
 	iUpdateRequestedBy    uint64 = 1 << 19
 	iFirstConnectedAt     uint64 = 1 << 20
 	iControlHost          uint64 = 1 << 21
+	iMachine              uint64 = 1 << 22
+	iMachineSeenAt        uint64 = 1 << 23
+	iMachineRefusedAt     uint64 = 1 << 24
 )
 
-const nInsertable = 22
+const nInsertable = 25
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2008,6 +2119,9 @@ var insCols = [nInsertable]string{
 	"\"update_requested_by\"",
 	"\"first_connected_at\"",
 	"\"control_host\"",
+	"\"machine\"",
+	"\"machine_seen_at\"",
+	"\"machine_refused_at\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2016,7 +2130,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"agent_credentials\""
-const insReturning = " RETURNING \"id\", \"hostname\", \"secret_hash\", \"token_id\", \"created_at\", \"revoked_at\", \"revoked_by\", \"tunnel_transport\", \"tunnel_replica\", \"tunnel_connected_at\", \"tunnel_seen_at\", \"tunnel_rtt_us\", \"uninstall_requested_at\", \"uninstall_requested_by\", \"update_id\", \"update_version\", \"update_now\", \"update_restart\", \"update_requested_at\", \"update_requested_by\", \"first_connected_at\", \"control_host\""
+const insReturning = " RETURNING \"id\", \"hostname\", \"secret_hash\", \"token_id\", \"created_at\", \"revoked_at\", \"revoked_by\", \"tunnel_transport\", \"tunnel_replica\", \"tunnel_connected_at\", \"tunnel_seen_at\", \"tunnel_rtt_us\", \"uninstall_requested_at\", \"uninstall_requested_by\", \"update_id\", \"update_version\", \"update_now\", \"update_restart\", \"update_requested_at\", \"update_requested_by\", \"first_connected_at\", \"control_host\", \"machine\", \"machine_seen_at\", \"machine_refused_at\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2035,7 +2149,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"hostname\", \"secret_hash\", \"token_id\", \"created_at\", \"revoked_at\", \"revoked_by\", \"tunnel_transport\", \"tunnel_replica\", \"tunnel_connected_at\", \"tunnel_seen_at\", \"tunnel_rtt_us\", \"uninstall_requested_at\", \"uninstall_requested_by\", \"update_id\", \"update_version\", \"update_now\", \"update_restart\", \"update_requested_at\", \"update_requested_by\", \"first_connected_at\", \"control_host\""
+const updReturning = " RETURNING \"id\", \"hostname\", \"secret_hash\", \"token_id\", \"created_at\", \"revoked_at\", \"revoked_by\", \"tunnel_transport\", \"tunnel_replica\", \"tunnel_connected_at\", \"tunnel_seen_at\", \"tunnel_rtt_us\", \"uninstall_requested_at\", \"uninstall_requested_by\", \"update_id\", \"update_version\", \"update_now\", \"update_restart\", \"update_requested_at\", \"update_requested_by\", \"first_connected_at\", \"control_host\", \"machine\", \"machine_seen_at\", \"machine_refused_at\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2374,6 +2488,60 @@ func (m *Mut) SetControlHost(v bool) {
 	m.expr &^= dControlHost
 }
 
+func (m *Mut) SetMachine(v string) {
+	m.row.Machine = runtime.Null[string]{V: v, Valid: true}
+	m.dirty |= dMachine
+	m.expr &^= dMachine
+}
+
+// SetMachineNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetMachineNull() {
+	m.row.Machine = runtime.Null[string]{}
+	m.dirty |= dMachine
+	m.expr &^= dMachine
+}
+
+func (m *Mut) SetMachineSeenAt(v time.Time) {
+	m.row.MachineSeenAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dMachineSeenAt
+	m.expr &^= dMachineSeenAt
+}
+
+// SetMachineSeenAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetMachineSeenAtNow() {
+	m.expr |= dMachineSeenAt
+	m.dirty &^= dMachineSeenAt
+}
+
+// SetMachineSeenAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetMachineSeenAtNull() {
+	m.row.MachineSeenAt = runtime.Null[time.Time]{}
+	m.dirty |= dMachineSeenAt
+	m.expr &^= dMachineSeenAt
+}
+
+func (m *Mut) SetMachineRefusedAt(v time.Time) {
+	m.row.MachineRefusedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dMachineRefusedAt
+	m.expr &^= dMachineRefusedAt
+}
+
+// SetMachineRefusedAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetMachineRefusedAtNow() {
+	m.expr |= dMachineRefusedAt
+	m.dirty &^= dMachineRefusedAt
+}
+
+// SetMachineRefusedAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetMachineRefusedAtNull() {
+	m.row.MachineRefusedAt = runtime.Null[time.Time]{}
+	m.dirty |= dMachineRefusedAt
+	m.expr &^= dMachineRefusedAt
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2445,6 +2613,12 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.FirstConnectedAt.Arg())
 		case 21:
 			args = append(args, n.row.ControlHost)
+		case 22:
+			args = append(args, n.row.Machine.Arg())
+		case 23:
+			args = append(args, n.row.MachineSeenAt.Arg())
+		case 24:
+			args = append(args, n.row.MachineRefusedAt.Arg())
 		}
 	}
 	return args
@@ -2658,6 +2832,42 @@ func (n *Ins) SetControlHost(v bool) {
 	n.set |= iControlHost
 }
 
+func (n *Ins) SetMachine(v string) {
+	n.row.Machine = runtime.Null[string]{V: v, Valid: true}
+	n.set |= iMachine
+}
+
+// SetMachineNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetMachineNull() {
+	n.row.Machine = runtime.Null[string]{}
+	n.set |= iMachine
+}
+
+func (n *Ins) SetMachineSeenAt(v time.Time) {
+	n.row.MachineSeenAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iMachineSeenAt
+}
+
+// SetMachineSeenAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetMachineSeenAtNull() {
+	n.row.MachineSeenAt = runtime.Null[time.Time]{}
+	n.set |= iMachineSeenAt
+}
+
+func (n *Ins) SetMachineRefusedAt(v time.Time) {
+	n.row.MachineRefusedAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iMachineRefusedAt
+}
+
+// SetMachineRefusedAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetMachineRefusedAtNull() {
+	n.row.MachineRefusedAt = runtime.Null[time.Time]{}
+	n.set |= iMachineRefusedAt
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2691,7 +2901,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 21)
+	set := make([]string, 0, 24)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2704,15 +2914,15 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [3][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21},
-	{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21},
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24},
+	{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24},
 }
 
 var assignNames = [3][]string{
-	{"hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host"},
-	{"hostname", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host"},
-	{"hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host"},
+	{"hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host", "machine", "machine_seen_at", "machine_refused_at"},
+	{"hostname", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host", "machine", "machine_seen_at", "machine_refused_at"},
+	{"hostname", "secret_hash", "token_id", "created_at", "revoked_at", "revoked_by", "tunnel_transport", "tunnel_replica", "tunnel_connected_at", "tunnel_seen_at", "tunnel_rtt_us", "uninstall_requested_at", "uninstall_requested_by", "update_id", "update_version", "update_now", "update_restart", "update_requested_at", "update_requested_by", "first_connected_at", "control_host", "machine", "machine_seen_at", "machine_refused_at"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2783,6 +2993,9 @@ var assignFor = map[string]string{
 	"update_requested_by":    "\"update_requested_by\" = EXCLUDED.\"update_requested_by\"",
 	"first_connected_at":     "\"first_connected_at\" = EXCLUDED.\"first_connected_at\"",
 	"control_host":           "\"control_host\" = EXCLUDED.\"control_host\"",
+	"machine":                "\"machine\" = EXCLUDED.\"machine\"",
+	"machine_seen_at":        "\"machine_seen_at\" = EXCLUDED.\"machine_seen_at\"",
+	"machine_refused_at":     "\"machine_refused_at\" = EXCLUDED.\"machine_refused_at\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2863,7 +3076,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x3fffff}
+		n := Ins{row: *r, set: 0x1ffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2876,7 +3089,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 22)
+	args := make([]any, 0, 25)
 	args = append(args, r.ID)
 	args = append(args, r.Hostname)
 	args = append(args, r.SecretHash)
@@ -2899,6 +3112,9 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.UpdateRequestedBy.Arg())
 	args = append(args, r.FirstConnectedAt.Arg())
 	args = append(args, r.ControlHost)
+	args = append(args, r.Machine.Arg())
+	args = append(args, r.MachineSeenAt.Arg())
+	args = append(args, r.MachineRefusedAt.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2947,13 +3163,16 @@ var copyCols = []string{
 	"update_requested_by",
 	"first_connected_at",
 	"control_host",
+	"machine",
+	"machine_seen_at",
+	"machine_refused_at",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [22]any
+	buf  [25]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2987,6 +3206,9 @@ func (s *rowSource) Values() []any {
 	s.buf[19] = r.UpdateRequestedBy.Ptr()
 	s.buf[20] = r.FirstConnectedAt.Ptr()
 	s.buf[21] = &r.ControlHost
+	s.buf[22] = r.Machine.Ptr()
+	s.buf[23] = r.MachineSeenAt.Ptr()
+	s.buf[24] = r.MachineRefusedAt.Ptr()
 	return s.buf[:]
 }
 
@@ -3007,7 +3229,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0)
-	args := make([]any, 0, 22)
+	args := make([]any, 0, 25)
 	args = append(args, r.ID)
 	args = append(args, r.Hostname)
 	args = append(args, r.SecretHash)
@@ -3030,6 +3252,9 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.UpdateRequestedBy.Arg())
 	args = append(args, r.FirstConnectedAt.Arg())
 	args = append(args, r.ControlHost)
+	args = append(args, r.Machine.Arg())
+	args = append(args, r.MachineSeenAt.Arg())
+	args = append(args, r.MachineRefusedAt.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3300,6 +3525,12 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.FirstConnectedAt.Arg())
 		case 20:
 			args = append(args, m.row.ControlHost)
+		case 21:
+			args = append(args, m.row.Machine.Arg())
+		case 22:
+			args = append(args, m.row.MachineSeenAt.Arg())
+		case 23:
+			args = append(args, m.row.MachineRefusedAt.Arg())
 		}
 	}
 	return args

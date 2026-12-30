@@ -34,6 +34,10 @@ type Client struct {
 	http    *http.Client
 	log     *slog.Logger
 
+	// Machine is this machine's fingerprint, sent with every report so a
+	// copy of this server is told from it. Set before the first report.
+	Machine string
+
 	// spoolPath holds reports that could not be delivered. Without it a
 	// control-plane restart would lose every session that happened during it.
 	spoolPath string
@@ -342,14 +346,14 @@ func (c *Client) Ask(ctx context.Context, path string, v any, out any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	c.authorize(req)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("control plane returned %d", resp.StatusCode)
+		return refusal(resp)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out)
 }
@@ -454,7 +458,7 @@ func (c *Client) sendInto(ctx context.Context, path string, body []byte, out any
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	c.authorize(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -463,7 +467,7 @@ func (c *Client) sendInto(ctx context.Context, path string, body []byte, out any
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("control plane returned %d", resp.StatusCode)
+		return refusal(resp)
 	}
 	if out != nil {
 		// Bounded (maxReply). Delivered either way; an undecodable reply
@@ -482,7 +486,7 @@ func (c *Client) sendRaw(ctx context.Context, path string, body []byte) ([]byte,
 		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	c.authorize(req)
 	// This host's clock as the heartbeat leaves, for the control plane to
 	// set against its own. Only here, on a heartbeat sent live: one
 	// replayed from the spool carries an old body and no such header, so
@@ -494,7 +498,7 @@ func (c *Client) sendRaw(ctx context.Context, path string, body []byte) ([]byte,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("control plane returned %d", resp.StatusCode)
+		return nil, nil, refusal(resp)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxReply))
 	return raw, resp.Header, nil
@@ -755,4 +759,26 @@ func (c *Client) StartDrainLoop(ctx context.Context, every time.Duration) {
 			}
 		}
 	}()
+}
+
+// authorize names the agent, and the machine it is on, to the control plane.
+func (c *Client) authorize(req *http.Request) {
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if c.Machine != "" {
+		req.Header.Set(tunnel.MachineHeader, c.Machine)
+	}
+}
+
+// refusal is the error for a report the control plane did not take. A refusal
+// says why in the log: "returned 403" left whoever read a cloned server's
+// journal no way to know it was a clone.
+func refusal(resp *http.Response) error {
+	var e struct{ Error string }
+	if resp.StatusCode == http.StatusForbidden {
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&e)
+	}
+	if e.Error != "" {
+		return fmt.Errorf("control plane returned %d: %s", resp.StatusCode, e.Error)
+	}
+	return fmt.Errorf("control plane returned %d", resp.StatusCode)
 }

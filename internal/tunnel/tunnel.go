@@ -200,6 +200,8 @@ type Hello struct {
 	Credential string `json:"credential"`
 	Hostname   string `json:"hostname"`
 	Version    string `json:"version"`
+	// Machine is what MachineHeader carries on the fallback.
+	Machine string `json:"machine,omitempty"`
 }
 
 // ErrRefused is a stream the agent would not open, with its reason.

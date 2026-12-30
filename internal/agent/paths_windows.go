@@ -22,6 +22,8 @@ const (
 	systemShadow  = ""
 	osReleasePath = ""
 	machineIDPath = ""
+	// productUUIDPath: platformMachineID is the hardware\'s here.
+	productUUIDPath = ""
 
 	sshdConfigPath = `C:\ProgramData\ssh\sshd_config`
 	// adminKeysFile is where Windows' OpenSSH reads the keys of every

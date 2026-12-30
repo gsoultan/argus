@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gsoultan/argus/internal/tunnel"
 )
 
 // agentHostKey carries the hostname an agent credential is bound to.
@@ -58,6 +60,10 @@ func (a *API) agentReporter(next func(http.ResponseWriter, *http.Request)) http.
 		host, ok := a.lookupAgentCredential(r.Context(), tok)
 		if !ok {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if !a.admitMachine(r, hashSecret(tok), host, r.Header.Get(tunnel.MachineHeader)) {
+			writeErr(w, http.StatusForbidden, copiedCredential(host))
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), agentHostKey, host)))

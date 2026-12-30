@@ -217,6 +217,12 @@ type AgentCredential struct {
 	FirstConnectedAt *time.Time
 	// ControlHost is the helper on argus-control's own server (migration 076).
 	ControlHost bool
+
+	// Machine is the fingerprint of the machine using the credential
+	// (migration 147).
+	Machine          *string
+	MachineSeenAt    *time.Time
+	MachineRefusedAt *time.Time
 }
 
 func (m *AgentCredential) Schema(t *storm.Table) {
