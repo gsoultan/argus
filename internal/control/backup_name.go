@@ -198,10 +198,13 @@ func (a *API) nameBackupFile(ctx context.Context, files backupFiles, db Database
 }
 
 // storeBackupFile places the uploaded file at path in files: under the name
-// the database's schedule asks for, or Argus's own.
+// asked for when it was started by hand, else the one the database's
+// schedule asks for, or Argus's own.
 func (a *API) storeBackupFile(ctx context.Context, files backupFiles, db Database, row DatabaseBackup, path string) (string, error) {
 	key := ""
-	if s, err := a.store.BackupSchedule(ctx, db.ID); err == nil {
+	if row.namePattern != nil {
+		key = a.nameBackupFile(ctx, files, db, row, *row.namePattern)
+	} else if s, err := a.store.BackupSchedule(ctx, db.ID); err == nil {
 		key = a.nameBackupFile(ctx, files, db, row, s.NamePattern)
 	}
 	if key == "" {

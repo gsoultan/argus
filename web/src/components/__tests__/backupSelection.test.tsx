@@ -147,4 +147,44 @@ describe('selective backups', () => {
     await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
       expect.objectContaining({ selection: { schemas: ['app'], tables: [], functions: [] } })))
   })
+
+  it('excludes tables by keeping them without their rows, in Back up now and in the schedule', async () => {
+    live.databaseBackups.mockResolvedValue(view())
+    live.backupCatalog.mockResolvedValue(catalog)
+    live.backupObjects.mockResolvedValue(objects)
+    live.startBackup.mockResolvedValue(backup('n', { state: 'running' }))
+    const { unmount } = renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    fireEvent.click(await screen.findByText('Back up now'))
+    fireEvent.click(await screen.findByText('Exclude tables'))
+    expect(await screen.findByText('Pick at least one table to exclude.')).toBeTruthy()
+    expect(screen.getByText('Back up everything now').closest('button')!.disabled).toBe(true)
+    expect(screen.getByText(/stays in the backup, with its columns, indexes, keys and triggers, but none of its rows/)).toBeTruthy()
+    await choose('Tables to exclude', 'app.customers')
+    await choose('Tables to exclude', 'rpt.daily')
+    fireEvent.click(await screen.findByText('Back up now, 2 tables without rows'))
+    await waitFor(() => expect(live.startBackup).toHaveBeenCalledWith('db1', expect.objectContaining({
+      kind: 'full', format: 'logical',
+      selection: { excludeData: [{ schema: 'app', name: 'customers' }, { schema: 'rpt', name: 'daily' }] },
+    })))
+    unmount()
+
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
+    renderWithProviders(<BackupSettings db={db} />)
+    fireEvent.click(await screen.findByText('Exclude tables'))
+    await choose('Tables to exclude', 'app.orders')
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1',
+      expect.objectContaining({ selection: { excludeData: [{ schema: 'app', name: 'orders' }] } })))
+  })
+
+  it('marks a backup with tables excluded, naming them on hover, and restores it into a new database only', async () => {
+    const part = backup('b2', { selection: { excludeData: [{ schema: 'app', name: 'audit_log' }] } })
+    live.databaseBackups.mockResolvedValue(view({ backups: [part] }))
+    live.backupCatalog.mockResolvedValue(catalog)
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText('Rows excluded: 1 table')).toBeTruthy()
+    fireEvent.click(screen.getByText('Restore'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText('Replace orders')).toBeNull()
+  })
 })

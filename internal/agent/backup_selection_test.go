@@ -80,7 +80,7 @@ func TestKeepListRefusesAPickedFunctionItCannotFind(t *testing.T) {
 }
 
 func TestSelectionArgsQuoteNames(t *testing.T) {
-	got := selectionArgs([]string{"Sales"}, []tunnel.BackupObject{{Schema: "Sales", Name: `odd"name*`}})
+	got := selectionArgs([]string{"Sales"}, []tunnel.BackupObject{{Schema: "Sales", Name: `odd"name*`}}, nil)
 	want := []string{`--schema="Sales"`, `--exclude-table="Sales"."odd""name*"`}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
@@ -201,4 +201,97 @@ func TestSelectiveBackupRefusesWhatIsNotThere(t *testing.T) {
 	if h.result.OK || h.result.Stage != "selection" || !strings.Contains(h.result.Error, "public.no_such_table_here") {
 		t.Fatalf("got %+v", h.result)
 	}
+}
+
+func TestSelectionArgsLeaveOutRows(t *testing.T) {
+	got := selectionArgs(nil, []tunnel.BackupObject{{Schema: "app", Name: "logs"}}, []tunnel.BackupObject{{Schema: "app", Name: "Cache"}})
+	want := []string{`--exclude-table="app"."logs"`, `--exclude-table-data="app"."Cache"`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// Everything but some tables, against a real Postgres: a table left out
+// takes its partitions, its sequence and the views built on it; a table
+// kept without rows comes back empty; a foreign key to either is left out
+// and named, so the restore has no errors; and a table that was dropped
+// since is named, not refused.
+func TestExceptBackupLeavesOutWhatWasExcluded(t *testing.T) {
+	dsn, host, port, dbname := backupTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	n := time.Now().UnixNano() % 1000000
+	app := fmt.Sprintf("exc_app_%d", n)
+	q := func(s string) string { return `"` + s + `"` }
+	t.Cleanup(func() { mustExec(t, dsn, "DROP SCHEMA IF EXISTS "+q(app)+" CASCADE") })
+	mustExec(t, dsn, strings.NewReplacer("APP", q(app)).Replace(`
+		CREATE SCHEMA APP;
+		CREATE TABLE APP.customers (id serial PRIMARY KEY, name text);
+		CREATE TABLE APP.events (id serial PRIMARY KEY, customer_id int REFERENCES APP.customers (id), at date NOT NULL);
+		CREATE TABLE APP.audit (id bigint, at date NOT NULL) PARTITION BY RANGE (at);
+		CREATE TABLE APP.audit_2026 PARTITION OF APP.audit FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+		CREATE VIEW APP.recent_audit AS SELECT * FROM APP.audit;
+		CREATE VIEW APP.recent_audit_2 AS SELECT * FROM APP.recent_audit;
+		CREATE TABLE APP."Session Cache" (id serial PRIMARY KEY, customer_id int REFERENCES APP.customers (id), v text);
+		CREATE TABLE APP.notes (id serial PRIMARY KEY, session_id int REFERENCES APP."Session Cache" (id), body text);
+		INSERT INTO APP.customers (name) VALUES ('a'), ('b');
+		INSERT INTO APP.events (customer_id, at) VALUES (1, '2026-05-01');
+		INSERT INTO APP.audit VALUES (1, '2026-05-01'), (2, '2026-06-01');
+		INSERT INTO APP."Session Cache" (customer_id, v) VALUES (1, 'x'), (2, 'y');
+		INSERT INTO APP.notes (session_id, body) VALUES (1, 'kept');`))
+
+	priv, _ := tunnel.DeriveBackupKey(testSecret, "default")
+	g := backupGrant(tunnel.BackupJobDump, host, port, dbname)
+	g.Backup.Destination = tunnel.BackupDestBoth
+	g.Backup.PublicKey = tunnel.EncodeBackupPublicKey(priv.PublicKey())
+	g.Backup.Selection = &tunnel.BackupSelection{
+		ExcludeTables: []tunnel.BackupObject{{Schema: app, Name: "audit"}, {Schema: app, Name: "dropped_long_ago"}},
+		ExcludeData:   []tunnel.BackupObject{{Schema: app, Name: "Session Cache"}},
+	}
+	h := runJob(t, svc, pub, key, g, nil)
+	if !h.answer.OK || !h.result.OK {
+		t.Fatalf("dump: %s %s at %s", h.answer.Error, h.result.Error, h.result.Stage)
+	}
+	if !h.result.Selected {
+		t.Fatalf("the dump did not report its selection: %+v", h.result)
+	}
+	for _, want := range []string{"notes_session_id_fkey", "recent_audit", "recent_audit_2", "dropped_long_ago"} {
+		if !strings.Contains(h.result.Note, want) {
+			t.Errorf("the note does not name %s: %q", want, h.result.Note)
+		}
+	}
+
+	hdr, _, _ := tunnel.ReadDumpHeader(bufio.NewReader(bytes.NewReader(h.data.Bytes())))
+	dk, err := tunnel.UnwrapBackupKey(priv, hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newName := fmt.Sprintf("%s_exc_%d", dbname, n)
+	t.Cleanup(func() { mustExec(t, withDB(dsn, "postgres"), "DROP DATABASE IF EXISTS "+newName) })
+	rg := restoreGrant(g, h.data.Bytes(), dk, tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: newName, Source: "local"})
+	rg.Backup.Keep = h.result.Keep
+	r := runJob(t, svc, pub, key, rg, nil)
+	if !r.answer.OK || !r.result.OK {
+		t.Fatalf("restore: %s %s", r.answer.Error, r.result.Error)
+	}
+	if r.result.Warnings != 0 {
+		t.Fatalf("the restore had %d warnings: %+v", r.result.Warnings, r.progress)
+	}
+	to := withDB(dsn, newName)
+	for sql, want := range map[string]string{
+		`SELECT count(*) FROM ` + q(app) + `.customers`:                    "2",
+		`SELECT count(*) FROM ` + q(app) + `.events`:                       "1",
+		`SELECT count(*) FROM ` + q(app) + `.notes`:                        "1",
+		`SELECT count(*) FROM ` + q(app) + `."Session Cache"`:              "0",
+		`SELECT count(*) FROM pg_class WHERE relname LIKE 'audit%'`:        "0",
+		`SELECT count(*) FROM pg_class WHERE relname LIKE 'recent_audit%'`: "0",
+		// The foreign key to a kept table survives.
+		`SELECT count(*) FROM pg_constraint WHERE conname = 'events_customer_id_fkey'`: "1",
+		`SELECT count(*) FROM pg_constraint WHERE conname = 'notes_session_id_fkey'`:   "0",
+	} {
+		if got := queryOne(t, to, sql); got != want {
+			t.Errorf("%s: got %q, want %q", sql, got, want)
+		}
+	}
+	// The emptied table's sequence still works.
+	mustExec(t, to, `INSERT INTO `+q(app)+`."Session Cache" (v) VALUES ('z')`)
 }

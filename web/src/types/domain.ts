@@ -2042,6 +2042,10 @@ export interface BackupSelection {
   schemas?: string[]
   tables?: BackupObject[]
   functions?: BackupObject[]
+  /** Everything but: tables left out altogether (the API takes them; the console offers only excludeData). */
+  excludeTables?: BackupObject[]
+  /** Everything but these tables' rows: each is kept, with its columns, indexes and keys, and restores empty. */
+  excludeData?: BackupObject[]
 }
 
 /** What a database holds, for picking what to back up. */

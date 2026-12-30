@@ -39,6 +39,24 @@ type selectionPlan struct {
 	// DropFKs are foreign keys of picked tables to tables not in the
 	// backup, as the archive names them: Name is "table constraint".
 	DropFKs []tunnel.BackupObject `json:"dropFks,omitempty"`
+	// All is a selection that only leaves things out: every schema is
+	// dumped, and Schemas is only what the archive's names are read
+	// against. ExcludeData are the tables (and partitions) dumped without
+	// their rows; AlsoOut the views left out because a table they read
+	// was; Gone what was asked to be left out but no longer exists.
+	All         bool                  `json:"all,omitempty"`
+	ExcludeData []tunnel.BackupObject `json:"excludeData,omitempty"`
+	AlsoOut     []tunnel.BackupObject `json:"alsoOut,omitempty"`
+	Gone        []tunnel.BackupObject `json:"gone,omitempty"`
+}
+
+// dumpSchemas is what pg_dump is told with --schema: nothing when it dumps
+// every schema.
+func (p selectionPlan) dumpSchemas() []string {
+	if p.All {
+		return nil
+	}
+	return p.Schemas
 }
 
 // pgSearchPathEmpty makes format_type and regclass qualify every name not
@@ -109,6 +127,18 @@ func pgBackupObjects(ctx context.Context, conn *caduceus.Conn) PGAdminResult {
 	return PGAdminResult{OK: true, Version: version, Objects: &objs}
 }
 
+// pgTableTree is a table's relations as oids: itself, its partitions and
+// inheritance children, and the sequences any of them own.
+const pgTableTree = `WITH RECURSIVE tree(oid) AS (
+		SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		 WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+		UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree ON i.inhparent = tree.oid)
+	SELECT c.oid::text FROM tree JOIN pg_catalog.pg_class c ON c.oid = tree.oid
+	UNION SELECT d.objid::text FROM pg_catalog.pg_depend d JOIN tree ON d.refobjid = tree.oid
+	 JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+	 WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
+	   AND d.deptype IN ('a', 'i')`
+
 // pgBackupPlan works out what pg_dump is told for a selection. Everything
 // it names must exist: a backup that quietly held less than was asked for
 // would be found out at the restore.
@@ -124,6 +154,13 @@ func pgBackupPlan(ctx context.Context, conn *caduceus.Conn, sel *tunnel.BackupSe
 	if err := execAll(ctx, conn, pgSearchPathEmpty, "SET statement_timeout = '60s'"); err != nil {
 		return fail(err)
 	}
+	if sel.Except() {
+		plan, err := pgExceptPlan(ctx, conn, sel)
+		if err != nil {
+			return fail(err)
+		}
+		return PGAdminResult{OK: true, Version: version, Plan: plan}
+	}
 	var missing []string
 	for _, s := range sel.Schemas {
 		res := pgRead(ctx, conn, `SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1`, [][]byte{[]byte(s)})
@@ -138,15 +175,7 @@ func pgBackupPlan(ctx context.Context, conn *caduceus.Conn, sel *tunnel.BackupSe
 	// inheritance children, and the sequences any of them own.
 	picked := map[string]bool{}
 	for _, t := range sel.Tables {
-		res := pgRead(ctx, conn, `WITH RECURSIVE tree(oid) AS (
-				SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-				 WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-				UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN tree ON i.inhparent = tree.oid)
-			SELECT c.oid::text FROM tree JOIN pg_catalog.pg_class c ON c.oid = tree.oid
-			UNION SELECT d.objid::text FROM pg_catalog.pg_depend d JOIN tree ON d.refobjid = tree.oid
-			 JOIN pg_catalog.pg_class s ON s.oid = d.objid AND s.relkind = 'S'
-			 WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass
-			   AND d.deptype IN ('a', 'i')`, [][]byte{[]byte(t.Schema), []byte(t.Name)})
+		res := pgRead(ctx, conn, pgTableTree, [][]byte{[]byte(t.Schema), []byte(t.Name)})
 		if res.Err != nil {
 			return fail(res.Err)
 		}
@@ -231,6 +260,113 @@ func pgBackupPlan(ctx context.Context, conn *caduceus.Conn, sel *tunnel.BackupSe
 	return PGAdminResult{OK: true, Version: version, Plan: &plan}
 }
 
+// pgExceptPlan is the plan for a selection that keeps everything but some
+// tables. A table left out takes its partitions and children, the
+// sequences it owns that no table kept uses, and every view built on any
+// of them, which could not be restored without it. A table kept without
+// rows takes its partitions' rows too. Foreign keys of what is kept to
+// what is left out, or to rows that are not in the backup, are dropped.
+// A table that is no longer there is already not in the backup: it is
+// named, not refused, so a schedule does not fail on a table dropped
+// after it was saved.
+func pgExceptPlan(ctx context.Context, conn *caduceus.Conn, sel *tunnel.BackupSelection) (*selectionPlan, error) {
+	plan := &selectionPlan{All: true}
+	tree := func(objs []tunnel.BackupObject) ([]string, error) {
+		var oids []string
+		for _, t := range objs {
+			res := pgRead(ctx, conn, pgTableTree, [][]byte{[]byte(t.Schema), []byte(t.Name)})
+			if res.Err != nil {
+				return nil, res.Err
+			}
+			if len(res.Rows) == 0 {
+				plan.Gone = append(plan.Gone, t)
+			}
+			for _, r := range res.Rows {
+				oids = append(oids, string(r[0]))
+			}
+		}
+		slices.Sort(oids)
+		return slices.Compact(oids), nil
+	}
+	asked, err := tree(sel.ExcludeTables)
+	if err != nil {
+		return nil, err
+	}
+	dataOids, err := tree(sel.ExcludeData)
+	if err != nil {
+		return nil, err
+	}
+	oidArr := func(oids []string) []byte { return []byte("{" + strings.Join(oids, ",") + "}") }
+	// Every view built on what is left out, and on those views, in turn.
+	res := pgRead(ctx, conn, `WITH RECURSIVE gone(oid) AS (
+			SELECT o FROM pg_catalog.unnest($1::pg_catalog.oid[]) AS o
+			UNION SELECT r.ev_class FROM pg_catalog.pg_rewrite r
+			 JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass AND d.objid = r.oid
+			 JOIN gone ON d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjid = gone.oid
+			 WHERE r.ev_class <> gone.oid)
+		SELECT gone.oid::text FROM gone`, [][]byte{oidArr(asked)})
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	out := make([]string, 0, len(res.Rows))
+	for _, r := range res.Rows {
+		out = append(out, string(r[0]))
+	}
+	// A sequence a kept table's default still draws on stays.
+	res = pgRead(ctx, conn, `SELECT DISTINCT d.refobjid::text FROM pg_catalog.pg_depend d
+		JOIN pg_catalog.pg_attrdef ad ON d.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass AND d.objid = ad.oid
+		WHERE d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjid = ANY($1::pg_catalog.oid[])
+		  AND NOT ad.adrelid = ANY($1::pg_catalog.oid[])`, [][]byte{oidArr(out)})
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	for _, r := range res.Rows {
+		out = slices.DeleteFunc(out, func(o string) bool { return o == string(r[0]) })
+	}
+	slices.Sort(out)
+	res = pgRead(ctx, conn, `SELECT c.oid::text, n.nspname, c.relname, c.relkind::text FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.oid = ANY($1::pg_catalog.oid[]) OR c.oid = ANY($2::pg_catalog.oid[]) ORDER BY 2, 3`, [][]byte{oidArr(out), oidArr(dataOids)})
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	for _, r := range res.Rows {
+		oid, o, kind := string(r[0]), tunnel.BackupObject{Schema: string(r[1]), Name: string(r[2])}, string(r[3])
+		_, isOut := slices.BinarySearch(out, oid)
+		switch {
+		case isOut:
+			plan.Exclude = append(plan.Exclude, o)
+			if _, isAsked := slices.BinarySearch(asked, oid); !isAsked && (kind == "v" || kind == "m") {
+				plan.AlsoOut = append(plan.AlsoOut, o)
+			}
+		case kind == "r" || kind == "p" || kind == "m" || kind == "f":
+			plan.ExcludeData = append(plan.ExcludeData, o)
+		}
+	}
+	res = pgRead(ctx, conn, `SELECT n.nspname, c.relname, k.conname FROM pg_catalog.pg_constraint k
+		JOIN pg_catalog.pg_class c ON c.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE k.contype = 'f' AND k.conparentid = 0 AND NOT k.conrelid = ANY($1::pg_catalog.oid[])
+		  AND (k.confrelid = ANY($1::pg_catalog.oid[])
+		    OR (k.confrelid = ANY($2::pg_catalog.oid[]) AND NOT k.conrelid = ANY($2::pg_catalog.oid[])))
+		ORDER BY 1, 2, 3`, [][]byte{oidArr(out), oidArr(dataOids)})
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	for _, r := range res.Rows {
+		plan.DropFKs = append(plan.DropFKs, tunnel.BackupObject{Schema: string(r[0]), Name: string(r[1]) + " " + string(r[2])})
+	}
+	// The archive's names are read against every schema.
+	res = pgRead(ctx, conn, `SELECT nspname FROM pg_catalog.pg_namespace
+		WHERE nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1`, nil)
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	for _, r := range res.Rows {
+		plan.Schemas = append(plan.Schemas, string(r[0]))
+	}
+	return plan, nil
+}
+
 // dumpPattern is a name pg_dump matches literally: double-quoted, a quote
 // inside doubled. Without the quotes it would fold case and read * ? and
 // . as patterns.
@@ -243,13 +379,16 @@ func dumpPattern(names ...string) string {
 }
 
 // selectionArgs is what pg_dump is told for a plan.
-func selectionArgs(schemas []string, exclude []tunnel.BackupObject) []string {
+func selectionArgs(schemas []string, exclude, excludeData []tunnel.BackupObject) []string {
 	var args []string
 	for _, s := range schemas {
 		args = append(args, "--schema="+dumpPattern(s))
 	}
 	for _, o := range exclude {
 		args = append(args, "--exclude-table="+dumpPattern(o.Schema, o.Name))
+	}
+	for _, o := range excludeData {
+		args = append(args, "--exclude-table-data="+dumpPattern(o.Schema, o.Name))
 	}
 	return args
 }

@@ -224,9 +224,9 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	}
 	// A backup never waits behind a test restore.
 	a.makeWayForBackup(ctx, db)
-	target, sel := plan.Target, plan.Selection
+	target, sel, name := plan.Target, plan.Selection, plan.NamePattern
 	plan = a.planBackup(ctx, db, plan)
-	plan.Target = target
+	plan.Target, plan.NamePattern = target, name
 	if !sel.Empty() {
 		if !selectable(db.Engine, plan) {
 			return DatabaseBackup{}, ErrInvalidDatabase{errNotSelectable}
@@ -409,11 +409,17 @@ func spoolRoom(dir string, n int64) error {
 // describeWhere is describePlan with a destination named.
 func (a *API) describeWhere(ctx context.Context, p BackupPlan, destination string) string {
 	out := describePlan(p, destination)
-	if !p.Selection.Empty() {
+	switch {
+	case p.Selection.Except():
+		out += ", " + p.Selection.Describe()
+	case !p.Selection.Empty():
 		out += ", only " + p.Selection.Describe()
 	}
 	if destination != tunnel.BackupDestServer && p.Target != "" {
 		out += " to " + a.targetName(ctx, p.Target)
+	}
+	if p.NamePattern != nil && destination != tunnel.BackupDestServer {
+		out += ", named " + describeNamePattern(*p.NamePattern)
 	}
 	return out
 }

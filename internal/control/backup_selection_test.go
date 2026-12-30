@@ -195,3 +195,37 @@ func TestScheduledSelectiveBackupsAreFullsWithoutTests(t *testing.T) {
 		t.Fatalf("answer: %s", w.Body)
 	}
 }
+
+// A schedule can exclude tables: each is kept without its rows. It saves,
+// reads back, and is refused with a pick alongside it, since the two would
+// each say what the backup holds.
+func TestScheduledBackupsCanExcludeTablesRows(t *testing.T) {
+	_, s, h, admin := enrollAPI(t)
+	ctx := context.Background()
+	asset, _ := enrolledAsset(t, s, h)
+	db, err := s.CreateDatabase(ctx, Database{AssetID: asset.ID, Engine: "postgres", Host: "/var/run/postgresql",
+		Port: 5432, Name: "orders"}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/databases/" + db.ID + "/backup-schedule"
+	sched := func(sel string) string {
+		return `{"enabled":true,"every":"daily","atHour":2,"destination":"server","keepLast":7,"testEvery":"off","selection":` + sel + `}`
+	}
+	both := `{"schemas":["app"],"excludeData":[{"schema":"app","name":"audit_log"}]}`
+	if w := do(t, h, http.MethodPut, path, "admin-token", sched(both)); w.Code != http.StatusBadRequest {
+		t.Fatalf("a pick and an exclusion together: %d %s", w.Code, w.Body)
+	}
+	w := do(t, h, http.MethodPut, path, "admin-token",
+		sched(`{"excludeData":[{"schema":"app","name":"sessions"},{"schema":"app","name":"audit_log"},{"schema":"app","name":"audit_log"}]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	got, _ := s.BackupSchedule(ctx, db.ID)
+	if !got.Selection.Except() || len(got.Selection.ExcludeData) != 2 || got.Selection.ExcludeData[0].Name != "audit_log" {
+		t.Fatalf("saved: %+v", got.Selection)
+	}
+	if d := got.Selection.Describe(); d != "everything, 2 tables without rows" {
+		t.Fatalf("describe: %q", d)
+	}
+}

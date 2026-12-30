@@ -877,6 +877,7 @@ func _assertDatabaseBackupShape(m m0.DatabaseBackup) {
 		m.Selection,
 		m.KeepList,
 		m.FileName,
+		m.NamePattern,
 	}
 }
 

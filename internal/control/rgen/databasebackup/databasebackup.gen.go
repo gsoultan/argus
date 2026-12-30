@@ -55,9 +55,10 @@ type Row struct {
 	Selection     runtime.Null[runtime.JSON]
 	KeepList      runtime.Null[runtime.JSON]
 	FileName      runtime.Null[string]
+	NamePattern   runtime.Null[string]
 }
 
-const nCols = 33
+const nCols = 34
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -189,6 +190,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.raws[:], &q.nr, r.TargetID.V)
 	case 32:
 		ok = runtime.Stash(q.strs[:], &q.ns, r.FileName.V)
+	case 33:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.NamePattern.V)
 	}
 	q.over = q.over || !ok
 }
@@ -379,6 +382,7 @@ var (
 	Selection     = NullJSONCol{30}
 	KeepList      = NullJSONCol{31}
 	FileName      = NullTextCol{32}
+	NamePattern   = NullTextCol{33}
 )
 
 // UUIDCol addresses a uuid column.
@@ -712,7 +716,7 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 1, 26, 27, 29:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 30, 31, 32:
+		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 30, 31, 32, 33:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
 		case 11:
 			ok = runtime.Stash(q.anyI64[:], &q.nai64, p.anyI64)
@@ -721,7 +725,7 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 1, 26, 27, 29:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
-		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 32:
+		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 32, 33:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
 		case 11:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
@@ -1098,8 +1102,25 @@ func (q Query) FileNameContains(v string) Query           { return q.Where(FileN
 func (q Query) FileNameIsNull() Query                     { return q.Where(FileName.IsNull()) }
 func (q Query) FileNameIsNotNull() Query                  { return q.Where(FileName.IsNotNull()) }
 func (q Query) FileNameIsNullOrEmpty() Query              { return q.Where(FileName.IsNullOrEmpty()) }
+func (q Query) NamePatternEq(v string) Query              { return q.Where(NamePattern.Eq(v)) }
+func (q Query) NamePatternNotEq(v string) Query           { return q.Where(NamePattern.NotEq(v)) }
+func (q Query) NamePatternGt(v string) Query              { return q.Where(NamePattern.Gt(v)) }
+func (q Query) NamePatternGte(v string) Query             { return q.Where(NamePattern.Gte(v)) }
+func (q Query) NamePatternLt(v string) Query              { return q.Where(NamePattern.Lt(v)) }
+func (q Query) NamePatternLte(v string) Query             { return q.Where(NamePattern.Lte(v)) }
+func (q Query) NamePatternEqLower(v string) Query         { return q.Where(NamePattern.EqLower(v)) }
+func (q Query) NamePatternLike(v string) Query            { return q.Where(NamePattern.Like(v)) }
+func (q Query) NamePatternILike(v string) Query           { return q.Where(NamePattern.ILike(v)) }
+func (q Query) NamePatternIn(v ...string) Query           { return q.Where(NamePattern.In(v...)) }
+func (q Query) NamePatternNotIn(v ...string) Query        { return q.Where(NamePattern.NotIn(v...)) }
+func (q Query) NamePatternHasPrefix(v string) Query       { return q.Where(NamePattern.HasPrefix(v)) }
+func (q Query) NamePatternHasSuffix(v string) Query       { return q.Where(NamePattern.HasSuffix(v)) }
+func (q Query) NamePatternContains(v string) Query        { return q.Where(NamePattern.Contains(v)) }
+func (q Query) NamePatternIsNull() Query                  { return q.Where(NamePattern.IsNull()) }
+func (q Query) NamePatternIsNotNull() Query               { return q.Where(NamePattern.IsNotNull()) }
+func (q Query) NamePatternIsNullOrEmpty() Query           { return q.Where(NamePattern.IsNullOrEmpty()) }
 
-const selectPrefix = `SELECT "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name" FROM "database_backups"`
+const selectPrefix = `SELECT "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name", "name_pattern" FROM "database_backups"`
 const countPrefix = `SELECT count(*) FROM "database_backups"`
 const existsPrefix = `SELECT 1 FROM "database_backups"`
 const existsSuffix = ` LIMIT 1`
@@ -1167,6 +1188,7 @@ var orderTable = [nCols][4]string{
 	{"\"selection\"", "\"selection\" DESC", "\"selection\" ASC NULLS FIRST", "\"selection\" DESC NULLS LAST"},
 	{"\"keep_list\"", "\"keep_list\" DESC", "\"keep_list\" ASC NULLS FIRST", "\"keep_list\" DESC NULLS LAST"},
 	{"\"file_name\"", "\"file_name\" DESC", "\"file_name\" ASC NULLS FIRST", "\"file_name\" DESC NULLS LAST"},
+	{"\"name_pattern\"", "\"name_pattern\" DESC", "\"name_pattern\" ASC NULLS FIRST", "\"name_pattern\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1205,6 +1227,7 @@ var identTable = [nCols]string{
 	"\"selection\"",
 	"\"keep_list\"",
 	"\"file_name\"",
+	"\"name_pattern\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1227,7 +1250,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [33][34]runtime.Frag{
+var fragTable = [34][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1651,6 +1674,25 @@ var fragTable = [33][34]runtime.Frag{
 		runtime.OpIsNotNull:     {A: "\"file_name\" IS NOT NULL"},
 		runtime.OpNullOrEmpty:   {A: "COALESCE(\"file_name\", '') = ''"},
 	},
+	{ // name_pattern
+		runtime.OpEq:            {A: "\"name_pattern\" = $"},
+		runtime.OpNotEq:         {A: "\"name_pattern\" <> $"},
+		runtime.OpGt:            {A: "\"name_pattern\" > $"},
+		runtime.OpGte:           {A: "\"name_pattern\" >= $"},
+		runtime.OpLt:            {A: "\"name_pattern\" < $"},
+		runtime.OpLte:           {A: "\"name_pattern\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"name_pattern\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"name_pattern\" LIKE $"},
+		runtime.OpILike:         {A: "\"name_pattern\" ILIKE $"},
+		runtime.OpIn:            {A: "\"name_pattern\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"name_pattern\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"name_pattern\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"name_pattern\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"name_pattern\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpIsNull:        {A: "\"name_pattern\" IS NULL"},
+		runtime.OpIsNotNull:     {A: "\"name_pattern\" IS NOT NULL"},
+		runtime.OpNullOrEmpty:   {A: "COALESCE(\"name_pattern\", '') = ''"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1732,7 +1774,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\", \"file_name\" FROM \"database_backups\""
+	distinctTail = ") \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\", \"file_name\", \"name_pattern\" FROM \"database_backups\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1955,6 +1997,7 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 	r.Selection = runtime.NullJSON(rv[30], sl)
 	r.KeepList = runtime.NullJSON(rv[31], sl)
 	r.FileName = runtime.NullText(rv[32], sl)
+	r.NamePattern = runtime.NullText(rv[33], sl)
 	return nil
 }
 
@@ -2010,7 +2053,7 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0, 1, 26, 27, 29:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 30, 31, 32:
+			case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 30, 31, 32, 33:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
 			case 11:
 				v = runtime.Bind(v, b.anyI64[:], q.anyI64[:], &nai64)
@@ -2020,7 +2063,7 @@ func (q Query) bindPreds(b *binder) []any {
 		switch t.Col() {
 		case 0, 1, 26, 27, 29:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
-		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 32:
+		case 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 20, 24, 25, 28, 32, 33:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
 		case 11:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
@@ -2237,7 +2280,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_backups" ("id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33) RETURNING "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name"`
+const insertSQL = `INSERT INTO "database_backups" ("id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name", "name_pattern") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34) RETURNING "id", "database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name", "name_pattern"`
 
 const updatePrefix = `UPDATE "database_backups" SET `
 const deletePrefix = `DELETE FROM "database_backups"`
@@ -2277,9 +2320,10 @@ const (
 	dSelection     uint64 = 1 << 29
 	dKeepList      uint64 = 1 << 30
 	dFileName      uint64 = 1 << 31
+	dNamePattern   uint64 = 1 << 32
 )
 
-const nUpdatable = 32
+const nUpdatable = 33
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2315,6 +2359,7 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"selection\" = $", B: ""},      // selection
 	{A: "\"keep_list\" = $", B: ""},      // keep_list
 	{A: "\"file_name\" = $", B: ""},      // file_name
+	{A: "\"name_pattern\" = $", B: ""},   // name_pattern
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2353,6 +2398,7 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                      // selection has no server-side form
 	{},                                      // keep_list has no server-side form
 	{},                                      // file_name has no server-side form
+	{},                                      // name_pattern has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2393,6 +2439,7 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{},                                      // selection cannot be added to
 	{},                                      // keep_list cannot be added to
 	{},                                      // file_name cannot be added to
+	{},                                      // name_pattern cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -2437,9 +2484,10 @@ const (
 	iSelection     uint64 = 1 << 30
 	iKeepList      uint64 = 1 << 31
 	iFileName      uint64 = 1 << 32
+	iNamePattern   uint64 = 1 << 33
 )
 
-const nInsertable = 33
+const nInsertable = 34
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2476,6 +2524,7 @@ var insCols = [nInsertable]string{
 	"\"selection\"",
 	"\"keep_list\"",
 	"\"file_name\"",
+	"\"name_pattern\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2484,7 +2533,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_backups\""
-const insReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\", \"file_name\""
+const insReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\", \"file_name\", \"name_pattern\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2503,7 +2552,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\", \"file_name\""
+const updReturning = " RETURNING \"id\", \"database_id\", \"started_by\", \"reason\", \"state\", \"stage\", \"detail\", \"error\", \"destination\", \"local_path\", \"storage_key\", \"bytes\", \"sha256\", \"wrapped_key\", \"key_id\", \"server_version\", \"dump_version\", \"compression\", \"verified\", \"pinned\", \"grant_id\", \"started_at\", \"finished_at\", \"reported_at\", \"kind\", \"format\", \"base_id\", \"chain_id\", \"note\", \"target_id\", \"selection\", \"keep_list\", \"file_name\", \"name_pattern\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2839,6 +2888,20 @@ func (m *Mut) SetFileNameNull() {
 	m.expr &^= dFileName
 }
 
+func (m *Mut) SetNamePattern(v string) {
+	m.row.NamePattern = runtime.Null[string]{V: v, Valid: true}
+	m.dirty |= dNamePattern
+	m.expr &^= dNamePattern
+}
+
+// SetNamePatternNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetNamePatternNull() {
+	m.row.NamePattern = runtime.Null[string]{}
+	m.dirty |= dNamePattern
+	m.expr &^= dNamePattern
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2936,6 +2999,8 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.KeepList.Arg())
 		case 32:
 			args = append(args, n.row.FileName.Arg())
+		case 33:
+			args = append(args, n.row.NamePattern.Arg())
 		}
 	}
 	return args
@@ -3165,6 +3230,18 @@ func (n *Ins) SetFileNameNull() {
 	n.set |= iFileName
 }
 
+func (n *Ins) SetNamePattern(v string) {
+	n.row.NamePattern = runtime.Null[string]{V: v, Valid: true}
+	n.set |= iNamePattern
+}
+
+// SetNamePatternNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetNamePatternNull() {
+	n.row.NamePattern = runtime.Null[string]{}
+	n.set |= iNamePattern
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -3202,7 +3279,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 32)
+	set := make([]string, 0, 33)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -3215,15 +3292,15 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [3][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
-	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33},
+	{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33},
 }
 
 var assignNames = [3][]string{
-	{"database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name"},
-	{"database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list"},
-	{"started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name"},
+	{"database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name", "name_pattern"},
+	{"database_id", "started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "name_pattern"},
+	{"started_by", "reason", "state", "stage", "detail", "error", "destination", "local_path", "storage_key", "bytes", "sha256", "wrapped_key", "key_id", "server_version", "dump_version", "compression", "verified", "pinned", "grant_id", "started_at", "finished_at", "reported_at", "kind", "format", "base_id", "chain_id", "note", "target_id", "selection", "keep_list", "file_name", "name_pattern"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -3321,6 +3398,7 @@ var assignFor = map[string]string{
 	"selection":      "\"selection\" = EXCLUDED.\"selection\"",
 	"keep_list":      "\"keep_list\" = EXCLUDED.\"keep_list\"",
 	"file_name":      "\"file_name\" = EXCLUDED.\"file_name\"",
+	"name_pattern":   "\"name_pattern\" = EXCLUDED.\"name_pattern\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3408,7 +3486,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x1ffffffff}
+		n := Ins{row: *r, set: 0x3ffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3421,7 +3499,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 33)
+	args := make([]any, 0, 34)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.StartedBy)
@@ -3455,6 +3533,7 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.Selection.Arg())
 	args = append(args, r.KeepList.Arg())
 	args = append(args, r.FileName.Arg())
+	args = append(args, r.NamePattern.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3514,13 +3593,14 @@ var copyCols = []string{
 	"selection",
 	"keep_list",
 	"file_name",
+	"name_pattern",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [33]any
+	buf  [34]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3565,6 +3645,7 @@ func (s *rowSource) Values() []any {
 	s.buf[30] = r.Selection.Ptr()
 	s.buf[31] = r.KeepList.Ptr()
 	s.buf[32] = r.FileName.Ptr()
+	s.buf[33] = r.NamePattern.Ptr()
 	return s.buf[:]
 }
 
@@ -3585,7 +3666,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 33)
+	args := make([]any, 0, 34)
 	args = append(args, r.ID)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.StartedBy)
@@ -3619,6 +3700,7 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.Selection.Arg())
 	args = append(args, r.KeepList.Arg())
 	args = append(args, r.FileName.Arg())
+	args = append(args, r.NamePattern.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3922,6 +4004,8 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.KeepList.Arg())
 		case 31:
 			args = append(args, m.row.FileName.Arg())
+		case 32:
+			args = append(args, m.row.NamePattern.Arg())
 		}
 	}
 	return args

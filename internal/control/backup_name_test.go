@@ -246,3 +246,58 @@ func TestAnUnreadableDestinationNeverGivesAwayAName(t *testing.T) {
 		t.Fatal("a destination that cannot say counts as taken")
 	}
 }
+
+// A backup started by hand can be given its own name for that one run,
+// over the schedule's pattern, or Argus's own naming with "". A pattern
+// that cannot be used is refused before anything runs. Before, Backup now
+// always took the schedule's pattern.
+func TestBackupNowNamesItsOwnFile(t *testing.T) {
+	a, s, h, admin := enrollAPI(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	dir, err := storage.NewDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SetStorage(nil)
+	a.SetRecordingDir(dir)
+	pub, key, _ := ed25519.GenerateKey(nil)
+	a.Tunnels = &TunnelHub{GrantKey: key}
+	agent := &dumpAgent{t: t, pub: pub, body: []byte("an encrypted archive")}
+	a.openAgent = agent.open
+	asset, _ := enrolledAsset(t, s, h)
+	db, err := s.CreateDatabase(ctx, Database{AssetID: asset.ID, Engine: "postgres", Host: "/var/run/postgresql",
+		Port: 5432, Name: "ledger"}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := do(t, h, http.MethodPut, "/api/v1/databases/"+db.ID+"/backup-schedule", "admin-token",
+		`{"enabled":true,"every":"daily","atHour":2,"destination":"control","keepLast":14,"namePattern":"{db}_{type}_{YYYYMMDD}"}`).Code; c != http.StatusOK {
+		t.Fatalf("schedule: %d", c)
+	}
+	if c := do(t, h, http.MethodPost, "/api/v1/databases/"+db.ID+"/backups", "admin-token",
+		`{"destination":"control","namePattern":"{db}_{date}"}`).Code; c != http.StatusBadRequest {
+		t.Fatalf("an unknown placeholder was accepted: %d", c)
+	}
+	run := func(pattern *string) DatabaseBackup {
+		t.Helper()
+		b, err := a.RunBackupPlan(ctx, db, admin, "", tunnel.BackupDestControl, BackupPlan{NamePattern: pattern})
+		if err != nil || b.State != "done" {
+			t.Fatalf("backup: %+v %v", b, err)
+		}
+		return b
+	}
+	own := "before-upgrade/{db}_{YYYYMMDD}_{HHmmss}"
+	b := run(&own)
+	want := "before-upgrade/ledger_" + b.StartedAt.Local().Format("20060102_150405") + ".argusdump"
+	if b.StorageKey() != "backups/"+db.ID+"/"+want {
+		t.Fatalf("own name: %q", b.StorageKey())
+	}
+	empty := ""
+	if b := run(&empty); b.StorageKey() != "backups/"+db.ID+"/"+b.ID+".argusdump" {
+		t.Fatalf("Argus's own naming: %q", b.StorageKey())
+	}
+	if b := run(nil); !strings.HasPrefix(filepath.Base(b.StorageKey()), "ledger_full_") {
+		t.Fatalf("the schedule's pattern: %q", b.StorageKey())
+	}
+}
