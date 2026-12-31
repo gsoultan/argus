@@ -410,15 +410,13 @@ func runDaemon(args []string) int {
 	var (
 		openStreams atomic.Int64
 		holding     atomic.Bool
-		listening   atomic.Bool
-		tunnelUp    atomic.Bool
 	)
 	updater.Busy = func() int { return col.ShimCount() + int(openStreams.Load()) }
 	updater.Hold = func(on bool) {
 		holding.Store(on)
 		col.Hold(on)
 	}
-	ready := func() { agent.WriteReady(*stateDir, version, listening.Load(), tunnelUp.Load()) }
+	ready := agent.NewReadiness(*stateDir, version)
 	// The control plane's grant key, pinned on first connection, and the
 	// fleet recovery key that alone may move it (agent/recovery.go).
 	grantPin := agent.NewGrantPin(*stateDir)
@@ -659,11 +657,8 @@ func runDaemon(args []string) int {
 				}
 				return ""
 			},
-			Open: &openStreams,
-			OnConnected: func() {
-				tunnelUp.Store(true)
-				ready()
-			},
+			Open:        &openStreams,
+			OnConnected: ready.TunnelUp,
 		})
 	}
 
@@ -1376,8 +1371,7 @@ func runDaemon(args []string) int {
 		for i := 0; i < 200 && ctx.Err() == nil; i++ {
 			if c, err := net.DialTimeout("unix", *socket, time.Second); err == nil {
 				_ = c.Close()
-				listening.Store(true)
-				ready()
+				ready.Listening()
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
