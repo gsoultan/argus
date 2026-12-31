@@ -37,14 +37,8 @@ import {
   cancelBackup as liveCancelBackup,
   deleteBackup as liveDeleteBackup,
   pinBackup as livePinBackup,
-  restoreBackup as liveRestoreBackup,
-  cancelRestore as liveCancelRestore,
-  undoRestore as liveUndoRestore,
   setBackupSchedule as liveSetBackupSchedule,
-  testBackup as liveTestBackup,
   backupTest as liveBackupTest,
-  cancelBackupTest as liveCancelBackupTest,
-  tryBackupChecks as liveTryBackupChecks,
   databaseReplicas as liveDatabaseReplicas,
   askReplica as liveAskReplica,
   readEndpoint as liveReadEndpoint,
@@ -934,19 +928,6 @@ export const useDeleteBackup = () =>
   useBackupMutation((v: { id: string; backupId: string }) => liveDeleteBackup(v.id, v.backupId), (v) => v.id)
 export const usePinBackup = () =>
   useBackupMutation((v: { id: string; backupId: string; pinned: boolean }) => livePinBackup(v.id, v.backupId, v.pinned), (v) => v.id)
-export const useRestoreBackup = () =>
-  useBackupMutation(({ id, backupId, ...input }: { id: string; backupId: string } & Parameters<typeof liveRestoreBackup>[2]) =>
-    liveRestoreBackup(id, backupId, input), (v) => v.id)
-export const useCancelRestore = () =>
-  useBackupMutation((v: { id: string; restoreId: string }) => liveCancelRestore(v.id, v.restoreId), (v) => v.id)
-export const useUndoRestore = () =>
-  useBackupMutation((v: { id: string; restoreId: string; confirm: string }) => liveUndoRestore(v.id, v.restoreId, v.confirm), (v) => v.id)
-export const useTestBackup = () =>
-  useBackupMutation((v: { id: string; backupId: string }) => liveTestBackup(v.id, v.backupId), (v) => v.id)
-export const useCancelBackupTest = () =>
-  useBackupMutation((v: { id: string; testId: string }) => liveCancelBackupTest(v.id, v.testId), (v) => v.id)
-export const useTryBackupChecks = () =>
-  useMutation({ mutationFn: (v: { id: string; checks: Parameters<typeof liveTryBackupChecks>[1] }) => liveTryBackupChecks(v.id, v.checks) })
 /** Streaming replicas of a database's server: every 3 s while one waits or runs, otherwise every 30 s. */
 export const databaseReplicasQuery = (id: string, enabled = true) =>
   queryOptions({

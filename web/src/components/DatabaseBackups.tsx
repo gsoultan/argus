@@ -19,10 +19,12 @@ import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { AGENT_LINK_COLOR, agentDownSentence, agentLinkOf } from '~/lib/reach'
 import {
-  backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup, useCancelBackupTest, useCancelRestore,
-  useDeleteBackup, usePinBackup, useRestoreBackup, useSetBackupSchedule, useStartBackup, useTestBackup,
-  useTryBackupChecks, useUndoRestore,
+  backupCatalogQuery, backupTestQuery, databaseBackupsQuery, useCancelBackup,
+  useDeleteBackup, usePinBackup, useSetBackupSchedule, useStartBackup,
 } from '~/lib/queries'
+import {
+  useCancelBackupTest, useCancelRestore, useRestoreBackup, useTestBackup, useTryBackupChecks, useUndoRestore,
+} from '~/lib/backupRestoreQueries'
 import { useCancelIntegrityCheck, useStartIntegrityCheck, useVerifyBackup } from '~/lib/backupChecksQueries'
 import { AloneOr, ApproveOwnRequest } from '~/components/ApproveOwn'
 import {
