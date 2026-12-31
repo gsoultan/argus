@@ -578,7 +578,9 @@ Postgres's own local socket.
   each part, so a server in AWS with a VPC endpoint for S3 keeps the traffic
   there and the control plane needs no disk space for it. When the server
   cannot reach the bucket, and always for a share, the backup goes through
-  the control plane instead, and the backup's note says why. A destination's
+  the control plane instead, and the backup's note says why. Restores, test
+  restores and verifies fetch the file from the bucket the same way. A download
+  from the console goes through the control plane. A destination's
   key or password never reaches a database server; it is sealed at rest and
   never shown again. Saving one writes, reads back and deletes a test file.
   A destination that holds backups cannot be moved or deleted. A schedule's

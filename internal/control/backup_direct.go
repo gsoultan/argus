@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -56,7 +57,7 @@ const (
 type directUpload struct {
 	a     *API
 	ctx   context.Context
-	up    storage.DirectUploader
+	up    storage.Direct
 	files backupFiles
 	db    Database
 	row   DatabaseBackup
@@ -76,11 +77,11 @@ type directUpload struct {
 }
 
 // canSendDirect says whether files can take an upload from the server.
-func canSendDirect(files backupFiles) (storage.DirectUploader, bool) {
-	if !storage.CanUploadDirect(files) {
+func canSendDirect(files backupFiles) (storage.Direct, bool) {
+	if !storage.CanDirect(files) {
 		return nil, false
 	}
-	up, ok := files.(storage.DirectUploader)
+	up, ok := files.(storage.Direct)
 	return up, ok
 }
 
@@ -226,4 +227,118 @@ func (d *directUpload) complete(m tunnel.BackupUpload) error {
 // matches says whether the agent's result is the file that was uploaded.
 func (d *directUpload) matches(res tunnel.BackupResult) bool {
 	return d.stored && res.Bytes == d.begun.Bytes && res.SHA256 == d.begun.SHA256
+}
+
+// directStream is a job's stream to an agent that can fetch a backup
+// straight from its bucket (tunnel.Answer.Direct).
+type directStream struct{ tunnel.Stream }
+
+// directFetchTTL is how long a download's link is good for: a connection
+// that drops hours into a large file is resumed with the same link.
+const directFetchTTL = 12 * time.Hour
+
+// offerDirect offers the agent on st a link to b's file, when it can take
+// one and the file is in a bucket. all is that it has the whole file; else
+// it has the first sent bytes, and the rest is the caller's to send. An
+// error is the job's end.
+func (a *API) offerDirect(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, files backupFiles, b DatabaseBackup,
+	onSent func(int64)) (sent int64, all bool, err error) {
+	d, ok := canSendDirect(files)
+	if _, can := st.(directStream); !can || !ok {
+		return 0, false, nil
+	}
+	u, err := d.FileLink(ctx, b.storageKey, directFetchTTL)
+	if err != nil {
+		a.log.Warn("backup: could not sign a link to the file", "backup", b.ID, "error", err)
+		return 0, false, nil
+	}
+	wmu.Lock()
+	err = tunnel.WriteFrame(st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(
+		tunnel.BackupUpload{Op: tunnel.DownloadGet, URL: u.String(), Bytes: b.Bytes}))
+	wmu.Unlock()
+	if err != nil {
+		return 0, false, fmt.Errorf("the agent stopped taking the backup: %w", err)
+	}
+	fr := tunnel.NewFrameReader(st)
+	for {
+		typ, p, err := fr.Next()
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0, false, errors.New("cancelled")
+			}
+			return 0, false, fmt.Errorf("the agent went away before it had the backup: %w", err)
+		}
+		switch typ {
+		case tunnel.FrameBackupProgress:
+			var pr tunnel.BackupProgress
+			if json.Unmarshal(p, &pr) == nil {
+				onSent(pr.Bytes)
+			}
+		case tunnel.FrameBackupUpload:
+			var m tunnel.BackupUpload
+			if json.Unmarshal(p, &m) != nil || m.Op != tunnel.DownloadGet || m.Bytes < 0 || m.Bytes > b.Bytes {
+				return 0, false, errors.New("the agent's answer about the backup could not be read")
+			}
+			if !m.OK {
+				a.log.Info("backup: the agent could not fetch the file from its bucket; sending it from here", "backup", b.ID,
+					"sent", m.Bytes, "error", m.Error)
+			}
+			return m.Bytes, m.OK, nil
+		case tunnel.FrameBackupResult:
+			// The job ended without the file: no room for it, or a cancel.
+			var res tunnel.BackupResult
+			_ = json.Unmarshal(p, &res)
+			return 0, false, errors.New(cmp.Or(res.Error, "the agent ended the job before it had the backup"))
+		}
+	}
+}
+
+// skipTo moves r on to byte n, without fetching what comes before it where
+// the store can.
+func skipTo(r io.Reader, n int64) error {
+	if s, ok := r.(io.Seeker); ok {
+		_, err := s.Seek(n, io.SeekStart)
+		return err
+	}
+	_, err := io.CopyN(io.Discard, r, n)
+	return err
+}
+
+// errNotDirect is a file the agent could not hash where it is kept.
+var errNotDirect = errors.New("the server cannot fetch it from its bucket")
+
+// hashDirect has the agent on db's server hash b's copy in its bucket, so a
+// copy that never has to leave its cloud is not brought here to be checked.
+// Any error means nothing was learnt about the copy: hash it here.
+func (a *API) hashDirect(ctx context.Context, db Database, b DatabaseBackup, by string, onRead func(int64)) (int64, string, error) {
+	files, done, err := a.backupFilesFor(ctx, b.TargetID)
+	if err != nil {
+		return 0, "", err
+	}
+	defer done()
+	if _, ok := canSendDirect(files); !ok {
+		return 0, "", errNotDirect
+	}
+	grant, _, err := a.backupGrant(ctx, by, db, tunnel.GrantBackup{Job: tunnel.BackupJobHash, BackupID: b.ID, Reason: "verify a backup"})
+	if err != nil {
+		return 0, "", err
+	}
+	st, _, err := a.openBackupStream(ctx, db, grant)
+	if err != nil {
+		return 0, "", err
+	}
+	defer st.Close()
+	var wmu sync.Mutex
+	defer cancelOnDone(ctx, st, &wmu)()
+	if _, all, err := a.offerDirect(ctx, st, &wmu, files, b, onRead); err != nil || !all {
+		return 0, "", cmp.Or(err, errNotDirect)
+	}
+	res, err := backupFrames(st, nil, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	if !res.OK || len(res.SHA256) != 64 {
+		return 0, "", errNotDirect
+	}
+	return res.Bytes, res.SHA256, nil
 }

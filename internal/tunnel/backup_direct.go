@@ -33,6 +33,19 @@ as it always has, and the control plane uploads it.
 or, at any point after begin, 'u' abort {error} ──▶ the upload is abandoned
 and the file follows as 'd' frames.
 
+A job that reads a backup kept in a bucket (a restore, a test restore, a
+verify, a hash) fetches it the same way, on one signed link to the one file:
+
+	argus-control                          agent
+	'u' get {url, bytes}              ──▶  downloads it, resuming where a
+	                                       dropped connection left off
+	                                  ◀──  'u' get {ok}, or {error, bytes}:
+	                                       the first bytes it did get
+
+after which the control plane sends the rest as 'd' frames, then 'e', as it
+sends the whole file to an agent whose Answer does not say Direct. Whichever
+way it came, the job checks the file's SHA-256 before it opens it.
+
 GrantBackup.Direct says the control plane will answer 'u' frames. An agent
 that predates them ignores it and streams the file up; a control plane that
 predates them never sets it.
@@ -47,6 +60,8 @@ const (
 	UploadPart  = "part"
 	UploadDone  = "done"
 	UploadAbort = "abort"
+	// DownloadGet offers a link to the file a job reads.
+	DownloadGet = "get"
 )
 
 // Part sizes for a direct upload. S3 takes at most 10,000 parts, each at
@@ -71,7 +86,8 @@ func UploadPartSize(n int64) int64 {
 // BackupUpload is one message of a direct upload.
 type BackupUpload struct {
 	Op string `json:"op"`
-	// begin, from the agent: what will be uploaded.
+	// begin, from the agent: what will be uploaded. get: the file's size,
+	// and in a refusal how much of it arrived.
 	Bytes  int64  `json:"bytes,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 	Kind   string `json:"kind,omitempty"`

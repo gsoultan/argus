@@ -148,7 +148,7 @@ func Backup(cfg BackupConfig) TunnelService {
 			}
 			defer busy.give(b.DatabaseID)
 		}
-		if err := call.Accept(b.BackupID); err != nil {
+		if err := call.AcceptWith(tunnel.Answer{Session: b.BackupID, Direct: true}); err != nil {
 			return
 		}
 		j := &backupJob{cfg: cfg, log: log, g: g, b: b, stream: call.Stream, started: time.Now(), goOn: make(chan struct{}, 1),
@@ -249,6 +249,10 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	go func() {
 		ends := 0
 		defer close(data)
+		// A download in hand hands its bytes to data too: it is over
+		// before data closes.
+		var fetching sync.WaitGroup
+		defer fetching.Wait()
 		fr := tunnel.NewFrameReader(j.stream)
 		for {
 			typ, p, err := fr.Next()
@@ -272,6 +276,11 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 			case tunnel.FrameBackupUpload:
 				var m tunnel.BackupUpload
 				if json.Unmarshal(p, &m) != nil || j.upl == nil {
+					continue
+				}
+				if m.Op == tunnel.DownloadGet {
+					// Beside this reader, which still has to see a cancel.
+					fetching.Go(func() { j.fetchDirect(ctx, m, data) })
 					continue
 				}
 				select {
@@ -315,6 +324,9 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 			}
 		}
 	}()
+	if j.b.Job == tunnel.BackupJobHash {
+		return j.hashFetched(ctx, data)
+	}
 	switch j.b.Engine {
 	case tunnel.EngineMSSQL:
 		return j.msRun(ctx, data)

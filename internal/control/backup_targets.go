@@ -37,8 +37,8 @@ The control plane keeps a destination's key or password; it never reaches a
 database server. A backup sent to a bucket is uploaded by the database's own
 server when it can reach it, through links the control plane signs part by
 part (backup_direct.go). Otherwise, and always for a share, the agent streams
-the file up and the control plane uploads it. The control plane reads it back
-down for a restore. What is stored is the .argusdump, already encrypted to the
+the file up and the control plane uploads it. A restore, a test or a verify
+fetches it back the same two ways. What is stored is the .argusdump, already encrypted to the
 organization's backup key: the destination holds ciphertext only.
 
 Where a destination is (kind, endpoint, bucket or share, folder) cannot be

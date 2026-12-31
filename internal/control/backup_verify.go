@@ -83,13 +83,22 @@ func (a *API) RunBackupVerify(ctx context.Context, db Database, b DatabaseBackup
 	agentRan := false
 	streamed := b.localPath == "" && db.TunnelConnected
 
-	// The destination's copy, hashed here, when the agent will not read it.
+	// The destination's copy, when the agent is not about to be sent it.
 	if b.storageKey != "" && !streamed {
 		st := time.Now()
 		_ = a.store.BackupTestProgress(ctx, row.ID, "fetching", where)
-		n, sum, err := a.hashStored(jctx, b, func(n int64) {
+		onRead := func(n int64) {
 			_ = a.store.BackupTestProgress(ctx, row.ID, "fetching", humanSize(n)+" of "+humanSize(b.Bytes))
-		})
+		}
+		// By the server when it can fetch it from its bucket, else here.
+		var n int64
+		sum, err := "", errNotDirect
+		if db.TunnelConnected {
+			n, sum, err = a.hashDirect(jctx, db, b, by, onRead)
+		}
+		if err != nil {
+			n, sum, err = a.hashStored(jctx, b, onRead)
+		}
 		switch {
 		case err != nil:
 			step("Copy in "+where, st, false, "could not read it: "+err.Error())
