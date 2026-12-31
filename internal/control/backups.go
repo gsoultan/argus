@@ -363,6 +363,10 @@ type DatabaseBackup struct {
 	// FileName is the name the schedule's pattern gave the copy off the
 	// server; "" is Argus's own naming.
 	FileName string `json:"fileName,omitempty"`
+	// SentFrom is how the copy off the server got where it is: "server"
+	// straight from the database's server, "control" through the control
+	// plane, "" before this was recorded or with no copy off the server.
+	SentFrom string `json:"sentFrom,omitempty"`
 	// not sent to the console
 	// namePattern is the file name pattern asked for when it was started
 	// by hand; nil is the schedule's.
@@ -572,7 +576,7 @@ func (s *Store) CountScheduledOutcome(ctx context.Context, dbID string, ok bool)
 const backupCols = `id::text, database_id::text, started_by, reason, state, stage, detail, error, destination,
 	local_path, storage_key, bytes, sha256, wrapped_key, key_id, server_version, dump_version, verified, pinned,
 	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note,
-	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, ''), name_pattern`
+	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, ''), name_pattern, sent_from`
 
 func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	var b DatabaseBackup
@@ -580,7 +584,7 @@ func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	err := row.Scan(&b.ID, &b.DatabaseID, &b.StartedBy, &b.Reason, &b.State, &b.Stage, &b.Detail, &b.Error,
 		&b.Destination, &b.localPath, &b.storageKey, &b.Bytes, &b.SHA256, &b.wrappedKey, &b.KeyID,
 		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt,
-		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName, &b.namePattern)
+		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName, &b.namePattern, &b.SentFrom)
 	b.Selection = unmarshalSelection(sel)
 	b.FileName = strings.TrimPrefix(b.FileName, "backups/"+b.DatabaseID+"/")
 	if len(keep) > 0 {
@@ -630,6 +634,12 @@ func (s *Store) ReserveBackupFile(ctx context.Context, id, key string) (bool, er
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// SetBackupSentFrom records how a backup's copy off the server was sent.
+func (s *Store) SetBackupSentFrom(ctx context.Context, id, from string) error {
+	_, err := s.db(ctx).Exec(ctx, `UPDATE database_backups SET sent_from = $2 WHERE id = $1::uuid`, id, from)
+	return err
 }
 
 // RecordBackupOutcome writes a backup that never ran: missed or skipped.

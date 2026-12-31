@@ -1467,6 +1467,8 @@ export interface DatabaseBackup {
   databaseId: UUID
   /** The name the schedule's pattern gave the copy off the server; absent is Argus's own. */
   fileName?: string
+  /** How the copy off the server was sent: by the server itself, or through the control plane. */
+  sentFrom?: 'server' | 'control'
   /** An email, or schedule:<id> for a scheduled run. */
   startedBy: string
   reason: string

@@ -1358,6 +1358,9 @@ type DatabaseBackup struct {
 	// The file name pattern asked for when it was started by hand; nil is
 	// the schedule's (migration 147).
 	NamePattern *string
+	// How the copy off the server was sent: server, control or ''
+	// (migration 149).
+	SentFrom string
 }
 
 func (m *DatabaseBackup) Schema(t *storm.Table) {
@@ -1398,6 +1401,7 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 		"kind = ANY (ARRAY['full'::text, 'differential'::text, 'incremental'::text])")
 	t.CheckNamed("database_backups_format_check", "format = ANY (ARRAY['logical'::text, 'physical'::text, 'native'::text])")
 	t.Index(&m.ChainID).Where("chain_id IS NOT NULL").Named("database_backups_chain_idx")
+	t.Col(&m.SentFrom).Default("''::text")
 	t.Col(&m.Target).ConstraintName("database_backups_target_id_fkey")
 	t.Col(&m.Target).OnDelete(storm.SetNull)
 	t.Index(&m.Target).Where("target_id IS NOT NULL").Named("database_backups_target")

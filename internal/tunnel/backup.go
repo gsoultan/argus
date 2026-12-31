@@ -368,6 +368,9 @@ type GrantBackup struct {
 	// Keep is the archive entries a restore of a selective backup applies,
 	// in order, as the dump worked them out (pg_restore --use-list).
 	Keep []int `json:"keep,omitempty"`
+	// Direct offers a dump's copy off the server a direct upload to its
+	// bucket (backup_direct.go): the control plane answers 'u' frames.
+	Direct bool `json:"direct,omitempty"`
 }
 
 // GrantPart is one backup of a physical chain a restore reads.

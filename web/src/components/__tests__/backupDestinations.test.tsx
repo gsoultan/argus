@@ -80,6 +80,12 @@ describe('backup destinations in the backup forms', () => {
     expect(await screen.findByText('server + Office NAS')).toBeTruthy()
   })
 
+  it('says which backups the server sent to the bucket itself', async () => {
+    live.databaseBackups.mockResolvedValue(view({ backups: [backup('a', { targetId: 't-r2', sentFrom: 'server' }), backup('b', { targetId: 't-r2', sentFrom: 'control' })] }))
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findAllByText('sent straight from the server')).toHaveLength(1)
+  })
+
   it('sends a backup now to the destination picked, even with no control plane storage', async () => {
     live.databaseBackups.mockResolvedValue(view())
     live.backupCatalog.mockResolvedValue(catalog)

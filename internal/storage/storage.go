@@ -51,7 +51,9 @@ type Config struct {
 
 // Client uploads and retrieves recordings.
 type Client struct {
-	mc     *minio.Client
+	mc *minio.Client
+	// links signs the links someone else uploads through (direct.go).
+	links  *minio.Client
 	bucket string
 	log    *slog.Logger
 	tr     *http.Transport
@@ -81,16 +83,26 @@ func New(cfg Config, log *slog.Logger) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("object storage client: %w", err)
 	}
-	mc, err := minio.New(cfg.Endpoint, &minio.Options{
+	opts := &minio.Options{
 		Creds:     credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
 		Secure:    cfg.UseSSL,
 		Region:    cfg.Region,
 		Transport: tr,
-	})
+	}
+	mc, err := minio.New(cfg.Endpoint, opts)
 	if err != nil {
 		return nil, fmt.Errorf("object storage client: %w", err)
 	}
-	return &Client{mc: mc, bucket: cfg.Bucket, log: log, tr: tr}, nil
+	links, err := minio.New(cfg.Endpoint, opts)
+	if err != nil {
+		return nil, fmt.Errorf("object storage client: %w", err)
+	}
+	// Amazon's own regional name, not the dual-stack one minio-go prefers:
+	// a VPC endpoint answers for s3.<region>.amazonaws.com, and a server
+	// that took the dual-stack name's IPv6 address could go around it, out
+	// to the internet.
+	links.SetS3EnableDualstack(false)
+	return &Client{mc: mc, links: links, bucket: cfg.Bucket, log: log, tr: tr}, nil
 }
 
 // CloseIdleConnections lets go of the connections kept for the next

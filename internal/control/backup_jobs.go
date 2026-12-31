@@ -123,6 +123,14 @@ func (a *API) openBackupStream(ctx context.Context, db Database, grant string) (
 // backupFrames reads a job's stream until its result. onProgress and onData
 // see what arrives; a nil onData refuses data.
 func backupFrames(st tunnel.Stream, onProgress func(tunnel.BackupProgress), onData func([]byte) error) (tunnel.BackupResult, error) {
+	return backupFramesWith(st, onProgress, onData, nil)
+}
+
+// backupFramesWith is backupFrames with onUpload answering a direct
+// upload's messages (backup_direct.go); nil ignores them, as an agent that
+// was not offered one never sends them.
+func backupFramesWith(st tunnel.Stream, onProgress func(tunnel.BackupProgress), onData func([]byte) error,
+	onUpload func([]byte) error) (tunnel.BackupResult, error) {
 	fr := tunnel.NewFrameReader(st)
 	for {
 		typ, p, err := fr.Next()
@@ -134,6 +142,12 @@ func backupFrames(st tunnel.Stream, onProgress func(tunnel.BackupProgress), onDa
 			var pr tunnel.BackupProgress
 			if json.Unmarshal(p, &pr) == nil && onProgress != nil {
 				onProgress(pr)
+			}
+		case tunnel.FrameBackupUpload:
+			if onUpload != nil {
+				if err := onUpload(p); err != nil {
+					return tunnel.BackupResult{}, err
+				}
 			}
 		case tunnel.FrameBackupData:
 			if onData == nil {
@@ -247,6 +261,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	// so a destination that is gone or unreadable fails the backup at the
 	// start rather than after the dump, with the row saying why.
 	var files backupFiles
+	var direct *directUpload
 	if destination != tunnel.BackupDestServer {
 		f, done, err := a.backupFilesFor(ctx, plan.Target)
 		if err != nil {
@@ -254,6 +269,9 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		}
 		defer done()
 		files = f
+		if up, ok := canSendDirect(f); ok {
+			direct = &directUpload{a: a, ctx: ctx, up: up, files: f, db: db, row: row}
+		}
 	}
 
 	// What came before sizes the free-space check: the last of the same
@@ -281,7 +299,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	}
 	gb := tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
 		Destination: destination, PublicKey: tunnel.EncodeBackupPublicKey(priv.PublicKey()), Reason: reason,
-		MinFreeBytes: minFree, Selection: plan.Selection}
+		MinFreeBytes: minFree, Selection: plan.Selection, Direct: direct != nil}
 	if tunnel.Chained(plan.Format) || plan.Kind != tunnel.BackupKindFull {
 		gb.Kind, gb.Format, gb.BaseID, gb.Summaries = plan.Kind, plan.Format, plan.BaseID, true
 		if db.Engine == tunnel.EngineMSSQL {
@@ -310,25 +328,37 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	var wmu sync.Mutex
 	defer cancelOnDone(jctx, st, &wmu)()
 
-	// The upload, when there is one: written through to a temp file as
-	// chunks arrive, then placed in storage under its key.
+	// The upload, when there is one: straight from the server to the
+	// bucket when it can reach it (backup_direct.go), else written through
+	// to a temp file here as chunks arrive, then placed under its key.
 	var spool *os.File
-	var spoolErr error
-	if destination != tunnel.BackupDestServer {
-		spool, spoolErr = os.CreateTemp("", "argus-backup-*.argusdump")
-		if spoolErr != nil {
-			return a.finishBackup(ctx, db, row, tunnel.BackupResult{Stage: "start", Error: "could not spool the upload: " + spoolErr.Error()}, "", "")
+	defer func() {
+		if spool != nil {
+			_ = spool.Close()
+			_ = os.Remove(spool.Name())
 		}
-		defer os.Remove(spool.Name())
-		defer spool.Close()
-	}
+	}()
 	var received, spoolChecked int64
 	storageKey, uploaded := "", false
-	res, err := backupFrames(st, func(p tunnel.BackupProgress) {
+	onUpload := func([]byte) error { return errors.New("the agent sent an upload message this job did not ask for") }
+	if direct != nil {
+		direct.st, direct.wmu, direct.ctx = st, &wmu, jctx
+		defer direct.abandon()
+		onUpload = direct.handle
+	}
+	res, err := backupFramesWith(st, func(p tunnel.BackupProgress) {
 		_ = a.store.BackupProgress(ctx, row.ID, p.Stage, p.Detail, p.Bytes)
 	}, func(p []byte) error {
-		if spool == nil {
+		if destination == tunnel.BackupDestServer {
 			return errors.New("the agent sent data for a backup that stays on the server")
+		}
+		if spool == nil {
+			// Made on the first chunk: a direct upload never needs it.
+			f, err := os.CreateTemp("", "argus-backup-*.argusdump")
+			if err != nil {
+				return errors.New("could not spool the upload: " + err.Error())
+			}
+			spool = f
 		}
 		if p == nil {
 			// Stored once the agent says what it wrote: the file's name
@@ -336,7 +366,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			uploaded = true
 			return spool.Sync()
 		}
-		if received-spoolChecked >= spoolCheckEvery {
+		if received-spoolChecked >= spoolCheckEvery || received == 0 {
 			spoolChecked = received
 			if err := spoolRoom(os.TempDir(), int64(len(p))); err != nil {
 				return err
@@ -345,18 +375,38 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		n, err := spool.Write(p)
 		received += int64(n)
 		return err
-	})
+	}, onUpload)
 	if err != nil {
 		res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
 		if jctx.Err() != nil {
 			res.Error = "cancelled"
 		}
 	}
-	if err == nil && res.OK && uploaded {
+	sentFrom := ""
+	if err == nil && res.OK && direct != nil && direct.stored {
+		if !direct.matches(res) {
+			res = tunnel.BackupResult{Stage: "uploading", Error: "the file the server uploaded is not the one it reports writing"}
+		} else {
+			storageKey, sentFrom, direct.kept = direct.key, sentFromServer, true
+		}
+	} else if err == nil && res.OK && uploaded && spool != nil {
 		row.Kind = cmp.Or(res.Kind, row.Kind)
-		storageKey, err = a.storeBackupFile(ctx, files, db, row, spool.Name())
+		key := ""
+		if direct != nil {
+			key = direct.key // named when the direct upload began
+		}
+		storageKey, err = a.storeBackupFile(ctx, files, db, row, spool.Name(), key)
 		if err != nil {
 			res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
+		}
+		sentFrom = sentFromControl
+		switch {
+		case direct == nil:
+		case direct.why != "":
+			res.Note = joinNote(res.Note, "Sent through the control plane, not straight from "+db.Hostname+": "+direct.why)
+		default:
+			res.Note = joinNote(res.Note, "Sent through the control plane: the agent on "+db.Hostname+
+				" is too old to send backups straight to a bucket; update it")
 		}
 	}
 	// An agent from before selective backups dumps the whole database
@@ -370,7 +420,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			storageKey = ""
 		}
 	}
-	if res.OK && destination != tunnel.BackupDestServer {
+	if res.OK && destination != tunnel.BackupDestServer && sentFrom != sentFromServer {
 		switch {
 		case storageKey == "":
 			res = tunnel.BackupResult{Stage: "uploading", Error: "the agent reported success but no upload arrived"}
@@ -378,11 +428,16 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			res = tunnel.BackupResult{Stage: "uploading", Error: fmt.Sprintf("the upload is %d bytes, the agent wrote %d", received, res.Bytes)}
 		}
 	}
-	if res.OK && storageKey != "" && res.SHA256 != "" {
+	if res.OK && storageKey != "" && res.SHA256 != "" && sentFrom == sentFromControl {
 		if sum, err := fileSHA256(spool.Name()); err != nil || sum != res.SHA256 {
 			res = tunnel.BackupResult{Stage: "uploading", Error: "the upload does not hash to what the agent wrote"}
 			_ = files.Delete(ctx, storageKey)
 			storageKey = ""
+		}
+	}
+	if res.OK && sentFrom != "" {
+		if err := a.store.SetBackupSentFrom(ctx, row.ID, sentFrom); err != nil {
+			a.log.Warn("backup: could not record how the copy was sent", "backup", row.ID, "error", err)
 		}
 	}
 	return a.finishBackup(ctx, db, row, res, storageKey, res.ServerVersion)
@@ -404,6 +459,14 @@ func spoolRoom(dir string, n int64) error {
 			dir, humanSize(int64(free)), humanSize(reserve))
 	}
 	return nil
+}
+
+// joinNote adds more to a backup's note.
+func joinNote(note, more string) string {
+	if note == "" {
+		return more
+	}
+	return strings.TrimRight(note, ". ") + ". " + more
 }
 
 // describeWhere is describePlan with a destination named.
@@ -461,6 +524,14 @@ func (a *API) finishBackup(ctx context.Context, db Database, row DatabaseBackup,
 	if res.OK {
 		where := map[string]string{tunnel.BackupDestServer: "on the server", tunnel.BackupDestControl: "in " + a.targetName(ctx, row.TargetID),
 			tunnel.BackupDestBoth: "on the server and in " + a.targetName(ctx, row.TargetID)}[row.Destination]
+		switch out.SentFrom {
+		case sentFromServer:
+			where += ", uploaded straight from " + db.Hostname
+		case sentFromControl:
+			if row.TargetID != "" {
+				where += ", uploaded by the control plane"
+			}
+		}
 		switch {
 		case res.SummariesOn && db.Engine == tunnel.EngineMSSQL:
 			a.auditDB(ctx, "db.backup_recovery_full", "notice", row.StartedBy, db.Hostname,

@@ -573,7 +573,12 @@ Postgres's own local socket.
   over the old one (approved first). Backup destinations (Settings, admins)
   are any S3-compatible bucket (Amazon S3, Cloudflare R2, MinIO, Synology)
   or an SMB share (Windows, Samba, a Synology or QNAP shared folder, with
-  signing required). The control plane does the upload, so a destination's
+  signing required). The database's server sends a backup straight to a
+  bucket it can reach, through short-lived links the control plane signs for
+  each part, so a server in AWS with a VPC endpoint for S3 keeps the traffic
+  there and the control plane needs no disk space for it. When the server
+  cannot reach the bucket, and always for a share, the backup goes through
+  the control plane instead, and the backup's note says why. A destination's
   key or password never reaches a database server; it is sealed at rest and
   never shown again. Saving one writes, reads back and deletes a test file.
   A destination that holds backups cannot be moved or deleted. A schedule's

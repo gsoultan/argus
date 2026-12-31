@@ -327,15 +327,8 @@ func (j *backupJob) msDump(ctx context.Context) tunnel.BackupResult {
 		WrappedKey: hdr.WrappedKey + "." + hdr.Ephemeral, KeyID: hdr.KeyID, LocalPath: final, Verified: true,
 		Compression: comp, ServerVersion: a.version, DumpVersion: "SQL Server " + a.version,
 		Kind: shot.kind, Format: shot.format, Note: shot.note, SummariesOn: shot.summariesOn}
-	if j.b.Destination != tunnel.BackupDestServer {
-		j.progress("uploading", "", 0)
-		if err := j.upload(ctx, final, size); err != nil {
-			return j.fail("uploading", err)
-		}
-		if j.b.Destination == tunnel.BackupDestControl {
-			_ = os.Remove(final)
-			res.LocalPath = ""
-		}
+	if res = j.ship(ctx, res); !res.OK {
+		return res
 	}
 	ok = true
 	return res
