@@ -88,6 +88,8 @@ type PGBackupRequest struct {
 	ExcludeData []tunnel.BackupObject `json:"excludeData,omitempty"`
 	Keep        []int                 `json:"keep,omitempty"`
 	Verbose     bool                  `json:"verbose,omitempty"`
+	// NoPrivileges makes restore leave out the archive's GRANTs.
+	NoPrivileges bool `json:"noPrivileges,omitempty"`
 }
 
 // EncodePGBackupRequest and DecodePGBackupRequest carry it on the command line.
@@ -227,6 +229,9 @@ func RunPGBackup(ctx context.Context, req PGBackupRequest, stdin io.Reader, stdo
 			return err
 		}
 		args := append([]string{"--format=custom", "--no-owner", "--verbose", "--dbname=" + req.Database}, conn...)
+		if req.NoPrivileges {
+			args = append(args, "--no-privileges")
+		}
 		if len(req.Keep) > 0 {
 			list, err := writeKeepList(req.Keep)
 			if err != nil {

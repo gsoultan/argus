@@ -433,6 +433,10 @@ type GrantRestore struct {
 	// Server, mysqlbinlog --stop-datetime on MySQL. Empty restores all of
 	// it.
 	StopAt string `json:"stopAt,omitempty"`
+	// NoPrivileges leaves out the archive's GRANTs (pg_restore
+	// --no-privileges): they name roles of the server it was dumped on,
+	// which a restore onto another server has no reason to have.
+	NoPrivileges bool `json:"noPrivileges,omitempty"`
 }
 
 // validateStopAt checks a restore's StopAt: SQL Server, a chain that ends

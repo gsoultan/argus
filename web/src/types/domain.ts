@@ -1502,6 +1502,18 @@ export interface DatabaseBackup {
   note?: string
   /** A backup of part of the database: it restores into a new database only. */
   selection?: BackupSelection | null
+  /** The pg_dump file an admin uploaded this from; absent for Argus's own backups. */
+  uploadedName?: string
+}
+
+/** Another Postgres server a backup can be restored onto: the new database goes beside databaseId. */
+export interface RestoreTarget {
+  databaseId: UUID
+  hostname: string
+  dbname: string
+  port: number
+  label: string
+  tunnelConnected: boolean
 }
 
 export type RestoreState = 'pending' | 'denied' | 'cancelled' | 'running' | 'done' | 'failed' | 'undone'
@@ -1538,6 +1550,10 @@ export interface DatabaseRestore {
   backupBy: string
   dbname: string
   hostname: string
+  /** Set when it went onto another server: the database there it was created beside. */
+  targetDatabaseId?: string
+  targetHostname?: string
+  targetDbname?: string
 }
 
 /** What a server can do about backups, from its agent. */

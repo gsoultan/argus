@@ -305,6 +305,80 @@ func TestRestoreIntoANewDatabaseTouchesNothingElse(t *testing.T) {
 	}
 }
 
+// An archive's GRANTs name roles of the server it was dumped on. Restored
+// where those roles are not, each one is an error pg_restore goes on past:
+// the result names it. With NoPrivileges they are left out, and the restore
+// is clean. The archive is streamed, as it is to another server.
+func TestRestoreElsewhereLeavesOutGrantsToMissingRoles(t *testing.T) {
+	dsn, host, port, dbname := backupTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	role := fmt.Sprintf("elsewhere_app_%d", time.Now().UnixNano()%1000000)
+	mustExec(t, dsn, `CREATE TABLE IF NOT EXISTS elsewhere_probe (id int PRIMARY KEY)`)
+	mustExec(t, dsn, `INSERT INTO elsewhere_probe VALUES (7) ON CONFLICT DO NOTHING`)
+	mustExec(t, dsn, `CREATE ROLE `+role)
+	mustExec(t, dsn, `GRANT SELECT ON elsewhere_probe TO `+role)
+	g, file, dk := dumpFor(t, svc, pub, key, host, port, dbname)
+	mustExec(t, dsn, `DROP OWNED BY `+role)
+	mustExec(t, dsn, `DROP ROLE `+role)
+	t.Cleanup(func() { mustExec(t, dsn, `DROP TABLE elsewhere_probe`) })
+
+	// Another server's agent: nothing of the backup on its disk.
+	other, _, _ := newBackupService(t, dsn, t.TempDir())
+	for _, noPriv := range []bool{false, true} {
+		newName := fmt.Sprintf("%s_elsewhere_%t", dbname, noPriv)
+		t.Cleanup(func() { mustExec(t, withDB(dsn, "postgres"), "DROP DATABASE IF EXISTS "+newName) })
+		rg := restoreGrant(g, file, dk, tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: newName, Source: "stream", NoPrivileges: noPriv})
+		h := runJob(t, other, pub, key, rg, func(h *backupHarness) {
+			for i := 0; i < len(file); i += tunnel.BackupDataChunk {
+				_ = tunnel.WriteFrame(h.stream, tunnel.FrameBackupData, file[i:min(i+tunnel.BackupDataChunk, len(file))])
+			}
+			_ = tunnel.WriteFrame(h.stream, tunnel.FrameBackupEnd, nil)
+		})
+		if !h.result.OK {
+			t.Fatalf("restore: %s %+v", h.answer.Error, h.result)
+		}
+		if got := queryOne(t, withDB(dsn, newName), `SELECT id::text FROM elsewhere_probe`); got != "7" {
+			t.Fatalf("the row did not arrive: %q", got)
+		}
+		if noPriv && (h.result.Warnings != 0 || h.result.Note != "") {
+			t.Fatalf("grants were restored: %+v", h.result)
+		}
+		if !noPriv && (h.result.Warnings == 0 || !strings.Contains(h.result.Note, role)) {
+			t.Fatalf("the ignored error is not named: %+v", h.result)
+		}
+	}
+}
+
+// An archive this server's pg_restore cannot read (made by a newer pg_dump,
+// say) is refused before the new database is created: createdb came first
+// once, and left an empty database behind that blocked the next try.
+func TestRestoreOfAnUnreadableArchiveCreatesNothing(t *testing.T) {
+	dsn, host, port, dbname := backupTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	priv, _ := tunnel.DeriveBackupKey(testSecret, "default")
+	from := backupGrant(tunnel.BackupJobRestore, host, port, dbname)
+	var file bytes.Buffer
+	dw, _, err := tunnel.NewDumpWriter(&file, priv.PublicKey(), tunnel.DumpHeader{BackupID: from.Backup.BackupID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Archive format 1.99: no pg_restore reads it.
+	_, _ = dw.Write([]byte("PGDMP\x01\x63\x00\x04\x08\x01\x01 and the rest of a dump from the future"))
+	_ = dw.Close()
+	newName := dbname + "_future"
+	rg := restoreGrant(from, file.Bytes(), dw.DataKey(), tunnel.GrantRestore{Mode: tunnel.RestoreNew, NewName: newName, Source: "stream"})
+	h := runJob(t, svc, pub, key, rg, func(h *backupHarness) {
+		_ = tunnel.WriteFrame(h.stream, tunnel.FrameBackupData, file.Bytes())
+		_ = tunnel.WriteFrame(h.stream, tunnel.FrameBackupEnd, nil)
+	})
+	if h.result.OK || h.result.Stage != "verifying" || !strings.Contains(h.result.Error, "unsupported version") {
+		t.Fatalf("%s %+v", h.answer.Error, h.result)
+	}
+	if got := queryOne(t, withDB(dsn, "postgres"), `SELECT count(*) FROM pg_database WHERE datname = '`+newName+`'`); got != "0" {
+		t.Fatal("an empty database was left behind")
+	}
+}
+
 func TestRestoreFromAStreamChecksTheHashFirst(t *testing.T) {
 	dsn, host, port, dbname := backupTest(t)
 	svc, pub, key := newBackupService(t, dsn, t.TempDir())
@@ -383,14 +457,46 @@ func TestReplaceNeedsAnApprovalAndKeepsTheOldDatabase(t *testing.T) {
 		t.Fatalf("the kept copy has %q, want what was there before the restore", got)
 	}
 
-	// A failed replace puts the old database back: a key for another
-	// backup fails after the rename.
+	// A backup that cannot be read, here for want of its key, is refused
+	// before the database is renamed.
 	wrong := restoreGrant(g, file, make([]byte, 32), tunnel.GrantRestore{Mode: tunnel.RestoreReplace, Source: "local",
 		RenameTo: renameTo + "2", ApprovalID: "req-2"})
-	t.Cleanup(func() { mustExec(t, maint, "DROP DATABASE IF EXISTS "+renameTo+"2") })
 	h = runJob(t, svc, pub, key, wrong, nil)
+	if h.result.OK || h.result.Stage != "verifying" || h.result.RenamedTo != "" {
+		t.Fatalf("a restore with the wrong key: %+v", h.result)
+	}
+	if got := queryOne(t, vdsn, `SELECT v FROM marker`); got != "before" {
+		t.Fatalf("after the refusal the database has %q", got)
+	}
+
+	// A replace that fails half way puts the old database back: an archive
+	// whose table of contents reads and whose data stops short fails after
+	// the rename.
+	dr, err := tunnel.NewDumpReader(bytes.NewReader(file), dk, g.Backup.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := io.ReadAll(dr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, _ := tunnel.DeriveBackupKey(testSecret, "default")
+	var short bytes.Buffer
+	dw, _, err := tunnel.NewDumpWriter(&short, priv.PublicKey(), tunnel.DumpHeader{BackupID: g.Backup.BackupID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = dw.Write(plain[:len(plain)-8])
+	_ = dw.Close()
+	cut := restoreGrant(g, short.Bytes(), dw.DataKey(), tunnel.GrantRestore{Mode: tunnel.RestoreReplace, Source: "stream",
+		RenameTo: renameTo + "3", ApprovalID: "req-3"})
+	t.Cleanup(func() { mustExec(t, maint, "DROP DATABASE IF EXISTS "+renameTo+"3") })
+	h = runJob(t, svc, pub, key, cut, func(h *backupHarness) {
+		_ = tunnel.WriteFrame(h.stream, tunnel.FrameBackupData, short.Bytes())
+		_ = tunnel.WriteFrame(h.stream, tunnel.FrameBackupEnd, nil)
+	})
 	if h.result.OK {
-		t.Fatal("a restore with the wrong key succeeded")
+		t.Fatal("a restore of half an archive succeeded")
 	}
 	if !strings.Contains(h.result.Error, "put back") {
 		t.Fatalf("the failure does not say the database was put back: %s", h.result.Error)

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -744,7 +745,7 @@ func (j *backupJob) readTOC(ctx context.Context, path string, key []byte, verbos
 	var toc, errb bytes.Buffer
 	if err := j.cfg.Tool(ctx, PGBackupRequest{Op: "toc", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Verbose: verbose},
 		dr, &toc, &errb); err != nil {
-		return nil, fmt.Errorf("pg_restore cannot read the archive back: %s", strings.TrimSpace(lastLine(errb.String())))
+		return nil, fmt.Errorf("pg_restore cannot read the archive back: %s", cmp.Or(lastLine(strings.TrimSpace(errb.String())), err.Error()))
 	}
 	if !bytes.Contains(toc.Bytes(), []byte("Archive created at")) && toc.Len() == 0 {
 		return nil, errors.New("pg_restore read an empty table of contents")
@@ -809,7 +810,8 @@ func (j *backupJob) restore(ctx context.Context, data <-chan []byte) tunnel.Back
 	j.progress("restoring", "creating "+target, 0)
 	errLines := &progressLines{job: j, restore: true}
 	counting := &countReader{r: src.r, job: j}
-	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Database: target, Keep: j.b.Keep},
+	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser, Database: target, Keep: j.b.Keep,
+		NoPrivileges: r.NoPrivileges},
 		counting, io.Discard, errLines)
 	werr := src.wait()
 	if ctx.Err() != nil {
@@ -823,7 +825,8 @@ func (j *backupJob) restore(ctx context.Context, data <-chan []byte) tunnel.Back
 		// a database that came up with warnings is a restore, a database
 		// that is not there is not.
 		if errLines.warnings > 0 && errLines.ignored {
-			return tunnel.BackupResult{OK: true, Warnings: errLines.warnings, RenamedTo: renamed, Bytes: counting.n}
+			return tunnel.BackupResult{OK: true, Warnings: errLines.warnings, RenamedTo: renamed, Bytes: counting.n,
+				Note: strings.Join(errLines.errs, "; ")}
 		}
 		return j.rollback(ctx, renamed, j.fail("restoring",
 			fmt.Errorf("pg_restore failed%s: %s", errLines.where(), lastLine(strings.TrimSpace(errLines.last)))))
@@ -925,7 +928,15 @@ type progressLines struct {
 	table    string
 	warnings int
 	ignored  bool
+	// errs are the first errors pg_restore went on past, for the record.
+	errs []string
 }
+
+// maxRestoreErrs and maxRestoreErr bound what of pg_restore's errors is kept.
+const (
+	maxRestoreErrs = 3
+	maxRestoreErr  = 300
+)
 
 func (p *progressLines) Write(b []byte) (int, error) {
 	p.buf.Write(b)
@@ -941,6 +952,10 @@ func (p *progressLines) Write(b []byte) (int, error) {
 		}
 		p.last = line
 		if p.restore {
+			if _, why, ok := strings.Cut(line, "pg_restore: error: "); ok && len(p.errs) < maxRestoreErrs {
+				why = strings.TrimPrefix(why, "could not execute query: ")
+				p.errs = append(p.errs, strings.ToValidUTF8(why[:min(len(why), maxRestoreErr)], ""))
+			}
 			if strings.Contains(line, "errors ignored on restore") {
 				p.warnings = restoreWarnings(line)
 				p.ignored = true

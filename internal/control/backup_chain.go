@@ -18,6 +18,16 @@ import (
 // and the backups the control plane streams down after the agent accepts,
 // in order.
 func (a *API) readGrant(ctx context.Context, b DatabaseBackup, g *tunnel.GrantBackup) (string, []DatabaseBackup, error) {
+	return a.readGrantFor(ctx, b, g, false)
+}
+
+// readGrantFor is readGrant for a job that may run on another server than
+// the backup's (remote): there the server's own copy is not on that disk,
+// so the backup always streams from where it is kept off the server.
+func (a *API) readGrantFor(ctx context.Context, b DatabaseBackup, g *tunnel.GrantBackup, remote bool) (string, []DatabaseBackup, error) {
+	if remote && (tunnel.Chained(b.Format) || b.storageKey == "") {
+		return "", nil, errors.New("this backup is not kept anywhere another server can read it from")
+	}
 	if !tunnel.Chained(b.Format) {
 		key, err := unwrapDataKey(ctx, a, b)
 		if err != nil {
@@ -25,7 +35,7 @@ func (a *API) readGrant(ctx context.Context, b DatabaseBackup, g *tunnel.GrantBa
 		}
 		g.DataKey, g.SHA256 = base64.StdEncoding.EncodeToString(key), b.SHA256
 		clear(key)
-		if b.localPath == "" {
+		if b.localPath == "" || remote {
 			return "stream", []DatabaseBackup{b}, nil
 		}
 		return "local", nil, nil

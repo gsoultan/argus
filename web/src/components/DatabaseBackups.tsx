@@ -8,13 +8,12 @@ import { useDisclosure } from '@mantine/hooks'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
-  IconAlertTriangle, IconArrowLeft, IconCheck, IconDotsVertical, IconDownload, IconInfoCircle, IconLock, IconPin, IconPinnedOff,
+  IconAlertTriangle, IconArrowLeft, IconCheck, IconDotsVertical, IconInfoCircle, IconLock, IconPin, IconPinnedOff,
   IconFlask, IconPlus, IconRefresh, IconRestore, IconRosetteDiscountCheck, IconShieldCheck, IconStethoscope, IconTrash, IconX,
 } from '@tabler/icons-react'
 import { SectionCard } from '~/components/page'
 import { AnchorLink } from '~/components/links'
 import { absTime, bytes, relTime } from '~/components/primitives'
-import { backupDownloadUrl } from '~/lib/live'
 import { backupEta, previousBackup, restoreExpect, testExpect } from '~/lib/backupEta'
 import { TimeLeft } from '~/components/TimeLeft'
 import { notifyError, notifyOk } from '~/lib/notify'
@@ -30,13 +29,14 @@ import {
   BackupTypesGuide, EXAMPLE_WEEK, GuideLink, KIND_PLAIN, KindBadge, WeekPicture, chainOf, chained, kindOf, partsBars, restoreSentence,
   stopAtCheck, stopWindow, wholeServer,
 } from '~/components/BackupKinds'
+import { DownloadBackup, RestoreOutcomes, RestoreServer, UploadBackupModal, isPgDump } from '~/components/BackupElsewhere'
 import { toLocalInput } from '~/components/DatabasePITR'
 import { SelectionBadge, SelectionPicker, describeSelection, excluding, selective } from '~/components/BackupSelection'
 import { BackupNowFileName, FileNameField, namePatternError } from '~/components/BackupFileName'
 import { FS, SP, INK } from '~/theme'
 import type {
   BackupDestination, BackupFormat, BackupKind, BackupRhythm, BackupSchedule, BackupSelection, BackupTargetChoice, BackupTest, BackupsView, CheckResult, DBLevel, Database,
-  DatabaseBackup, DatabaseRestore, IntegrityCheck, TestCheck,
+  DatabaseBackup, DatabaseRestore, IntegrityCheck, RestoreTarget, TestCheck,
 } from '~/types/domain'
 
 /*
@@ -255,6 +255,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
   const { data, error, isPending, refetch, isFetching } = useQuery(withChecksPolled(databaseBackupsQuery(database.id)))
   const cancel = useCancelBackup()
   const [starting, startNow] = useDisclosure(false)
+  const [uploading, upload] = useDisclosure(false)
   const [restoring, setRestoring] = useState<DatabaseBackup | null>(null)
   const [report, setReport] = useState<string | null>(null)
   const canBackup = atLeast(level, 'owner')
@@ -280,6 +281,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
         <Tooltip label="Refresh" withArrow>
           <ActionIcon variant="subtle" onClick={() => void refetch()} loading={isFetching} aria-label="Refresh"><IconRefresh size={16} /></ActionIcon>
         </Tooltip>
+        {admin && isPG(database) && <Button size="xs" variant="default" onClick={upload.open}>{narrow ? 'Upload' : 'Upload a dump'}</Button>}
         {canBackup && (
           <Button size="xs" onClick={startNow.open} disabled={Boolean(data?.running) || !database.tunnelConnected}
             title={agentDownSentence(database)}>
@@ -297,6 +299,7 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
           {data?.restores.filter((r) => r.state === 'running' || r.state === 'pending').map((r) => (
             <RestoreCard key={r.id} r={r} view={data} database={database} dba={dba} />
           ))}
+          {data && <RestoreOutcomes restores={data.restores} />}
           {data && <BackupTiles view={data} narrow={narrow} />}
           {data && <ScheduleLine s={data.schedule} database={database} admin={admin} storage={canLeave(data)} targets={data.targets} />}
           {data && data.restores.some((r) => r.state === 'done' && r.renamedTo && !r.keptDropped) && (
@@ -308,12 +311,13 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
           {data && (
             <Text size={FS.micro} c="dimmed">
               Retention keeps the last {data.schedule.keepLast}{data.schedule.keepDays ? ` and anything newer than ${data.schedule.keepDays} days` : ''}.
-              Pinned backups are kept until you unpin them, and so is the newest one that passed a test restore. Deleting one is audited.
+              Pinned backups are kept until you unpin them, and so is the newest one that passed a test restore. Deleting one is audited.{data.backups.some((b) => b.uploadedName) ? ' Uploaded files are kept until you delete them.' : ''}
             </Text>
           )}
         </Stack>
       </ScrollArea>
       <StartModal database={database} opened={starting} onClose={startNow.close} view={data} />
+      {admin && <UploadBackupModal database={database} opened={uploading} onClose={upload.close} onUploaded={setRestoring} />}
       {restoring && (
         <RestoreModal database={database} b={restoring} level={level} opened onClose={() => setRestoring(null)} />
       )}
@@ -370,7 +374,7 @@ function RestoreCard({ r, view, database, dba }: { r: DatabaseRestore; view: Bac
     <Box p="sm" style={{ border: `1px solid var(--mantine-color-${pending ? 'amber' : 'azure'}-4)`, borderRadius: 8, background: `var(--mantine-color-${pending ? 'amber' : 'azure'}-light)` }}>
       <Group gap="xs" wrap="nowrap">
         <Text fw={600} size={FS.body}>
-          {r.mode === 'new' ? `Restoring into ${r.newName}` : `Replacing ${r.dbname}`}
+          {r.mode === 'new' ? `Restoring into ${r.newName}${r.targetHostname ? ` on ${r.targetHostname}` : ''}` : `Replacing ${r.dbname}`}
         </Text>
         <StateBadge state={r.state} />
         <Text size={FS.micro} c="dimmed" lineClamp={1}>from the backup of {absTime(r.backupStartedAt)}{r.stopAt ? `, stopped at ${absTime(r.stopAt)}` : ''} · asked by {r.requestedBy}</Text>
@@ -510,8 +514,10 @@ function TestingCard({ t, view, database, dba, onOpen }: { t: BackupTest; view: 
 
 /** The newest backup proven to restore, and how long that took. */
 function BackupTiles({ view, narrow }: { view: BackupsView; narrow: boolean }) {
-  const last = view.backups.find((b) => b.state === 'done')
-  const failed = view.backups.find((b) => b.state !== 'running' && b.state !== 'deleted')?.state === 'failed'
+  // An uploaded file is not a backup of what is in the database now.
+  const own = view.backups.filter((b) => !b.uploadedName)
+  const last = own.find((b) => b.state === 'done')
+  const failed = own.find((b) => b.state !== 'running' && b.state !== 'deleted')?.state === 'failed'
   const kept = view.backups.filter((b) => b.state === 'done').length
   const s = view.schedule
   const lastTest = view.tests.find((t) => t.state !== 'running' && !isVerify(t))
@@ -931,11 +937,11 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
               </Group>
               <Text size={FS.micro} c="dimmed" lineClamp={1}>{startedBy(b)}{b.reason ? ` · ${b.reason}` : ''}</Text>
               {b.error && <Text size={FS.micro} c="rose" lineClamp={2}>{b.error}</Text>}
-              {b.note && <Text size={FS.micro} c="amber" lineClamp={2}>{b.note}</Text>}
+              {b.note && <Text size={FS.micro} c={b.uploadedName ? 'dimmed' : 'amber'} lineClamp={2}>{b.note}</Text>}
             </Table.Td>
             <Table.Td>
               <Stack gap={2}>
-                <KindBadge kind={kindOf(b)} />
+                {b.uploadedName ? <Badge size="sm" variant="light" color="slate">Uploaded</Badge> : <KindBadge kind={kindOf(b)} />}
                 {wholeServer(b) && <Text size={FS.micro} c="dimmed">whole server</Text>}
                 <SelectionBadge s={b.selection} />
               </Stack>
@@ -965,13 +971,13 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                   )}
                   {canRestore && <Button size="compact-xs" variant="default" leftSection={<IconRestore size={12} />} onClick={() => onRestore(b)}>Restore</Button>}
                   {dba && b.onControl && (
-                    <Button size="compact-xs" variant="subtle" component="a" href={backupDownloadUrl(database.id, b.id)} leftSection={<IconDownload size={12} />}>Download</Button>
+                    <DownloadBackup database={database} b={b} />
                   )}
                   {dba && (
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target><ActionIcon variant="subtle" size="sm" aria-label="More"><IconDotsVertical size={14} /></ActionIcon></Menu.Target>
                       <Menu.Dropdown>
-                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
+                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(b.uploadedName) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
                           onClick={() => void onTest(b)}>
                           Test restore: restore a copy, check it, drop it
                         </Menu.Item>
@@ -1217,7 +1223,11 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const [modeSet, setMode] = useState<'new' | 'replace'>('new')
   // A backup of part of the database restores into a new one only.
   const part = selective(picked.selection)
-  const mode = part ? 'new' : modeSet
+  // Onto another server, which is always into a new database.
+  const [server, setServer] = useState<RestoreTarget | null>(null)
+  const elsewhere = isPG(database) && isPgDump(database, picked) && picked.onControl ? server : null
+  const host = elsewhere?.hostname ?? database.hostname
+  const mode = part || elsewhere ? 'new' : modeSet
   const ms = isMS(database)
   const my = isMy(database)
   const ch = isCH(database)
@@ -1225,7 +1235,15 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const [name, setName] = useState(() => suggestName(database.dbname, database.engine))
   const [confirm, setConfirm] = useState('')
   const [why, setWhy] = useState('')
-  const nameOk = restoreNameOk(name, database.engine) && name !== database.dbname
+  const taken = elsewhere?.dbname ?? database.dbname
+  const nameOk = restoreNameOk(name, database.engine) && name !== taken
+  const onServer = (t: RestoreTarget | null) => {
+    // The database keeps its name on a server of its own, unless one was typed.
+    const own = suggestName(database.dbname, database.engine)
+    if (t && name === own && restoreNameOk(database.dbname, database.engine)) setName(database.dbname)
+    if (!t && name === database.dbname) setName(own)
+    setServer(t)
+  }
   // SQL Server stops a log backup's restore at a moment inside it (STOPAT).
   const span = stopWindow(list?.backups ?? [b], picked)
   const [stopOn, setStopOn] = useState(false)
@@ -1237,15 +1255,15 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const submit = async () => {
     try {
       const r = await restore.mutateAsync({ id: database.id, backupId: picked.id, mode, newName: name, reason: why.trim(), confirm,
-        stopAt: stopping ? stop?.iso : undefined })
-      if (mode === 'new') notifyOk('Restoring', `${name} is being created on ${database.hostname}. It is added to Argus with nobody assigned when it finishes.`)
+        stopAt: stopping ? stop?.iso : undefined, targetDatabaseId: elsewhere?.databaseId })
+      if (mode === 'new') notifyOk('Restoring', `${name} is being created on ${host}. It is added to Argus with nobody assigned when it finishes.`)
       else notifyOk('Sent to approvers', `An approver has ${r.state === 'pending' ? '30 minutes to decide' : 'it'}. Nothing changes until they say yes.`)
       onClose()
     } catch (err) {
       notifyError('Not started', err)
     }
   }
-  const compatible = cat && !wholeServer(picked) ? cat.catalog.restoreVersion : null
+  const compatible = cat && !elsewhere && !wholeServer(picked) ? cat.catalog.restoreVersion : null
   return (
     <Modal opened={opened} onClose={onClose} title={`Restore ${database.dbname}`} centered size="lg">
       <Stack gap="sm">
@@ -1292,6 +1310,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
           </Box>
         )}
         <Text size={FS.meta} fw={600}>{chain.parts.length > 1 || wholeServer(picked) || broken ? '3' : '2'} · Restore it</Text>
+        {isPG(database) && <RestoreServer database={database} b={picked} value={elsewhere} onChange={onServer} />}
         <Radio.Group value={mode} onChange={(v) => setMode(v as 'new' | 'replace')}>
           <Stack gap="xs">
             <Box p="sm" style={{ border: `1px solid ${mode === 'new' ? 'var(--mantine-color-azure-5)' : 'var(--color-line)'}`, borderRadius: 8 }}>
@@ -1300,10 +1319,10 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
               <Group gap="xs" mt="xs" pl={28}>
                 <Text size={FS.meta} c="dimmed">Name</Text>
                 <TextInput value={name} onChange={(e) => setName(ms || my || ch || mo ? e.currentTarget.value : e.currentTarget.value.toLowerCase())} ff="monospace" w={260} disabled={mode !== 'new'}
-                  error={mode === 'new' && !nameOk ? (name === database.dbname ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : ch ? 'up to 63 characters, no . / \\ or `, not a system database' : mo ? 'up to 63 bytes, no . / \\ space " $ * < > : | or ?, not admin, local or config' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
+                  error={mode === 'new' && !nameOk ? (name === taken ? 'that is the existing name' : ms ? 'up to 63 characters, not a system database' : my ? 'up to 64 characters, no . / or \\, not a system database' : ch ? 'up to 63 characters, no . / \\ or `, not a system database' : mo ? 'up to 63 bytes, no . / \\ space " $ * < > : | or ?, not admin, local or config' : 'lower-case letters, digits and _') : undefined} aria-label="New database name" />
               </Group>
             </Box>
-            {part ? (
+            {elsewhere ? null : part ? (
               <Text size={FS.micro} c="dimmed">
                 {excluding(picked.selection)
                   ? <>This backup holds {database.dbname} with {describeSelection(picked.selection).replace(/^everything, /, '')}, so it restores into a new database, never over {database.dbname}: a replace would empty those tables. Copy what you need across from the new database.</>
@@ -1347,10 +1366,10 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
               : <>pg_restore {compatible} on {database.hostname} can read this backup{picked.serverVersion ? ` (Postgres ${picked.serverVersion})` : ''}.</>}
           </Alert>
         )}
-        {!database.tunnelConnected && <Alert color={AGENT_LINK_COLOR[agentLinkOf(database)]} variant="light" p="xs">{agentDownSentence(database)}</Alert>}
+        {!elsewhere && !database.tunnelConnected && <Alert color={AGENT_LINK_COLOR[agentLinkOf(database)]} variant="light" p="xs">{agentDownSentence(database)}</Alert>}
         <Group justify="space-between">
           <Group gap="xs">
-            <Button color={mode === 'replace' ? 'rose' : undefined} onClick={() => void submit()} loading={restore.isPending} disabled={!canSubmit || !database.tunnelConnected}>
+            <Button color={mode === 'replace' ? 'rose' : undefined} onClick={() => void submit()} loading={restore.isPending} disabled={!canSubmit || !(elsewhere ?? database).tunnelConnected}>
               {mode === 'new' ? 'Restore into a new database' : 'Ask an approver to restore'}
             </Button>
             <Button variant="default" onClick={onClose}>Cancel</Button>

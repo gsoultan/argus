@@ -677,26 +677,44 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 	if _, err := a.backupKeyFor(ctx); err != nil {
 		return r, err
 	}
+	// on is the server it runs on: the backup's own, or the one asked for.
+	on := db
 	fail := func(stage, why string) (DatabaseRestore, error) {
 		out, _ := a.store.FinishRestore(ctx, r.ID, tunnel.BackupResult{Stage: stage, Error: why}, 0, "")
-		a.auditDB(ctx, "db.restore_failed", "warn", r.RequestedBy, db.Hostname,
+		a.auditDB(ctx, "db.restore_failed", "warn", r.RequestedBy, on.Hostname,
 			fmt.Sprintf("Restore %s of %s from backup %s failed while %s: %s", r.ID, db.Name, b.ID, stage, why))
 		return out, errors.New(why)
 	}
 	if b.State != "done" || (b.storageKey == "" && b.localPath == "") {
 		return fail("start", "this backup is not available to restore from")
 	}
+	// A restore onto another server runs there, and reads the backup from
+	// the control plane: its own server's copy is not on that disk.
+	if r.TargetDatabaseID != nil {
+		t, err := a.store.Database(ctx, *r.TargetDatabaseID)
+		if err != nil {
+			return fail("start", "the database the restore was to go beside is no longer in Argus")
+		}
+		if why := remoteRestoreRule(db, b); why != "" {
+			return fail("start", why)
+		}
+		on = t
+	}
 	_ = a.store.SetRestoreState(ctx, r.ID, "running", "starting", "")
-	a.auditDB(ctx, "db.restore_started", "notice", r.RequestedBy, db.Hostname,
+	a.auditDB(ctx, "db.restore_started", "notice", r.RequestedBy, on.Hostname,
 		fmt.Sprintf("Restore %s of %s from backup %s (taken %s) started: %s%s.", r.ID, db.Name, b.ID,
-			b.StartedAt.UTC().Format(time.RFC3339), describeRestore(r, db), reasonSuffix(r.Reason)))
+			b.StartedAt.UTC().Format(time.RFC3339), describeRestore(r, on), reasonSuffix(r.Reason)))
 
 	gb := tunnel.GrantBackup{Job: tunnel.BackupJobRestore, BackupID: b.ID, Reason: r.Reason}
-	source, stream, err := a.readGrant(ctx, b, &gb)
+	source, stream, err := a.readGrantFor(ctx, b, &gb, !sameServer(on, db))
 	if err != nil {
 		return fail("start", err.Error())
 	}
 	gr := tunnel.GrantRestore{Mode: r.Mode, NewName: r.NewName, Source: source, ApprovalID: approvalID}
+	// Roles are the server's, not the database's: a dump made on another
+	// server has GRANTs to roles that need not be here. A replace keeps
+	// them, since the database's applications may rest on them.
+	gr.NoPrivileges = r.Mode == tunnel.RestoreNew && (on.ID != db.ID || b.UploadedName != "")
 	if r.StopAt != nil {
 		gr.StopAt = r.StopAt.UTC().Format(time.RFC3339)
 	}
@@ -716,7 +734,7 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 		gb.Keep = b.keep
 	}
 	gb.Restore = &gr
-	grant, _, err := a.backupGrant(ctx, r.RequestedBy, db, gb)
+	grant, _, err := a.backupGrant(ctx, r.RequestedBy, on, gb)
 	if err != nil {
 		return fail("start", "could not sign the job's grant")
 	}
@@ -724,7 +742,7 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 	defer cancel()
 	a.jobs.add(r.ID, cancel)
 	defer a.jobs.remove(r.ID)
-	st, _, err := a.openBackupStream(jctx, db, grant)
+	st, _, err := a.openBackupStream(jctx, on, grant)
 	if err != nil {
 		return fail("start", err.Error())
 	}
@@ -754,8 +772,8 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 	}
 	created := ""
 	if r.Mode == tunnel.RestoreNew {
-		nd := Database{AssetID: db.AssetID, Engine: db.Engine, Host: db.Host, Port: db.Port, Name: r.NewName,
-			ConfigPath: db.ConfigPath, AdminUser: db.AdminUser, Label: db.Label, Policy: db.Policy, PoolerHost: db.PoolerHost, PoolerPort: db.PoolerPort}
+		nd := Database{AssetID: on.AssetID, Engine: on.Engine, Host: on.Host, Port: on.Port, Name: r.NewName,
+			ConfigPath: on.ConfigPath, AdminUser: on.AdminUser, Label: on.Label, Policy: on.Policy, PoolerHost: on.PoolerHost, PoolerPort: on.PoolerPort}
 		if made, err := a.store.CreateDatabase(ctx, nd, r.RequestedBy); err == nil {
 			created = made.ID
 			a.applyRulesTo(ctx, made, r.RequestedBy)
@@ -767,15 +785,18 @@ func (a *API) RunRestore(ctx context.Context, db Database, b DatabaseBackup, r D
 	if err != nil {
 		return out, err
 	}
-	what := fmt.Sprintf("Restore %s of %s from backup %s finished: %s", r.ID, db.Name, b.ID, describeRestore(r, db))
+	what := fmt.Sprintf("Restore %s of %s from backup %s finished: %s", r.ID, db.Name, b.ID, describeRestore(r, on))
 	if res.RenamedTo != "" {
 		what += fmt.Sprintf("; the previous database is kept as %s until %s", res.RenamedTo,
 			out.KeepUntil.UTC().Format(time.RFC3339))
 	}
 	if res.Warnings > 0 {
 		what += fmt.Sprintf("; pg_restore ignored %d errors", res.Warnings)
+		if res.Note != "" {
+			what += ": " + res.Note
+		}
 	}
-	a.auditDB(ctx, "db.restore_finished", "notice", r.RequestedBy, db.Hostname, what+".")
+	a.auditDB(ctx, "db.restore_finished", "notice", r.RequestedBy, on.Hostname, what+".")
 	return out, nil
 }
 
