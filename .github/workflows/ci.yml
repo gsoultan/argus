@@ -77,19 +77,32 @@ jobs:
         run: command -v Xvfb || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
 
       # A real S3-compatible server, for the backup destinations and the
-      # backups a database server sends straight to a bucket. Not a service
-      # above, because the image needs a command to start.
-      - name: Start an S3 server
+      # backups a database server sends straight to a bucket. Built from its
+      # source, because MinIO's images can no longer be pulled without an
+      # account; the module proxy keeps this version.
+      - name: Cache the S3 server
+        id: minio
+        uses: actions/cache@v4
+        with:
+          path: ~/minio-bin
+          key: minio-7aac2a2c5b7c-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build the S3 server
+        if: steps.minio.outputs.cache-hit != 'true'
+        run: GOBIN="$HOME/minio-bin" go install github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c
+
+      - name: Start the S3 server
+        env:
+          MINIO_ROOT_USER: argustest
+          MINIO_ROOT_PASSWORD: argustestsecret
         run: |
-          docker run -d --name minio -p 127.0.0.1:9100:9000 \
-            -e MINIO_ROOT_USER=argustest -e MINIO_ROOT_PASSWORD=argustestsecret \
-            --entrypoint sh quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z \
-            -c 'mkdir -p /data/argus-test && exec minio server /data'
+          mkdir -p "$RUNNER_TEMP/minio/argus-test"
+          nohup "$HOME/minio-bin/minio" server "$RUNNER_TEMP/minio" --address 127.0.0.1:9100 > "$RUNNER_TEMP/minio.log" 2>&1 &
           for _ in $(seq 30); do
             curl -fsS http://127.0.0.1:9100/minio/health/live && exit 0
             sleep 1
           done
-          docker logs minio
+          cat "$RUNNER_TEMP/minio.log"
           exit 1
 
       - name: Test
