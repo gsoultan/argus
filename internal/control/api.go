@@ -480,6 +480,9 @@ func (a *API) registerConsole(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/databases/{id}/backups/{backup}/pin", a.withDatabase(tunnel.LevelDBA, a.postBackupPin))
 	mux.HandleFunc("GET /api/v1/databases/{id}/backups/{backup}/download", a.withDatabase(tunnel.LevelDBA, a.getBackupDownload))
 	mux.HandleFunc("POST /api/v1/databases/{id}/backups/{backup}/restore", a.withDatabase(tunnel.LevelOwner, a.postRestore))
+	// Onto another server, and pg_dump files uploaded; see backup_elsewhere.go.
+	mux.HandleFunc("GET /api/v1/databases/{id}/restore-targets", a.withPostgres("restoring onto another server", tunnel.LevelOwner, a.getRestoreTargets))
+	mux.HandleFunc("POST /api/v1/databases/{id}/backups/upload", a.withPostgres("uploading a backup", tunnel.LevelDBA, a.postBackupUpload))
 	mux.HandleFunc("POST /api/v1/databases/{id}/restores/{restore}/undo", a.withDatabase(tunnel.LevelDBA, a.postRestoreUndo))
 	mux.HandleFunc("POST /api/v1/databases/{id}/restores/{restore}/cancel", a.withDatabase(tunnel.LevelOwner, a.postRestoreCancel))
 	// Streaming replicas of a managed Postgres; see db_replica.go.

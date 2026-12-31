@@ -6,7 +6,8 @@ import type { ReactNode } from 'react'
 const live = vi.hoisted(() => ({ setBackupSchedule: vi.fn(), restoreBackup: vi.fn() }))
 vi.mock('~/lib/live', async (orig) => ({ ...(await orig<typeof import('~/lib/live')>()), ...live }))
 
-import { useRestoreBackup, useSetBackupSchedule } from '~/lib/queries'
+import { useRestoreBackup } from '~/lib/backupRestoreQueries'
+import { useSetBackupSchedule } from '~/lib/queries'
 
 const wrapper = ({ children }: { children: ReactNode }) =>
   <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>

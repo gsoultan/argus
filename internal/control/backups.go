@@ -367,6 +367,9 @@ type DatabaseBackup struct {
 	// straight from the database's server, "control" through the control
 	// plane, "" before this was recorded or with no copy off the server.
 	SentFrom string `json:"sentFrom,omitempty"`
+	// UploadedName is the file an admin uploaded this backup from (a
+	// pg_dump archive Argus did not take); "" for Argus's own backups.
+	UploadedName string `json:"uploadedName,omitempty"`
 	// not sent to the console
 	// namePattern is the file name pattern asked for when it was started
 	// by hand; nil is the schedule's.
@@ -414,6 +417,12 @@ type DatabaseRestore struct {
 	BackupBy        string    `json:"backupBy"`
 	DBName          string    `json:"dbname"`
 	Hostname        string    `json:"hostname"`
+	// TargetDatabaseID is the database beside which a restore onto
+	// another server created its new one; nil is the backup's own server.
+	// TargetHostname and TargetDBName name it, for the card.
+	TargetDatabaseID *string `json:"targetDatabaseId,omitempty"`
+	TargetHostname   string  `json:"targetHostname,omitempty"`
+	TargetDBName     string  `json:"targetDbname,omitempty"`
 }
 
 // ErrBackupNotFound and ErrRestoreNotFound are what they say.
@@ -576,7 +585,7 @@ func (s *Store) CountScheduledOutcome(ctx context.Context, dbID string, ok bool)
 const backupCols = `id::text, database_id::text, started_by, reason, state, stage, detail, error, destination,
 	local_path, storage_key, bytes, sha256, wrapped_key, key_id, server_version, dump_version, verified, pinned,
 	started_at, finished_at, reported_at, kind, format, coalesce(base_id::text, ''), coalesce(chain_id::text, ''), note,
-	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, ''), name_pattern, sent_from`
+	coalesce(target_id::text, ''), selection, keep_list, coalesce(file_name, ''), name_pattern, sent_from, uploaded_name`
 
 func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	var b DatabaseBackup
@@ -584,7 +593,7 @@ func scanBackup(row rowScanner) (DatabaseBackup, error) {
 	err := row.Scan(&b.ID, &b.DatabaseID, &b.StartedBy, &b.Reason, &b.State, &b.Stage, &b.Detail, &b.Error,
 		&b.Destination, &b.localPath, &b.storageKey, &b.Bytes, &b.SHA256, &b.wrappedKey, &b.KeyID,
 		&b.ServerVersion, &b.DumpVersion, &b.Verified, &b.Pinned, &b.StartedAt, &b.FinishedAt, &b.ReportedAt,
-		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName, &b.namePattern, &b.SentFrom)
+		&b.Kind, &b.Format, &b.BaseID, &b.ChainID, &b.Note, &b.TargetID, &sel, &keep, &b.FileName, &b.namePattern, &b.SentFrom, &b.UploadedName)
 	b.Selection = unmarshalSelection(sel)
 	b.FileName = strings.TrimPrefix(b.FileName, "backups/"+b.DatabaseID+"/")
 	if len(keep) > 0 {
@@ -749,7 +758,8 @@ func (s *Store) Backups(ctx context.Context, dbID string, limit int) ([]Database
 // LastBackups is the newest finished backup per database, for the list.
 func (s *Store) LastBackups(ctx context.Context) (map[string]DatabaseBackup, error) {
 	rows, err := s.db(ctx).Query(ctx, `SELECT DISTINCT ON (database_id) `+backupCols+` FROM database_backups
-		WHERE state IN ('done', 'failed', 'missed', 'running') ORDER BY database_id, started_at DESC`)
+		WHERE state IN ('done', 'failed', 'missed', 'running') AND uploaded_name = ''
+		ORDER BY database_id, started_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -796,12 +806,13 @@ func (s *Store) ClearBackupLocal(ctx context.Context, id string) error {
 // any chain with a backup newer than that. A chain with a pinned backup, a
 // backup being restored or tested, or the last known good (the newest
 // backup a test restore passed) is kept whole. Dependents come before
-// their bases, so a deletion that stops part way leaves no orphan.
+// their bases, so a deletion that stops part way leaves no orphan. An
+// uploaded file is not counted or deleted: it is kept until someone deletes it.
 func (s *Store) RetentionCandidates(ctx context.Context, dbID string, keepLast, keepDays int) ([]DatabaseBackup, error) {
 	rows, err := s.db(ctx).Query(ctx, `
 		WITH done AS (
 			SELECT b.*, coalesce(b.chain_id, b.id) AS chain FROM database_backups b
-			WHERE b.database_id = $1::uuid AND b.state = 'done'),
+			WHERE b.database_id = $1::uuid AND b.state = 'done' AND b.uploaded_name = ''),
 		good AS (
 			SELECT t.backup_id FROM database_backup_tests t JOIN database_backups g ON g.id = t.backup_id
 			WHERE t.database_id = $1::uuid AND t.state IN ('passed', 'warned') AND g.state = 'done'
@@ -898,17 +909,20 @@ func (s *Store) BackupBase(ctx context.Context, dbID, kind, format string) (stri
 const restoreCols = `r.id::text, r.backup_id::text, r.database_id::text, r.mode, r.new_name, r.requested_by, r.reason,
 	r.request_id::text, r.state, r.stage, r.detail, r.error, r.renamed_to, r.keep_until, r.kept_dropped,
 	r.created_database_id::text, r.warnings, r.created_at, r.started_at, r.finished_at, r.reported_at,
-	b.started_at, b.bytes, b.reason, b.started_by, d.dbname, a.hostname, r.stop_at`
+	b.started_at, b.bytes, b.reason, b.started_by, d.dbname, a.hostname, r.stop_at,
+	r.target_database_id::text, coalesce(ta.hostname, ''), coalesce(td.dbname, '')`
 
 const restoreFrom = ` FROM database_restores r JOIN database_backups b ON b.id = r.backup_id
-	JOIN databases d ON d.id = r.database_id JOIN assets a ON a.id = d.asset_id `
+	JOIN databases d ON d.id = r.database_id JOIN assets a ON a.id = d.asset_id
+	LEFT JOIN databases td ON td.id = r.target_database_id LEFT JOIN assets ta ON ta.id = td.asset_id `
 
 func scanRestore(row rowScanner) (DatabaseRestore, error) {
 	var r DatabaseRestore
 	err := row.Scan(&r.ID, &r.BackupID, &r.DatabaseID, &r.Mode, &r.NewName, &r.RequestedBy, &r.Reason,
 		&r.RequestID, &r.State, &r.Stage, &r.Detail, &r.Error, &r.RenamedTo, &r.KeepUntil, &r.KeptDropped,
 		&r.CreatedDatabaseID, &r.Warnings, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.ReportedAt,
-		&r.BackupStartedAt, &r.BackupBytes, &r.BackupReason, &r.BackupBy, &r.DBName, &r.Hostname, &r.StopAt)
+		&r.BackupStartedAt, &r.BackupBytes, &r.BackupReason, &r.BackupBy, &r.DBName, &r.Hostname, &r.StopAt,
+		&r.TargetDatabaseID, &r.TargetHostname, &r.TargetDBName)
 	return r, err
 }
 
@@ -929,8 +943,9 @@ func (s *Store) CreateRestore(ctx context.Context, r DatabaseRestore) (DatabaseR
 	}
 	var id string
 	err := s.db(ctx).QueryRow(ctx, `INSERT INTO database_restores (backup_id, database_id, mode, new_name,
-		requested_by, reason, state, stop_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
-		r.BackupID, r.DatabaseID, r.Mode, r.NewName, r.RequestedBy, r.Reason, r.State, r.StopAt).Scan(&id)
+		requested_by, reason, state, stop_at, target_database_id) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9::uuid)
+		RETURNING id::text`,
+		r.BackupID, r.DatabaseID, r.Mode, r.NewName, r.RequestedBy, r.Reason, r.State, r.StopAt, r.TargetDatabaseID).Scan(&id)
 	if err != nil {
 		return r, err
 	}
@@ -1017,8 +1032,8 @@ func (s *Store) FinishRestore(ctx context.Context, id string, res tunnel.BackupR
 		created = &createdDB
 	}
 	_, err := s.db(ctx).Exec(ctx, `UPDATE database_restores SET state = $2, stage = $3, error = $4, renamed_to = $5,
-		keep_until = $6, created_database_id = $7::uuid, warnings = $8, finished_at = now(), reported_at = now(), detail = ''
-		WHERE id = $1::uuid`, id, state, res.Stage, res.Error, res.RenamedTo, keepUntil, created, res.Warnings)
+		keep_until = $6, created_database_id = $7::uuid, warnings = $8, finished_at = now(), reported_at = now(), detail = $9
+		WHERE id = $1::uuid`, id, state, res.Stage, res.Error, res.RenamedTo, keepUntil, created, res.Warnings, res.Note)
 	if err != nil {
 		return DatabaseRestore{}, err
 	}

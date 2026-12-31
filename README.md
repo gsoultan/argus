@@ -619,6 +619,16 @@ Postgres's own local socket.
   backup not verified within the interval and, if turned on, checks the
   live database. A failure flags the backup on the list, alerts admins and
   is audited.
+  A Postgres backup can also leave its server. **Restore** takes another
+  server Argus manages and creates the database there, under any name that is
+  free (Owner on both; the backup must be kept off its own server, in a
+  backup destination or the control plane's storage; roles are not copied and
+  grants to them are left out). **Download** gives either the encrypted file
+  or, for pgAdmin and `pg_restore`, a plain custom-format dump (DBA, audited).
+  **Upload a dump** (admins) takes a `pg_dump -Fc` file made anywhere, encrypts
+  it as it arrives and keeps it until deleted, to restore like any other
+  backup. Use a `pg_restore` at least as new as the `pg_dump` that made the
+  file: Argus says so before it starts.
   There are
   three types. A *full* saves everything. A *differential* saves what changed
   since the last full. An *incremental* saves what changed since the backup

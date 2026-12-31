@@ -202,6 +202,10 @@ func (a *API) postBackupTest(w http.ResponseWriter, r *http.Request, email strin
 		writeErr(w, http.StatusConflict, errSelectiveTest.Error())
 		return
 	}
+	if b.UploadedName != "" {
+		writeErr(w, http.StatusConflict, errUploadedTest.Error())
+		return
+	}
 	if !db.TunnelConnected {
 		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
 		return
@@ -620,6 +624,10 @@ func (a *API) getBackupDownload(w http.ResponseWriter, r *http.Request, email st
 		writeErr(w, http.StatusConflict, "this backup is only on the server; a download needs a copy in the control plane's storage or a backup destination")
 		return
 	}
+	if r.URL.Query().Get("plain") == "1" {
+		a.plainDownload(w, r, email, db, b)
+		return
+	}
 	files, done, err := a.backupFilesFor(r.Context(), b.TargetID)
 	if err != nil {
 		a.fail(w, "backup download", err)
@@ -906,6 +914,9 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 		// StopAt stops a SQL Server restore at a moment inside this log
 		// backup.
 		StopAt *time.Time `json:"stopAt"`
+		// TargetDatabaseID restores into a new database on that
+		// database's server instead of this one's (backup_elsewhere.go).
+		TargetDatabaseID string `json:"targetDatabaseId"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -934,8 +945,30 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 		writeErr(w, http.StatusBadRequest, "a MongoDB restore goes into a new database for now; restore into a new one, check it, then point the application at it")
 		return
 	}
-	if !db.TunnelConnected {
-		writeErr(w, http.StatusConflict, "the agent on "+db.Hostname+" is not connected, so nothing can run there")
+	// Onto another server: a new database there, beside one the person
+	// holds Owner on; the agent there is the one that must be connected.
+	on, target := db, (*string)(nil)
+	if in.TargetDatabaseID != "" && in.TargetDatabaseID != db.ID {
+		if in.Mode != tunnel.RestoreNew {
+			writeErr(w, http.StatusBadRequest, "a restore onto another server goes into a new database")
+			return
+		}
+		if why := remoteRestoreRule(db, b); why != "" {
+			writeErr(w, http.StatusConflict, why)
+			return
+		}
+		sess, _ := a.authenticate(r)
+		t, code, why := a.restoreTarget(r.Context(), email, sess.Role, db, in.TargetDatabaseID)
+		if code != 0 {
+			writeErr(w, code, why)
+			return
+		}
+		if !sameServer(t, db) {
+			on, target = t, &t.ID
+		}
+	}
+	if !on.TunnelConnected {
+		writeErr(w, http.StatusConflict, "the agent on "+on.Hostname+" is not connected, so nothing can run there")
 		return
 	}
 	switch in.Mode {
@@ -949,12 +982,12 @@ func (a *API) postRestore(w http.ResponseWriter, r *http.Request, email string, 
 			writeErr(w, http.StatusBadRequest, restoreNameRule(db.Engine))
 			return
 		}
-		if in.NewName == db.Name {
+		if in.NewName == on.Name {
 			writeErr(w, http.StatusBadRequest, "that is the existing database's name; pick another, or replace it")
 			return
 		}
 		row, err := a.store.CreateRestore(r.Context(), DatabaseRestore{BackupID: b.ID, DatabaseID: db.ID, Mode: in.Mode,
-			NewName: in.NewName, RequestedBy: email, Reason: in.Reason, State: "running", StopAt: in.StopAt})
+			NewName: in.NewName, RequestedBy: email, Reason: in.Reason, State: "running", StopAt: in.StopAt, TargetDatabaseID: target})
 		if err != nil {
 			a.dbErr(w, "restore", err)
 			return

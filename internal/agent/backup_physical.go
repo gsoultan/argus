@@ -305,6 +305,16 @@ func (j *backupJob) logicalSource(ctx context.Context, source string, data <-cha
 		cleanup()
 		return nil, bad
 	}
+	// Before anything is created or renamed: a dump made by a newer
+	// pg_dump, elsewhere, may be one this server's pg_restore cannot read.
+	if j.b.Restore != nil {
+		if err := j.verify(ctx, path, key); err != nil {
+			zero(key)
+			cleanup()
+			r := j.fail("verifying", err)
+			return nil, &r
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		zero(key)

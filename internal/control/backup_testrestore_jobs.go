@@ -82,6 +82,9 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 	if b.Selection != nil {
 		return BackupTest{}, errSelectiveTest
 	}
+	if b.UploadedName != "" {
+		return BackupTest{}, errUploadedTest
+	}
 	if busy, err := a.store.HostBusy(ctx, db.AssetID); err != nil {
 		return BackupTest{}, err
 	} else if busy {

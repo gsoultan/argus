@@ -564,3 +564,33 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   starts from the schedule's pattern and sends it only when changed.
 - Download uses the file's name. Tests: `backup_name_test.go`
   (real Postgres for the store/upload ones), web `backupFileName.test.tsx`.
+
+## Restore elsewhere, plain download, uploads (2026-12)
+
+- Postgres logical backups only. Code: `control/backup_elsewhere.go`,
+  `control/pgarchive.go` (reads a pg_dump header), console
+  `BackupElsewhere.tsx` + `lib/backupElsewhere.ts`; migration 148.
+- Restore onto another server: the restore row keeps the backup's
+  `database_id` and names a database of the other server in
+  `target_database_id`; the job goes to that server's agent, always mode
+  `new`, always source `stream` (never `local`: the other agent has no such
+  file). Owner on both databases. `GET .../restore-targets` lists one
+  database per server the person may use. Audited on the server restored onto.
+- `GrantRestore.NoPrivileges` → `pg_restore --no-privileges` for restores
+  elsewhere and of uploads: GRANTs to roles missing there would each fail.
+- The agent reads the archive's table of contents before it creates or
+  renames anything, so an unreadable archive changes nothing. The first three
+  pg_restore errors come back in the result's note, shown on the restore.
+- Plain download: `.../download?plain=1`, DBA, decrypted as it is sent,
+  audited as decrypted.
+- Upload: `POST .../backups/upload`, admin/owner role only, because a
+  restore runs the archive's statements as the server's admin account.
+  Custom format only. Encrypted as it arrives, spooled to the control
+  plane's temp dir, then stored. The row is inserted only once stored, so
+  an upload never takes the one-running-backup slot. Uploads
+  (`uploaded_name <> ''`) are left out of retention, last-backup age and
+  test restores, and stay until deleted.
+- Tests: `backup_elsewhere_test.go` (real Postgres), `pgarchive_test.go`,
+  agent `TestRestoreElsewhereLeavesOutGrantsToMissingRoles`,
+  `TestRestoreOfAnUnreadableArchiveCreatesNothing`, web
+  `backupElsewhere.test.tsx`, e2e `backup-elsewhere.spec.ts`.

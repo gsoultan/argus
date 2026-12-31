@@ -2160,6 +2160,8 @@ export async function restoreBackup(id: string, backupId: string, input: {
   mode: 'new' | 'replace'; newName?: string; reason?: string; confirm?: string
   /** SQL Server: stop inside this log backup at this moment (ISO). */
   stopAt?: string
+  /** Postgres: create the new database on this database's server instead. */
+  targetDatabaseId?: string
 }): Promise<DatabaseRestore> {
   return post<DatabaseRestore>(`${dbPath(id)}/backups/${encodeURIComponent(backupId)}/restore`, input)
 }
