@@ -1361,6 +1361,9 @@ type DatabaseBackup struct {
 	// How the copy off the server was sent: server, control or ''
 	// (migration 149).
 	SentFrom string
+	// The name of the pg_dump file it was uploaded from; '' is a backup
+	// Argus took (migration 148).
+	UploadedName string
 }
 
 func (m *DatabaseBackup) Schema(t *storm.Table) {
@@ -1404,6 +1407,7 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 	t.Col(&m.SentFrom).Default("''::text")
 	t.Col(&m.Target).ConstraintName("database_backups_target_id_fkey")
 	t.Col(&m.Target).OnDelete(storm.SetNull)
+	t.Col(&m.UploadedName).Default("''::text")
 	t.Index(&m.Target).Where("target_id IS NOT NULL").Named("database_backups_target")
 	t.Index(storm.IndexExpr(&m.Target, "COALESCE((%s)::text, ''::text)"), &m.FileName).Unique().
 		Where("(file_name IS NOT NULL) AND (state = ANY (ARRAY['running'::text, 'done'::text]))").
@@ -1657,6 +1661,9 @@ type DatabaseRestore struct {
 	// StopAt is the moment a SQL Server restore stops at inside the log
 	// backup (migration 131).
 	StopAt *time.Time
+	// A database of the other server a restore went to; nil is the
+	// backup's own server (migration 148).
+	TargetDatabase *Database
 }
 
 func (m *DatabaseRestore) Schema(t *storm.Table) {
@@ -1684,6 +1691,9 @@ func (m *DatabaseRestore) Schema(t *storm.Table) {
 	t.Col(&m.GrantID).Default("''::text")
 	t.Col(&m.CreatedAt).Default("now()")
 	t.Col(&m.ReportedAt).Default("now()")
+	t.Col(&m.TargetDatabase).ConstraintName("database_restores_target_database_id_fkey")
+	t.Col(&m.TargetDatabase).OnDelete(storm.SetNull)
+	t.Col(&m.TargetDatabase).NoIndex()
 	t.CheckNamed("database_restores_check", "(mode = 'replace'::text) = (new_name = ''::text)")
 	t.CheckNamed("database_restores_mode_check", "mode = ANY (ARRAY['new'::text, 'replace'::text])")
 	t.CheckNamed("database_restores_state_check",

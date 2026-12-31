@@ -882,6 +882,7 @@ func _assertDatabaseBackupShape(m m0.DatabaseBackup) {
 		m.FileName,
 		m.NamePattern,
 		m.SentFrom,
+		m.UploadedName,
 	}
 }
 
@@ -1131,6 +1132,7 @@ func _assertDatabaseRestoreShape(m m0.DatabaseRestore) {
 		m.FinishedAt,
 		m.ReportedAt,
 		m.StopAt,
+		m.TargetDatabase,
 	}
 }
 

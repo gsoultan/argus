@@ -45,9 +45,10 @@ type Row struct {
 	FinishedAt        runtime.Null[time.Time]
 	ReportedAt        time.Time
 	StopAt            runtime.Null[time.Time]
+	TargetDatabaseID  runtime.Null[[16]byte]
 }
 
-const nCols = 23
+const nCols = 24
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -162,6 +163,8 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.ReportedAt)
 	case 22:
 		ok = runtime.Stash(q.tims[:], &q.ntm, r.StopAt.V)
+	case 23:
+		ok = runtime.Stash(q.raws[:], &q.nr, r.TargetDatabaseID.V)
 	}
 	q.over = q.over || !ok
 }
@@ -341,6 +344,7 @@ var (
 	FinishedAt        = NullTimeCol{20}
 	ReportedAt        = TimeCol{21}
 	StopAt            = NullTimeCol{22}
+	TargetDatabaseID  = NullUUIDCol{23}
 )
 
 // UUIDCol addresses a uuid column.
@@ -599,7 +603,7 @@ func (q *Query) leaf(p Pred) {
 	case runtime.ArglessOp(p.op):
 	case runtime.ListOp(p.op):
 		switch p.col {
-		case 0, 1, 2, 7, 15:
+		case 0, 1, 2, 7, 15, 23:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
 		case 3, 4, 5, 6, 8, 9, 10, 11, 12, 17:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
@@ -608,7 +612,7 @@ func (q *Query) leaf(p Pred) {
 		}
 	default:
 		switch p.col {
-		case 0, 1, 2, 7, 15:
+		case 0, 1, 2, 7, 15, 23:
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
 		case 3, 4, 5, 6, 8, 9, 10, 11, 12, 17:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
@@ -788,68 +792,76 @@ func (q Query) CreatedDatabaseIDIn(v ...[16]byte) Query { return q.Where(Created
 func (q Query) CreatedDatabaseIDNotIn(v ...[16]byte) Query {
 	return q.Where(CreatedDatabaseID.NotIn(v...))
 }
-func (q Query) CreatedDatabaseIDIsNull() Query    { return q.Where(CreatedDatabaseID.IsNull()) }
-func (q Query) CreatedDatabaseIDIsNotNull() Query { return q.Where(CreatedDatabaseID.IsNotNull()) }
-func (q Query) WarningsEq(v int32) Query          { return q.Where(Warnings.Eq(v)) }
-func (q Query) WarningsNotEq(v int32) Query       { return q.Where(Warnings.NotEq(v)) }
-func (q Query) WarningsGt(v int32) Query          { return q.Where(Warnings.Gt(v)) }
-func (q Query) WarningsGte(v int32) Query         { return q.Where(Warnings.Gte(v)) }
-func (q Query) WarningsLt(v int32) Query          { return q.Where(Warnings.Lt(v)) }
-func (q Query) WarningsLte(v int32) Query         { return q.Where(Warnings.Lte(v)) }
-func (q Query) WarningsIn(v ...int32) Query       { return q.Where(Warnings.In(v...)) }
-func (q Query) WarningsNotIn(v ...int32) Query    { return q.Where(Warnings.NotIn(v...)) }
-func (q Query) GrantIDEq(v string) Query          { return q.Where(GrantID.Eq(v)) }
-func (q Query) GrantIDNotEq(v string) Query       { return q.Where(GrantID.NotEq(v)) }
-func (q Query) GrantIDGt(v string) Query          { return q.Where(GrantID.Gt(v)) }
-func (q Query) GrantIDGte(v string) Query         { return q.Where(GrantID.Gte(v)) }
-func (q Query) GrantIDLt(v string) Query          { return q.Where(GrantID.Lt(v)) }
-func (q Query) GrantIDLte(v string) Query         { return q.Where(GrantID.Lte(v)) }
-func (q Query) GrantIDEqLower(v string) Query     { return q.Where(GrantID.EqLower(v)) }
-func (q Query) GrantIDLike(v string) Query        { return q.Where(GrantID.Like(v)) }
-func (q Query) GrantIDILike(v string) Query       { return q.Where(GrantID.ILike(v)) }
-func (q Query) GrantIDIn(v ...string) Query       { return q.Where(GrantID.In(v...)) }
-func (q Query) GrantIDNotIn(v ...string) Query    { return q.Where(GrantID.NotIn(v...)) }
-func (q Query) GrantIDHasPrefix(v string) Query   { return q.Where(GrantID.HasPrefix(v)) }
-func (q Query) GrantIDHasSuffix(v string) Query   { return q.Where(GrantID.HasSuffix(v)) }
-func (q Query) GrantIDContains(v string) Query    { return q.Where(GrantID.Contains(v)) }
-func (q Query) CreatedAtEq(v time.Time) Query     { return q.Where(CreatedAt.Eq(v)) }
-func (q Query) CreatedAtNotEq(v time.Time) Query  { return q.Where(CreatedAt.NotEq(v)) }
-func (q Query) CreatedAtGt(v time.Time) Query     { return q.Where(CreatedAt.Gt(v)) }
-func (q Query) CreatedAtGte(v time.Time) Query    { return q.Where(CreatedAt.Gte(v)) }
-func (q Query) CreatedAtLt(v time.Time) Query     { return q.Where(CreatedAt.Lt(v)) }
-func (q Query) CreatedAtLte(v time.Time) Query    { return q.Where(CreatedAt.Lte(v)) }
-func (q Query) StartedAtEq(v time.Time) Query     { return q.Where(StartedAt.Eq(v)) }
-func (q Query) StartedAtNotEq(v time.Time) Query  { return q.Where(StartedAt.NotEq(v)) }
-func (q Query) StartedAtGt(v time.Time) Query     { return q.Where(StartedAt.Gt(v)) }
-func (q Query) StartedAtGte(v time.Time) Query    { return q.Where(StartedAt.Gte(v)) }
-func (q Query) StartedAtLt(v time.Time) Query     { return q.Where(StartedAt.Lt(v)) }
-func (q Query) StartedAtLte(v time.Time) Query    { return q.Where(StartedAt.Lte(v)) }
-func (q Query) StartedAtIsNull() Query            { return q.Where(StartedAt.IsNull()) }
-func (q Query) StartedAtIsNotNull() Query         { return q.Where(StartedAt.IsNotNull()) }
-func (q Query) FinishedAtEq(v time.Time) Query    { return q.Where(FinishedAt.Eq(v)) }
-func (q Query) FinishedAtNotEq(v time.Time) Query { return q.Where(FinishedAt.NotEq(v)) }
-func (q Query) FinishedAtGt(v time.Time) Query    { return q.Where(FinishedAt.Gt(v)) }
-func (q Query) FinishedAtGte(v time.Time) Query   { return q.Where(FinishedAt.Gte(v)) }
-func (q Query) FinishedAtLt(v time.Time) Query    { return q.Where(FinishedAt.Lt(v)) }
-func (q Query) FinishedAtLte(v time.Time) Query   { return q.Where(FinishedAt.Lte(v)) }
-func (q Query) FinishedAtIsNull() Query           { return q.Where(FinishedAt.IsNull()) }
-func (q Query) FinishedAtIsNotNull() Query        { return q.Where(FinishedAt.IsNotNull()) }
-func (q Query) ReportedAtEq(v time.Time) Query    { return q.Where(ReportedAt.Eq(v)) }
-func (q Query) ReportedAtNotEq(v time.Time) Query { return q.Where(ReportedAt.NotEq(v)) }
-func (q Query) ReportedAtGt(v time.Time) Query    { return q.Where(ReportedAt.Gt(v)) }
-func (q Query) ReportedAtGte(v time.Time) Query   { return q.Where(ReportedAt.Gte(v)) }
-func (q Query) ReportedAtLt(v time.Time) Query    { return q.Where(ReportedAt.Lt(v)) }
-func (q Query) ReportedAtLte(v time.Time) Query   { return q.Where(ReportedAt.Lte(v)) }
-func (q Query) StopAtEq(v time.Time) Query        { return q.Where(StopAt.Eq(v)) }
-func (q Query) StopAtNotEq(v time.Time) Query     { return q.Where(StopAt.NotEq(v)) }
-func (q Query) StopAtGt(v time.Time) Query        { return q.Where(StopAt.Gt(v)) }
-func (q Query) StopAtGte(v time.Time) Query       { return q.Where(StopAt.Gte(v)) }
-func (q Query) StopAtLt(v time.Time) Query        { return q.Where(StopAt.Lt(v)) }
-func (q Query) StopAtLte(v time.Time) Query       { return q.Where(StopAt.Lte(v)) }
-func (q Query) StopAtIsNull() Query               { return q.Where(StopAt.IsNull()) }
-func (q Query) StopAtIsNotNull() Query            { return q.Where(StopAt.IsNotNull()) }
+func (q Query) CreatedDatabaseIDIsNull() Query         { return q.Where(CreatedDatabaseID.IsNull()) }
+func (q Query) CreatedDatabaseIDIsNotNull() Query      { return q.Where(CreatedDatabaseID.IsNotNull()) }
+func (q Query) WarningsEq(v int32) Query               { return q.Where(Warnings.Eq(v)) }
+func (q Query) WarningsNotEq(v int32) Query            { return q.Where(Warnings.NotEq(v)) }
+func (q Query) WarningsGt(v int32) Query               { return q.Where(Warnings.Gt(v)) }
+func (q Query) WarningsGte(v int32) Query              { return q.Where(Warnings.Gte(v)) }
+func (q Query) WarningsLt(v int32) Query               { return q.Where(Warnings.Lt(v)) }
+func (q Query) WarningsLte(v int32) Query              { return q.Where(Warnings.Lte(v)) }
+func (q Query) WarningsIn(v ...int32) Query            { return q.Where(Warnings.In(v...)) }
+func (q Query) WarningsNotIn(v ...int32) Query         { return q.Where(Warnings.NotIn(v...)) }
+func (q Query) GrantIDEq(v string) Query               { return q.Where(GrantID.Eq(v)) }
+func (q Query) GrantIDNotEq(v string) Query            { return q.Where(GrantID.NotEq(v)) }
+func (q Query) GrantIDGt(v string) Query               { return q.Where(GrantID.Gt(v)) }
+func (q Query) GrantIDGte(v string) Query              { return q.Where(GrantID.Gte(v)) }
+func (q Query) GrantIDLt(v string) Query               { return q.Where(GrantID.Lt(v)) }
+func (q Query) GrantIDLte(v string) Query              { return q.Where(GrantID.Lte(v)) }
+func (q Query) GrantIDEqLower(v string) Query          { return q.Where(GrantID.EqLower(v)) }
+func (q Query) GrantIDLike(v string) Query             { return q.Where(GrantID.Like(v)) }
+func (q Query) GrantIDILike(v string) Query            { return q.Where(GrantID.ILike(v)) }
+func (q Query) GrantIDIn(v ...string) Query            { return q.Where(GrantID.In(v...)) }
+func (q Query) GrantIDNotIn(v ...string) Query         { return q.Where(GrantID.NotIn(v...)) }
+func (q Query) GrantIDHasPrefix(v string) Query        { return q.Where(GrantID.HasPrefix(v)) }
+func (q Query) GrantIDHasSuffix(v string) Query        { return q.Where(GrantID.HasSuffix(v)) }
+func (q Query) GrantIDContains(v string) Query         { return q.Where(GrantID.Contains(v)) }
+func (q Query) CreatedAtEq(v time.Time) Query          { return q.Where(CreatedAt.Eq(v)) }
+func (q Query) CreatedAtNotEq(v time.Time) Query       { return q.Where(CreatedAt.NotEq(v)) }
+func (q Query) CreatedAtGt(v time.Time) Query          { return q.Where(CreatedAt.Gt(v)) }
+func (q Query) CreatedAtGte(v time.Time) Query         { return q.Where(CreatedAt.Gte(v)) }
+func (q Query) CreatedAtLt(v time.Time) Query          { return q.Where(CreatedAt.Lt(v)) }
+func (q Query) CreatedAtLte(v time.Time) Query         { return q.Where(CreatedAt.Lte(v)) }
+func (q Query) StartedAtEq(v time.Time) Query          { return q.Where(StartedAt.Eq(v)) }
+func (q Query) StartedAtNotEq(v time.Time) Query       { return q.Where(StartedAt.NotEq(v)) }
+func (q Query) StartedAtGt(v time.Time) Query          { return q.Where(StartedAt.Gt(v)) }
+func (q Query) StartedAtGte(v time.Time) Query         { return q.Where(StartedAt.Gte(v)) }
+func (q Query) StartedAtLt(v time.Time) Query          { return q.Where(StartedAt.Lt(v)) }
+func (q Query) StartedAtLte(v time.Time) Query         { return q.Where(StartedAt.Lte(v)) }
+func (q Query) StartedAtIsNull() Query                 { return q.Where(StartedAt.IsNull()) }
+func (q Query) StartedAtIsNotNull() Query              { return q.Where(StartedAt.IsNotNull()) }
+func (q Query) FinishedAtEq(v time.Time) Query         { return q.Where(FinishedAt.Eq(v)) }
+func (q Query) FinishedAtNotEq(v time.Time) Query      { return q.Where(FinishedAt.NotEq(v)) }
+func (q Query) FinishedAtGt(v time.Time) Query         { return q.Where(FinishedAt.Gt(v)) }
+func (q Query) FinishedAtGte(v time.Time) Query        { return q.Where(FinishedAt.Gte(v)) }
+func (q Query) FinishedAtLt(v time.Time) Query         { return q.Where(FinishedAt.Lt(v)) }
+func (q Query) FinishedAtLte(v time.Time) Query        { return q.Where(FinishedAt.Lte(v)) }
+func (q Query) FinishedAtIsNull() Query                { return q.Where(FinishedAt.IsNull()) }
+func (q Query) FinishedAtIsNotNull() Query             { return q.Where(FinishedAt.IsNotNull()) }
+func (q Query) ReportedAtEq(v time.Time) Query         { return q.Where(ReportedAt.Eq(v)) }
+func (q Query) ReportedAtNotEq(v time.Time) Query      { return q.Where(ReportedAt.NotEq(v)) }
+func (q Query) ReportedAtGt(v time.Time) Query         { return q.Where(ReportedAt.Gt(v)) }
+func (q Query) ReportedAtGte(v time.Time) Query        { return q.Where(ReportedAt.Gte(v)) }
+func (q Query) ReportedAtLt(v time.Time) Query         { return q.Where(ReportedAt.Lt(v)) }
+func (q Query) ReportedAtLte(v time.Time) Query        { return q.Where(ReportedAt.Lte(v)) }
+func (q Query) StopAtEq(v time.Time) Query             { return q.Where(StopAt.Eq(v)) }
+func (q Query) StopAtNotEq(v time.Time) Query          { return q.Where(StopAt.NotEq(v)) }
+func (q Query) StopAtGt(v time.Time) Query             { return q.Where(StopAt.Gt(v)) }
+func (q Query) StopAtGte(v time.Time) Query            { return q.Where(StopAt.Gte(v)) }
+func (q Query) StopAtLt(v time.Time) Query             { return q.Where(StopAt.Lt(v)) }
+func (q Query) StopAtLte(v time.Time) Query            { return q.Where(StopAt.Lte(v)) }
+func (q Query) StopAtIsNull() Query                    { return q.Where(StopAt.IsNull()) }
+func (q Query) StopAtIsNotNull() Query                 { return q.Where(StopAt.IsNotNull()) }
+func (q Query) TargetDatabaseIDEq(v [16]byte) Query    { return q.Where(TargetDatabaseID.Eq(v)) }
+func (q Query) TargetDatabaseIDNotEq(v [16]byte) Query { return q.Where(TargetDatabaseID.NotEq(v)) }
+func (q Query) TargetDatabaseIDIn(v ...[16]byte) Query { return q.Where(TargetDatabaseID.In(v...)) }
+func (q Query) TargetDatabaseIDNotIn(v ...[16]byte) Query {
+	return q.Where(TargetDatabaseID.NotIn(v...))
+}
+func (q Query) TargetDatabaseIDIsNull() Query    { return q.Where(TargetDatabaseID.IsNull()) }
+func (q Query) TargetDatabaseIDIsNotNull() Query { return q.Where(TargetDatabaseID.IsNotNull()) }
 
-const selectPrefix = `SELECT "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at" FROM "database_restores"`
+const selectPrefix = `SELECT "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at", "target_database_id" FROM "database_restores"`
 const countPrefix = `SELECT count(*) FROM "database_restores"`
 const existsPrefix = `SELECT 1 FROM "database_restores"`
 const existsSuffix = ` LIMIT 1`
@@ -907,6 +919,7 @@ var orderTable = [nCols][4]string{
 	{"\"finished_at\"", "\"finished_at\" DESC", "\"finished_at\" ASC NULLS FIRST", "\"finished_at\" DESC NULLS LAST"},
 	{"\"reported_at\"", "\"reported_at\" DESC", "\"reported_at\" ASC NULLS FIRST", "\"reported_at\" DESC NULLS LAST"},
 	{"\"stop_at\"", "\"stop_at\" DESC", "\"stop_at\" ASC NULLS FIRST", "\"stop_at\" DESC NULLS LAST"},
+	{"\"target_database_id\"", "\"target_database_id\" DESC", "\"target_database_id\" ASC NULLS FIRST", "\"target_database_id\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -935,6 +948,7 @@ var identTable = [nCols]string{
 	"\"finished_at\"",
 	"\"reported_at\"",
 	"\"stop_at\"",
+	"\"target_database_id\"",
 }
 
 var lowering = runtime.Lowering{
@@ -957,7 +971,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [23][34]runtime.Frag{
+var fragTable = [24][34]runtime.Frag{
 	{ // id
 		runtime.OpEq:    {A: "\"id\" = $"},
 		runtime.OpNotEq: {A: "\"id\" <> $"},
@@ -1222,6 +1236,14 @@ var fragTable = [23][34]runtime.Frag{
 		runtime.OpIsNull:    {A: "\"stop_at\" IS NULL"},
 		runtime.OpIsNotNull: {A: "\"stop_at\" IS NOT NULL"},
 	},
+	{ // target_database_id
+		runtime.OpEq:        {A: "\"target_database_id\" = $"},
+		runtime.OpNotEq:     {A: "\"target_database_id\" <> $"},
+		runtime.OpIn:        {A: "\"target_database_id\" = ANY($", B: ")"},
+		runtime.OpNotIn:     {A: "\"target_database_id\" <> ALL($", B: ")"},
+		runtime.OpIsNull:    {A: "\"target_database_id\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"target_database_id\" IS NOT NULL"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1303,7 +1325,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\" FROM \"database_restores\""
+	distinctTail = ") \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\", \"target_database_id\" FROM \"database_restores\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1522,6 +1544,10 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("stop_at", "timestamptz", 8, b)
 	}
 	r.StopAt = runtime.Nullable(rv[22], runtime.Timestamptz)
+	if b := rv[23]; b != nil && len(b) != 16 {
+		return runtime.ShapeErr("target_database_id", "uuid", 16, b)
+	}
+	r.TargetDatabaseID = runtime.Nullable(rv[23], runtime.UUID)
 	return nil
 }
 
@@ -1574,7 +1600,7 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		case runtime.ListOp(op):
 			switch t.Col() {
-			case 0, 1, 2, 7, 15:
+			case 0, 1, 2, 7, 15, 23:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
 			case 3, 4, 5, 6, 8, 9, 10, 11, 12, 17:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
@@ -1584,7 +1610,7 @@ func (q Query) bindPreds(b *binder) []any {
 			continue
 		}
 		switch t.Col() {
-		case 0, 1, 2, 7, 15:
+		case 0, 1, 2, 7, 15, 23:
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
 		case 3, 4, 5, 6, 8, 9, 10, 11, 12, 17:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
@@ -1801,7 +1827,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_restores" ("id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at"`
+const insertSQL = `INSERT INTO "database_restores" ("id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at", "target_database_id") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24) RETURNING "id", "backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at", "target_database_id"`
 
 const updatePrefix = `UPDATE "database_restores" SET `
 const deletePrefix = `DELETE FROM "database_restores"`
@@ -1831,9 +1857,10 @@ const (
 	dFinishedAt        uint64 = 1 << 19
 	dReportedAt        uint64 = 1 << 20
 	dStopAt            uint64 = 1 << 21
+	dTargetDatabaseID  uint64 = 1 << 22
 )
 
-const nUpdatable = 22
+const nUpdatable = 23
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -1859,6 +1886,7 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"finished_at\" = $", B: ""},         // finished_at
 	{A: "\"reported_at\" = $", B: ""},         // reported_at
 	{A: "\"stop_at\" = $", B: ""},             // stop_at
+	{A: "\"target_database_id\" = $", B: ""},  // target_database_id
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -1887,6 +1915,7 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{A: "\"finished_at\" = now()", B: ""}, // finished_at = the database's clock
 	{A: "\"reported_at\" = now()", B: ""}, // reported_at = the database's clock
 	{A: "\"stop_at\" = now()", B: ""},     // stop_at = the database's clock
+	{},                                    // target_database_id has no server-side form
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -1917,6 +1946,7 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // finished_at cannot be added to
 	{}, // reported_at cannot be added to
 	{}, // stop_at cannot be added to
+	{}, // target_database_id cannot be added to
 }
 
 // pkFrags addresses one row.
@@ -1951,9 +1981,10 @@ const (
 	iFinishedAt        uint64 = 1 << 20
 	iReportedAt        uint64 = 1 << 21
 	iStopAt            uint64 = 1 << 22
+	iTargetDatabaseID  uint64 = 1 << 23
 )
 
-const nInsertable = 23
+const nInsertable = 24
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -1980,6 +2011,7 @@ var insCols = [nInsertable]string{
 	"\"finished_at\"",
 	"\"reported_at\"",
 	"\"stop_at\"",
+	"\"target_database_id\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -1988,7 +2020,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_restores\""
-const insReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\""
+const insReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\", \"target_database_id\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2007,7 +2039,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\""
+const updReturning = " RETURNING \"id\", \"backup_id\", \"database_id\", \"mode\", \"new_name\", \"requested_by\", \"reason\", \"request_id\", \"state\", \"stage\", \"detail\", \"error\", \"renamed_to\", \"keep_until\", \"kept_dropped\", \"created_database_id\", \"warnings\", \"grant_id\", \"created_at\", \"started_at\", \"finished_at\", \"reported_at\", \"stop_at\", \"target_database_id\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -2293,6 +2325,20 @@ func (m *Mut) SetStopAtNull() {
 	m.expr &^= dStopAt
 }
 
+func (m *Mut) SetTargetDatabaseID(v [16]byte) {
+	m.row.TargetDatabaseID = runtime.Null[[16]byte]{V: v, Valid: true}
+	m.dirty |= dTargetDatabaseID
+	m.expr &^= dTargetDatabaseID
+}
+
+// SetTargetDatabaseIDNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetTargetDatabaseIDNull() {
+	m.row.TargetDatabaseID = runtime.Null[[16]byte]{}
+	m.dirty |= dTargetDatabaseID
+	m.expr &^= dTargetDatabaseID
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -2370,6 +2416,8 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.ReportedAt)
 		case 22:
 			args = append(args, n.row.StopAt.Arg())
+		case 23:
+			args = append(args, n.row.TargetDatabaseID.Arg())
 		}
 	}
 	return args
@@ -2542,6 +2590,18 @@ func (n *Ins) SetStopAtNull() {
 	n.set |= iStopAt
 }
 
+func (n *Ins) SetTargetDatabaseID(v [16]byte) {
+	n.row.TargetDatabaseID = runtime.Null[[16]byte]{V: v, Valid: true}
+	n.set |= iTargetDatabaseID
+}
+
+// SetTargetDatabaseIDNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetTargetDatabaseIDNull() {
+	n.row.TargetDatabaseID = runtime.Null[[16]byte]{}
+	n.set |= iTargetDatabaseID
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -2577,7 +2637,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 22)
+	set := make([]string, 0, 23)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -2590,11 +2650,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23},
 }
 
 var assignNames = [1][]string{
-	{"backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at"},
+	{"backup_id", "database_id", "mode", "new_name", "requested_by", "reason", "request_id", "state", "stage", "detail", "error", "renamed_to", "keep_until", "kept_dropped", "created_database_id", "warnings", "grant_id", "created_at", "started_at", "finished_at", "reported_at", "stop_at", "target_database_id"},
 }
 
 // OnConflictID upserts on the unique index over (id).
@@ -2668,6 +2728,7 @@ var assignFor = map[string]string{
 	"finished_at":         "\"finished_at\" = EXCLUDED.\"finished_at\"",
 	"reported_at":         "\"reported_at\" = EXCLUDED.\"reported_at\"",
 	"stop_at":             "\"stop_at\" = EXCLUDED.\"stop_at\"",
+	"target_database_id":  "\"target_database_id\" = EXCLUDED.\"target_database_id\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -2755,7 +2816,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x7fffff}
+		n := Ins{row: *r, set: 0xffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -2768,7 +2829,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 23)
+	args := make([]any, 0, 24)
 	args = append(args, r.ID)
 	args = append(args, r.BackupID)
 	args = append(args, r.DatabaseID)
@@ -2792,6 +2853,7 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.FinishedAt.Arg())
 	args = append(args, r.ReportedAt)
 	args = append(args, r.StopAt.Arg())
+	args = append(args, r.TargetDatabaseID.Arg())
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -2841,13 +2903,14 @@ var copyCols = []string{
 	"finished_at",
 	"reported_at",
 	"stop_at",
+	"target_database_id",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [23]any
+	buf  [24]any
 }
 
 func (s *rowSource) Next() bool {
@@ -2882,6 +2945,7 @@ func (s *rowSource) Values() []any {
 	s.buf[20] = r.FinishedAt.Ptr()
 	s.buf[21] = &r.ReportedAt
 	s.buf[22] = r.StopAt.Ptr()
+	s.buf[23] = r.TargetDatabaseID.Ptr()
 	return s.buf[:]
 }
 
@@ -2902,7 +2966,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 23)
+	args := make([]any, 0, 24)
 	args = append(args, r.ID)
 	args = append(args, r.BackupID)
 	args = append(args, r.DatabaseID)
@@ -2926,6 +2990,7 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.FinishedAt.Arg())
 	args = append(args, r.ReportedAt)
 	args = append(args, r.StopAt.Arg())
+	args = append(args, r.TargetDatabaseID.Arg())
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -3209,6 +3274,8 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.ReportedAt)
 		case 21:
 			args = append(args, m.row.StopAt.Arg())
+		case 22:
+			args = append(args, m.row.TargetDatabaseID.Arg())
 		}
 	}
 	return args
