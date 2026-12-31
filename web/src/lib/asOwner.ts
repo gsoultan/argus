@@ -24,7 +24,7 @@ export function mayRunAsOwner(sql: string | undefined): boolean {
       // role's attributes are Roles & access's.
       return !/^\s*system\b/i.test(rest)
     case 'create':
-      return /^\s*(?:or\s+replace\s+)?(?:unique\s+)?(?:index|policy|trigger|constraint\s+trigger)\b/i.test(rest)
+      return /^\s*(?:(?:unlogged\s+)?table|(?:or\s+replace\s+)?(?:unique\s+)?(?:index|policy|trigger|constraint\s+trigger))\b/i.test(rest)
     case 'drop':
       return /^\s*(?:index|policy|trigger)\b/i.test(rest)
     case 'refresh':
@@ -42,4 +42,11 @@ export function changesOwner(sql: string | undefined): boolean {
   if (!sql) return false
   const m = OWNER_VERBS.exec(sql)
   return Boolean(m && m[1]!.toLowerCase() === 'alter' && HAND_OVER.test(sql.slice(m.index + m[0].length)))
+}
+
+/** Says a statement makes a table (CREATE TABLE schema.name), which Argus makes as the schema's owner. */
+export function makesTable(sql: string | undefined): boolean {
+  if (!sql) return false
+  const m = OWNER_VERBS.exec(sql)
+  return Boolean(m && m[1]!.toLowerCase() === 'create' && /^\s*(?:unlogged\s+)?table\b/i.test(sql.slice(m.index + m[0].length)))
 }

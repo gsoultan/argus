@@ -266,6 +266,15 @@ postgres."; check answer and approver text carry `handsTo`. Console:
 `changesOwner(sql)` words the offer "Ask Argus to change the owner…" and the
 dialog "Change the owner". OWNER TO next to other subcommands is refused.
 
+**Offered without a refusal first (2026-12).** `useAsOwner` (AskAsOwner.tsx)
+is the one check-and-send flow; besides the 42501 offer it serves Change
+owner… (`ChangeOwner.tsx`, tree ⋯ menus, DBA) and the table designer's "The
+schema's owner". `CREATE TABLE schema.t` is a pg.as_owner form with the schema
+as its object, so it runs as the schema's owner; an unqualified name is
+refused. `ownerSQL` reads `pg_database_owner` (public, 15+) as the database's
+owner. `lib/pgOwners.ts` mirrors the agent's refusals only to avoid offering
+what would fail after approval; keep the two alike.
+
 Runs never go through a pool: `backupJob.maintWhere` sends maintenance and the
 survey to Postgres itself; an entry that kept this server's default socket
 while PgBouncer here sends the database elsewhere goes there (`sentOn`), and

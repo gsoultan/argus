@@ -93,6 +93,30 @@ func TestMaintRunsAStatementAsItsObjectsOwner(t *testing.T) {
 		t.Fatal("the grant did not land")
 	}
 
+	// A new table is made as the owner of its schema, so it is the
+	// application's from the start, not Argus's level's.
+	ct := runJob(t, svc, pub, key, asOwnerGrant(t, host, port, dbname, "public",
+		"CREATE TABLE maint_ow_s.made (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, note text);"), nil)
+	if !ct.result.OK || ct.result.Maint.RanAs != "maint_ow_app2" {
+		t.Fatalf("CREATE TABLE: %+v", ct.result)
+	}
+	if o := queryOne(t, dsn, `SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'maint_ow_s.made'::regclass`); o != "maint_ow_app2" {
+		t.Fatalf("the new table belongs to %q", o)
+	}
+
+	// public belongs to pg_database_owner from Postgres 15 on, which acts
+	// for whoever owns the database: an application's database, then,
+	// gets its new public tables as the application's role.
+	if queryOne(t, dsn, `SELECT (current_setting('server_version_num')::int >= 150000)::text`) == "true" {
+		mustExec(t, dsn, `ALTER DATABASE `+tunnel.PGIdent(dbname)+` OWNER TO maint_ow_app`)
+		t.Cleanup(func() { mustExec(t, dsn, `ALTER DATABASE `+tunnel.PGIdent(dbname)+` OWNER TO CURRENT_USER`) })
+		inPublic := runJob(t, svc, pub, key, asOwnerGrant(t, host, port, dbname, "public", "CREATE TABLE public.maint_ow_made (id int)"), nil)
+		if !inPublic.result.OK || inPublic.result.Maint.RanAs != "maint_ow_app" {
+			t.Fatalf("CREATE TABLE in public: %+v", inPublic.result)
+		}
+		mustExec(t, dsn, `DROP TABLE public.maint_ow_made; ALTER DATABASE `+tunnel.PGIdent(dbname)+` OWNER TO CURRENT_USER`)
+	}
+
 	// ALTER ROLE … SET runs as the role itself, which Postgres lets set
 	// its own defaults; that is all it lets it set.
 	set := runJob(t, svc, pub, key, asOwnerGrant(t, host, port, dbname, "public", "ALTER ROLE maint_ow_app SET work_mem = '64MB'"), nil)
@@ -143,6 +167,11 @@ func TestMaintAsOwnerRefusesOwnersWithMoreThanOwnersRights(t *testing.T) {
 		{"ALTER ROLE maint_ow_level SET work_mem = '1MB'", "Argus's own roles"},
 		{"ALTER ROLE pg_monitor SET work_mem = '1MB'", "Postgres's own roles"},
 		{"ALTER TABLE maint_ow_gone ADD COLUMN x int", "not in this database"},
+		// public belongs to pg_database_owner on Postgres 15 and later, which
+		// is the database's owner, here the superuser; before 15 to the
+		// superuser itself. Argus acts as neither.
+		{"CREATE TABLE public.maint_ow_new (id int)", "public belongs to postgres, a superuser"},
+		{"CREATE TABLE maint_ow_gone.t (id int)", "not in this database"},
 	}
 	for _, c := range cases {
 		h := runJob(t, svc, pub, key, asOwnerGrant(t, host, port, dbname, "public", c.sql), nil)

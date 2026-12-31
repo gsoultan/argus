@@ -223,7 +223,8 @@ Postgres's own local socket.
   Postgres's own roles, one that may read or write the server's files or run
   programs, and Argus's own roles. Accepted: `ALTER` of a table, view,
   materialized view, sequence, index, foreign table or schema; `COMMENT ON`;
-  `GRANT`/`REVOKE` on one table, sequence or schema; `CREATE`/`DROP INDEX`
+  `GRANT`/`REVOKE` on one table, sequence or schema; `CREATE TABLE` in a
+  named schema, made as that schema's owner; `CREATE`/`DROP INDEX`
   (partial and expression indexes included); `CREATE`/`ALTER`/`DROP POLICY`
   or `TRIGGER`; `REFRESH MATERIALIZED VIEW`; and `ALTER ROLE … SET`/`RESET`.
   The run and the audit log record who it ran as, beside who asked and who
@@ -231,13 +232,24 @@ Postgres's own local socket.
 - **Changing an object's owner (Postgres, DBA).** `ALTER TABLE … OWNER TO`
   (or a view, sequence, materialized view, foreign table or schema) cannot
   run as the owner: Postgres lets an owner give its object only to a role it
-  belongs to. Under the refusal a DBA can *Ask Argus to change the owner*.
+  belongs to. A DBA picks *Change owner…* in the ⋯ menu beside the object or
+  schema in the tree, or *Ask Argus to change the owner* under the refusal.
   After approval, Argus runs its own statement, built from the object's and
   the role's names, on its admin account. It first checks that the new owner
   is not a superuser, one of Postgres's or Argus's own roles, or a role with
   file or program access, and that it may create in the schema. It never
   hands over Postgres's own schemas. The audit log says who owned the object
   before and who owns it now.
+- **New tables, schemas and indexes (Postgres).** *New table* and *New
+  schema* are buttons above the schema tree, and *Indexes, new index…* is in
+  a table's ⋯ menu. DBA needs no ownership of the database for any of them:
+  it may create in every schema, and index an application's tables. The
+  exception is a table owned by a role that can create roles (before
+  Postgres 16, also one that can create databases, replicate or bypass row
+  security), which no Argus level is made a member of; its indexes go to
+  Argus after approval. A new table belongs to the DBA level and runs like
+  any statement. Where the schema's owner is an ordinary role, a DBA can have
+  Argus make the table as that role instead, after approval.
 - **Databases behind a proxy.** A session that goes through PgBouncer or
   argus-dbproxy on the database's server can still use pg_hba, PITR and
   extension setup, because those sign in to Postgres directly. Maintenance

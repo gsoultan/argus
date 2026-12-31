@@ -85,7 +85,12 @@ import { writesNeedApproval, type CheckLike } from '~/lib/changeApproval'
 import { ImportData, type ImportRun } from '~/components/ImportData'
 import { ChangesPanel } from '~/components/DatabaseChanges'
 import type { EditTarget } from '~/lib/rowEdit'
-import { GenerateContext, NewSchemaButton, NewSchemaDialog, NewTableButton, ObjectGenMenu, TableDesigner, type GenAction, type GenContext } from '~/components/SqlGenerate'
+import {
+  GenerateContext, NewObjectsBar, NewSchemaDialog, NewTableButton, ObjectGenMenu, SchemaGenMenu, TableDesigner, type GenAction, type GenContext,
+} from '~/components/SqlGenerate'
+import { ChangeOwnerDialog, type OwnerTarget } from '~/components/ChangeOwner'
+import { useAsOwner } from '~/components/AskAsOwner'
+import { SCHEMA_OWNERS_SQL, parseSchemaOwners, type SchemaOwner } from '~/lib/pgOwners'
 import { DESIGN_SQL, blankColumn, ddlQuery, parseDesign, qualify, tableTemplate, type Design } from '~/lib/sqlGen'
 import { TARGET_BY_NAME_SQL, parseTarget } from '~/lib/rowEdit'
 
@@ -1365,6 +1370,8 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
   // The tree's generators: what they write opens in a new tab, to be read and
   // run there. The catalogue is read as the person's role, like anything else.
   const [designer, setDesigner] = useState<Design | null>(null)
+  const [designSchemas, setDesignSchemas] = useState<SchemaOwner[] | undefined>(undefined)
+  const [changingOwner, setChangingOwner] = useState<OwnerTarget | null>(null)
   const [newSchema, setNewSchema] = useState(false)
   const [importing, setImporting] = useState<EditTarget | null>(null)
   const [building, setBuilding] = useState<{ start?: { schema: string; name: string } } | null>(null)
@@ -1374,8 +1381,16 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
       if (openTab({ sql: text, name })) { setPanel('query'); setView('query') }
     }
     if (a.what === 'new-schema') { setNewSchema(true); return }
+    if (a.what === 'indexes') { showIndexes({ table: `${a.schema}.${a.name}` }); return }
+    if (a.what === 'owner') { setChangingOwner({ kind: a.kind, schema: a.schema, name: a.name, owner: a.owner }); return }
     if (a.what === 'new-table') {
-      setDesigner({ schema: a.schema, name: 'new_table', columns: [{ ...blankColumn(1), name: 'id', type: 'bigint', default: 'GENERATED ALWAYS AS IDENTITY', pk: true, notNull: true }] })
+      // Which schemas it may go in, and who owns each: the designer offers
+      // the schema's owner as the new table's at DBA.
+      const r = await collect(SCHEMA_OWNERS_SQL, 2000)
+      const schemas = r.error ? undefined : parseSchemaOwners(r.rows)
+      const schema = a.schema ?? schemas?.[0]?.schema ?? 'public'
+      setDesignSchemas(schemas)
+      setDesigner({ schema, name: 'new_table', columns: [{ ...blankColumn(1), name: 'id', type: 'bigint', default: 'GENERATED ALWAYS AS IDENTITY', pk: true, notNull: true }] })
       return
     }
     if (a.what === 'build') { setBuilding({ start: { schema: a.schema, name: a.name } }); return }
@@ -1394,6 +1409,7 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (a.what === 'design') {
       const r = await collect(DESIGN_SQL, 2000, [q])
       if (r.error) { notifyWarn('Cannot read the table', r.error.error ?? 'Postgres refused it'); return }
+      setDesignSchemas(undefined)
       setDesigner(parseDesign(a.schema, a.name, r.rows))
       return
     }
@@ -1402,9 +1418,14 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
     if (!t) { notifyWarn('Cannot read the table', r.error?.error ?? `${q} has no columns you may see.`); return }
     if (a.what === 'import') { setImporting(t); return }
     show(tableTemplate(t, a.what), `${a.what} ${a.name}`)
-  }, [collect, openTab, narrow, tree])
+  }, [collect, openTab, narrow, tree, showIndexes])
   const ownerRole = (level === 'owner' || level === 'dba') ? ready?.levels?.owner : undefined
-  const gen: GenContext = useMemo(() => ({ act: (a) => void genAct(a), canWrite: Boolean(level) && level !== 'read', ownerRole }), [genAct, level, ownerRole])
+  const dba = level === 'dba'
+  const gen: GenContext = useMemo(() => ({ act: (a) => void genAct(a), canWrite: Boolean(level) && level !== 'read', ownerRole, dba }), [genAct, level, ownerRole, dba])
+  // Change owner… and a new table made as its schema's owner both go to
+  // Argus as a pg.as_owner run, approved like one asked for from a refusal.
+  const asOwner = useAsOwner(database.id)
+  const levelRole = level ? ready?.levels?.[level] : undefined
 
   const bar = (
     <SQLDialect.Provider value={dialect}><GenerateContext.Provider value={notPg ? null : gen}><LeftBar
@@ -1850,7 +1871,11 @@ export function DatabaseWorkspace({ database, access, getTicket, endpoint, onAsk
         </Suspense>
       )}
       {designer && <TableDesigner start={designer} narrow={narrow} onClose={() => setDesigner(null)}
+        schemas={designSchemas} levelRole={levelRole}
+        onAskAsOwner={dba && !notPg ? async (text) => { const why = await asOwner.ask(text); if (!why) setDesigner(null); return why } : undefined}
         onOpen={(text, name) => { setDesigner(null); if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
+      {changingOwner && <ChangeOwnerDialog target={changingOwner} collect={collect} onContinue={asOwner.ask} onClose={() => setChangingOwner(null)} />}
+      {asOwner.dialog}
       {newSchema && ownerRole && <NewSchemaDialog ownerRole={ownerRole} onClose={() => setNewSchema(false)}
         onOpen={(text, name) => { if (openTab({ sql: text, name })) { setPanel('query'); setView('query') } }} />}
       <NoRoomDialog state={noRoom} label={database.label} needsApproval={writesNeedApproval(database)} databaseId={database.id} canBackup={level === 'owner' || level === 'dba'}
@@ -2003,11 +2028,11 @@ function LeftBar({ database, schema, onPick, onRun, history, onOpenSaved, orgAdm
       {tab === 'saved' && <SavedQueriesList databaseId={database.id} onOpen={onOpenSaved} admin={orgAdmin} />}
       {tab === 'objects' && (
         <Box>
+          <NewObjectsBar />
           <Group gap={4} wrap="nowrap" pl={8} pr={2} pt={4} pb={usual ? 0 : 4}>
             <Text size={FS.micro} c="dimmed" tt="uppercase" fw={650} style={{ letterSpacing: '.07em' }}>Schemas</Text>
             {schemas && schemas.length > 0 && <Text size={FS.micro} c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>{schemas.length}</Text>}
             <Box style={{ flex: 1 }} />
-            <Box w={TREE_TRAIL} style={{ display: 'flex', justifyContent: 'flex-end' }}><NewSchemaButton /></Box>
           </Group>
           {usual && (
             <Text size={FS.micro} c="dimmed" px={8} pb={6} truncate title={`Every schema is owned by ${usual} unless its row names another owner`}>
@@ -2083,7 +2108,7 @@ function SchemaNode({ s, usualOwner, schema, onPick, onRun }: {
         meta={other ? `owner ${other}` : undefined}
         count={s.count || undefined} countLabel={s.count ? plural(s.count, 'table') : undefined}
         title={[s.name, s.detail && `owner ${s.detail}`, s.count ? plural(s.count, 'table') : ''].filter(Boolean).join(' · ')}
-        actions={<NewTableButton schema={s.name} />} />
+        actions={<><NewTableButton schema={s.name} /><SchemaGenMenu schema={s.name} owner={s.detail} /></>} />
       {open && (
         <TreeChildren depth={0}>
           {objs === null && <Loader size={12} ml={treeGuide(1)} my={6} />}
@@ -2207,7 +2232,7 @@ function ObjectNode({ o, schemaName, schemaOwner, schema, onPick, onRun }: {
                 </ActionIcon>
               </Tooltip>
             )}
-            <ObjectGenMenu kind={o.kind} schema={schemaName} name={o.name} />
+            <ObjectGenMenu kind={o.kind} schema={schemaName} name={o.name} owner={o.owner ?? schemaOwner} />
           </>
         )} />
       {open && (

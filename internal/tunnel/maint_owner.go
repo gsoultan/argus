@@ -30,6 +30,11 @@ read for certain are accepted; anything else is refused with what to do
 instead. One statement, never several: the agent also sends it over the
 extended protocol, which refuses a second.
 
+A new table (CREATE TABLE schema.name) is made as the owner of the schema
+it goes in, so it belongs to that role from the start: the application's own
+role for an application's schema, rather than Argus's DBA level, which is
+what a table typed into a query tab at DBA belongs to.
+
 Handing an object to another role (ALTER … OWNER TO) is the one statement
 SET ROLE cannot carry: Postgres lets the owner give its object away only to
 a role it is itself a member of, which an application's role seldom is, and
@@ -115,7 +120,8 @@ type ownerRefusal string
 func (e ownerRefusal) Error() string { return string(e) }
 
 const ownerForms = "Argus runs ALTER TABLE, VIEW, MATERIALIZED VIEW, SEQUENCE, INDEX, FOREIGN TABLE or SCHEMA (OWNER TO included); COMMENT ON; " +
-	"GRANT and REVOKE on one table, sequence or schema; CREATE and DROP INDEX; CREATE, ALTER and DROP POLICY or TRIGGER; " +
+	"GRANT and REVOKE on one table, sequence or schema; CREATE TABLE in a named schema, as that schema's owner; CREATE and DROP INDEX; " +
+	"CREATE, ALTER and DROP POLICY or TRIGGER; " +
 	"REFRESH MATERIALIZED VIEW; and ALTER ROLE … SET or RESET"
 
 // ParseOwnerStatement reads which object's owner sql needs, or says why
@@ -429,6 +435,16 @@ func (p *ownerParser) grant(s *OwnerStatement, to string) error {
 }
 
 func (p *ownerParser) create(s *OwnerStatement) error {
+	if p.word("temp") || p.word("temporary") || p.word("global") || p.word("local") {
+		return ownerRefusal("a temporary table lasts only as long as the session that makes it; Argus makes tables that stay")
+	}
+	unlogged := p.word("unlogged")
+	if p.word("table") {
+		return p.createTable(s)
+	}
+	if unlogged {
+		return ownerRefusal(ownerForms + ".")
+	}
 	p.words("or", "replace")
 	p.word("unique")
 	switch {
@@ -465,6 +481,24 @@ func (p *ownerParser) create(s *OwnerStatement) error {
 		return p.relation(s)
 	}
 	return ownerRefusal(ownerForms + ".")
+}
+
+// createTable reads CREATE TABLE schema.name …: a new table is made as the
+// owner of the schema it goes in, so it belongs to that role, as it would
+// had the schema's owner made it. The schema has to be named: left to the
+// search path, the table would land wherever the owner's path says.
+func (p *ownerParser) createTable(s *OwnerStatement) error {
+	s.What = "CREATE TABLE"
+	p.words("if", "not", "exists")
+	parts, err := p.name(2)
+	if err != nil {
+		return err
+	}
+	if len(parts) != 2 {
+		return ownerRefusal("name the new table as schema.table; Argus makes it as the owner of that schema")
+	}
+	s.Object, s.Name = OwnerOfSchema, parts[0]
+	return nil
 }
 
 func (p *ownerParser) drop(s *OwnerStatement) error {
