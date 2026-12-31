@@ -1,10 +1,13 @@
 import { createContext, useContext, useMemo, useState } from 'react'
 import {
-  ActionIcon, Alert, Autocomplete, Box, Button, Checkbox, Code, Group, Menu, Modal, ScrollArea, Stack, Table, Text, TextInput, Tooltip,
+  ActionIcon, Alert, Autocomplete, Box, Button, Checkbox, Code, Group, Menu, Modal, Radio, ScrollArea, Select, Stack, Table, Text, TextInput, Tooltip,
 } from '@mantine/core'
-import { IconCode, IconDots, IconFileImport, IconPlus, IconTableOptions, IconX, IconAdjustmentsHorizontal } from '@tabler/icons-react'
+import {
+  IconCode, IconDots, IconFileImport, IconFolderPlus, IconListSearch, IconPlus, IconTableOptions, IconTablePlus, IconUserShield, IconX, IconAdjustmentsHorizontal,
+} from '@tabler/icons-react'
 import { FS } from '~/theme'
 import { ident } from '~/lib/resultView'
+import { OWNABLE, type SchemaOwner } from '~/lib/pgOwners'
 import {
   COMMON_TYPES, DML_LABEL, alterTable, blankColumn, createTable, designProblems, type Design, type DesignColumn, type DmlKind,
 } from '~/lib/sqlGen'
@@ -18,8 +21,10 @@ the tab; nothing here runs anything.
 
 export type GenAction =
   | { what: 'ddl' | DmlKind | 'design' | 'import' | 'build'; kind: string; schema: string; name: string }
-  | { what: 'new-table'; schema: string }
+  | { what: 'new-table'; schema?: string }
   | { what: 'new-schema' }
+  | { what: 'indexes'; schema: string; name: string }
+  | { what: 'owner'; kind: string; schema: string; name: string; owner?: string }
 
 export interface GenContext {
   act: (a: GenAction) => void
@@ -31,6 +36,8 @@ export interface GenContext {
    * owned by it so it outlives the person's session role.
    */
   ownerRole?: string
+  /** The person is at DBA: Change owner… is offered, and a new table may be made as its schema's owner. */
+  dba?: boolean
 }
 
 export const GenerateContext = createContext<GenContext | null>(null)
@@ -39,7 +46,7 @@ const DML: DmlKind[] = ['select', 'insert', 'update', 'delete', 'upsert']
 const HAS_DDL = new Set(['table', 'partitioned table', 'view', 'matview', 'function', 'procedure', 'sequence'])
 
 /** The ⋯ menu beside an object in the tree. */
-export function ObjectGenMenu({ kind, schema, name }: { kind: string; schema: string; name: string }) {
+export function ObjectGenMenu({ kind, schema, name, owner }: { kind: string; schema: string; name: string; owner?: string }) {
   const g = useContext(GenerateContext)
   if (!g || !HAS_DDL.has(kind)) return null
   const table = kind === 'table' || kind === 'partitioned table'
@@ -58,7 +65,14 @@ export function ObjectGenMenu({ kind, schema, name }: { kind: string; schema: st
           <>
             <Menu.Divider />
             <Menu.Item leftSection={<IconTableOptions size={13} />} onClick={() => go('design')}>Design table…</Menu.Item>
+            {kind !== 'partitioned table' && <Menu.Item leftSection={<IconListSearch size={13} />} onClick={() => g.act({ what: 'indexes', schema, name })}>Indexes, new index…</Menu.Item>}
             <Menu.Item leftSection={<IconFileImport size={13} />} onClick={() => go('import')}>Import from CSV or Excel…</Menu.Item>
+          </>
+        )}
+        {g.dba && OWNABLE.has(kind) && (
+          <>
+            <Menu.Divider />
+            <Menu.Item leftSection={<IconUserShield size={13} />} onClick={() => g.act({ what: 'owner', kind, schema, name, owner })}>Change owner…</Menu.Item>
           </>
         )}
       </Menu.Dropdown>
@@ -79,16 +93,37 @@ export function NewTableButton({ schema }: { schema: string }) {
   )
 }
 
-/** New schema, beside the Schemas heading; only at Owner and above. */
-export function NewSchemaButton() {
+/** The ⋯ beside a schema: a new table there, and at DBA its owner. */
+export function SchemaGenMenu({ schema, owner }: { schema: string; owner?: string }) {
   const g = useContext(GenerateContext)
-  if (!g?.ownerRole) return null
+  if (!g?.dba) return null
   return (
-    <Tooltip label="New schema" withArrow>
-      <ActionIcon size="xs" variant="subtle" aria-label="New schema" onClick={() => g.act({ what: 'new-schema' })}>
-        <IconPlus size={11} />
-      </ActionIcon>
-    </Tooltip>
+    <Menu position="bottom-end" withinPortal shadow="md">
+      <Menu.Target>
+        <ActionIcon size="xs" variant="subtle" aria-label={`More for schema ${schema}`}><IconDots size={11} /></ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item leftSection={<IconTablePlus size={13} />} onClick={() => g.act({ what: 'new-table', schema })}>New table…</Menu.Item>
+        <Menu.Item leftSection={<IconUserShield size={13} />} onClick={() => g.act({ what: 'owner', kind: 'schema', schema, name: schema, owner })}>Change owner…</Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  )
+}
+
+/**
+ * New table and New schema as buttons with words, above the tree: the +
+ * on each schema row shows only on hover, which is no way to find them.
+ */
+export function NewObjectsBar() {
+  const g = useContext(GenerateContext)
+  if (!g?.canWrite) return null
+  return (
+    <Group gap={6} px={4} pb={4}>
+      <Button size="compact-xs" variant="light" leftSection={<IconTablePlus size={13} />} onClick={() => g.act({ what: 'new-table' })}>New table</Button>
+      {g.ownerRole && (
+        <Button size="compact-xs" variant="subtle" leftSection={<IconFolderPlus size={13} />} onClick={() => g.act({ what: 'new-schema' })}>New schema</Button>
+      )}
+    </Group>
   )
 }
 
@@ -133,15 +168,36 @@ export function NewSchemaDialog({ ownerRole, onClose, onOpen }: {
  * that change it; opened on a schema, the CREATE TABLE. Either way the
  * statements open in a new tab, to be read and run there.
  */
-export function TableDesigner({ start, narrow, onClose, onOpen }: {
+export function TableDesigner({ start, narrow, onClose, onOpen, schemas, levelRole, onAskAsOwner }: {
   /** The table as it is, or a blank design for a new one (no `was` on its columns). */
   start: Design
   narrow: boolean
   onClose: () => void
   onOpen: (sql: string, name: string) => void
+  /** For a new table: the schemas it may go in, with who owns each. */
+  schemas?: SchemaOwner[]
+  /** The role a table made in a query tab belongs to: the person's level's. */
+  levelRole?: string
+  /** At DBA: asks Argus to make the table as its schema's owner; resolves with a refusal, or null. */
+  onAskAsOwner?: (sql: string) => Promise<string | null>
 }) {
   const creating = start.columns.every((c) => c.was === undefined)
   const [d, setD] = useState<Design>(start)
+  const here = schemas?.find((s) => s.schema === d.schema)
+  // The schema's owner can be lent only when it is not already the level.
+  const canLend = Boolean(creating && onAskAsOwner && here?.lendable && here.owner !== levelRole)
+  const [asSchemaOwner, setAsSchemaOwner] = useState(false)
+  const lending = canLend && asSchemaOwner
+  const [asking, setAsking] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  const ask = async () => {
+    if (!onAskAsOwner) return
+    setAsking(true)
+    setRefused(null)
+    const why = await onAskAsOwner(sql)
+    setAsking(false)
+    if (why) setRefused(why)
+  }
   const set = (i: number, patch: Partial<DesignColumn>) =>
     setD((x) => ({ ...x, columns: x.columns.map((c, j) => (j === i ? { ...c, ...patch, ...(patch.pk ? { notNull: true } : {}) } : c)) }))
   const problems = designProblems(d)
@@ -180,8 +236,14 @@ export function TableDesigner({ start, narrow, onClose, onOpen }: {
       title={<Text fw={650}>{creating ? `New table in ${d.schema}` : `Design ${d.schema}.${d.name}`}</Text>}>
       <Stack gap="sm">
         {creating && (
-          <TextInput label="Table name" value={d.name} ff="monospace" data-autofocus
-            onChange={(e) => { const name = e.currentTarget.value; setD((x) => ({ ...x, name })) }} />
+          <Group gap="sm" grow align="flex-start">
+            {schemas && schemas.length > 0 && (
+              <Select label="Schema" value={d.schema} data={schemas.map((s) => s.schema)} searchable allowDeselect={false}
+                comboboxProps={{ withinPortal: true }} onChange={(v) => { if (v) setD((x) => ({ ...x, schema: v })) }} />
+            )}
+            <TextInput label="Table name" value={d.name} styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }} data-autofocus
+              onChange={(e) => { const name = e.currentTarget.value; setD((x) => ({ ...x, name })) }} />
+          </Group>
         )}
         {narrow ? (
           <Stack gap="xs">
@@ -229,13 +291,35 @@ export function TableDesigner({ start, narrow, onClose, onOpen }: {
             {sql && <ScrollArea.Autosize mah={200} type="auto"><Code block style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{sql}</Code></ScrollArea.Autosize>}
           </Box>
         )}
+        {canLend && here && (
+          <Radio.Group label="Who owns the new table" value={asSchemaOwner ? 'schema' : 'level'} onChange={(v) => setAsSchemaOwner(v === 'schema')}>
+            <Stack gap={6} mt={4}>
+              <Radio value="level" label={<>Argus’s level{levelRole ? <>, <Text span ff="monospace" inherit>{levelRole}</Text></> : ''}</>}
+                description="Opens in a tab to run now. Other roles, the application’s included, need a grant to use it, or Change owner… later, with approval." />
+              <Radio value="schema" label={<>The schema’s owner, <Text span ff="monospace" inherit>{here.owner}</Text></>}
+                description="Argus makes it as that role after someone else approves it, so the application that owns the schema owns the table too." />
+            </Stack>
+          </Radio.Group>
+        )}
+        {creating && onAskAsOwner && here && !canLend && (
+          <Text size={FS.micro} c="dimmed" data-testid="designer-owner-note">
+            It will belong to Argus’s level{levelRole ? ` (${levelRole})` : ''}
+            {here.owner && here.owner !== levelRole ? `, because Argus does not act as ${here.owner}, the owner of ${here.schema}` : ''}.
+            To give it to an application’s role, use Change owner… in the table’s ⋯ menu once it exists; that is approved like any hand-over.
+          </Text>
+        )}
         <Text size={FS.micro} c="dimmed">
-          This writes the SQL and opens it in a new tab; nothing changes until you run it there, where it is checked, recorded and,
-          on production, approved like anything else. Changing a column's type rewrites the table and locks it while it does.
+          {lending
+            ? 'This shows the approver exactly the statement above before anything is sent. Who asked, who approved and who it ran as are recorded.'
+            : 'This writes the SQL and opens it in a new tab; nothing changes until you run it there, where it is checked, recorded and, on production, approved like anything else.'}
+          {!creating && ' Changing a column’s type rewrites the table and locks it while it does.'}
         </Text>
+        {refused && <Alert color="rose" variant="light" p="xs"><Text size={FS.meta}>Argus will not make it as the owner: {refused}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>Cancel</Button>
-          <Button disabled={!sql} onClick={() => onOpen(sql, creating ? `create ${d.name}` : `alter ${d.name}`)}>Open in a new tab</Button>
+          {lending
+            ? <Button disabled={!sql} loading={asking} onClick={() => void ask()}>Ask Argus to make it…</Button>
+            : <Button disabled={!sql} onClick={() => onOpen(sql, creating ? `create ${d.name}` : `alter ${d.name}`)}>Open in a new tab</Button>}
         </Group>
       </Stack>
     </Modal>

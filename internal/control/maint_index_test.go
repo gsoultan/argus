@@ -189,6 +189,16 @@ func TestMaintAsOwnerReadsItsTargetFromTheStatement(t *testing.T) {
 		check.Statement != "GRANT USAGE ON SCHEMA shop TO reporting" {
 		t.Fatalf("check: %d %s", cw.Code, cw.Body)
 	}
+	// A new table is made as the owner of its schema, whatever the request
+	// names, and waits like the rest.
+	nw := do(t, h, http.MethodPost, base, "admin-token",
+		`{"kind":"pg.as_owner","check":true,"target":{"schema":"public"},"options":{"sql":"CREATE TABLE shop.invoices (id bigint PRIMARY KEY);"}}`)
+	check.Target, check.Waits, check.Statement = tunnel.MaintTarget{}, false, ""
+	_ = json.Unmarshal(nw.Body.Bytes(), &check)
+	if nw.Code != http.StatusOK || check.Target != (tunnel.MaintTarget{Object: tunnel.OwnerOfSchema, Schema: "shop"}) || !check.Waits ||
+		check.Statement != "CREATE TABLE shop.invoices (id bigint PRIMARY KEY)" {
+		t.Fatalf("check of a new table: %d %s", nw.Code, nw.Body)
+	}
 	if runs, _ := s.MaintRuns(ctx, db.ID, nil, 10); len(runs) != 0 {
 		t.Fatalf("a check made a run: %+v", runs)
 	}

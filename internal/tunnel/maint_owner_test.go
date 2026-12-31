@@ -40,6 +40,9 @@ func TestParseOwnerStatement(t *testing.T) {
 		{"CREATE OR REPLACE TRIGGER stamp BEFORE UPDATE OF total ON app.orders FOR EACH ROW EXECUTE FUNCTION app.stamp()", OwnerStatement{Object: OwnerOfRelation, Schema: "app", Name: "orders", What: "CREATE TRIGGER"}},
 		{"DROP TRIGGER IF EXISTS stamp ON app.orders", OwnerStatement{Object: OwnerOfRelation, Schema: "app", Name: "orders", What: "DROP TRIGGER"}},
 		{"REFRESH MATERIALIZED VIEW CONCURRENTLY totals", OwnerStatement{Object: OwnerOfRelation, Name: "totals", What: "REFRESH MATERIALIZED VIEW"}},
+		{"CREATE TABLE app.orders (id bigint PRIMARY KEY, note text DEFAULT 'a; b')", OwnerStatement{Object: OwnerOfSchema, Name: "app", What: "CREATE TABLE"}},
+		{`create unlogged table if not exists "Shop"."Order Lines" (x int);`, OwnerStatement{Object: OwnerOfSchema, Name: "Shop", What: "CREATE TABLE"}},
+		{"CREATE TABLE app.orders_2027 PARTITION OF app.orders FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')", OwnerStatement{Object: OwnerOfSchema, Name: "app", What: "CREATE TABLE"}},
 		{"-- why\nALTER TABLE orders /* a comment */ ENABLE ROW LEVEL SECURITY ;  ", OwnerStatement{Object: OwnerOfRelation, Name: "orders", What: "ALTER TABLE"}},
 	}
 	for _, c := range ok {
@@ -82,7 +85,11 @@ func TestParseOwnerStatement(t *testing.T) {
 		{"COMMENT ON COLUMN total IS 'x'", "table.column"},
 		{"COMMENT ON CONSTRAINT c ON DOMAIN d IS 'x'", "domain"},
 		{"ALTER TABLE a.b.c.d ADD x int", "more parts"},
-		{"CREATE TABLE t (x int)", "Argus runs ALTER TABLE"},
+		{"CREATE TABLE t (x int)", "schema.table"},
+		{"CREATE TEMP TABLE app.t (x int)", "temporary"},
+		{"CREATE UNLOGGED VIEW app.v AS SELECT 1", "Argus runs ALTER TABLE"},
+		{"CREATE TABLE a.b.c (x int)", "more parts"},
+		{"CREATE TABLE app.t (x int); DROP TABLE app.u", "more than one statement"},
 		{"ALTER TABLE " + strings.Repeat("x", 64) + " ADD y int", "not a Postgres name"},
 		{"ALTER TABLE orders ADD note text DEFAULT '" + strings.Repeat("x", MaintOwnerMaxSQL) + "'", "longer than"},
 	}

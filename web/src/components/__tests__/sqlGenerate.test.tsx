@@ -5,6 +5,8 @@ import { renderWithProviders } from '~/test/render'
 import type { DBLevel, Database } from '~/types/domain'
 import { TABLE_DDL_SQL } from '~/lib/sqlGen'
 import { TARGET_BY_NAME_SQL } from '~/lib/rowEdit'
+import { OWNER_ROLES_SQL, SCHEMA_OWNERS_SQL } from '~/lib/pgOwners'
+import { maintCalls } from '~/lib/maintApi'
 
 /**
  * The schema tree's generators: an object's DDL, or a statement for a table,
@@ -55,12 +57,13 @@ async function open(level: DBLevel = 'owner') {
   await waitFor(() => expect(FakeSocket.last).not.toBeNull())
   const ws = FakeSocket.last!
   ws.push({ type: 'ready' })
-  ws.answer({ id: 0, type: 'ready', level, role: `ana@${level}`, version: '16.4' })
+  ws.answer({ id: 0, type: 'ready', level, role: `ana@${level}`, version: '16.4',
+    levels: { read: 'argus_read_orders', write: 'argus_write_orders', owner: 'argus_owner_orders', dba: 'argus_dba_orders' } })
   // The tree: one schema with one table.
   await waitFor(() => expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'schemas')).toBe(true))
   for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'schemas')) ws.answer({ id: r.id, type: 'schema', objects: [{ name: 'public', kind: 'schema' }] })
   await waitFor(() => expect(ws.sent.some((r) => r.op === 'schema' && r.kind === 'objects')).toBe(true))
-  for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'objects')) ws.answer({ id: r.id, type: 'schema', objects: [{ name: 'orders', kind: 'table' }] })
+  for (const r of ws.sent.filter((x) => x.op === 'schema' && x.kind === 'objects')) ws.answer({ id: r.id, type: 'schema', objects: [{ name: 'orders', kind: 'table', owner: 'shop' }] })
   return ws
 }
 
@@ -104,8 +107,9 @@ describe('Generators in the schema tree', () => {
   })
 
   it('designs a new table and opens its CREATE TABLE', async () => {
-    await open()
+    const ws = await open()
     fireEvent.click(await screen.findByRole('button', { name: 'New table in public' }))
+    await answerRows(ws, SCHEMA_OWNERS_SQL, [['public', 'postgres', 'false'], ['shop', 'shop', 'true']], 3)
     const dialog = await screen.findByRole('dialog')
     fireEvent.change(within(dialog).getByLabelText('Table name'), { target: { value: 'invoices' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add column' }))
@@ -116,12 +120,108 @@ describe('Generators in the schema tree', () => {
     expect(await screen.findByText('create invoices')).toBeInTheDocument()
   })
 
+  // The + on a schema row shows only on hover, which is no way to find
+  // it: New table is a button with words above the tree, and the new table
+  // may go in any schema.
+  it('makes New table a visible button, with the schema to put it in', async () => {
+    const ws = await open()
+    fireEvent.click(screen.getByRole('button', { name: 'New table' }))
+    await answerRows(ws, SCHEMA_OWNERS_SQL, [['public', 'postgres', 'false'], ['shop', 'shop', 'true']], 3)
+    const dialog = await screen.findByRole('dialog', { name: 'New table in public' })
+    fireEvent.click(within(dialog).getByLabelText('Schema'))
+    fireEvent.click(await screen.findByRole('option', { name: 'shop', hidden: true }))
+    fireEvent.change(within(dialog).getByLabelText('Table name'), { target: { value: 'invoices' } })
+    expect(within(dialog).getByText((_, el) => el?.tagName === 'PRE' && el.textContent?.startsWith('CREATE TABLE shop.invoices (') === true)).toBeInTheDocument()
+    // Below DBA a table belongs to the level, and opens in a tab as before.
+    expect(within(dialog).queryByText('Who owns the new table')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Open in a new tab' })).toBeEnabled()
+  })
+
+  // A table a DBA typed into a tab belonged to Argus's DBA level, which the
+  // application could not use, and handing it over meant typing ALTER …
+  // OWNER TO and waiting for the refusal to offer it. At DBA the designer
+  // offers the schema's owner and sends the CREATE TABLE to Argus for it.
+  it('at DBA, asks Argus to make the new table as its schema’s owner', async () => {
+    const sql = 'CREATE TABLE shop.invoices (\n    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY\n);'
+    const target = { object: 'schema' as const, schema: 'shop' }
+    const check = vi.spyOn(maintCalls, 'check').mockResolvedValue({ statement: sql.replace(/;$/, ''), target, weight: 'locks', waits: true })
+    const sent = vi.spyOn(maintCalls, 'run').mockResolvedValue({ id: 'r1', databaseId: 'd1', kind: 'pg.as_owner', target, statement: sql,
+      weight: 'locks', state: 'waiting', requestedBy: 'ana@corp.example', cleanedUp: [], createdAt: '', updatedAt: '' })
+    const ws = await open('dba')
+    fireEvent.click(screen.getByRole('button', { name: 'New table' }))
+    await answerRows(ws, SCHEMA_OWNERS_SQL, [['shop', 'shop', 'true'], ['public', 'postgres', 'false']], 3)
+    const dialog = await screen.findByRole('dialog', { name: 'New table in shop' })
+    fireEvent.change(within(dialog).getByLabelText('Table name'), { target: { value: 'invoices' } })
+    // Running it now, as the level, needs nobody: that is the default.
+    expect(within(dialog).getByRole('radio', { name: /Argus’s level, argus_dba_orders/ })).toBeChecked()
+    expect(within(dialog).getByRole('button', { name: 'Open in a new tab' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('radio', { name: /The schema’s owner, shop/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Ask Argus to make it…' }))
+    await waitFor(() => expect(check).toHaveBeenCalledWith('d1', { kind: 'pg.as_owner', options: { sql } }))
+    const ask = await screen.findByRole('dialog', { name: 'Make the table as its schema’s owner' })
+    expect(within(ask).getByTestId('as-owner-create')).toHaveTextContent(/owner of schema shop, so it belongs to that role/)
+    fireEvent.click(within(ask).getByRole('button', { name: 'Send for approval' }))
+    await waitFor(() => expect(sent).toHaveBeenCalledWith('d1', { kind: 'pg.as_owner', target, options: { sql }, reason: undefined }))
+    expect(ws.sent.some((r) => r.op === 'run' && typeof r.sql === 'string' && /^CREATE TABLE/.test(r.sql))).toBe(false)
+    check.mockRestore()
+    sent.mockRestore()
+  })
+
+  it('at DBA, says a table in a schema Argus will not act for belongs to the level', async () => {
+    const ws = await open('dba')
+    fireEvent.click(screen.getByRole('button', { name: 'New table' }))
+    await answerRows(ws, SCHEMA_OWNERS_SQL, [['public', 'postgres', 'false']], 3)
+    const dialog = await screen.findByRole('dialog', { name: 'New table in public' })
+    expect(within(dialog).getByTestId('designer-owner-note')).toHaveTextContent(/belong to Argus’s level \(argus_dba_orders\), because Argus does not act as postgres/)
+    expect(within(dialog).getByRole('button', { name: 'Open in a new tab' })).toBeInTheDocument()
+  })
+
+  // Changing an owner was only offered under the "must be owner" refusal
+  // of an ALTER … OWNER TO someone had to know to type.
+  it('at DBA, changes a table\'s owner from its menu, with approval', async () => {
+    const target = { object: 'relation' as const, schema: 'public', table: 'orders' }
+    const check = vi.spyOn(maintCalls, 'check').mockResolvedValue({ statement: 'ALTER TABLE public.orders OWNER TO billing', target, weight: 'locks', waits: true, handsTo: 'billing' })
+    const ws = await open('dba')
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate for orders' }))
+    fireEvent.click(await screen.findByText('Change owner…'))
+    await answerRows(ws, OWNER_ROLES_SQL, [['billing', 'true'], ['shop', 'true'], ['reporting', 'false']], 2)
+    const dialog = await screen.findByRole('dialog', { name: 'Change the owner of public.orders' })
+    expect(within(dialog).getByText('shop')).toBeInTheDocument()
+    fireEvent.click(await within(dialog).findByLabelText('New owner'))
+    const billing = await screen.findByRole('option', { name: 'billing (signs in)', hidden: true })
+    // The present owner is not offered.
+    expect(screen.getByRole('option', { name: 'reporting', hidden: true })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^shop/, hidden: true })).toBeNull()
+    fireEvent.click(billing)
+    expect(within(dialog).getByText('ALTER TABLE public.orders OWNER TO billing;')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(check).toHaveBeenCalledWith('d1', { kind: 'pg.as_owner', options: { sql: 'ALTER TABLE public.orders OWNER TO billing;' } }))
+    const ask = await screen.findByRole('dialog', { name: 'Change the owner' })
+    expect(within(ask).getByTestId('as-owner-handover')).toHaveTextContent(/hands public\.orders to billing/)
+    check.mockRestore()
+  })
+
+  it('opens the Indexes page at the table from its menu', async () => {
+    await open('dba')
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate for orders' }))
+    fireEvent.click(await screen.findByText('Indexes, new index…'))
+    expect(await screen.findByText('Reading the indexes…')).toBeInTheDocument()
+  })
+
+  it('offers Change owner… at DBA only', async () => {
+    await open('owner')
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate for orders' }))
+    expect(await screen.findByText('Design table…')).toBeInTheDocument()
+    expect(screen.queryByText('Change owner…')).toBeNull()
+  })
+
   it('offers no designer at read access', async () => {
     await open('read')
     fireEvent.click(await screen.findByRole('button', { name: 'Generate for orders' }))
     expect(await screen.findByText(/DDL \(CREATE TABLE\)/)).toBeInTheDocument()
     expect(screen.queryByText('Design table…')).toBeNull()
     expect(screen.queryByRole('button', { name: 'New table in public' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New table' })).toBeNull()
   })
 
   it('imports a CSV file into a table in one transaction', async () => {

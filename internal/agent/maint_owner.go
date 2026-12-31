@@ -28,7 +28,12 @@ func ownerSQL(object string) string {
 		coalesce(shobj_description(r.oid, 'pg_authid'), '')`
 	switch object {
 	case tunnel.OwnerOfSchema:
-		return who + ` FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner WHERE n.nspname = $1`
+		// public belongs to pg_database_owner from Postgres 15 on: a role
+		// whose one member is the database's owner, and that is who acts.
+		return who + ` FROM pg_namespace n JOIN pg_roles o ON o.oid = n.nspowner
+		JOIN pg_database d ON d.datname = current_database()
+		JOIN pg_roles r ON r.oid = CASE WHEN o.rolname = 'pg_database_owner' THEN d.datdba ELSE n.nspowner END
+		WHERE n.nspname = $1`
 	case tunnel.OwnerOfRole:
 		return who + ` FROM pg_roles r WHERE r.rolname = $1`
 	}

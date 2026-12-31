@@ -1039,9 +1039,51 @@ func WriteUpdateStatus(stateDir string, s UpdateStatus) error {
 // it. Best effort: an agent that cannot write it is one the helper will put
 // back, which is the right answer for an agent that cannot write its state.
 func WriteReady(stateDir, version string, listening, tunnel bool) {
+	_ = writeReady(stateDir, version, listening, tunnel)
+}
+
+func writeReady(stateDir, version string, listening, tunnel bool) error {
 	r := AgentReady{Version: version, PID: os.Getpid(), At: time.Now().UTC(),
 		Listening: listening, Tunnel: tunnel}
-	_ = writeFileAtomic(filepath.Join(stateDir, readyFile), mustJSON(r), 0o600)
+	return writeFileAtomic(filepath.Join(stateDir, readyFile), mustJSON(r), 0o600)
+}
+
+// Readiness is what this agent has said in ready.json. Taking logins and
+// connecting to the control plane happen on goroutines of their own, within
+// milliseconds of each other as an agent starts, so what is true and the
+// file that says so change under one lock: written apart, the file could end
+// on the older of the two, or lose one, and the helper would put back a new
+// version that was serving.
+type Readiness struct {
+	stateDir, version string
+
+	mu                sync.Mutex
+	listening, tunnel bool
+}
+
+// NewReadiness is an agent that serves nothing yet; it writes nothing.
+func NewReadiness(stateDir, version string) *Readiness {
+	return &Readiness{stateDir: stateDir, version: version}
+}
+
+// Listening says logins are being taken.
+func (r *Readiness) Listening() { r.say(func() { r.listening = true }) }
+
+// TunnelUp says the control plane is connected.
+func (r *Readiness) TunnelUp() { r.say(func() { r.tunnel = true }) }
+
+func (r *Readiness) say(now func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now()
+	// Windows refuses to replace a file while the helper has it open to
+	// read, which is only ever for a moment.
+	for range 10 {
+		if writeReady(r.stateDir, r.version, r.listening, r.tunnel) == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // ReadReady reads what the running agent last said about itself.
