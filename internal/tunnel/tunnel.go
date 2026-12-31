@@ -192,6 +192,9 @@ type Answer struct {
 	// more means output in between is no longer held (Gap).
 	From int64 `json:"from,omitempty"`
 	Gap  bool  `json:"gap,omitempty"`
+	// Direct is set when the agent can fetch a backup it is to read
+	// straight from its bucket (backup_direct.go).
+	Direct bool `json:"direct,omitempty"`
 }
 
 // Hello is the first message on a QUIC session, from the agent. The HTTPS

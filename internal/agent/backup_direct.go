@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"crypto/md5" //nolint:gosec // S3's Content-MD5: a transfer check the bucket makes, not a security control.
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +35,8 @@ const (
 	// directPart bounds one try at one part, however slow the line.
 	directPart  = 30 * time.Minute
 	directTries = 4
+	// directQuiet is how long a download may bring nothing.
+	directQuiet = 2 * time.Minute
 )
 
 // directWait is the pause before another try at a part.
@@ -202,6 +206,136 @@ func putOnce(ctx context.Context, hc *http.Client, link tunnel.BackupUpload, bod
 		return "", false, errors.New("the bucket did not name the part it took")
 	}
 	return etag, false, nil
+}
+
+// fetchDirect answers a link to the file this job reads: the file goes to
+// data as if it had come up the tunnel, with its end, or the control plane
+// is told how much of it did and sends the rest.
+func (j *backupJob) fetchDirect(ctx context.Context, m tunnel.BackupUpload, data chan<- []byte) {
+	got, err := j.fetch(ctx, m, data)
+	if ctx.Err() != nil {
+		return
+	}
+	ans := tunnel.BackupUpload{Op: m.Op, OK: err == nil, Bytes: got}
+	if err != nil {
+		ans.Error = err.Error()
+		j.log.Warn("tunnel: a backup did not come straight from its bucket", "backup", j.b.BackupID, "bytes", got, "error", err)
+	} else {
+		select {
+		case data <- nil:
+		case <-ctx.Done():
+			return
+		}
+	}
+	_ = j.send(tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(ans))
+}
+
+func (j *backupJob) fetch(ctx context.Context, m tunnel.BackupUpload, data chan<- []byte) (int64, error) {
+	origin, err := tunnel.UploadEndpoint(m.URL)
+	if err != nil {
+		return 0, err
+	}
+	hc := directClient()
+	defer hc.CloseIdleConnections()
+	if err := reachBucket(ctx, hc, origin); err != nil {
+		return 0, fmt.Errorf("this server cannot reach %s: %w", origin, err)
+	}
+	var got int64
+	for try := 0; ; {
+		n, again, err := fetchOnce(ctx, hc, m, got, data)
+		got += n
+		if err == nil {
+			return got, nil
+		}
+		// A connection that brought something is worth another as often as
+		// it takes: a large file outlives many.
+		if try++; n > 0 {
+			try = 1
+		}
+		if !again || try >= directTries || ctx.Err() != nil {
+			return got, err
+		}
+		select {
+		case <-time.After(directWait << (try - 1)):
+		case <-ctx.Done():
+			return got, ctx.Err()
+		}
+	}
+}
+
+// fetchOnce reads the file from byte from on, to its end or until the
+// connection fails.
+func fetchOnce(ctx context.Context, hc *http.Client, m tunnel.BackupUpload, from int64, data chan<- []byte) (n int64, again bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.URL, nil)
+	if err != nil {
+		return 0, false, errors.New("the file's link could not be read")
+	}
+	want := http.StatusOK
+	if from > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+		want = http.StatusPartialContent
+	}
+	// A connection that goes quiet is dropped, however long the whole takes.
+	quiet := time.AfterFunc(directQuiet, cancel)
+	defer quiet.Stop()
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, true, withoutLink(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		return 0, resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+			fmt.Errorf("the bucket answered %d%s", resp.StatusCode, s3Code(b))
+	}
+	for {
+		p := make([]byte, tunnel.BackupDataChunk)
+		k, err := io.ReadFull(resp.Body, p)
+		if k > 0 {
+			// Waiting for the disk is not the bucket being quiet.
+			quiet.Stop()
+			select {
+			case data <- p[:k]:
+			case <-ctx.Done():
+				return n, false, ctx.Err()
+			}
+			quiet.Reset(directQuiet)
+			n += int64(k)
+		}
+		if err != nil {
+			if from+n == m.Bytes {
+				return n, false, nil
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				err = errors.New("the bucket stopped before the end of the file")
+			}
+			return n, from+n < m.Bytes, err
+		}
+	}
+}
+
+// hashFetched is a hash job: the file, fetched and hashed, not kept.
+func (j *backupJob) hashFetched(ctx context.Context, data <-chan []byte) tunnel.BackupResult {
+	h := sha256.New()
+	var n int64
+	for {
+		select {
+		case <-ctx.Done():
+			return j.fail("fetching", errors.New("cancelled"))
+		case p, ok := <-data:
+			switch {
+			case !ok:
+				return j.fail("fetching", errors.New("the file stopped before its end"))
+			case p == nil:
+				return tunnel.BackupResult{OK: true, Bytes: n, SHA256: hex.EncodeToString(h.Sum(nil))}
+			}
+			_, _ = h.Write(p)
+			n += int64(len(p))
+			j.progress("fetching", humanBytes(n), n)
+		}
+	}
 }
 
 var s3CodeRe = regexp.MustCompile(`<Code>([A-Za-z0-9]{1,64})</Code>`)

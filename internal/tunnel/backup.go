@@ -114,7 +114,11 @@ const BackupDataChunk = 128 << 10
 
 // Backup jobs.
 const (
-	BackupJobDump    = "dump"
+	BackupJobDump = "dump"
+	// BackupJobHash fetches a backup from its bucket, hashes it and keeps
+	// nothing: how a copy that is also on the server is checked without
+	// bringing it to the control plane.
+	BackupJobHash    = "hash"
 	BackupJobRestore = "restore"
 	BackupJobCatalog = "catalog"
 	// BackupJobPrune deletes backups retention no longer keeps on the server.
@@ -628,6 +632,13 @@ func (b *GrantBackup) reachedThroughPooler() bool {
 func (b *GrantBackup) Validate() error {
 	if b == nil {
 		return errors.New("it is not for a backup")
+	}
+	if b.Job == BackupJobHash {
+		// It touches no database and no file.
+		if !ValidBackupID.MatchString(b.BackupID) {
+			return errors.New("the grant does not name the backup it hashes")
+		}
+		return nil
 	}
 	switch b.Job {
 	case BackupJobDump, BackupJobRestore, BackupJobCatalog, BackupJobPrune, BackupJobDrop, BackupJobUndo,

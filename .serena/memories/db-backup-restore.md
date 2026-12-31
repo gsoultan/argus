@@ -468,6 +468,14 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   The control plane checks the object's size, not its hash: the hash is
   checked by a verify or a restore. Shares and the recordings store always
   go through the control plane.
+- Direct reads: `streamDown` first offers the agent a signed GET ('u' get,
+  `offerDirect`) when `Answer.Direct` says it can and the file is in a
+  bucket; the agent feeds it to the same `data` channel as 'd' frames
+  (`fetchDirect`), resuming with Range, so every restore, test and verify
+  gets it without knowing. On failure it says how many bytes arrived and
+  the control plane sends the rest from there. A verify of a backup that is
+  on the server too has the agent hash the bucket's copy (job `hash`,
+  `hashDirect`), and hashes it on the control plane only when that fails.
 - The agent never sees a destination's secret. The secret is sealed (AES-GCM, `storageKey`, AAD
   `backup-target-secret`), never returned (`secretSet` only), and kept on an
   edit only when the place and account are unchanged.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -145,5 +146,58 @@ func TestDirectUploadStopsWhenCancelled(t *testing.T) {
 	cancel()
 	if res := j.ship(ctx, tunnel.BackupResult{OK: true, Bytes: 1, LocalPath: "/nowhere"}); res.OK || res.Error != "cancelled" {
 		t.Fatalf("%+v", res)
+	}
+}
+
+// A download that drops is picked up where it was; one that cannot go on
+// says how much came, so the control plane sends only the rest.
+func TestDirectFetchPicksUpWhereItDropped(t *testing.T) {
+	fastRetries(t)
+	body := bytes.Repeat([]byte("0123456789"), 60000) // several chunks
+	for _, refuseAt := range []int64{0, 3} {
+		var gets atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				return
+			}
+			n := gets.Add(1)
+			if n == refuseAt {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			from := 0
+			if h := r.Header.Get("Range"); h != "" {
+				_, _ = fmt.Sscanf(h, "bytes=%d-", &from)
+				w.WriteHeader(http.StatusPartialContent)
+			}
+			end := min(from+200000, len(body))
+			_, _ = w.Write(body[from:end])
+			if end < len(body) {
+				panic(http.ErrAbortHandler)
+			}
+		}))
+		data := make(chan []byte, 8)
+		var got []byte
+		read := make(chan struct{})
+		go func() {
+			defer close(read)
+			for p := range data {
+				got = append(got, p...)
+			}
+		}()
+		j := &backupJob{log: slog.New(slog.DiscardHandler)}
+		n, err := j.fetch(t.Context(), tunnel.BackupUpload{URL: srv.URL + "/k?X-Amz-Signature=SECRET", Bytes: int64(len(body))}, data)
+		close(data)
+		<-read
+		srv.Close()
+		if !bytes.Equal(got, body[:n]) {
+			t.Fatalf("refused at %d: %d bytes handed on are not the file's first %d", refuseAt, len(got), n)
+		}
+		if whole := refuseAt == 0; whole != (err == nil && n == int64(len(body))) || n == 0 {
+			t.Fatalf("refused at %d: %d of %d bytes, %v", refuseAt, n, len(body), err)
+		}
+		if err != nil && strings.Contains(err.Error(), "SECRET") {
+			t.Fatalf("the error repeats the link: %v", err)
+		}
 	}
 }

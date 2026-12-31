@@ -117,6 +117,9 @@ func (a *API) openBackupStream(ctx context.Context, db Database, grant string) (
 	case err != nil:
 		return nil, ans, agentUnreachableErr(db.Hostname, err)
 	}
+	if ans.Direct {
+		st = directStream{st}
+	}
 	return st, ans, nil
 }
 
@@ -818,13 +821,23 @@ func (a *API) streamDown(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex,
 		return fmt.Errorf("the stored backup could not be read: %w", err)
 	}
 	defer done()
+	// Straight from the bucket when the agent can fetch it there; what it
+	// could not get, from here.
+	sent, all, err := a.offerDirect(ctx, st, wmu, files, b, onSent)
+	if err != nil || all {
+		return err
+	}
 	rc, err := files.Get(ctx, b.storageKey)
 	if err != nil {
 		return fmt.Errorf("the stored backup could not be read: %w", err)
 	}
 	defer rc.Close()
+	if sent > 0 {
+		if err := skipTo(rc, sent); err != nil {
+			return fmt.Errorf("the stored backup could not be read: %w", err)
+		}
+	}
 	buf := make([]byte, tunnel.BackupDataChunk)
-	var sent int64
 	last := time.Now()
 	for {
 		if ctx.Err() != nil {

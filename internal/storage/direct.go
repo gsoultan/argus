@@ -12,11 +12,11 @@ import (
 	"github.com/minio/minio-go/v7"
 )
 
-// DirectUploader is a place someone else can upload a file to in parts,
-// through links signed here, without ever holding its key: a bucket.
+// Direct is a place someone else can upload a file to in parts and
+// fetch it from, through links signed here, without ever holding its key: a bucket.
 // A database server sends a backup straight to its destination this way
 // (tunnel/backup_direct.go).
-type DirectUploader interface {
+type Direct interface {
 	// BeginUpload starts a multipart upload of key.
 	BeginUpload(ctx context.Context, key string) (uploadID string, err error)
 	// PartLink signs a PUT of part n of the upload, size bytes whose MD5 is
@@ -24,6 +24,8 @@ type DirectUploader interface {
 	PartLink(ctx context.Context, key, uploadID string, n int, md5 string, ttl time.Duration) (*url.URL, http.Header, error)
 	// CompleteUpload puts the parts together as key and returns its size.
 	CompleteUpload(ctx context.Context, key, uploadID string, parts []UploadedPart) (int64, error)
+	// FileLink signs a GET of key, the whole object or a range of it.
+	FileLink(ctx context.Context, key string, ttl time.Duration) (*url.URL, error)
 	// AbortUpload abandons the upload and what it holds.
 	AbortUpload(ctx context.Context, key, uploadID string) error
 }
@@ -35,8 +37,8 @@ type UploadedPart struct {
 }
 
 var (
-	_ DirectUploader = (*Client)(nil)
-	_ DirectUploader = (*BucketFolder)(nil)
+	_ Direct = (*Client)(nil)
+	_ Direct = (*BucketFolder)(nil)
 )
 
 // ErrNoDirectUpload is a destination that cannot take a direct upload: a
@@ -97,8 +99,25 @@ func (c *Client) AbortUpload(ctx context.Context, key, uploadID string) error {
 	return minio.Core{Client: c.mc}.AbortMultipartUpload(ctx, c.bucket, key, uploadID)
 }
 
-func (f *BucketFolder) direct() (DirectUploader, error) {
-	d, ok := f.b.(DirectUploader)
+// FileLink signs a GET of key.
+func (c *Client) FileLink(ctx context.Context, key string, ttl time.Duration) (*url.URL, error) {
+	if c == nil {
+		return nil, ErrNotConfigured
+	}
+	return c.links.PresignedGetObject(ctx, c.bucket, key, ttl, url.Values{})
+}
+
+// FileLink is Client.FileLink under the folder.
+func (f *BucketFolder) FileLink(ctx context.Context, key string, ttl time.Duration) (*url.URL, error) {
+	d, err := f.direct()
+	if err != nil {
+		return nil, err
+	}
+	return d.FileLink(ctx, f.prefix+key, ttl)
+}
+
+func (f *BucketFolder) direct() (Direct, error) {
+	d, ok := f.b.(Direct)
 	if !ok {
 		return nil, ErrNoDirectUpload
 	}
@@ -141,8 +160,8 @@ func (f *BucketFolder) AbortUpload(ctx context.Context, key, uploadID string) er
 	return d.AbortUpload(ctx, f.prefix+key, uploadID)
 }
 
-// CanUploadDirect says whether t takes direct uploads.
-func CanUploadDirect(t any) bool {
+// CanDirect says whether t takes direct transfers.
+func CanDirect(t any) bool {
 	switch v := t.(type) {
 	case *BucketFolder:
 		_, err := v.direct()

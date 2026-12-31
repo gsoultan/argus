@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -39,6 +40,8 @@ type shippingAgent struct {
 	pub ed25519.PublicKey
 	run agent.TunnelService
 	up  atomic.Int64
+	// down counts the archive's bytes sent down it.
+	down atomic.Int64
 }
 
 func newShippingAgent(t *testing.T, pub ed25519.PublicKey, host string, body []byte) *shippingAgent {
@@ -58,7 +61,7 @@ func newShippingAgent(t *testing.T, pub ed25519.PublicKey, host string, body []b
 		}})}
 }
 
-// countUp counts the 'd' frames' bytes the agent writes.
+// countUp counts the 'd' frames' bytes one end writes.
 type countUp struct {
 	net.Conn
 	mu sync.Mutex
@@ -81,7 +84,7 @@ func (f *shippingAgent) open(ctx context.Context, _ string, hd tunnel.Header) (t
 	if err := tunnel.ReadJSON(ctrl, &ans); err != nil {
 		return nil, ans, err
 	}
-	return ctrl, ans, nil
+	return &countUp{Conn: ctrl, n: &f.down}, ans, nil
 }
 
 func hexSHA256(b []byte) string {
@@ -279,5 +282,78 @@ func TestOnlyBucketsTakeDirectUploads(t *testing.T) {
 	}
 	if _, ok := canSendDirect(c); ok {
 		t.Fatal("a share was offered a direct upload")
+	}
+}
+
+// A backup in a bucket is read by the server that needs it: a verify of a
+// copy only there, and of one that is on the server too, bring nothing
+// through the control plane. When the bucket refuses the server, they do,
+// and still pass.
+func TestBackupIsFetchedStraightFromTheBucket(t *testing.T) {
+	in, ok := targetForm(t, "ARGUS_TEST_S3", unique("fetch"))
+	if !ok {
+		t.Skip("ARGUS_TEST_S3 is not set")
+	}
+	real, _ := url.Parse("http://" + in.Endpoint)
+	var refuse atomic.Bool
+	var signed, own atomic.Int64
+	proxy := &httputil.ReverseProxy{Director: func(r *http.Request) { r.URL.Scheme, r.URL.Host = real.Scheme, real.Host }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, ".argusdump") {
+			if !r.URL.Query().Has("X-Amz-Signature") {
+				own.Add(1)
+			} else if signed.Add(1); refuse.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	defer http.DefaultClient.CloseIdleConnections() // the proxy's transport
+	in.Endpoint = strings.TrimPrefix(srv.URL, "http://")
+	body := make([]byte, 5*tunnel.BackupDataChunk+99)
+	_, _ = rand.Read(body)
+	a, _, db, admin, tg, ag := directSetup(t, in, body)
+	db.TunnelConnected = true
+	for _, dest := range []string{tunnel.BackupDestControl, tunnel.BackupDestBoth} {
+		b, err := a.RunBackupPlan(t.Context(), db, admin, "test", dest, BackupPlan{Target: tg.ID})
+		if err != nil || b.SentFrom != sentFromServer {
+			t.Fatalf("%s: backup: %+v %v", dest, b, err)
+		}
+		for _, refused := range []bool{false, true} {
+			refuse.Store(refused)
+			signed.Store(0)
+			own.Store(0)
+			ag.down.Store(0)
+			v, err := a.RunBackupVerify(t.Context(), db, b, admin)
+			if err != nil || v.State != "passed" || !strings.HasPrefix(v.Report.Steps[0].Name, "Copy in ") {
+				t.Fatalf("%s, refused %v: %+v %v", dest, refused, v, err)
+			}
+			if signed.Load() != 1 || (own.Load() > 0) != refused {
+				t.Fatalf("%s, refused %v: %d fetches by the server, %d by the control plane", dest, refused, signed.Load(), own.Load())
+			}
+			if down := ag.down.Load() > 0; down != (refused && dest == tunnel.BackupDestControl) {
+				t.Fatalf("%s, refused %v: %d bytes sent down", dest, refused, ag.down.Load())
+			}
+		}
+		refuse.Store(false)
+		// Altered in the bucket: the server's own hash of it says so.
+		files, done, err := a.backupFilesFor(t.Context(), tg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(t.TempDir(), "other")
+		if err := os.WriteFile(other, make([]byte, b.Bytes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := files.PutKey(t.Context(), other, b.StorageKey()); err != nil {
+			t.Fatal(err)
+		}
+		done()
+		if v, err := a.RunBackupVerify(t.Context(), db, b, admin); err == nil || v.State != "failed" {
+			t.Fatalf("%s: an altered copy: %+v %v", dest, v, err)
+		}
+		_ = a.deleteBackup(t.Context(), db, b, admin, "test")
 	}
 }

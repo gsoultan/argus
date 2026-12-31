@@ -77,7 +77,7 @@ func (j *backupJob) verifyBackup(ctx context.Context, data <-chan []byte) tunnel
 	}
 	where := "this server's copy"
 	if j.b.Verify.Source == "stream" {
-		where = "the copy the control plane sent"
+		where = "the copy fetched"
 	}
 	step("Hash", st, true, "SHA-256 of "+where+" matches what was recorded when it was taken")
 
