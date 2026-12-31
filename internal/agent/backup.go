@@ -151,7 +151,8 @@ func Backup(cfg BackupConfig) TunnelService {
 		if err := call.Accept(b.BackupID); err != nil {
 			return
 		}
-		j := &backupJob{cfg: cfg, log: log, g: g, b: b, stream: call.Stream, started: time.Now(), goOn: make(chan struct{}, 1)}
+		j := &backupJob{cfg: cfg, log: log, g: g, b: b, stream: call.Stream, started: time.Now(), goOn: make(chan struct{}, 1),
+			upl: make(chan tunnel.BackupUpload, 1)}
 		res := j.run(ctx)
 		if !res.OK {
 			log.Warn("tunnel: backup job failed", "job", b.Job, "database", b.Name, "backup", b.BackupID,
@@ -175,6 +176,9 @@ type backupJob struct {
 	wmu     sync.Mutex
 	// goOn is signalled when the control plane sends go.
 	goOn chan struct{}
+	// upl hands the control plane's answers about a direct upload to it
+	// (backup_direct.go).
+	upl chan tunnel.BackupUpload
 	// the latest progress, sent on a timer
 	pmu   sync.Mutex
 	stage string
@@ -264,6 +268,16 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 					case j.goOn <- struct{}{}:
 					default:
 					}
+				}
+			case tunnel.FrameBackupUpload:
+				var m tunnel.BackupUpload
+				if json.Unmarshal(p, &m) != nil || j.upl == nil {
+					continue
+				}
+				select {
+				case j.upl <- m:
+				case <-ctx.Done():
+					return
 				}
 			case tunnel.FrameBackupData:
 				c := make([]byte, len(p))
@@ -657,10 +671,23 @@ func (j *backupJob) ship(ctx context.Context, res tunnel.BackupResult) tunnel.Ba
 	if j.b.Destination == tunnel.BackupDestServer {
 		return res
 	}
+	// Straight to the bucket when this server can reach it: the control
+	// plane signs each part's link and keeps the bucket's key.
+	if j.b.Direct && j.uploadDirect(ctx, res) {
+		return j.shipped(res)
+	}
+	if ctx.Err() != nil {
+		return j.fail("uploading", errors.New("cancelled"))
+	}
 	j.progress("uploading", "", 0)
 	if err := j.upload(ctx, res.LocalPath, res.Bytes); err != nil {
 		return j.fail("uploading", err)
 	}
+	return j.shipped(res)
+}
+
+// shipped is a dump whose copy off the server is where it goes.
+func (j *backupJob) shipped(res tunnel.BackupResult) tunnel.BackupResult {
 	if j.b.Destination == tunnel.BackupDestControl {
 		_ = os.Remove(res.LocalPath)
 		res.LocalPath = ""

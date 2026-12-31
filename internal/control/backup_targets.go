@@ -33,10 +33,12 @@ the encrypted file in, instead of its own storage.
     endpoint is what is used.
   - kind smb: a Windows file share, a Samba server, a NAS's shared folder.
 
-The control plane does every transfer. The agent streams the file up as it
-does for the control plane's storage, and the control plane reads it back
-down for a restore, so a destination's key or password never reaches a
-database server. What is stored is the .argusdump, already encrypted to the
+The control plane keeps a destination's key or password; it never reaches a
+database server. A backup sent to a bucket is uploaded by the database's own
+server when it can reach it, through links the control plane signs part by
+part (backup_direct.go). Otherwise, and always for a share, the agent streams
+the file up and the control plane uploads it. The control plane reads it back
+down for a restore. What is stored is the .argusdump, already encrypted to the
 organization's backup key: the destination holds ciphertext only.
 
 Where a destination is (kind, endpoint, bucket or share, folder) cannot be

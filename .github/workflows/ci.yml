@@ -76,8 +76,25 @@ jobs:
         # and skip without it.
         run: command -v Xvfb || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
 
+      # A real S3-compatible server, for the backup destinations and the
+      # backups a database server sends straight to a bucket. Not a service
+      # above, because the image needs a command to start.
+      - name: Start an S3 server
+        run: |
+          docker run -d --name minio -p 127.0.0.1:9100:9000 \
+            -e MINIO_ROOT_USER=argustest -e MINIO_ROOT_PASSWORD=argustestsecret \
+            --entrypoint sh quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z \
+            -c 'mkdir -p /data/argus-test && exec minio server /data'
+          for _ in $(seq 30); do
+            curl -fsS http://127.0.0.1:9100/minio/health/live && exit 0
+            sleep 1
+          done
+          docker logs minio
+          exit 1
+
       - name: Test
         env:
+          ARGUS_TEST_S3: http://argustest:argustestsecret@127.0.0.1:9100/argus-test
           ARGUS_TEST_DATABASE_URL: postgres://argus:argus@localhost:5433/argus?sslmode=disable
           ARGUS_TEST_AZURITE: http://127.0.0.1:10000/devstoreaccount1
         # -race is the point of running these in CI: the concurrency tests

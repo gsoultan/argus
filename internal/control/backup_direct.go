@@ -1,0 +1,229 @@
+package control
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/gsoultan/argus/internal/storage"
+	"github.com/gsoultan/argus/internal/tunnel"
+)
+
+/*
+A backup sent straight from the database's server to an S3 destination
+(tunnel/backup_direct.go has the conversation).
+
+Why: the copy used to come up the tunnel to the control plane, wait in its
+temp folder to be hashed, and go out again to the bucket. For a server in
+the same cloud as its bucket that is the file leaving the cloud and coming
+back, paid for twice, and a control plane disk the size of the largest
+backup. Now the server uploads it itself when it can reach the bucket.
+
+What does not change: the control plane holds the bucket's key; the agent
+gets one signed link per part, bound to that part's number and MD5, valid
+for linkTTL. The file is the same .argusdump, encrypted on the server before
+it touched a disk. The control plane checks the object's size once the parts
+are put together, and the hash and size the agent reports are the ones it
+reported for the file it wrote and read back; a verify later hashes the copy
+in the bucket itself (RunBackupVerify), as it does for any destination copy.
+
+When the server cannot reach the bucket, or the bucket refuses a part, the
+agent says why and streams the file up as before: the backup still lands,
+and its note says it went through the control plane and why.
+*/
+
+// directLinkTTL is how long a part's signed link is good for. The agent
+// asks for each link just before it sends the part, so this only has to
+// outlive one part's upload and its retries.
+const directLinkTTL = time.Hour
+
+// directCompleteWait bounds putting the parts together: under the ten
+// minutes after which a backup nothing reports on counts as lost.
+const directCompleteWait = 8 * time.Minute
+
+// Sent-from values on database_backups.sent_from: how the copy off the
+// server reached where it is kept.
+const (
+	sentFromServer  = "server"
+	sentFromControl = "control"
+)
+
+// directUpload is the control plane's half of one direct upload.
+type directUpload struct {
+	a     *API
+	ctx   context.Context
+	up    storage.DirectUploader
+	files backupFiles
+	db    Database
+	row   DatabaseBackup
+	st    tunnel.Stream
+	wmu   *sync.Mutex
+
+	begun    tunnel.BackupUpload
+	key      string
+	uploadID string
+	// stored is set once the bucket holds the whole file under key; kept
+	// once the backup's row names it. What is stored and not kept goes.
+	stored, kept bool
+	// completing is set once the bucket was asked to put the file together.
+	completing bool
+	// why is the last reason the file did not go direct, for the note.
+	why string
+}
+
+// canSendDirect says whether files can take an upload from the server.
+func canSendDirect(files backupFiles) (storage.DirectUploader, bool) {
+	if !storage.CanUploadDirect(files) {
+		return nil, false
+	}
+	up, ok := files.(storage.DirectUploader)
+	return up, ok
+}
+
+func (d *directUpload) reply(m tunnel.BackupUpload) error {
+	d.wmu.Lock()
+	defer d.wmu.Unlock()
+	_ = d.st.SetDeadline(time.Now().Add(30 * time.Second))
+	defer d.st.SetDeadline(time.Time{})
+	return tunnel.WriteFrame(d.st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(m))
+}
+
+// refuse answers m with why, and drops whatever upload was begun.
+func (d *directUpload) refuse(m tunnel.BackupUpload, why error) error {
+	d.why = why.Error()
+	d.abandon()
+	return d.reply(tunnel.BackupUpload{Op: m.Op, N: m.N, Error: why.Error()})
+}
+
+// abandon drops what the bucket holds of an upload the backup does not
+// keep: the parts of one not completed, or the whole file of one whose job
+// then failed. A completion that errored may still have happened there.
+func (d *directUpload) abandon() {
+	if d.uploadID == "" || d.kept {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.ctx), 30*time.Second)
+	defer cancel()
+	if d.completing {
+		if err := d.files.Delete(ctx, d.key); err != nil {
+			d.a.log.Warn("backup: an unfinished upload may still be in its bucket", "backup", d.row.ID, "key", d.key, "error", err)
+		}
+	}
+	if !d.stored {
+		_ = d.up.AbortUpload(ctx, d.key, d.uploadID)
+	}
+	d.uploadID, d.begun, d.stored, d.completing = "", tunnel.BackupUpload{}, false, false
+}
+
+// handle answers one 'u' frame. An error ends the job; a refusal is an
+// answer, after which the agent streams the file up instead.
+func (d *directUpload) handle(p []byte) error {
+	var m tunnel.BackupUpload
+	if err := json.Unmarshal(p, &m); err != nil {
+		return errors.New("the agent sent an upload message that could not be read")
+	}
+	switch m.Op {
+	case tunnel.UploadBegin:
+		return d.beginUpload(m)
+	case tunnel.UploadPart:
+		return d.partLink(m)
+	case tunnel.UploadDone:
+		return d.complete(m)
+	case tunnel.UploadAbort:
+		d.why = cmp.Or(m.Error, "the server gave up on it")
+		d.abandon()
+		return nil
+	}
+	return fmt.Errorf("the agent sent an upload message %q", m.Op)
+}
+
+func (d *directUpload) beginUpload(m tunnel.BackupUpload) error {
+	if d.uploadID != "" {
+		return d.refuse(m, errors.New("an upload was already begun"))
+	}
+	if m.Bytes <= 0 || len(m.SHA256) != 64 {
+		return d.refuse(m, errors.New("an upload needs the file's size and hash"))
+	}
+	if m.Bytes > int64(tunnel.UploadMaxParts)*tunnel.UploadPartLimit {
+		return d.refuse(m, errors.New("the file is larger than a bucket takes in one upload"))
+	}
+	// The file's name can say its kind, which the agent knows now.
+	d.row.Kind = cmp.Or(m.Kind, d.row.Kind)
+	if d.key == "" {
+		d.key = d.a.backupFileKey(d.ctx, d.files, d.db, d.row)
+	}
+	id, err := d.up.BeginUpload(d.ctx, d.key)
+	if err != nil {
+		return d.refuse(m, fmt.Errorf("the bucket would not start an upload: %w", err))
+	}
+	d.uploadID = id
+	// A link for the endpoint only: the agent dials it before anything
+	// else, which is how it finds out whether it can reach the bucket.
+	u, _, err := d.up.PartLink(d.ctx, d.key, id, 1, "AAAAAAAAAAAAAAAAAAAAAA==", time.Minute)
+	if err != nil {
+		return d.refuse(m, fmt.Errorf("could not sign a link: %w", err))
+	}
+	ep, err := tunnel.UploadEndpoint(u.String())
+	if err != nil {
+		return d.refuse(m, err)
+	}
+	d.begun = tunnel.BackupUpload{Op: tunnel.UploadBegin, OK: true, Bytes: m.Bytes, SHA256: m.SHA256,
+		Endpoint: ep, PartSize: tunnel.UploadPartSize(m.Bytes)}
+	return d.reply(d.begun)
+}
+
+func (d *directUpload) partLink(m tunnel.BackupUpload) error {
+	if d.uploadID == "" {
+		return d.reply(tunnel.BackupUpload{Op: tunnel.UploadPart, N: m.N, Error: "no upload was begun"})
+	}
+	if err := tunnel.ValidPartRequest(d.begun, m); err != nil {
+		return d.refuse(m, err)
+	}
+	u, h, err := d.up.PartLink(d.ctx, d.key, d.uploadID, m.N, m.MD5, directLinkTTL)
+	if err != nil {
+		return d.refuse(m, fmt.Errorf("could not sign part %d's link: %w", m.N, err))
+	}
+	hdr := make(map[string]string, len(h))
+	for k := range h {
+		hdr[k] = h.Get(k)
+	}
+	return d.reply(tunnel.BackupUpload{Op: tunnel.UploadPart, OK: true, N: m.N, URL: u.String(), Header: hdr})
+}
+
+func (d *directUpload) complete(m tunnel.BackupUpload) error {
+	if d.uploadID == "" {
+		return d.reply(tunnel.BackupUpload{Op: tunnel.UploadDone, Error: "no upload was begun"})
+	}
+	want := int((d.begun.Bytes + d.begun.PartSize - 1) / d.begun.PartSize)
+	if len(m.Parts) != want {
+		return d.refuse(m, fmt.Errorf("the upload has %d parts, the file needs %d", len(m.Parts), want))
+	}
+	parts := make([]storage.UploadedPart, len(m.Parts))
+	for i, p := range m.Parts {
+		if p.N != i+1 || p.ETag == "" {
+			return d.refuse(m, fmt.Errorf("part %d is missing", i+1))
+		}
+		parts[i] = storage.UploadedPart{N: p.N, ETag: p.ETag}
+	}
+	d.completing = true
+	cctx, cancel := context.WithTimeout(d.ctx, directCompleteWait)
+	defer cancel()
+	size, err := d.up.CompleteUpload(cctx, d.key, d.uploadID, parts)
+	if err != nil {
+		return d.refuse(m, err)
+	}
+	d.stored = true
+	if size != d.begun.Bytes {
+		return d.refuse(m, fmt.Errorf("the bucket holds %d bytes, the file is %d", size, d.begun.Bytes))
+	}
+	return d.reply(tunnel.BackupUpload{Op: tunnel.UploadDone, OK: true, Key: d.key})
+}
+
+// matches says whether the agent's result is the file that was uploaded.
+func (d *directUpload) matches(res tunnel.BackupResult) bool {
+	return d.stored && res.Bytes == d.begun.Bytes && res.SHA256 == d.begun.SHA256
+}

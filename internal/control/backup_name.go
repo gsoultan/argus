@@ -197,10 +197,10 @@ func (a *API) nameBackupFile(ctx context.Context, files backupFiles, db Database
 	return ""
 }
 
-// storeBackupFile places the uploaded file at path in files: under the name
-// asked for when it was started by hand, else the one the database's
+// backupFileKey is the key the copy off the server is stored under: the
+// name asked for when it was started by hand, else the one the database's
 // schedule asks for, or Argus's own.
-func (a *API) storeBackupFile(ctx context.Context, files backupFiles, db Database, row DatabaseBackup, path string) (string, error) {
+func (a *API) backupFileKey(ctx context.Context, files backupFiles, db Database, row DatabaseBackup) string {
 	key := ""
 	if row.namePattern != nil {
 		key = a.nameBackupFile(ctx, files, db, row, *row.namePattern)
@@ -209,6 +209,15 @@ func (a *API) storeBackupFile(ctx context.Context, files backupFiles, db Databas
 	}
 	if key == "" {
 		key = fmt.Sprintf("backups/%s/%s.argusdump", db.ID, row.ID)
+	}
+	return key
+}
+
+// storeBackupFile places the uploaded file at path in files, under key, or
+// backupFileKey's when key is "".
+func (a *API) storeBackupFile(ctx context.Context, files backupFiles, db Database, row DatabaseBackup, path, key string) (string, error) {
+	if key == "" {
+		key = a.backupFileKey(ctx, files, db, row)
 	}
 	k, err := files.PutKey(ctx, path, key)
 	if err != nil {

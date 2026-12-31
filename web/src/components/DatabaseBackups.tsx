@@ -106,7 +106,9 @@ export function TargetPicker({ value, onChange, view, label = 'Kept in' }: {
         ]} />
       <Text size={FS.micro} c={picked?.problem ? 'rose' : 'dimmed'}>
         {picked
-          ? (picked.problem ? `The last check of ${picked.where} failed: ${picked.problem}` : `${picked.where}. The control plane uploads it; the database server never sees the key.`)
+          ? (picked.problem ? `The last check of ${picked.where} failed: ${picked.problem}` : picked.kind === 's3'
+            ? `${picked.where}. The database server sends it straight there when it can reach the bucket, and through the control plane when it cannot. It never sees the key.`
+            : `${picked.where}. The control plane uploads it; the database server never sees the password.`)
           : 'The same storage as recordings.'}{' '}
         <AnchorLink to="/settings" search={{ section: 'backup-destinations' }} size={FS.micro}>
           {targets.length ? 'Backup destinations' : 'Add an S3 bucket or SMB share'}
@@ -195,6 +197,8 @@ function stageWords(stage: string, detail: string, engine = 'postgres'): string 
     sending: 'sending to the server', reading: 'reading the backup', receiving: 'reading the backup',
     ...(engine === 'mssql' ? MS_STAGES : engine === 'mysql' ? MY_STAGES : engine === 'clickhouse' ? CH_STAGES : engine === 'mongodb' ? MO_STAGES : {}),
   }
+  // A server sending its backup to the bucket itself says so in the detail.
+  if (stage === 'uploading' && detail.startsWith('straight to ')) return `sending ${detail}`
   const w = s[stage] ?? stage
   return detail ? `${w} ${detail}` : w
 }
@@ -941,6 +945,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
             <Table.Td>
               <Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text>
               {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName}>{b.fileName}</Text>}
+              {b.state === 'done' && b.sentFrom === 'server' && <Text size={FS.micro} c="dimmed">sent straight from the server</Text>}
             </Table.Td>
             <Table.Td>
               <TestedCell b={b} test={latestTest.get(b.id)} verify={latestVerify.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />

@@ -455,8 +455,20 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   `/api/v1/backup-targets`, `backupFilesFor`), console
   `BackupDestinations.tsx` (Settings › Backup destinations) and the "Kept in"
   `TargetPicker` in `DatabaseBackups.tsx`.
-- The control plane uploads; the agent never sees a destination or its
-  secret. The secret is sealed (AES-GCM, `storageKey`, AAD
+- Direct upload (2026-12, s3 only): `GrantBackup.Direct` offers it; the
+  agent asks with 'u' frames (`tunnel/backup_direct.go`), the control plane
+  starts a multipart upload and signs one PUT per part bound to its number
+  and MD5 (`control/backup_direct.go`, `storage/direct.go`), the agent sends
+  them (`agent/backup_direct.go`). Reach is found out by asking the bucket's
+  address first (any answer counts, 15 s). Any failure → 'abort' with why,
+  then the old way: 'd' frames, spool in TMPDIR, PutKey, with the reason in
+  the backup's note. `database_backups.sent_from` (migration 149) is
+  server/control. An agent too old for it just streams; the note says to
+  update it. Signed links never go in an error (`withoutLink`, `s3Code`).
+  The control plane checks the object's size, not its hash: the hash is
+  checked by a verify or a restore. Shares and the recordings store always
+  go through the control plane.
+- The agent never sees a destination's secret. The secret is sealed (AES-GCM, `storageKey`, AAD
   `backup-target-secret`), never returned (`secretSet` only), and kept on an
   edit only when the place and account are unchanged.
 - Save checks first: write, read back and delete `CheckKey` in the folder, so
