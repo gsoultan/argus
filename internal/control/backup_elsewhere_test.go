@@ -150,6 +150,23 @@ func waitRestore(t *testing.T, s *Store, id string) DatabaseRestore {
 	return DatabaseRestore{}
 }
 
+// waitAuditOn is the newest audit event on target, once it is the action
+// wanted. A restore's row says done before its audit event is written, so
+// reading the chain as soon as waitRestore returned found "started" on a
+// slow runner.
+func waitAuditOn(t *testing.T, s *Store, target, action string) AuditEvent {
+	t.Helper()
+	e := lastAuditOn(t, s, target)
+	for range 200 {
+		if e.Action == action {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+		e = lastAuditOn(t, s, target)
+	}
+	return e
+}
+
 // A backup kept off its server restores into a new database on another
 // server: the agent there gets the grant, the file is streamed to it even
 // when its own server holds a copy (that disk is not this one), and the new
@@ -253,7 +270,7 @@ func TestRestoreOntoAnotherServer(t *testing.T) {
 	if err != nil || made.AssetID != dstAsset.ID || made.Port != 5433 || made.AdminUser != "pgadmin" || made.Name != "ledger_copy" {
 		t.Fatalf("the new database: %+v %v", made, err)
 	}
-	if e := lastAuditOn(t, s, dstAsset.Hostname); e.Action != "db.restore_finished" ||
+	if e := waitAuditOn(t, s, dstAsset.Hostname, "db.restore_finished"); e.Action != "db.restore_finished" ||
 		!strings.Contains(e.Detail, "into a new database ledger_copy on "+dstAsset.Hostname) {
 		t.Fatalf("audit: %+v", e)
 	}
