@@ -54,6 +54,14 @@ type Fake struct {
 	// PowerErr fails starting or stopping one instance, by id, in Power
 	// and in any PowerMany that names it.
 	PowerErr map[string]error
+	// ResizeErr refuses a resize to a size, as AWS refuses a type the
+	// instance cannot take.
+	ResizeErr map[string]error
+	// StartErr fails starting any instance of a size, as AWS does when it
+	// has no capacity for that type.
+	StartErr map[string]error
+	// StateErr fails reading an instance's power state, by id.
+	StateErr map[string]error
 	// StorageErr fails the next storage call of an action.
 	StorageErr map[Action]error
 	// PriceBump is added to every quote's hourly price, as AWS changing it.
@@ -260,6 +268,9 @@ func (f *Fake) Power(_ context.Context, a Account, actor Actor, region, id strin
 	if (act == ActionStop || act == ActionHibernate) && f.Configs[id].StopProtect {
 		return Result{}, ErrStopProtected
 	}
+	if e := f.StartErr[f.Resources[region][i].Size]; act == ActionStart && e != nil {
+		return Result{}, e
+	}
 	switch act {
 	case ActionStart:
 		f.Resources[region][i].State = "running"
@@ -371,8 +382,30 @@ func (f *Fake) Resize(_ context.Context, a Account, actor Actor, region, id, siz
 	if f.Resources[region][i].State != "stopped" {
 		return Result{}, errors.New("IncorrectInstanceState: the instance must be stopped to change its type")
 	}
+	if e := f.ResizeErr[size]; e != nil {
+		return Result{}, e
+	}
 	f.Resources[region][i].Size = size
 	return Result{ResourceID: id, RequestID: f.request()}, nil
+}
+
+// PowerState is the instance's state in the fake's inventory, which a
+// power call changes at once.
+func (f *Fake) PowerState(_ context.Context, a Account, actor Actor, region, id string) (string, error) {
+	f.record("state " + id + " " + string(actor))
+	if err := f.admit(a); err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e := f.StateErr[id]; e != nil {
+		return "", e
+	}
+	i, err := f.find(region, id)
+	if err != nil {
+		return "", err
+	}
+	return f.Resources[region][i].State, nil
 }
 
 func (f *Fake) SetTags(_ context.Context, a Account, actor Actor, region, id string, set map[string]string, remove []string) (Result, error) {

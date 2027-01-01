@@ -323,6 +323,9 @@ func (s *cloudLaunchSpec) UnmarshalJSON(b []byte) error {
 type cloudResizeSpec struct {
 	Size string `json:"size"`
 	From string `json:"from"`
+	// Restart is a resize of a running instance: Argus stops it, changes
+	// its size and starts it again, as one approved change.
+	Restart bool `json:"restart,omitempty"`
 }
 
 type cloudTagsSpec struct {
@@ -577,44 +580,7 @@ func (a *API) planChange(r *http.Request, m cloudManaged, actor string, in *clou
 			ch.Summary = "Turn off " + what + " for " + inst.Name
 		}
 	case cloud.ActionResize:
-		var s cloudResizeSpec
-		gcpSize := m.acct.Provider == "gcp"
-		if m.acct.Provider == "azure" {
-			if err := json.Unmarshal(in.Spec, &s); err != nil || !azure.ValidSize(s.Size) {
-				return ch, http.StatusBadRequest, errors.New("pick a VM size, like Standard_B2s")
-			}
-			if strings.EqualFold(s.Size, inst.Size) {
-				return ch, http.StatusBadRequest, errors.New(inst.Name + " is already " + inst.Size)
-			}
-			// Azure resizes a running VM by restarting it, when its host
-			// has the size at all. Argus asks for the stop to be its own
-			// step, so nobody restarts a server by changing a field.
-			if inst.State != "stopped" {
-				return ch, http.StatusConflict, errors.New("stop " + inst.Name + " first; Argus changes the size of a stopped VM only, since Azure would restart a running one")
-			}
-			s.From = inst.Size
-			ch.Spec, _ = json.Marshal(s)
-			ch.Summary = "Change " + inst.Name + " from " + inst.Size + " to " + s.Size
-			break
-		}
-		if err := json.Unmarshal(in.Spec, &s); err != nil || (!gcpSize && !cloud.ValidSize(s.Size)) || (gcpSize && !gcp.ValidMachineType(s.Size)) {
-			if gcpSize {
-				return ch, http.StatusBadRequest, errors.New("pick a machine type, like e2-medium")
-			}
-			return ch, http.StatusBadRequest, errors.New("pick an instance type, like t3.medium")
-		}
-		if s.Size == inst.Size {
-			return ch, http.StatusBadRequest, errors.New(inst.Name + " is already " + s.Size)
-		}
-		if inst.State != "stopped" {
-			if gcpSize {
-				return ch, http.StatusConflict, errors.New("stop " + inst.Name + " first; Google changes the machine type of a stopped VM only")
-			}
-			return ch, http.StatusConflict, errors.New("stop " + inst.Name + " first; AWS changes the type of a stopped instance only")
-		}
-		s.From = inst.Size
-		ch.Spec, _ = json.Marshal(s)
-		ch.Summary = "Change " + inst.Name + " from " + inst.Size + " to " + s.Size
+		return a.planResize(r, m, in, inst, ch)
 	case cloud.ActionTags:
 		var s cloudTagsSpec
 		if err := json.Unmarshal(in.Spec, &s); err != nil {
@@ -1113,7 +1079,7 @@ func m2target(ch CloudChange) string {
 // applyCloudChange runs an applying change as the person who asked, and
 // records the outcome.
 func (a *API) applyCloudChange(r *http.Request, m cloudManaged, ch CloudChange) CloudChange {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), cloudApplyTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), applyTimeout(ch))
 	defer cancel()
 	actor := cloud.Actor(ch.RequestedBy)
 	var res cloud.Result
@@ -1128,6 +1094,10 @@ func (a *API) applyCloudChange(r *http.Request, m cloudManaged, ch CloudChange) 
 	case cloud.ActionResize:
 		var s cloudResizeSpec
 		_ = json.Unmarshal(ch.Spec, &s)
+		if s.Restart {
+			res, err = a.applyResizeRestart(ctx, m, ch, s)
+			break
+		}
 		res, err = m.manager.Resize(ctx, m.target, actor, ch.Region, ch.ResourceID, s.Size)
 	case cloud.ActionTags:
 		var s cloudTagsSpec

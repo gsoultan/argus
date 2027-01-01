@@ -6,7 +6,7 @@ import {
 import { useState } from 'react'
 import { Field, absTime, relTime } from '~/components/primitives'
 import {
-  ACTION_LEVEL, allows, cloudAccountsQuery, cloudChangesQuery, cloudConsoleQuery, cloudInstanceSettingsQuery, cloudInstanceSizesQuery, cloudLaunchOptionsQuery, cloudRemovePlanQuery, envOf,
+  ACTION_LEVEL, allows, cloudAccountsQuery, cloudChangesQuery, cloudConsoleQuery, cloudInstanceSettingsQuery, cloudItemsQuery, cloudInstanceSizesQuery, cloudLaunchOptionsQuery, cloudRemovePlanQuery, envOf,
   type CloudAction, type CloudEnvironment, type CloudInstanceConfig, type CloudItem,
 } from '~/lib/cloud'
 import { meQuery } from '~/lib/queries'
@@ -318,9 +318,17 @@ export function SettingsChange({ it, env, onClose, preset }: {
   )
 }
 
-/** Changing an instance's size; a suggestion opens it with the size it names. */
-export function ResizeChange({ it, env, initial, gcp, azure, onClose }: { it: CloudItem; env: CloudEnvironment; initial?: string; gcp?: boolean; azure?: boolean; onClose: () => void }) {
+/**
+ * Changing an instance's size; a suggestion opens it with the size it names.
+ * Every cloud changes the size of a stopped instance only, so a running one
+ * is stopped, changed and started again as one change, with the downtime
+ * and what happens to its public address said before anyone asks.
+ */
+export function ResizeChange({ it, env, initial, gcp: gcpIn, azure: azureIn, onClose }: { it: CloudItem; env: CloudEnvironment; initial?: string; gcp?: boolean; azure?: boolean; onClose: () => void }) {
   const r = it.resource
+  // A suggestion opens this knowing only the instance, which names its cloud.
+  const gcp = gcpIn ?? it.provider === 'gcp'
+  const azure = azureIn ?? it.provider === 'azure'
   // Google's machine types depend on the VM's zone and Azure's sizes on
   // where the VM runs, so they are read for the VM itself.
   const own = Boolean(gcp || azure)
@@ -330,32 +338,67 @@ export function ResizeChange({ it, env, initial, gcp, azure, onClose }: { it: Cl
   const loading = own ? zoneSizes.isPending : opts.isPending
   const [size, setSize] = useState<string | null>(initial ?? null)
   const [reason, setReason] = useState('')
-  const { submit, busy } = useSubmit(onClose)
+  const { submit, busy, asked } = useSubmit(onClose, { approveHere: true })
   const stopped = r.state === 'stopped'
+  const running = r.state === 'running'
+  const restart = running
   const noun = gcp ? 'machine type' : 'size'
+  const cloudName = gcp ? 'Google' : azure ? 'Azure' : 'AWS'
+  const thing = gcp || azure ? 'VM' : 'instance'
+  const done = restart ? 'Resized and started again' : gcp ? 'Machine type changed' : 'Size changed'
   return (
     <ChangeModal title={`Change the ${noun} of ${r.name}`} env={env} level="change" reason={reason} setReason={setReason}
-      onClose={onClose} busy={busy} submit={gcp ? 'Change machine type' : 'Change size'} disabled={!stopped || !size || size === r.size}
+      onClose={onClose} busy={busy} asked={asked} done={done}
+      submit={restart ? `Stop, change and start` : gcp ? 'Change machine type' : 'Change size'} color={restart ? 'amber' : undefined}
+      disabled={!(stopped || running) || !size || size === r.size}
       onSubmit={() => void submit({ accountId: it.accountId, region: r.region, action: 'resize', resourceId: r.id,
-        spec: { size, from: r.size }, reason }, gcp ? 'Machine type changed' : 'Size changed')}>
-      {!stopped && (
+        spec: { size, from: r.size, ...(restart ? { restart: true } : {}) }, reason }, done)}>
+      {restart && <RestartNote it={it} cloudName={cloudName} thing={thing} noun={noun} azure={azure} />}
+      {!stopped && !running && (
         <Alert color="sky" variant="light" p="sm">
-          <Text size={FS.meta}>
-            {gcp ? 'Google changes the machine type of a stopped VM only. Stop it first, then come back here.'
-              : azure ? 'Argus changes the size of a stopped VM only: Azure would restart a running one to resize it. Stop it first, then come back here.'
-              : 'AWS changes the size of a stopped instance only. Stop it first, then come back here.'}
-          </Text>
+          <Text size={FS.meta}>{r.name} is {r.state ?? 'changing'}. Its {noun} can be changed once it is running or stopped.</Text>
         </Alert>
       )}
       {own && zoneSizes.error && <Alert color="rose" variant="light" p="sm">{(zoneSizes.error as Error).message}</Alert>}
       <Group grow align="flex-end">
         <Field label="Now"><Text ff="monospace" size={FS.body} mt={6}>{r.size}</Text></Field>
         <Select label={gcp ? 'New machine type' : 'New size'} searchable placeholder={loading ? 'Loading…' : gcp ? 'Pick a machine type' : 'Pick a size'} value={size} onChange={setSize}
-          data={[...new Set([...(sizes ?? []), ...(initial ? [initial] : [])])].filter((x) => x !== r.size)} disabled={!stopped} nothingFoundMessage={gcp ? `No such machine type in ${r.zone ?? 'its zone'}` : azure ? 'Azure does not offer this VM that size where it is' : 'No such size'}
+          data={[...new Set([...(sizes ?? []), ...(initial ? [initial] : [])])].filter((x) => x !== r.size)} disabled={!(stopped || running)} nothingFoundMessage={gcp ? `No such machine type in ${r.zone ?? 'its zone'}` : azure ? 'Azure does not offer this VM that size where it is' : 'No such size'}
           limit={own ? 200 : undefined}
           styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }} />
       </Group>
     </ChangeModal>
+  )
+}
+
+/**
+ * What resizing a running instance does, said before anyone asks: it is
+ * stopped, so it is down for a few minutes, and a public address that is
+ * not reserved is given up for a new one.
+ */
+function RestartNote({ it, cloudName, thing, noun, azure }: { it: CloudItem; cloudName: string; thing: string; noun: string; azure: boolean }) {
+  const r = it.resource
+  const addresses = useQuery({ ...cloudItemsQuery('address'), enabled: Boolean(r.publicIp) })
+  const held = addresses.data?.find((a) => a.accountId === it.accountId && a.resource.publicIp === r.publicIp)
+  // Every public address on Azure is a resource; only a static one stays.
+  const kept = held && (!azure || held.resource.details?.allocation === 'static')
+  const reserved = cloudName === 'AWS' ? 'an Elastic IP' : cloudName === 'Google' ? 'a reserved address' : 'a static address'
+  return (
+    <Alert color="amber" variant="light" p="sm" icon={<IconPlayerStop size={16} />} data-testid="resize-restart">
+      <Text size={FS.meta} fw={600} mb={2}>{r.name} is running, so it is stopped to change its {noun}</Text>
+      <Text size={FS.meta}>
+        {cloudName} changes the {noun} of a stopped {thing} only. Argus stops {r.name}, changes it, and starts it again, as
+        one change. It is down while that happens, usually a few minutes; anything only in memory is lost and anyone
+        signed in is disconnected. If the new {noun} will not take or will not start, Argus puts {r.size} back and starts that.
+      </Text>
+      {r.publicIp && (
+        <Text size={FS.meta} mt={4}>
+          {addresses.isPending ? `Checking whether its public address ${r.publicIp} stays…`
+            : kept ? `Its public address ${r.publicIp} stays: it is ${reserved}.`
+            : <>Its public address <b>{r.publicIp}</b> changes, since it is not {reserved}. Anything that reaches it by that address needs the new one.</>}
+        </Text>
+      )}
+    </Alert>
   )
 }
 

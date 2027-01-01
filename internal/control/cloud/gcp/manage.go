@@ -304,6 +304,30 @@ func (p *Provider) Resize(ctx context.Context, a cloud.Account, actor cloud.Acto
 	return cloud.Result{ResourceID: id, RequestID: op.Name}, nil
 }
 
+// PowerState reads the VM's status from Google now.
+func (p *Provider) PowerState(ctx context.Context, a cloud.Account, actor cloud.Actor, region, id string) (string, error) {
+	t, err := p.session(ctx, a, actor)
+	if err != nil {
+		return "", err
+	}
+	w, err := p.locate(ctx, t, actor, a.AccountID, region, "instances", id)
+	if err != nil {
+		return "", err
+	}
+	if w.Zone == "" {
+		return "", fmt.Errorf("%s has no zone", w.Name)
+	}
+	var out struct {
+		Status string `json:"status"`
+	}
+	if err := p.get(ctx, t, actor, p.ep.compute+w.path(a.AccountID, "instances")+id+"?fields=status", &out); err != nil {
+		return "", err
+	}
+	return instanceState(out.Status), nil
+}
+
+var _ cloud.PowerStater = (*Provider)(nil)
+
 // Sizes are the machine types an instance can change to: those of its
 // zone that Google has not deprecated.
 func (p *Provider) Sizes(ctx context.Context, a cloud.Account, actor cloud.Actor, region, id string) ([]string, error) {

@@ -29,6 +29,12 @@ decides that kind**, typing `approve my own request`. Recorded as
 - Console: `GET /api/v1/approvals/self` → `useDecidesAlone(kind)` (for the
   words said before asking, and runs);
   `ApproveOwn` is the button and typed dialog, `AloneOr` swaps the
-  "another admin approves it" sentence where people ask.
+  "another admin approves it" sentence where people ask. A heading above an
+  `AloneOr` must swap too (`ChangeModal` says "You approve this yourself"),
+  or it contradicts the sentence under it.
+- Cloud changes: `useSubmit(onClose, { approveHere: true })` keeps the
+  `ChangeModal` open after asking when the person decides alone, showing
+  `ApproveOwn` so they approve and run it where they asked (the resize a
+  suggestion opens uses it).
 - Script review keeps its older version of the same exception
   (`review my own script`, admins counted).

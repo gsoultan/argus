@@ -355,6 +355,29 @@ func (p *Provider) Power(ctx context.Context, a cloud.Account, actor cloud.Actor
 	return cloud.Result{ResourceID: id, RequestID: req}, nil
 }
 
+// PowerState reads the VM's power state from Azure now.
+func (p *Provider) PowerState(ctx context.Context, a cloud.Account, actor cloud.Actor, region, id string) (string, error) {
+	t, m, err := p.manage(ctx, a, actor, region, id)
+	if err != nil {
+		return "", err
+	}
+	// Read as planRemove reads it, with the VM, so it needs no permission
+	// beyond reading the VM.
+	var whole vmWhole
+	if err := p.get(ctx, t, actor, p.ep.arm+m.Path+"?api-version="+computeAPI+"&$expand=instanceView", &whole); err != nil {
+		return "", err
+	}
+	for _, s := range whole.Properties.InstanceView.Statuses {
+		if st, ok := strings.CutPrefix(s.Code, "PowerState/"); ok {
+			return instanceState(st), nil
+		}
+	}
+	// A VM being made or changed has no power state for a moment.
+	return "pending", nil
+}
+
+var _ cloud.PowerStater = (*Provider)(nil)
+
 // Resize changes a VM's size.
 func (p *Provider) Resize(ctx context.Context, a cloud.Account, actor cloud.Actor, region, id, size string) (cloud.Result, error) {
 	if !ValidSize(size) {
