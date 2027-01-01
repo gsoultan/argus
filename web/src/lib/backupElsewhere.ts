@@ -18,6 +18,12 @@ export const restoreTargetsQuery = (id: string) =>
 /** The pg_dump archive inside a backup, decrypted by the control plane as it is sent. */
 export const plainDownloadUrl = (id: string, backupId: string) => `${backupDownloadUrl(id, backupId)}?plain=1`
 
+/**
+ * Whether a backup kept only on its server can be read from there now;
+ * rejects with why not. A download link that fails would show a page of JSON.
+ */
+export const checkDownload = (id: string, backupId: string) => get<unknown>(`${dbPath(id)}/backups/${backupId}/download?check=1`)
+
 /** Sends a file as a backup. XMLHttpRequest, because fetch cannot say how much has been sent. */
 function sendFile(id: string, file: File, reason: string, onSent: (sent: number) => void, xhr: XMLHttpRequest): Promise<DatabaseBackup> {
   return new Promise((resolve, reject) => {

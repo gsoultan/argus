@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { ActionIcon, Alert, Anchor, Box, Button, Code, FileButton, Group, Menu, Modal, Progress, Select, Stack, Text, TextInput } from '@mantine/core'
+import { useState, type MouseEvent } from 'react'
+import { ActionIcon, Alert, Anchor, Box, Button, Code, FileButton, Group, Menu, Modal, Progress, Select, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { IconAlertTriangle, IconCheck, IconDownload, IconUpload, IconX } from '@tabler/icons-react'
@@ -7,7 +7,7 @@ import { absTime, bytes, relTime } from '~/components/primitives'
 import { chained } from '~/components/BackupKinds'
 import { backupDownloadUrl } from '~/lib/live'
 import { backupCatalogQuery } from '~/lib/queries'
-import { dumpFileProblem, majorOf, plainDownloadUrl, restoreTargetsQuery, useUploadBackup } from '~/lib/backupElsewhere'
+import { checkDownload, dumpFileProblem, majorOf, plainDownloadUrl, restoreTargetsQuery, useUploadBackup } from '~/lib/backupElsewhere'
 import { notifyError, notifyOk } from '~/lib/notify'
 import { FS } from '~/theme'
 import type { Database, DatabaseBackup, DatabaseRestore, RestoreTarget } from '~/types/domain'
@@ -21,24 +21,61 @@ pg_dump file made anywhere. Postgres only.
 /** Whether b is a pg_dump archive: a logical Postgres backup, not part of a whole-server chain. */
 export const isPgDump = (d: Pick<Database, 'engine'>, b: DatabaseBackup) => d.engine === 'postgres' && !chained(b)
 
-/** Download: encrypted, or for a pg_dump backup also ready for pg_restore. */
+/**
+ * Download: encrypted, or for a pg_dump backup also ready for pg_restore. One
+ * kept only on its server is sent from there, so its agent is asked first.
+ */
 export function DownloadBackup({ database, b }: { database: Database; b: DatabaseBackup }) {
   const encrypted = backupDownloadUrl(database.id, b.id)
+  const [asking, setAsking] = useState(false)
+  const fromServer = !b.onControl
+  const ask = async (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!fromServer) return
+    e.preventDefault()
+    const { href } = e.currentTarget
+    setAsking(true)
+    try {
+      await checkDownload(database.id, b.id)
+      const a = document.createElement('a')
+      a.href = href
+      // Kept as a download whatever comes back, so one that fails after all
+      // leaves this page where it is. The file's name is the server's.
+      a.download = ''
+      a.click()
+      notifyOk('Downloading', `The file is being sent from ${database.hostname}. Its agent has to stay connected until it is all here.`)
+    } catch (err) {
+      notifyError('Not downloaded', err)
+    } finally {
+      setAsking(false)
+    }
+  }
+  if (fromServer && !database.tunnelConnected) {
+    return (
+      <Tooltip label={`This backup is only on ${database.hostname}, whose agent is not connected. Connect it to download.`} withArrow multiline w={260}>
+        <Button size="compact-xs" variant="subtle" data-disabled aria-disabled onClick={(e) => e.preventDefault()} leftSection={<IconDownload size={12} />}>Download</Button>
+      </Tooltip>
+    )
+  }
   if (!isPgDump(database, b)) {
-    return <Button size="compact-xs" variant="subtle" component="a" href={encrypted} leftSection={<IconDownload size={12} />}>Download</Button>
+    return <Button size="compact-xs" variant="subtle" component="a" href={encrypted} loading={asking} onClick={(e) => void ask(e)} leftSection={<IconDownload size={12} />}>Download</Button>
   }
   return (
     <Menu position="bottom-end" withinPortal width={320}>
-      <Menu.Target><Button size="compact-xs" variant="subtle" leftSection={<IconDownload size={12} />}>Download</Button></Menu.Target>
+      <Menu.Target><Button size="compact-xs" variant="subtle" loading={asking} leftSection={<IconDownload size={12} />}>Download</Button></Menu.Target>
       <Menu.Dropdown>
-        <Menu.Item component="a" href={plainDownloadUrl(database.id, b.id)}>
+        <Menu.Item component="a" href={plainDownloadUrl(database.id, b.id)} onClick={(e) => void ask(e)}>
           <Text size={FS.meta} fw={600}>For pg_restore or pgAdmin</Text>
           <Text size={FS.micro} c="dimmed">A .dump file, not encrypted. Anyone who has it can read the data.</Text>
         </Menu.Item>
-        <Menu.Item component="a" href={encrypted}>
+        <Menu.Item component="a" href={encrypted} onClick={(e) => void ask(e)}>
           <Text size={FS.meta} fw={600}>Encrypted</Text>
           <Text size={FS.micro} c="dimmed">An .argusdump file, for keeping. Only this organization’s key opens it.</Text>
         </Menu.Item>
+        {fromServer && (
+          <Menu.Label fw={400} fz={FS.micro}>
+            Kept only on {database.hostname}, so it is sent from there.
+          </Menu.Label>
+        )}
       </Menu.Dropdown>
     </Menu>
   )
@@ -52,7 +89,7 @@ export function RestoreServer({ database, b, value, onChange }: {
   const { data: cat } = useQuery({ ...backupCatalogQuery(value?.databaseId ?? ''), enabled: value !== null && value.tunnelConnected })
   const nameOf = (t: RestoreTarget) => `${t.hostname}${t.port !== 5432 ? `:${t.port}` : ''}${t.label ? ` · ${t.label}` : ''}`
   const why = chained(b) ? 'A whole-server backup restores on its own server only. To restore onto another one, pick a full of this database alone.'
-    : !b.onControl ? `This backup is only on ${database.hostname}, so another server cannot read it. Back up to the control plane or a backup destination first.`
+    : !b.onControl && !database.tunnelConnected ? `This backup is only on ${database.hostname}, whose agent is not connected, so it cannot be read.`
     : error ? `The other servers could not be listed: ${(error as Error).message}`
     : targets?.length === 0 ? 'To restore onto another server, you need Owner access to a Postgres database there.' : null
   const made = majorOf(b.dumpVersion)
@@ -66,7 +103,7 @@ export function RestoreServer({ database, b, value, onChange }: {
       {why && <Text size={FS.micro} c="dimmed" mt={4}>{why}</Text>}
       {value && (
         <Text size={FS.micro} c="dimmed" mt={4}>
-          The data is sent to {value.hostname}. Roles are not copied, and permissions granted to them are left out: the new database belongs to
+          The data is sent {b.onControl ? '' : `from ${database.hostname} `}to {value.hostname}. Roles are not copied, and permissions granted to them are left out: the new database belongs to
           {' '}{value.hostname}’s admin account until you grant access.
         </Text>
       )}

@@ -169,7 +169,7 @@ plane's storage under `backups/`) are encrypted before they are written, to
 a key derived from the control plane's secret. If the control plane is gone,
 the secret still opens them. While the control plane is up none of this is
 needed: **Download › For pg_restore or pgAdmin** on the database's Backups page
-sends the file already decrypted, and **Restore** can put it straight onto
+sends the file already decrypted, from wherever it is kept, and **Restore** can put it straight onto
 another server Argus manages.
 
 ```

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -620,32 +622,60 @@ func (a *API) getBackupDownload(w http.ResponseWriter, r *http.Request, email st
 		writeErr(w, http.StatusNotFound, "no such backup")
 		return
 	}
-	if b.storageKey == "" {
-		writeErr(w, http.StatusConflict, "this backup is only on the server; a download needs a copy in the control plane's storage or a backup destination")
+	if b.State != "done" || (b.storageKey == "" && b.localPath == "") {
+		writeErr(w, http.StatusConflict, "this backup has no file to download")
+		return
+	}
+	if r.URL.Query().Get("check") == "1" {
+		a.checkDownload(w, r, email, db, b)
 		return
 	}
 	if r.URL.Query().Get("plain") == "1" {
 		a.plainDownload(w, r, email, db, b)
 		return
 	}
-	files, done, err := a.backupFilesFor(r.Context(), b.TargetID)
+	rc, err := a.openBackupFile(r.Context(), db, b, email, "download")
 	if err != nil {
-		a.fail(w, "backup download", err)
-		return
-	}
-	defer done()
-	rc, err := files.Get(r.Context(), b.storageKey)
-	if err != nil {
-		a.fail(w, "backup download", err)
+		a.downloadErr(w, b, err)
 		return
 	}
 	defer rc.Close()
+	// The first bytes before the headers: an agent that no longer has the
+	// file says so then.
+	br := bufio.NewReaderSize(rc, 1<<20)
+	if _, err := br.Peek(1); err != nil {
+		a.downloadErr(w, b, err)
+		return
+	}
 	a.auditDB(r.Context(), "db.backup_downloaded", "notice", email, db.Hostname,
 		fmt.Sprintf("Backup %s of %s (%d bytes, encrypted) downloaded.", b.ID, db.Name, b.Bytes))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, downloadName(db, b)))
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.Copy(w, rc)
+	if b.Bytes > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(b.Bytes, 10))
+	}
+	if _, err := io.Copy(w, br); err != nil {
+		a.log.Warn("backup download stopped", "backup", b.ID, "error", err)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// checkDownload says whether b's file can be read now, and why not if it cannot. The
+// console asks first for one kept only on its server: a download link that
+// fails leaves the person on a page of JSON.
+func (a *API) checkDownload(w http.ResponseWriter, r *http.Request, email string, db Database, b DatabaseBackup) {
+	rc, err := a.openBackupFile(r.Context(), db, b, email, "check a download")
+	if err != nil {
+		a.downloadErr(w, b, err)
+		return
+	}
+	defer rc.Close()
+	if _, err := io.ReadFull(rc, make([]byte, 1)); err != nil {
+		a.downloadErr(w, b, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ready": true})
 }
 
 // GET /api/v1/databases/{id}/backup-schedule

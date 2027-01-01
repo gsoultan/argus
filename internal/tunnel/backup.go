@@ -122,6 +122,10 @@ const (
 	// BackupJobSend sends a dump the agent finished after the tunnel
 	// dropped, or whose copy was on its way when it did.
 	BackupJobSend = "send"
+	// BackupJobRead sends a finished backup's file as it is on the server,
+	// encrypted: how one kept only there is downloaded, or restored onto
+	// another server. It carries no key and takes no job slot.
+	BackupJobRead = "read"
 	// BackupBusy is in the refusal of a job while another runs: the dump
 	// that is to be sent may itself still be running.
 	BackupBusy       = "still running on this server"
@@ -643,7 +647,7 @@ func (b *GrantBackup) Validate() error {
 	if b == nil {
 		return errors.New("it is not for a backup")
 	}
-	if b.Job == BackupJobHash || b.Job == BackupJobSend {
+	if b.Job == BackupJobHash || b.Job == BackupJobSend || b.Job == BackupJobRead {
 		// It touches no database, and no file but one this agent's own dump
 		// wrote.
 		if !ValidBackupID.MatchString(b.BackupID) {

@@ -358,6 +358,9 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	if j.b.Job == tunnel.BackupJobSend {
 		return j.resend(ctx)
 	}
+	if j.b.Job == tunnel.BackupJobRead {
+		return j.read(ctx)
+	}
 	switch j.b.Engine {
 	case tunnel.EngineMSSQL:
 		return j.msRun(ctx, data)
@@ -849,6 +852,20 @@ func (j *backupJob) upload(ctx context.Context, path string, from, size int64) e
 		}
 	}
 	return j.send(tunnel.FrameBackupEnd, nil)
+}
+
+// read sends a backup kept on this server as it is, encrypted. Whoever takes
+// it hashes it: reading the file twice would keep a large one waiting.
+func (j *backupJob) read(ctx context.Context) tunnel.BackupResult {
+	path := j.localPath(j.b.BackupID)
+	st, err := os.Stat(path)
+	if err != nil {
+		return j.fail("reading", fmt.Errorf("the backup's file is not on this server: %w", err))
+	}
+	if err := j.upload(ctx, path, 0, st.Size()); err != nil {
+		return j.fail("reading", err)
+	}
+	return tunnel.BackupResult{OK: true, Bytes: st.Size()}
 }
 
 // restore applies the archive named by the grant: one pg_dump archive, or a

@@ -637,10 +637,11 @@ Postgres's own local socket.
   is audited.
   A Postgres backup can also leave its server. **Restore** takes another
   server Argus manages and creates the database there, under any name that is
-  free (Owner on both; the backup must be kept off its own server, in a
-  backup destination or the control plane's storage; roles are not copied and
-  grants to them are left out). **Download** gives either the encrypted file
-  or, for pgAdmin and `pg_restore`, a plain custom-format dump (DBA, audited).
+  free (Owner on both; roles are not copied and grants to them are left
+  out). **Download** gives either the encrypted file or, for pgAdmin and
+  `pg_restore`, a plain custom-format dump (DBA, audited). A backup kept only
+  on its own server works for both too: the agent there sends it, straight
+  through, so that agent has to be connected.
   **Upload a dump** (admins) takes a `pg_dump -Fc` file made anywhere, encrypts
   it as it arrives and keeps it until deleted, to restore like any other
   backup. Use a `pg_restore` at least as new as the `pg_dump` that made the

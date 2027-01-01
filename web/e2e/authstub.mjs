@@ -465,6 +465,15 @@ const server = createServer(async (req, res) => {
     return json(res, 200, { authenticated: true, email: 'dev@northwind.id', role: to.role },
       { 'set-cookie': `argus_org=${to.slug}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax` })
   }
+  // A backup's file, for backup-elsewhere.spec.ts. A real
+  // answer rather than one the test fills in, so the browser itself decides
+  // that it is a download.
+  if (/^\/api\/v1\/databases\/[^/]+\/backups\/[^/]+\/download$/.test(path)) {
+    if (!signedIn(req)) return json(res, 401, { error: 'unauthorized' })
+    if (url.searchParams.get('check') === '1') return json(res, 200, { ready: true })
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="freya_db.dump"' })
+    return res.end('PGDMP')
+  }
   // For the large-recording test: whether the player downloaded unasked.
   if (path === '/__stub/huge-fetches') return json(res, 200, { count: HUGE_FETCHES })
   // Each browser project removes s-removable once against this one stub, so

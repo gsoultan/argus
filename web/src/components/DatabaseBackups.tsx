@@ -973,7 +973,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                     </Tooltip>
                   )}
                   {canRestore && <Button size="compact-xs" variant="default" leftSection={<IconRestore size={12} />} onClick={() => onRestore(b)}>Restore</Button>}
-                  {dba && b.onControl && (
+                  {dba && (b.onControl || b.onServer) && (
                     <DownloadBackup database={database} b={b} />
                   )}
                   {dba && (
@@ -1228,7 +1228,7 @@ export function RestoreModal({ database, b, level, opened, onClose }: {
   const part = selective(picked.selection)
   // Onto another server, which is always into a new database.
   const [server, setServer] = useState<RestoreTarget | null>(null)
-  const elsewhere = isPG(database) && isPgDump(database, picked) && picked.onControl ? server : null
+  const elsewhere = isPG(database) && isPgDump(database, picked) && (picked.onControl || database.tunnelConnected) ? server : null
   const host = elsewhere?.hostname ?? database.hostname
   const mode = part || elsewhere ? 'new' : modeSet
   const ms = isMS(database)
