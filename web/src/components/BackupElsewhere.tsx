@@ -38,6 +38,9 @@ export function DownloadBackup({ database, b }: { database: Database; b: Databas
       await checkDownload(database.id, b.id)
       const a = document.createElement('a')
       a.href = href
+      // Kept as a download whatever comes back, so one that fails after all
+      // leaves this page where it is. The file's name is the server's.
+      a.download = ''
       a.click()
       notifyOk('Downloading', `The file is being sent from ${database.hostname}. Its agent has to stay connected until it is all here.`)
     } catch (err) {

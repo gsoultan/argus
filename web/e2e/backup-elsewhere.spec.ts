@@ -150,11 +150,9 @@ test('a backup kept only on its server downloads from there', async ({ page }) =
   const asked: string[] = []
   await routes(page, [])
   await page.route(`**/api/v1/databases/${DB}/backups`, (r) => r.fulfill({ json: { ...view, restores: [], backups: [backup('b1', { onControl: false, targetId: undefined, destination: 'server' })] } }))
-  await page.route(`**/api/v1/databases/${DB}/backups/b1/download**`, (r) => {
-    const q = new URL(r.request().url()).search
-    asked.push(q)
-    return q === '?check=1' ? r.fulfill({ json: { ready: true } })
-      : r.fulfill({ body: 'PGDMP', headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="freya_db.dump"' } })
+  page.on('request', (r) => {
+    const u = new URL(r.url())
+    if (u.pathname.endsWith('/backups/b1/download')) asked.push(u.search)
   })
   await signIn(page)
   await page.goto(`/databases/${DB}?panel=backups`)
@@ -164,8 +162,12 @@ test('a backup kept only on its server downloads from there', async ({ page }) =
   await dark(page, 'download-from-server-dark')
   const coming = page.waitForEvent('download')
   await page.getByRole('menuitem', { name: /For pg_restore or pgAdmin/ }).click()
-  expect((await coming).suggestedFilename()).toBe('freya_db.dump')
-  expect(asked).toEqual(['?check=1', '?plain=1'])
+  const file = await coming
+  expect(file.suggestedFilename()).toBe('freya_db.dump')
+  expect(file.url()).toMatch(/b1\/download\?plain=1$/)
+  // Asked whether it can be read first, and the page is still here.
+  expect(asked[0]).toBe('?check=1')
+  await expect(page.getByText('The file is being sent from ip-10-0-2-227.')).toBeVisible()
 })
 
 test('a pg_dump file uploads on a phone, then asks where to restore it', async ({ page }) => {
