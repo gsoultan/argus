@@ -200,7 +200,7 @@ func (a *API) postBackupTest(w http.ResponseWriter, r *http.Request, email strin
 		writeErr(w, http.StatusConflict, "only a finished backup can be tested")
 		return
 	}
-	if b.Selection != nil {
+	if !b.Selection.Testable() {
 		writeErr(w, http.StatusConflict, errSelectiveTest.Error())
 		return
 	}

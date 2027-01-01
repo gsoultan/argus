@@ -614,8 +614,11 @@ Postgres's own local socket.
   A Postgres full can instead exclude tables: each excluded table stays in
   the backup with its columns, indexes, keys and triggers but none of its
   rows (a partitioned table's partitions too), for logs, sessions and
-  caches; a foreign key pointing at one is dropped and named. The same rules
-  apply: a new database only, fulls only, no test restores.
+  caches; a foreign key pointing at one is dropped and named. It too
+  restores into a new database only and is scheduled with fulls only, but
+  it is test-restored like a whole one: the test restores what it holds,
+  and leaves the excluded tables out of its counts against the live
+  database and the last test.
   Every engine's backups can be proven, three ways. **Verify** (Owner and
   above, a button on each backup) hashes every copy, on the server and in
   the destination, against the SHA-256 recorded when it was taken, then

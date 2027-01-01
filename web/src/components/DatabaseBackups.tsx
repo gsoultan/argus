@@ -33,7 +33,7 @@ import {
 } from '~/components/BackupKinds'
 import { DownloadBackup, RestoreOutcomes, RestoreServer, UploadBackupModal, isPgDump } from '~/components/BackupElsewhere'
 import { toLocalInput } from '~/components/DatabasePITR'
-import { SelectionBadge, SelectionPicker, describeSelection, excluding, selective } from '~/components/BackupSelection'
+import { SelectionBadge, SelectionPicker, describeSelection, excluding, picking, selective } from '~/components/BackupSelection'
 import { BackupNowFileName, FileNameField, namePatternError } from '~/components/BackupFileName'
 import { FS, SP, INK } from '~/theme'
 import type {
@@ -421,7 +421,7 @@ function ScheduleLine({ s, database, admin, storage, targets }: {
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
       {s.enabled && s.retryAt && <Text size={FS.micro} c="amber">The last scheduled backup failed on the way; it will be tried again at {absTime(s.retryAt)}.</Text>}
-      {s.enabled && s.testEvery === 'off' && !selective(s.selection) && (
+      {s.enabled && s.testEvery === 'off' && !picking(s.selection) && (
         <Tooltip label={`A backup that ${readTool(database.engine)} can read may still not restore. A test restore proves it on this server, then drops the copy.`} withArrow multiline w={300}>
           <Badge size="xs" color="amber" variant="light" leftSection={<IconFlask size={10} />}>never test-restored on a schedule</Badge>
         </Tooltip>
@@ -980,7 +980,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target><ActionIcon variant="subtle" size="sm" aria-label="More"><IconDotsVertical size={14} /></ActionIcon></Menu.Target>
                       <Menu.Dropdown>
-                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(b.uploadedName) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
+                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={picking(b.selection) || Boolean(b.uploadedName) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
                           onClick={() => void onTest(b)}>
                           Test restore: restore a copy, check it, drop it
                         </Menu.Item>
@@ -1480,8 +1480,12 @@ export function BackupSettings({ db }: { db: Database }) {
         {isPG(db) && (
           <SectionCard title="What">
             <SelectionPicker databaseId={db.id} value={s.selection ?? null} onChange={(v) => patch({ selection: v })}
-              disabledWhy={chainsOn(s) ? 'Differentials and incrementals copy the whole server. Turn them off to back up only part of the database.'
-                : s.testEvery !== 'off' ? 'Test restores check backups of the whole database. Turn them off to back up only part of it.' : undefined} />
+              disabledWhy={chainsOn(s) ? 'Differentials and incrementals copy the whole server. Turn them off to back up only part of the database.' : undefined}
+              pickWhy={s.testEvery !== 'off'
+                ? (picking(s.selection)
+                  ? 'Test restores cannot check a backup of only what you pick. Turn them off, or exclude tables instead.'
+                  : 'Test restores check the whole database, or everything but the tables you exclude. Turn them off to back up only what you pick.')
+                : undefined} />
           </SectionCard>
         )}
         <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} checksRun={data.checksRun ?? isPG(db)} />
@@ -1683,6 +1687,9 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
   const checks = s.testChecks ?? []
   const setChecks = (c: TestCheck[]) => { setTried(null); patch({ testChecks: c }) }
   const off = s.testEvery === 'off'
+  // A backup of only what was picked cannot be tested; one that leaves
+  // tables out is tested on what it holds.
+  const picked = picking(s.selection)
   const at = `${String(s.testHour).padStart(2, '0')}:${String(s.testMinute).padStart(2, '0')}`
   const onTry = async () => {
     try {
@@ -1705,9 +1712,9 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
           <SegmentedControl value={s.testEvery} onChange={(v) => patch({ testEvery: v as BackupSchedule['testEvery'] })}
             data={[
               { label: 'off', value: 'off' },
-              { label: 'after every backup', value: 'after', disabled: s.every === 'hourly' },
-              { label: 'daily', value: 'daily' },
-              { label: 'weekly', value: 'weekly' },
+              { label: 'after every backup', value: 'after', disabled: s.every === 'hourly' || (picked && off) },
+              { label: 'daily', value: 'daily', disabled: picked && off },
+              { label: 'weekly', value: 'weekly', disabled: picked && off },
             ]} />
         </Box>
         {s.testEvery === 'weekly' && (
@@ -1726,6 +1733,8 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
         )}
       </Group>
       <Text size={FS.micro} c="dimmed" mt="sm">
+        {picked && off && 'Test restores cannot check a backup of only what you pick; exclude tables instead to test it. '}
+        {!off && excluding(s.selection) && 'Tables the backup leaves out, or keeps without rows, are left out of the checks too. '}
         {s.every === 'hourly' && 'After every backup is not offered with hourly backups; test daily or weekly instead. '}
         {s.testEvery === 'after' && 'The newest backup is tested a minute after each scheduled run. '}
         {!off && !dirty && saved.testNextAt ? `Next test ${absTime(saved.testNextAt)}, in your time. ` : ''}

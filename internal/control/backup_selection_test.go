@@ -139,6 +139,17 @@ func TestSelectiveBackupKeepsWhatItHoldsAndRestoresOnlyIntoANewDatabase(t *testi
 	}
 	agent.old = false
 
+	// A backup that leaves tables out is the one the scheduled test picks:
+	// it used to be skipped like a pick.
+	ex, err := a.RunBackupPlan(ctx, db, admin, "", tunnel.BackupDestServer, BackupPlan{Selection: &tunnel.BackupSelection{
+		ExcludeData: []tunnel.BackupObject{{Schema: "app", Name: "orders"}}}})
+	if err != nil || ex.State != "done" {
+		t.Fatalf("backup: %v %+v", err, ex)
+	}
+	if got, err := s.UntestedBackup(ctx, db.ID); err != nil || got.ID != ex.ID || len(got.keep) != 3 {
+		t.Fatalf("the scheduled test would not pick the backup that leaves tables out: %v %+v", err, got)
+	}
+
 	// Only a logical full can be selective.
 	w = do(t, h, http.MethodPost, base+"/backups", "admin-token",
 		`{"format":"physical","selection":{"schemas":["app"]}}`)
@@ -227,5 +238,35 @@ func TestScheduledBackupsCanExcludeTablesRows(t *testing.T) {
 	}
 	if d := got.Selection.Describe(); d != "everything, 2 tables without rows" {
 		t.Fatalf("describe: %q", d)
+	}
+}
+
+// Test restores used to refuse any schedule that left tables out, so
+// "Exclude tables" could not be picked while they were on. A schedule that
+// leaves tables out can test them now; one that picks still cannot.
+func TestScheduleThatExcludesTablesCanTestRestore(t *testing.T) {
+	_, s, h, admin := enrollAPI(t)
+	ctx := context.Background()
+	asset, _ := enrolledAsset(t, s, h)
+	db, err := s.CreateDatabase(ctx, Database{AssetID: asset.ID, Engine: "postgres", Host: "/var/run/postgresql",
+		Port: 5432, Name: "orders"}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/databases/" + db.ID + "/backup-schedule"
+	sched := func(sel string) string {
+		return `{"enabled":true,"every":"daily","atHour":2,"destination":"server","keepLast":7,"testEvery":"weekly","selection":` + sel + `}`
+	}
+	if w := do(t, h, http.MethodPut, path, "admin-token", sched(`{"tables":[{"schema":"app","name":"orders"}]}`)); w.Code != http.StatusBadRequest {
+		t.Fatalf("a pick with test restores: %d %s", w.Code, w.Body)
+	}
+	w := do(t, h, http.MethodPut, path, "admin-token",
+		sched(`{"excludeTables":[{"schema":"app","name":"audit"}],"excludeData":[{"schema":"app","name":"sessions"}]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	got, _ := s.BackupSchedule(ctx, db.ID)
+	if !got.Selection.Except() || got.TestEvery != "weekly" || got.TestNextAt == nil {
+		t.Fatalf("saved: %+v", got)
 	}
 }

@@ -177,6 +177,25 @@ describe('selective backups', () => {
       expect.objectContaining({ selection: { excludeData: [{ schema: 'app', name: 'orders' }] } })))
   })
 
+  // "Exclude tables" used to be greyed out whenever test restores were on.
+  it('excludes tables with test restores on, and offers no pick while they are', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'weekly' }) }))
+    live.backupCatalog.mockResolvedValue(catalog)
+    live.backupObjects.mockResolvedValue(objects)
+    live.setBackupSchedule.mockImplementation(async (_id: string, s: Partial<BackupSchedule>) => ({ ...schedule(), ...s }))
+    renderWithProviders(<BackupSettings db={db} />)
+    expect(await screen.findByText(/Turn them off to back up only what you pick/)).toBeTruthy()
+    expect(screen.getByText('Only what I pick').closest('label')!.hasAttribute('data-disabled')).toBe(true)
+    expect(screen.getByText('Exclude tables').closest('label')!.hasAttribute('data-disabled')).toBe(false)
+    fireEvent.click(screen.getByText('Exclude tables'))
+    await choose('Tables to exclude', 'app.orders')
+    expect(screen.getByText(/left out of the checks too/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Save'))
+    await waitFor(() => expect(live.setBackupSchedule).toHaveBeenCalledWith('db1', expect.objectContaining({
+      testEvery: 'weekly', selection: { excludeData: [{ schema: 'app', name: 'orders' }] },
+    })))
+  })
+
   it('marks a backup with tables excluded, naming them on hover, and restores it into a new database only', async () => {
     const part = backup('b2', { selection: { excludeData: [{ schema: 'app', name: 'audit_log' }] } })
     live.databaseBackups.mockResolvedValue(view({ backups: [part] }))

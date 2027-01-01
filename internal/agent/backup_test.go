@@ -746,3 +746,17 @@ func TestTOCDataTables(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A backup restored with a list expects only the rows the list restores.
+func TestKeptTablesFollowsTheRestoreList(t *testing.T) {
+	list := `3360; 0 16390 TABLE DATA public orders postgres
+3361; 0 16391 TABLE DATA public sessions postgres
+215; 1259 16386 TABLE public orders postgres
+`
+	if got := keptTables(list, nil); len(got) != 2 {
+		t.Fatalf("no list: %q", got)
+	}
+	if got := keptTables(list, []int{215, 3360}); len(got) != 1 || got[0] != "public.orders" {
+		t.Fatalf("with a list: %q", got)
+	}
+}

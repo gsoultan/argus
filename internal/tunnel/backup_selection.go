@@ -73,6 +73,25 @@ func (s *BackupSelection) excludes() int { return len(s.ExcludeTables) + len(s.E
 // Except says it is the whole database but what it leaves out.
 func (s *BackupSelection) Except() bool { return s != nil && s.picks() == 0 && s.excludes() > 0 }
 
+// Testable says a test restore can check a backup of it: the whole
+// database, or the whole database but the tables it leaves out, which the
+// test then leaves out of its comparisons too. A backup of only what was
+// picked is not tested: nearly every live table would be missing from it.
+func (s *BackupSelection) Testable() bool { return s.Empty() || s.Except() }
+
+// Left says the table is left out of the backup, or kept without its rows.
+func (s *BackupSelection) Left(name string) bool {
+	if s == nil {
+		return false
+	}
+	for _, o := range slices.Concat(s.ExcludeTables, s.ExcludeData) {
+		if o.String() == name {
+			return true
+		}
+	}
+	return false
+}
+
 // Whole says the schema is picked whole; every schema is, in a selection
 // that only leaves things out.
 func (s *BackupSelection) Whole(schema string) bool {
@@ -241,7 +260,11 @@ func (b *GrantBackup) validateSelection() error {
 		}
 	}
 	if len(b.Keep) > 0 {
-		if b.Job != BackupJobRestore || !pg || b.Restore == nil || b.Restore.Mode != RestoreNew || len(b.Parts) > 0 {
+		// A selective backup restores into a new database, or into a test
+		// copy, which is one too: never over a database that exists.
+		newDB := b.Job == BackupJobRestore && b.Restore != nil && b.Restore.Mode == RestoreNew
+		test := b.Job == BackupJobTest && b.Test != nil
+		if !(newDB || test) || !pg || len(b.Parts) > 0 {
 			return errors.New("a selective backup restores into a new database only")
 		}
 	}

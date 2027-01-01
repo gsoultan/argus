@@ -79,7 +79,7 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 	if b.State != "done" || (b.storageKey == "" && b.localPath == "") {
 		return BackupTest{}, errors.New("this backup is not available to test")
 	}
-	if b.Selection != nil {
+	if !b.Selection.Testable() {
 		return BackupTest{}, errSelectiveTest
 	}
 	if b.UploadedName != "" {
@@ -114,7 +114,9 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 	if !checksRun(db.Engine) {
 		checks = nil
 	}
-	gb := tunnel.GrantBackup{Job: tunnel.BackupJobTest, BackupID: b.ID, Checks: checks, Reason: "test restore"}
+	// A backup that leaves tables out restores what it holds, as a restore
+	// into a new database does: without the foreign keys to what it left out.
+	gb := tunnel.GrantBackup{Job: tunnel.BackupJobTest, BackupID: b.ID, Checks: checks, Reason: "test restore", Keep: b.keep}
 	source, stream, err := a.readGrant(ctx, b, &gb)
 	if err != nil {
 		return finish(tunnel.BackupResult{Stage: "start", Error: err.Error()})
@@ -158,7 +160,7 @@ func (a *API) RunBackupTest(ctx context.Context, db Database, b DatabaseBackup, 
 // event and, when it failed, the alert.
 func (a *API) finishBackupTest(ctx context.Context, db Database, b DatabaseBackup, row BackupTest,
 	res tunnel.BackupResult, prev *BackupTest) (BackupTest, error) {
-	state, rep, why := evaluateTest(res, prev)
+	state, rep, why := evaluateTest(res, prev, b.Selection)
 	if _, ok := preemptedTests.LoadAndDelete(row.ID); ok {
 		state, why = "skipped", "made way for a backup; it runs again in an hour"
 		t := time.Now().Add(testRetryAfterPreempt)
@@ -433,4 +435,4 @@ func checksRun(engine string) bool {
 
 // errSelectiveTest refuses a test restore of a backup of part of a
 // database: its checks count every table, and what it holds is less.
-var errSelectiveTest = errors.New("test restores are for backups of the whole database; this one holds only part of it")
+var errSelectiveTest = errors.New("test restores check backups of the whole database, or of everything but some tables; this one holds only what was picked")

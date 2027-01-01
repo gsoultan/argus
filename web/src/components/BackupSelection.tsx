@@ -33,6 +33,11 @@ export function excluding(s?: BackupSelection | null): boolean {
     (s.schemas?.length ?? 0) + (s.tables?.length ?? 0) + (s.functions?.length ?? 0) === 0)
 }
 
+/** Whether it holds only what was picked: a test restore cannot check that kind. */
+export function picking(s?: BackupSelection | null): boolean {
+  return selective(s) && !excluding(s)
+}
+
 const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
 
 /** "2 schemas, 1 table": what a selection holds, in a few words. */
@@ -97,13 +102,15 @@ function normal(s: BackupSelection): BackupSelection | null {
 
 /**
  * The picker. value null is the whole database. disabledWhy, when set,
- * keeps it on the whole database and says why (a differential, say).
+ * keeps it on the whole database and says why (a differential, say);
+ * pickWhy, when set, offers only leaving tables out (test restores, say).
  */
-export function SelectionPicker({ databaseId, value, onChange, disabledWhy, open = true }: {
+export function SelectionPicker({ databaseId, value, onChange, disabledWhy, pickWhy, open = true }: {
   databaseId: string
   value: BackupSelection | null
   onChange: (v: BackupSelection | null) => void
   disabledWhy?: string
+  pickWhy?: string
   /** False while the surrounding dialog is closed: nothing is asked of the agent. */
   open?: boolean
 }) {
@@ -118,9 +125,10 @@ export function SelectionPicker({ databaseId, value, onChange, disabledWhy, open
           onChange={(v) => onChange(v === 'all' ? null : EMPTY[v as Mode])}
           data={[{ label: 'The whole database', value: 'all' },
             { label: 'Exclude tables', value: 'except', disabled: Boolean(disabledWhy) },
-            { label: 'Only what I pick', value: 'pick', disabled: Boolean(disabledWhy) }]} />
+            { label: 'Only what I pick', value: 'pick', disabled: Boolean(disabledWhy || (pickWhy && mode !== 'pick')) }]} />
       </Group>
       {disabledWhy && <Text size={FS.micro} c="dimmed">{disabledWhy}</Text>}
+      {!disabledWhy && pickWhy && <Text size={FS.micro} c="dimmed">{pickWhy}</Text>}
       {mode !== 'all' && value && (
         isLoading ? <Group gap="xs"><Loader size="xs" /><Text size={FS.micro} c="dimmed">Asking the server what the database holds…</Text></Group>
           : error ? <Alert color="red" variant="light" p="xs">Could not list what the database holds: {(error as Error).message}</Alert>
