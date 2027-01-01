@@ -1,4 +1,3 @@
-import './backups.css'
 import { useEffect, useState } from 'react'
 import { SummaryTiles, type SummaryTile } from '~/components/DatabaseShell'
 import {
@@ -929,6 +928,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
   }
   return (
     <Box className="argus-backups">
+    <style href="argus-backups" precedence="argus">{LIST_CSS}</style>
     <Table.ScrollContainer minWidth={0} type="native">
     <Table verticalSpacing="xs" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
       <Table.Thead><Table.Tr>
@@ -1007,6 +1007,54 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
     </Box>
   )
 }
+
+/* The backups list. Where the panel is too narrow for every action's words,
+   Verify and Download drop theirs and keep the icon, its tooltip and its
+   accessible name; Restore keeps its word. Narrower still, as on a laptop
+   beside the section menu or on a phone, each backup stops being a row of
+   seven columns and becomes a block: when and who on top, then its type,
+   state, size, place and test, then its actions, so nothing runs off the
+   right. Measured against the list's own width, not the window's. Rendered with the
+   list, not in a stylesheet: app.tokens.css is on every page's weight budget,
+   and a stylesheet of its own would be one more file the service worker
+   precaches for everyone. React hoists it into the head once. */
+const LIST_CSS = `
+.argus-backups {
+  container-type: inline-size;
+}
+.argus-backup-where {
+  min-width: 120px;
+}
+@container (max-width: 1099px) {
+  .argus-backup-actions .argus-compact .mantine-Button-label { display: none; }
+  .argus-backup-actions .argus-compact .mantine-Button-section[data-position='left'] { margin-inline-end: 0; }
+}
+@container (max-width: 859px) {
+  .argus-backups thead { display: none; }
+  .argus-backups table,
+  .argus-backups tbody { display: block; }
+  .argus-backups tr.argus-backup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px 16px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--color-line);
+  }
+  .argus-backups tr.argus-backup:last-child { border-bottom: 0; }
+  .argus-backups tr.argus-backup > td {
+    display: block;
+    padding: 0 !important;
+    border: 0;
+    min-width: 0;
+  }
+  .argus-backups tr.argus-backup > td:first-child { flex-basis: 100%; }
+  .argus-backups tr.argus-backup > td.argus-backup-where { flex: 1 1 160px; }
+  .argus-backups tr.argus-backup > td:last-child { flex-basis: 100%; }
+  .argus-backups tr.argus-backup > td:last-child:empty,
+  .argus-backups tr.argus-backup > td[data-none] { display: none; }
+}
+`
 
 const KINDS: BackupKind[] = ['full', 'differential', 'incremental']
 
