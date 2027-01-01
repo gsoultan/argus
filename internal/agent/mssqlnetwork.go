@@ -59,6 +59,9 @@ type MSSQLNetwork struct {
 	Remote       int      `json:"remote"`
 	// Unchangeable is empty where Argus can change this, or says why not.
 	Unchangeable string `json:"unchangeable,omitempty"`
+	// FirewallOnly says Argus changes only the firewall here, and why: the
+	// addresses SQL Server listens on stay as they are (Windows).
+	FirewallOnly string `json:"firewallOnly,omitempty"`
 
 	Addresses []RedisAddress `json:"addresses"`
 	Reach     string         `json:"reach"`
@@ -269,7 +272,12 @@ func (s *mssqlSession) msState(ctx context.Context, a *mssqlAdmin) (MSSQLNetwork
 	n.Next = "*"
 	switch {
 	case runtime.GOOS == "windows":
-		n.Unchangeable = "SQL Server on Windows keeps its addresses in the registry; change them with SQL Server Configuration Manager"
+		// The addresses stay as they are; the firewall still chooses the machines.
+		n.FirewallOnly = msWindowsAddresses
+		n.Next = msBindKey(n.Bind)
+		if n.Next != "*" {
+			n.Next = n.Bind
+		}
 	default:
 		n.KeptIn = mssqlConfPath
 		b, err := os.ReadFile(mssqlConfPath)
@@ -352,13 +360,13 @@ func (s *mssqlSession) network(ctx context.Context, req tunnel.PGRequest) error 
 		return fail(err.Error())
 	}
 	if op.Preview {
-		b, _ := json.Marshal(PGAdminDone{SQL: tunnel.MSSQLNetworkText(*op)})
+		b, _ := json.Marshal(PGAdminDone{SQL: msNetworkText(n, *op)})
 		return s.send(tunnel.PGAnswer{ID: req.ID, Type: "admin", Admin: b})
 	}
 	if why := msNetworkRefusal(n, *op, s.g.Host, s.db.Host, req.Approval); why != "" {
 		return fail(why)
 	}
-	text := tunnel.MSSQLNetworkText(*op)
+	text := msNetworkText(n, *op)
 	// Recorded before anything runs. No record, no change.
 	if err := s.rec.write(tunnel.PGRecord{Kind: "admin", Request: req.ID, SQL: text, Approval: req.Approval}); err != nil {
 		return fmt.Errorf("the recording failed: %w", err)
@@ -405,7 +413,10 @@ func (s *mssqlSession) network(ctx context.Context, req tunnel.PGRequest) error 
 		return nil
 	}
 	steps := []func() error{fwDo, confDo}
-	if op.Reach == tunnel.ReachLocal {
+	switch {
+	case n.FirewallOnly != "":
+		steps = []func() error{fwDo}
+	case op.Reach == tunnel.ReachLocal:
 		steps = []func() error{confDo, fwDo}
 	}
 	for _, step := range steps {
@@ -435,11 +446,16 @@ func (s *mssqlSession) network(ctx context.Context, req tunnel.PGRequest) error 
 	return s.send(tunnel.PGAnswer{ID: req.ID, Type: "admin", Admin: b, Tag: "NETWORK", MS: time.Since(start).Milliseconds()})
 }
 
+// msWindowsAddresses is why Argus leaves SQL Server's addresses alone on Windows.
+const msWindowsAddresses = "SQL Server on Windows keeps its addresses in the registry; change them with SQL Server Configuration Manager"
+
 // msNetworkRefusal says why a network.set may not run here, or "".
 func msNetworkRefusal(n MSSQLNetwork, op tunnel.PGAdminOp, server, dbHost, approval string) string {
 	switch {
 	case n.Unchangeable != "":
 		return n.Unchangeable
+	case n.FirewallOnly != "" && msBindKey(tunnel.MSSQLIPFor(op)) != msBindKey(n.Bind):
+		return "SQL Server listens on " + n.Bind + ", and this needs it to listen on " + msListenWords(tunnel.MSSQLIPFor(op)) + "; " + n.FirewallOnly
 	case tunnel.PGAlwaysApproval(&op) && approval == "":
 		return "opening SQL Server to anywhere runs once someone else approves it"
 	case op.Reach == tunnel.ReachAny && !strings.EqualFold(strings.TrimSpace(op.Confirm), server):
@@ -461,4 +477,21 @@ func msNetworkRefusal(n MSSQLNetwork, op tunnel.PGAdminOp, server, dbHost, appro
 		return "a firewall rule Argus did not add already lets everyone reach port " + strconv.Itoa(n.Port) + "; remove it on the server first"
 	}
 	return ""
+}
+
+// msNetworkText is what an approval is given for: on Windows, where the
+// addresses stay as they are, the firewall alone.
+func msNetworkText(n MSSQLNetwork, op tunnel.PGAdminOp) string {
+	if n.FirewallOnly != "" {
+		return tunnel.FirewallText(op.Reach, op.Sources)
+	}
+	return tunnel.MSSQLNetworkText(op)
+}
+
+// msListenWords is network.ipaddress as a person reads it.
+func msListenWords(ip string) string {
+	if msBindKey(ip) == "*" {
+		return "every address"
+	}
+	return ip
 }

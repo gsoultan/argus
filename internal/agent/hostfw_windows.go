@@ -77,8 +77,6 @@ func (w winFW) restore(ctx context.Context, s fwSnapshot) error {
 	return nil
 }
 
-func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-
 func (w winFW) apply(ctx context.Context, cur tunnel.HostFirewall, spec tunnel.FirewallChangeSpec, always []tunnel.FirewallLine, ran *[]tunnel.FirewallRan) error {
 	do := func(script string) error {
 		out, err := w.ps(ctx, "$ErrorActionPreference='Stop'; "+script)

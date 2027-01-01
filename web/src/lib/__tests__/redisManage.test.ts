@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_LEVEL_RULES, attention, editText, hashRef, keyRuleWords, keyspace, levelRules, rulesProblem, sha256Hex,
-  treeLevel, userFinding, userNameProblem, networkSummary, firewallCommand, parseSource, inPrefix, listenFor, reachPlan, bindFor, type RedisInfoData, type RedisUser,
+  treeLevel, userFinding, userNameProblem, networkSummary, firewallCommand, firewallLines, parseSource, inPrefix, listenFor, reachPlan, bindFor, type RedisInfoData, type RedisUser,
 } from '~/lib/redisManage'
 
 describe('rulesProblem', () => {
@@ -95,7 +95,20 @@ describe('network', () => {
   it('gives the firewall command for the firewall found', () => {
     expect(firewallCommand('ufw', '192.168.1.0/24', 6379)).toBe('sudo ufw allow from 192.168.1.0/24 to any port 6379 proto tcp')
     expect(firewallCommand('firewalld', '10.0.0.0/8', 6380)).toMatch(/source address="10.0.0.0\/8" port port="6380"/)
+    expect(firewallCommand('windows', '10.0.0.0/8', 6380)).toMatch(/^New-NetFirewallRule .*-LocalPort 6380 -RemoteAddress 10\.0\.0\.0\/8/)
     expect(firewallCommand('', '10.0.0.0/8', 6380)).toBeNull()
+  })
+  it('lists Windows Firewall as one Allow rule, never a Block rule', () => {
+    // A Block rule wins over every Allow rule on Windows: a ufw-style
+    // "deny the rest" would shut the selected machines out too.
+    const n = { ...base, firewall: 'windows' as const, firewallActive: true, firewallSources: ['10.0.0.5'] }
+    const lines = firewallLines(n, 'selected', ['10.0.0.61', '10.0.1.0/24'])
+    expect(lines).toEqual([
+      "Remove-NetFirewallRule -DisplayName 'argus 6379'",
+      "New-NetFirewallRule -DisplayName 'argus 6379' -Group 'Argus' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 6379 -RemoteAddress 10.0.0.61,10.0.1.0/24",
+    ])
+    expect(lines.join('\n')).not.toMatch(/Block/)
+    expect(firewallLines(n, 'local', [])).toEqual(["Remove-NetFirewallRule -DisplayName 'argus 6379'"])
   })
 })
 

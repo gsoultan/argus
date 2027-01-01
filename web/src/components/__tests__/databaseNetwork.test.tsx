@@ -171,6 +171,34 @@ describe('SQL Server network panel', () => {
     expect(mssqlReachPlan({ ...ms, unchangeable: 'SQL Server on Windows keeps its addresses in the registry' }, 'local', [], true).blocked).toMatch(/registry/)
     expect(mssqlReachPlan({ ...ms, remoteUsers: ['sa'] }, 'any', [], true).steps.some((s) => s.state === 'warn' && /sa is enabled/.test(s.detail ?? ''))).toBe(true)
   })
+  it('changes only Windows Firewall on Windows, where the addresses stay in the registry', async () => {
+    // It used to refuse every choice on Windows, the firewall included.
+    const win: MSSQLNetworkData = { ...ms, bind: '*', next: '*', keptIn: undefined, service: undefined, reach: 'any', firewall: 'windows',
+      firewallOnly: 'SQL Server on Windows keeps its addresses in the registry; change them with SQL Server Configuration Manager' }
+    const plan = mssqlReachPlan(win, 'selected', ['10.0.0.61'], true)
+    expect(plan.blocked).toBeNull()
+    expect(plan.steps.map((s) => s.title)).toEqual(expect.arrayContaining(['SQL Server already listens on every address', 'Firewall on db-03 (Windows Firewall)', 'No restart']))
+    expect(plan.steps.find((s) => s.lines)?.lines).toEqual([
+      "New-NetFirewallRule -DisplayName 'argus 1433' -Group 'Argus' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1433 -RemoteAddress 10.0.0.61",
+    ])
+    expect(plan.steps.some((s) => /network\.ipaddress|Restart mssql/.test(s.title + (s.detail ?? '')))).toBe(false)
+    // The loopback alone needs other addresses, which Argus does not change there.
+    expect(mssqlReachPlan(win, 'local', [], true).blocked).toMatch(/Configuration Manager/)
+
+    const ops: AdminOp[] = []
+    const admin = (async (op: AdminOp) => {
+      ops.push(op)
+      return op.kind === 'network' ? { data: win } : { data: { network: { ...win, reach: 'selected', firewallSources: op.sources } } }
+    }) as Admin
+    ui(<NetworkPanel {...base} admin={admin} level="dba" engine="mssql" />)
+    await screen.findByText(/firewall: Windows Firewall \(on\)/)
+    fireEvent.click(screen.getByRole('radio', { name: /Selected machines/ }))
+    fireEvent.change(screen.getByLabelText('Add an address or range'), { target: { value: '10.0.0.61' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await screen.findByText('Now: selected machines.')
+    expect(ops.at(-1)).toMatchObject({ kind: 'network.set', reach: 'selected', sources: ['10.0.0.61'] })
+  })
 })
 
 describe('MongoDB network panel', () => {

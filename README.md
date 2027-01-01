@@ -404,8 +404,10 @@ Postgres's own local socket.
   and lets the firewall choose the machines. It never writes a list of
   addresses: SQL Server refuses to start with one. It stops at a SQL login
   with no password, and at the loopback while Argus reaches the server as
-  anything but `127.0.0.1`. SQL Server on Windows is read only here; its
-  addresses are set with SQL Server Configuration Manager.
+  anything but `127.0.0.1`. On Windows, SQL Server's addresses stay as SQL
+  Server Configuration Manager sets them, and the panel changes Windows
+  Firewall alone: selected machines or anywhere while it listens on every
+  address, the loopback while it listens there.
 - **Sign-in rules** (DBA, a Postgres on the agent's own server) is
   `pg_hba.conf`, rule by rule, in the order Postgres reads it: add, change,
   reorder and remove rules, then save, which writes the file and reloads

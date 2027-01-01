@@ -1,4 +1,4 @@
-import { firewallLines, listenFor, privateNetworks, type PlanStep, type Reach, type ReachView } from '~/lib/redisManage'
+import { firewallLabel, firewallLines, listenFor, privateNetworks, type PlanStep, type Reach, type ReachView } from '~/lib/redisManage'
 
 /*
 Which machines can connect to a message broker, as the agent reports it,
@@ -72,7 +72,7 @@ function firewallSteps(n: ReachView & { host: string }, reach: Reach, sent: stri
   if (!n.firewall || !n.firewallActive) {
     if (reach === 'selected') {
       block(`no firewall is on, so ${name} cannot be limited to selected machines`)
-      steps.push({ state: 'blocked', title: 'No firewall is on', detail: `Argus changes ufw or firewalld and never turns one on, since that can cut off SSH. Turn a firewall on on ${host} first.` })
+      steps.push({ state: 'blocked', title: 'No firewall is on', detail: `Argus changes ufw, firewalld or Windows Firewall and never turns one on, since that can cut off SSH or Remote Desktop. Turn a firewall on on ${host} first.` })
     } else {
       steps.push({ state: 'skip', title: 'No firewall is on', detail: reach === 'local' ? undefined : noFirewall })
     }
@@ -80,10 +80,10 @@ function firewallSteps(n: ReachView & { host: string }, reach: Reach, sent: stri
     block('a firewall rule Argus did not add already lets everyone in')
     steps.push({ state: 'blocked', title: 'A rule already lets everyone in', detail: `Remove it on the server first: ${(n.firewallOthers ?? []).join('; ')}` })
   } else if (lines.length) {
-    steps.push({ state: 'change', title: `Firewall on ${host} (${n.firewall})`, lines,
+    steps.push({ state: 'change', title: `Firewall on ${host} (${firewallLabel(n.firewall)})`, lines,
       detail: reach === 'local' ? 'Only the rules Argus added are removed.' : reach === 'any' ? 'Lets everyone reach the port.' : 'Lets these in and refuses the port to everyone else.' })
   } else {
-    steps.push({ state: 'ok', title: `Firewall on ${host} (${n.firewall}): nothing to change` })
+    steps.push({ state: 'ok', title: `Firewall on ${host} (${firewallLabel(n.firewall)}): nothing to change` })
   }
 }
 

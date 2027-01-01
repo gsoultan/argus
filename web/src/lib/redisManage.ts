@@ -282,7 +282,7 @@ export type AddressState = 'signin' | 'open' | 'protected' | 'closed'
 export interface RedisAddress { ip: string; iface: string; prefix: string; private: boolean; state: AddressState; detail?: string }
 export interface RedisNetworkData {
   port: number; tlsPort?: number; bind: string[]; protectedMode: boolean; defaultOpen: boolean; defaultClients: number
-  configFile: string; agentConf: boolean; addresses: RedisAddress[]; firewall: '' | 'ufw' | 'firewalld'
+  configFile: string; agentConf: boolean; addresses: RedisAddress[]; firewall: FirewallFound
   /** Who can connect now; absent from an older agent. */
   reach?: Reach
   firewallActive?: boolean
@@ -323,9 +323,18 @@ export function networkSummary(n: RedisNetworkData): { tone: Tone | 'teal'; text
   return { tone: 'teal', text: `Clients on the LAN can connect to ${lan.map((a) => `${a.ip}:${n.port}`).join(', ')} with a user and password.` }
 }
 
+/** The firewalls the agent changes for a database port. */
+export type FirewallFound = '' | 'ufw' | 'firewalld' | 'windows'
+
+/** A firewall's name as people know it. */
+export function firewallLabel(fw: string): string {
+  return fw === 'windows' ? 'Windows Firewall' : fw
+}
+
 /** The firewall command that lets a LAN reach the port, for the firewall found. */
 export function firewallCommand(fw: RedisNetworkData['firewall'], prefix: string, port: number): string | null {
   if (fw === 'ufw') return `sudo ufw allow from ${prefix} to any port ${port} proto tcp`
+  if (fw === 'windows') return `New-NetFirewallRule -DisplayName "Redis ${port}" -Direction Inbound -Action Allow -Protocol TCP -LocalPort ${port} -RemoteAddress ${prefix}   # in PowerShell, as administrator`
   if (fw === 'firewalld') {
     const fam = prefix.includes(':') ? 'ipv6' : 'ipv4'
     return `sudo firewall-cmd --permanent --add-rich-rule='rule family="${fam}" source address="${prefix}" port port="${port}" protocol="tcp" accept' && sudo firewall-cmd --reload`
@@ -411,7 +420,7 @@ export function inPrefix(source: string, prefix: string): boolean {
 export interface ReachView {
   port: number
   addresses: RedisAddress[]
-  firewall: '' | 'ufw' | 'firewalld'
+  firewall: FirewallFound
   firewallActive?: boolean
   firewallSources?: string[]
   firewallAllowAll?: boolean
@@ -460,6 +469,13 @@ export function firewallLines(n: ReachView, reach: Reach, sources: string[]): st
       }
     }
     if (reach === 'any' && !n.firewallOpenToAll) out.push(`firewall-cmd --add-port=${p}/tcp`)
+  } else if (n.firewall === 'windows') {
+    // A Block rule wins over every Allow rule on Windows, so selected
+    // machines are one Allow rule; the profile's default refuses the rest.
+    const rule = `New-NetFirewallRule -DisplayName 'argus ${p}' -Group 'Argus' -Direction Inbound -Action Allow -Protocol TCP -LocalPort ${p}`
+    if (mine) out.push(`Remove-NetFirewallRule -DisplayName 'argus ${p}'`)
+    if ((reach === 'selected' || reach === 'network') && sources.length) out.push(`${rule} -RemoteAddress ${sources.join(',')}`)
+    if (reach === 'any') out.push(rule)
   }
   return out
 }
@@ -515,7 +531,7 @@ export function reachPlan(n: RedisNetworkData, reach: Reach, sources: string[], 
   if (!fw || !n.firewallActive) {
     if (reach === 'selected') {
       block('no firewall is on, so Redis cannot be limited to selected machines')
-      steps.push({ state: 'blocked', title: 'No firewall is on', detail: `Argus changes ufw or firewalld and never turns one on, since that can cut off SSH. Choose the private network, or turn a firewall on on ${host} first.` })
+      steps.push({ state: 'blocked', title: 'No firewall is on', detail: `Argus changes ufw, firewalld or Windows Firewall and never turns one on, since that can cut off SSH or Remote Desktop. Choose the private network, or turn a firewall on on ${host} first.` })
     } else {
       steps.push({ state: 'skip', title: 'No firewall is on', detail: reach === 'local' ? undefined : 'Nothing on this server limits who reaches the port; only Redis\'s own sign-in does.' })
     }
@@ -523,10 +539,10 @@ export function reachPlan(n: RedisNetworkData, reach: Reach, sources: string[], 
     block('a firewall rule Argus did not add already lets everyone in')
     steps.push({ state: 'blocked', title: 'A rule already lets everyone in', detail: `Remove it on the server first: ${(n.firewallOthers ?? []).join('; ')}` })
   } else if (lines.length) {
-    steps.push({ state: 'change', title: `Firewall on ${host} (${fw})`, lines,
+    steps.push({ state: 'change', title: `Firewall on ${host} (${firewallLabel(fw)})`, lines,
       detail: reach === 'local' ? 'Only the rules Argus added are removed.' : reach === 'any' ? 'Lets everyone reach the port.' : 'Lets these in and refuses the port to everyone else.' })
   } else {
-    steps.push({ state: 'ok', title: `Firewall on ${host} (${fw}): nothing to change` })
+    steps.push({ state: 'ok', title: `Firewall on ${host} (${firewallLabel(fw)}): nothing to change` })
   }
   steps.push({ state: 'ok', title: 'No restart', detail: `Redis changes bind while it runs; ${n.clients ?? 'the'} connected client${n.clients === 1 ? '' : 's'} stay connected.` })
   return { steps, blocked }

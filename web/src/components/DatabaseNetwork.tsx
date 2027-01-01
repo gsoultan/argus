@@ -7,7 +7,7 @@ import { IconAlertTriangle, IconRefresh } from '@tabler/icons-react'
 import { FS, SP } from '~/theme'
 import { AdminRefused, NeedsDBA, PanelFrame, type AdminFailure, type AdminPanelProps } from '~/components/DatabaseAdmin'
 import { ClientTest, Copy, PlanSteps, ReachAction, ReachOption, SourcePicker, knownServers, plural } from '~/components/network/ReachParts'
-import { ADDRESS_STATE, REACH, listenFor, privateNetworks, type Reach } from '~/lib/redisManage'
+import { ADDRESS_STATE, REACH, firewallLabel, listenFor, privateNetworks, type Reach } from '~/lib/redisManage'
 import { pgNowText, pgReachPlan, type PGNetworkData, type PGNetworkResult } from '~/lib/pgNetwork'
 import { mysqlNowText, mysqlReachPlan, type MySQLNetworkData } from '~/lib/mysqlNetwork'
 import { mssqlNowText, mssqlReachPlan, type MSSQLNetworkData } from '~/lib/mssqlNetwork'
@@ -174,7 +174,7 @@ export function NetworkPanel({ admin, level, narrow, onBack, onAskForAccess, ass
           : mongo || rabbit ? `${name} ${(n as MongoNetworkData).version} · port ${n.port}${(n as MongoNetworkData).configFile ? ` · ${(n as MongoNetworkData).configFile}` : ''}`
           : nats ? `NATS · port ${n.port}${(n as NatsNetworkData).cluster ? ` · cluster ${(n as NatsNetworkData).cluster}` : ''}`
           : kafka ? `Broker ${(n as KafkaNetworkData).brokerId} of ${(n as KafkaNetworkData).brokers} · port ${n.port} · ${(n as KafkaNetworkData).protocol ?? 'listener'}`
-          : `Port ${n.port} · ${(n as PGNetworkData).hbaFile} · passwords ${(n as PGNetworkData).method}`} · TLS {tls ? 'on' : 'off'} · firewall: {n.firewall ? `${n.firewall} (${n.firewallActive ? 'on' : 'off'})` : n.firewallError ? 'could not be read' : 'none'}
+          : `Port ${n.port} · ${(n as PGNetworkData).hbaFile} · passwords ${(n as PGNetworkData).method}`} · TLS {tls ? 'on' : 'off'} · firewall: {n.firewall ? `${firewallLabel(n.firewall)} (${n.firewallActive ? 'on' : 'off'})` : n.firewallError ? 'could not be read' : 'none'}
         {remote > 0 && ` · ${remote} ${plural(remote, 'connection', 'connections')} from other machines now`}
       </Text>
 
