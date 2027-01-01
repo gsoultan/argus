@@ -25,7 +25,7 @@ func (a *API) readGrant(ctx context.Context, b DatabaseBackup, g *tunnel.GrantBa
 // the backup's (remote): there the server's own copy is not on that disk,
 // so the backup always streams from where it is kept off the server.
 func (a *API) readGrantFor(ctx context.Context, b DatabaseBackup, g *tunnel.GrantBackup, remote bool) (string, []DatabaseBackup, error) {
-	if remote && (tunnel.Chained(b.Format) || b.storageKey == "") {
+	if remote && (tunnel.Chained(b.Format) || b.storageKey == "" && b.localPath == "") {
 		return "", nil, errors.New("this backup is not kept anywhere another server can read it from")
 	}
 	if !tunnel.Chained(b.Format) {
@@ -70,7 +70,7 @@ func (a *API) readGrantFor(ctx context.Context, b DatabaseBackup, g *tunnel.Gran
 func (a *API) streamParts(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, parts []DatabaseBackup, onSent func(int64)) error {
 	var before int64
 	for _, p := range parts {
-		if p.storageKey == "" {
+		if p.storageKey == "" && p.localPath == "" {
 			return errors.New("a backup of the chain is neither on the server nor in the control plane's storage")
 		}
 		if err := a.streamDown(ctx, st, wmu, p, func(n int64) { onSent(before + n) }); err != nil {

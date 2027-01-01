@@ -24,8 +24,9 @@ import (
 /*
 Backups that leave their own server, and files that arrive from elsewhere.
 
-  - Restore onto another server: a Postgres backup kept off its server (in
-    the control plane's storage or a backup destination) is streamed to the
+  - Restore onto another server: a Postgres backup, read from where it is
+    kept (the control plane's storage, a backup destination, or its own
+    server through the agent there, backup_read.go), is streamed to the
     agent on another server Argus manages, which restores it into a new
     database there. The person needs Owner on the backup's database (what a
     restore into a new database always needed) and Owner on a database of
@@ -60,9 +61,8 @@ func remoteRestoreRule(db Database, b DatabaseBackup) string {
 		return "restoring onto another server is for Postgres backups for now"
 	case tunnel.Chained(b.Format):
 		return "this backup is part of a whole-server chain, which restores on its own server only; pick a logical full"
-	case b.storageKey == "":
-		return "this backup is kept only on " + db.Hostname + ", so another server cannot read it; " +
-			"back up to the control plane's storage or a backup destination to restore elsewhere"
+	case b.storageKey == "" && !db.TunnelConnected:
+		return "this backup is kept only on " + db.Hostname + ", whose agent is not connected, so it cannot be read"
 	}
 	return ""
 }
@@ -138,6 +138,17 @@ func (a *API) getRestoreTargets(w http.ResponseWriter, r *http.Request, email st
 	writeJSON(w, http.StatusOK, out)
 }
 
+// downloadErr says why b's file could not be read. What the agent on its
+// server says is for the person; a storage's own error is for the log.
+func (a *API) downloadErr(w http.ResponseWriter, b DatabaseBackup, err error) {
+	if b.storageKey != "" {
+		a.fail(w, "backup download", err)
+		return
+	}
+	// Not 502: a proxy in front may put its own page in a 502's place.
+	writeErr(w, http.StatusConflict, err.Error())
+}
+
 // plainDownload streams b decrypted: the pg_dump archive inside. A frame
 // that fails to open ends the response mid-body, so the browser marks the
 // download failed rather than keeping a file cut short.
@@ -156,21 +167,22 @@ func (a *API) plainDownload(w http.ResponseWriter, r *http.Request, email string
 		return
 	}
 	defer clear(key)
-	files, done, err := a.backupFilesFor(r.Context(), b.TargetID)
+	rc, err := a.openBackupFile(r.Context(), db, b, email, "download")
 	if err != nil {
-		a.fail(w, "backup download", err)
-		return
-	}
-	defer done()
-	rc, err := files.Get(r.Context(), b.storageKey)
-	if err != nil {
-		a.fail(w, "backup download", err)
+		a.downloadErr(w, b, err)
 		return
 	}
 	defer rc.Close()
-	dr, err := tunnel.NewDumpReader(bufio.NewReaderSize(rc, 1<<20), key, b.ID)
+	// Asked for on its own first: what the agent could not do reads better
+	// than a file that does not open.
+	br := bufio.NewReaderSize(rc, 1<<20)
+	if _, err := br.Peek(1); err != nil {
+		a.downloadErr(w, b, err)
+		return
+	}
+	dr, err := tunnel.NewDumpReader(br, key, b.ID)
 	if err != nil {
-		a.fail(w, "backup download", fmt.Errorf("the stored backup does not open: %w", err))
+		a.downloadErr(w, b, fmt.Errorf("the backup's file does not open: %w", err))
 		return
 	}
 	a.auditDB(r.Context(), "db.backup_downloaded", "notice", email, db.Hostname,

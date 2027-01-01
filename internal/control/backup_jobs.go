@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -851,29 +852,51 @@ func describeRestore(r DatabaseRestore, db Database) string {
 	return "replacing " + db.Name + " on " + db.Hostname + at
 }
 
-// streamDown sends a stored backup to the agent in chunks.
-func (a *API) streamDown(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, b DatabaseBackup, onSent func(int64)) error {
+// openForAgent is b's file as an agent still needs it: what it did not fetch
+// from the bucket itself, and how much it did. A nil file is one it fetched
+// whole. One kept only on its own server is read from the agent there.
+func (a *API) openForAgent(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, b DatabaseBackup, onSent func(int64)) (io.ReadCloser, int64, error) {
+	if b.storageKey == "" {
+		src, err := a.store.Database(ctx, b.DatabaseID)
+		if err != nil {
+			return nil, 0, errors.New("the database the backup was taken of is no longer in Argus")
+		}
+		rc, err := a.readFromServer(ctx, src, b, "system", "restore onto another server")
+		return rc, 0, err
+	}
 	files, done, err := a.backupFilesFor(ctx, b.TargetID)
 	if err != nil {
-		return fmt.Errorf("the stored backup could not be read: %w", err)
+		return nil, 0, fmt.Errorf("the stored backup could not be read: %w", err)
 	}
-	defer done()
 	// Straight from the bucket when the agent can fetch it there; what it
 	// could not get, from here.
 	sent, all, err := a.offerDirect(ctx, st, wmu, files, b, onSent)
 	if err != nil || all {
-		return err
+		done()
+		return nil, 0, err
 	}
 	rc, err := files.Get(ctx, b.storageKey)
 	if err != nil {
-		return fmt.Errorf("the stored backup could not be read: %w", err)
+		done()
+		return nil, 0, fmt.Errorf("the stored backup could not be read: %w", err)
 	}
-	defer rc.Close()
+	f := &closeBoth{rc, done}
 	if sent > 0 {
 		if err := skipTo(rc, sent); err != nil {
-			return fmt.Errorf("the stored backup could not be read: %w", err)
+			_ = f.Close()
+			return nil, 0, fmt.Errorf("the stored backup could not be read: %w", err)
 		}
 	}
+	return f, sent, nil
+}
+
+// streamDown sends a stored backup to the agent in chunks.
+func (a *API) streamDown(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, b DatabaseBackup, onSent func(int64)) error {
+	rc, sent, err := a.openForAgent(ctx, st, wmu, b, onSent)
+	if err != nil || rc == nil {
+		return err
+	}
+	defer rc.Close()
 	buf := make([]byte, tunnel.BackupDataChunk)
 	last := time.Now()
 	for {

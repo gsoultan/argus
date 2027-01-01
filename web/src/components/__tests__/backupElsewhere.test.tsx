@@ -73,12 +73,12 @@ afterEach(() => vi.clearAllMocks())
 
 const other: RestoreTarget = { databaseId: 'db9', hostname: 'db-02', dbname: 'app', port: 5432, label: 'staging', tunnelConnected: true }
 
-const show = (v: BackupsView, admin = true) => {
+const show = (v: BackupsView, admin = true, database = db) => {
   live.databaseBackups.mockResolvedValue(v)
   live.backupCatalog.mockImplementation((id: string) => Promise.resolve(id === 'db9'
     ? { ...catalog, catalog: { ...catalog.catalog, restoreVersion: '16.4' } } : catalog))
   live.get.mockResolvedValue([other])
-  renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin={admin} />)
+  renderWithProviders(<BackupsPanel database={database} level="dba" narrow={false} onBack={() => {}} admin={admin} />)
 }
 
 describe('restoring onto another server', () => {
@@ -99,10 +99,20 @@ describe('restoring onto another server', () => {
       expect.objectContaining({ mode: 'new', newName: 'orders', targetDatabaseId: 'db9' })))
   })
 
-  it('says why a backup only on its own server cannot go to another', async () => {
+  it('sends a backup kept only on its server from there, while its agent is connected', async () => {
     show(view({ backups: [backup('b1', { onControl: false })] }))
     fireEvent.click(await screen.findByText('Restore'))
-    expect(await screen.findByText(/only on db-01, so another server cannot read it/)).toBeTruthy()
+    const server = (await screen.findAllByLabelText('Server'))[0]!
+    await waitFor(() => expect((server as HTMLInputElement).disabled).toBe(false))
+    fireEvent.click(server)
+    fireEvent.click(await screen.findByRole('option', { name: 'db-02 · staging', hidden: true }))
+    expect(await screen.findByText(/sent from db-01 to db-02/)).toBeTruthy()
+  })
+
+  it('says why not when that agent is away', async () => {
+    show(view({ backups: [backup('b1', { onControl: false })] }), true, { ...db, tunnelConnected: false })
+    fireEvent.click(await screen.findByText('Restore'))
+    expect(await screen.findByText(/only on db-01, whose agent is not connected/)).toBeTruthy()
     expect((screen.getAllByLabelText('Server')[0] as HTMLInputElement).disabled).toBe(true)
   })
 
@@ -132,6 +142,26 @@ describe('files in and out', () => {
     fireEvent.click(await screen.findByText('Download'))
     expect((await screen.findByText('For pg_restore or pgAdmin')).closest('a')!.getAttribute('href')).toMatch(/b1\/download\?plain=1$/)
     expect(screen.getByText('Encrypted').closest('a')!.getAttribute('href')).toMatch(/b1\/download$/)
+  })
+
+  // It used to have no Download at all: only a copy kept off the server did.
+  it('downloads a backup kept only on its server, and says why when it cannot be read', async () => {
+    const went = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    show(view({ backups: [backup('b1', { onControl: false })] }))
+    fireEvent.click(await screen.findByText('Download'))
+    expect(await screen.findByText(/Kept only on db-01/)).toBeTruthy()
+    fireEvent.click(screen.getByText('For pg_restore or pgAdmin'))
+    await waitFor(() => expect(went).toHaveBeenCalledTimes(1))
+    expect(live.get).toHaveBeenCalledWith('/api/v1/databases/db1/backups/b1/download?check=1')
+    expect((went.mock.contexts[0] as HTMLAnchorElement).href).toMatch(/b1\/download\?plain=1$/)
+
+    live.get.mockRejectedValue(new Error('the agent on db-01 is too old'))
+    fireEvent.click(screen.getByText('Download'))
+    fireEvent.click(await screen.findByText('Encrypted'))
+    await waitFor(() => expect(live.get.mock.calls.filter(([p]) => String(p).endsWith('check=1'))).toHaveLength(2))
+    await waitFor(() => expect(screen.getByText('Download').closest('button')!.hasAttribute('data-loading')).toBe(false))
+    expect(went).toHaveBeenCalledTimes(1)
+    went.mockRestore()
   })
 
   it('offers an upload to admins only', async () => {

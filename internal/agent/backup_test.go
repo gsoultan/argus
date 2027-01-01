@@ -407,6 +407,33 @@ func TestRestoreFromAStreamChecksTheHashFirst(t *testing.T) {
 	}
 }
 
+// The agent sends a backup it keeps exactly as it is on its disk, and says
+// so when the file is no longer there. It does not take the job slot: a
+// download may be as slow as the browser it is for.
+func TestReadSendsTheFileAsItIs(t *testing.T) {
+	dsn, host, port, dbname := backupTest(t)
+	svc, pub, key := newBackupService(t, dsn, t.TempDir())
+	from, file, _ := dumpFor(t, svc, pub, key, host, port, dbname)
+
+	g := backupGrant(tunnel.BackupJobRead, "", 0, "")
+	g.Backup.BackupID = from.Backup.BackupID
+	h := runJob(t, svc, pub, key, g, nil)
+	if !h.answer.OK || !h.result.OK || !h.ended || !bytes.Equal(h.data.Bytes(), file) || h.result.Bytes != int64(len(file)) {
+		t.Fatalf("read: %s %s, %d bytes of %d", h.answer.Error, h.result.Error, h.data.Len(), len(file))
+	}
+
+	g = backupGrant(tunnel.BackupJobRead, "", 0, "")
+	g.Backup.BackupID = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"
+	if h := runJob(t, svc, pub, key, g, nil); h.result.OK || h.ended || !strings.Contains(h.result.Error, "not on this server") {
+		t.Fatalf("a file that is not there: %+v", h.result)
+	}
+	g = backupGrant(tunnel.BackupJobRead, "", 0, "")
+	g.Backup.BackupID = "../../etc/passwd"
+	if h := runJob(t, svc, pub, key, g, nil); h.answer.OK {
+		t.Fatal("a path was taken for a backup's id")
+	}
+}
+
 func TestReplaceNeedsAnApprovalAndKeepsTheOldDatabase(t *testing.T) {
 	dsn, host, port, _ := backupTest(t)
 	svc, pub, key := newBackupService(t, dsn, t.TempDir())

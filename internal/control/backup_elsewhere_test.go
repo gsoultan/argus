@@ -31,7 +31,9 @@ type hostAgent struct {
 	t    *testing.T
 	pub  ed25519.PublicKey
 	body []byte
+	old  bool // an agent from before backups could be read from their server
 	mu   sync.Mutex
+	kept map[string][]byte // what each server's disk holds, by backup
 	sent []byte
 	runs []hostRun
 }
@@ -51,6 +53,9 @@ func (f *hostAgent) open(_ context.Context, host string, hd tunnel.Header) (tunn
 	if err := g.Backup.Validate(); err != nil {
 		f.t.Errorf("a job the agent would refuse: %v", err)
 		return nil, tunnel.Answer{}, err
+	}
+	if f.old && g.Backup.Job == tunnel.BackupJobRead {
+		return nil, tunnel.Answer{}, errors.New(`the agent refused the job: unknown backup job "read"`)
 	}
 	ctrl, ag := net.Pipe()
 	go func() {
@@ -80,6 +85,7 @@ func (f *hostAgent) open(_ context.Context, host string, hd tunnel.Header) (tunn
 				Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
 			if g.Backup.Destination != tunnel.BackupDestControl {
 				res.LocalPath = "/var/lib/argus/backups/x.argusdump"
+				f.keep(host, g.Backup.BackupID, enc.Bytes())
 			}
 			if g.Backup.Destination != tunnel.BackupDestServer {
 				f.mu.Lock()
@@ -94,6 +100,22 @@ func (f *hostAgent) open(_ context.Context, host string, hd tunnel.Header) (tunn
 				}
 				_ = tunnel.WriteFrame(ag, tunnel.FrameBackupEnd, nil)
 			}
+		case tunnel.BackupJobRead:
+			f.mu.Lock()
+			p, ok := f.kept[host+"/"+g.Backup.BackupID]
+			f.mu.Unlock()
+			if !ok {
+				res = tunnel.BackupResult{Error: "the backup's file is not on this server"}
+				break
+			}
+			for len(p) > 0 {
+				n := min(len(p), 10)
+				if err := tunnel.WriteFrame(ag, tunnel.FrameBackupData, p[:n]); err != nil {
+					return
+				}
+				p = p[n:]
+			}
+			_ = tunnel.WriteFrame(ag, tunnel.FrameBackupEnd, nil)
 		case tunnel.BackupJobRestore:
 			run.source, run.noPrivileges = g.Backup.Restore.Source, g.Backup.Restore.NoPrivileges
 			run.name = g.Backup.Restore.NewName
@@ -115,6 +137,20 @@ func (f *hostAgent) open(_ context.Context, host string, hd tunnel.Header) (tunn
 		_, _ = io.Copy(io.Discard, ag)
 	}()
 	return ctrl, tunnel.Answer{OK: true}, nil
+}
+
+// keep puts a file on host's disk; nil takes it away.
+func (f *hostAgent) keep(host, id string, file []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kept == nil {
+		f.kept = map[string][]byte{}
+	}
+	if file == nil {
+		delete(f.kept, host+"/"+id)
+		return
+	}
+	f.kept[host+"/"+id] = bytes.Clone(file)
 }
 
 func (f *hostAgent) restores() []hostRun {
@@ -167,11 +203,12 @@ func waitAuditOn(t *testing.T, s *Store, target, action string) AuditEvent {
 	return e
 }
 
-// A backup kept off its server restores into a new database on another
+// A backup restores into a new database on another
 // server: the agent there gets the grant, the file is streamed to it even
 // when its own server holds a copy (that disk is not this one), and the new
 // database is added to Argus on the other server. It needs Owner on a
-// database there; a backup only on its own server cannot go anywhere else.
+// database there. One kept only on its own server is read from the agent
+// there, and is refused while that agent is away.
 func TestRestoreOntoAnotherServer(t *testing.T) {
 	a, s, h, admin := enrollAPI(t)
 	ctx := context.Background()
@@ -241,10 +278,14 @@ func TestRestoreOntoAnotherServer(t *testing.T) {
 		t.Fatalf("targets: %d %s", w.Code, w.Body)
 	}
 
-	// Kept only on its own server: nothing else can read it.
+	// Kept only on its own server, whose agent is away.
+	if _, err := s.pool.Exec(ctx, `UPDATE agent_credentials SET tunnel_seen_at = NULL WHERE lower(hostname) = lower($1)`, srcAsset.Hostname); err != nil {
+		t.Fatal(err)
+	}
 	if w := restore(onlyThere, onto); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "kept only on") {
 		t.Fatalf("a server-only backup elsewhere: %d %s", w.Code, w.Body)
 	}
+	tunnelUp(t, s, srcAsset.Hostname)
 	// Onto another server is a new database, never a replace.
 	if w := restore(both, fmt.Sprintf(`{"mode":"replace","confirm":"ledger","reason":"long enough reason","targetDatabaseId":%q}`, dst.ID)); w.Code != http.StatusBadRequest {
 		t.Fatalf("replace elsewhere: %d %s", w.Code, w.Body)
@@ -283,6 +324,100 @@ func TestRestoreOntoAnotherServer(t *testing.T) {
 	}
 	if runs := agent.restores(); len(runs) != 2 || runs[1].host != src.agent() || runs[1].source != "local" || runs[1].noPrivileges {
 		t.Fatalf("the restore at home: %+v", runs)
+	}
+
+	// Kept only on its own server: read from the agent there.
+	w = restore(onlyThere, strings.Replace(onto, "ledger_copy", "ledger_direct", 1))
+	_ = json.Unmarshal(w.Body.Bytes(), &row)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("restore from its server: %d %s", w.Code, w.Body)
+	}
+	if done := waitRestore(t, s, row.ID); done.State != "done" {
+		t.Fatalf("restore from its server: %+v", done)
+	}
+	if runs := agent.restores(); len(runs) != 3 || runs[2].host != dst.agent() || runs[2].source != "stream" ||
+		!bytes.Equal(runs[2].got, agent.kept[src.agent()+"/"+onlyThere.ID]) {
+		t.Fatalf("the restore from its server: %+v", runs)
+	}
+}
+
+// A backup kept only on its own server could not be downloaded at all. The
+// agent there sends it, whole and unchanged; a file that is gone, an agent
+// too old to send it or one that is away says so, and a file that is not
+// the one the backup wrote never ends as a finished download.
+func TestDownloadFromItsServer(t *testing.T) {
+	a, s, h, admin := enrollAPI(t)
+	ctx := context.Background()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	a.Tunnels = &TunnelHub{GrantKey: key}
+	agent := &hostAgent{t: t, pub: pub, body: bytes.Repeat([]byte("the archive of ledger "), 50)}
+	a.openAgent = agent.open
+	asset, _ := enrolledAsset(t, s, h)
+	db, err := s.CreateDatabase(ctx, Database{AssetID: asset.ID, Engine: "postgres", Host: "/var/run/postgresql", Port: 5432, Name: "ledger"}, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnelUp(t, s, asset.Hostname)
+	db, _ = s.Database(ctx, db.ID)
+	b, err := a.RunBackupPlan(ctx, db, admin, "", tunnel.BackupDestServer, BackupPlan{})
+	if err != nil || b.State != "done" || b.OnControl {
+		t.Fatalf("backup: %v %+v", err, b)
+	}
+	file := agent.kept[db.agent()+"/"+b.ID]
+	url := "/api/v1/databases/" + db.ID + "/backups/" + b.ID + "/download"
+	get := func(q string) *httptest.ResponseRecorder { return do(t, h, http.MethodGet, url+q, "admin-token", "") }
+
+	if w := get("?check=1"); w.Code != http.StatusOK {
+		t.Fatalf("check: %d %s", w.Code, w.Body)
+	}
+	if w := get(""); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), file) ||
+		w.Header().Get("Content-Length") != fmt.Sprint(len(file)) {
+		t.Fatalf("encrypted: %d, %d bytes of %d", w.Code, w.Body.Len(), len(file))
+	}
+	if w := get("?plain=1"); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), agent.body) {
+		t.Fatalf("plain: %d %s", w.Code, w.Body)
+	}
+	if e := lastAuditOn(t, s, asset.Hostname); e.Action != "db.backup_downloaded" || !strings.Contains(e.Detail, "decrypted") {
+		t.Fatalf("audit: %+v", e)
+	}
+
+	// Another file in its place: sent, but cut off rather than completed.
+	bad := bytes.Clone(file)
+	bad[len(bad)-1] ^= 1
+	agent.keep(db.agent(), b.ID, bad)
+	for _, q := range []string{"", "?plain=1"} {
+		func() {
+			defer func() {
+				if v := recover(); v != http.ErrAbortHandler {
+					t.Errorf("an altered file (%q) ended as %v, not cut off", q, v)
+				}
+			}()
+			get(q)
+		}()
+	}
+
+	refused := func(what, want string) {
+		t.Helper()
+		for _, q := range []string{"?check=1", "", "?plain=1"} {
+			if w := get(q); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s (%q): %d %s", what, q, w.Code, w.Body)
+			}
+		}
+	}
+	agent.keep(db.agent(), b.ID, nil)
+	refused("the file is gone", "not on this server")
+	agent.old = true
+	refused("an old agent", "update the agent")
+
+	// Owner is not enough, as for any download.
+	ana, _ := newAccount(t, s, "operator")
+	a.UserTokens["ana"] = ana
+	if w := do(t, h, http.MethodPut, "/api/v1/databases/"+db.ID+"/assignments", "admin-token",
+		fmt.Sprintf(`{"userEmail":%q,"level":"owner"}`, ana)); w.Code >= 300 {
+		t.Fatalf("assign: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, http.MethodGet, url+"?check=1", "ana", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("an owner's download: %d %s", w.Code, w.Body)
 	}
 }
 

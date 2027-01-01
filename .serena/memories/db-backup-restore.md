@@ -621,6 +621,13 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   pg_restore errors come back in the result's note, shown on the restore.
 - Plain download: `.../download?plain=1`, DBA, decrypted as it is sent,
   audited as decrypted.
+- A backup kept only on its server is downloaded, and restored elsewhere,
+  by reading it from the agent there (`control/backup_read.go`, job
+  `BackupJobRead`): nothing touches the control plane's disk, and the file is
+  hashed as it passes. A wrong hash cuts the response off. The job takes no
+  slot, so a slow browser blocks no backup. Agents from before it answer
+  "unknown backup job", shown as "update the agent". The console asks
+  `?check=1` first, because a failed download link shows a page of JSON.
 - Upload: `POST .../backups/upload`, admin/owner role only, because a
   restore runs the archive's statements as the server's admin account.
   Custom format only. Encrypted as it arrives, spooled to the control
@@ -629,6 +636,7 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   (`uploaded_name <> ''`) are left out of retention, last-backup age and
   test restores, and stay until deleted.
 - Tests: `backup_elsewhere_test.go` (real Postgres), `pgarchive_test.go`,
+  agent `TestReadSendsTheFileAsItIs`,
   agent `TestRestoreElsewhereLeavesOutGrantsToMissingRoles`,
   `TestRestoreOfAnUnreadableArchiveCreatesNothing`, web
   `backupElsewhere.test.tsx`, e2e `backup-elsewhere.spec.ts`.
