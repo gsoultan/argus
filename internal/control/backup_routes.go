@@ -176,7 +176,25 @@ func (a *API) getBackups(w http.ResponseWriter, r *http.Request, _ string, db Da
 		"storage":     a.backupStore(r.Context()) != nil,
 		"targets":     targets,
 		"staleAfterS": 60,
+		"clock":       controlClock(time.Now()),
 	})
+}
+
+// BackupClock is the time zone a schedule's times are in: the control
+// plane's own, which is where schedules fire. Zone is its IANA name when
+// the process was given one (TZ), else the zone's abbreviation.
+type BackupClock struct {
+	Zone    string `json:"zone"`
+	OffsetS int    `json:"offsetS"`
+}
+
+func controlClock(now time.Time) BackupClock {
+	now = now.Local()
+	abbr, off := now.Zone()
+	if name := now.Location().String(); name != "Local" && name != "" {
+		abbr = name
+	}
+	return BackupClock{Zone: abbr, OffsetS: off}
 }
 
 // GET /api/v1/databases/{id}/backup-tests/{test}: one test, with its report.

@@ -312,3 +312,24 @@ func containsTest(list []BackupTest, id string) bool {
 	}
 	return false
 }
+
+// The schedule's times are in the control plane's zone, and the console
+// did not say which: "02:00" read as the browser's time or UTC. The view
+// now names the zone and its offset.
+func TestControlClockNamesTheZoneSchedulesRunIn(t *testing.T) {
+	jakarta := time.FixedZone("WIB", 7*3600)
+	before := time.Local
+	t.Cleanup(func() { time.Local = before })
+	time.Local = jakarta
+	if c := controlClock(time.Now()); c.Zone != "WIB" || c.OffsetS != 7*3600 {
+		t.Fatalf("fixed zone: %+v", c)
+	}
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Skip("no zone database here")
+	}
+	time.Local = loc
+	if c := controlClock(time.Now()); c.Zone != "Asia/Jakarta" || c.OffsetS != 7*3600 {
+		t.Fatalf("named zone: %+v", c)
+	}
+}

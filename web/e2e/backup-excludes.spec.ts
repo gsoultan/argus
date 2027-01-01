@@ -156,7 +156,7 @@ test('The schedule excludes tables with test restores on', async ({ page }) => {
   await routes(page, [])
   const saved: object[] = []
   const weekly = { ...schedule, testEvery: 'weekly', testNextAt: ago(-3 * 86_400_000), verifyAll: true }
-  await page.route(`**/api/v1/databases/${DB}/backups`, (r) => r.fulfill({ json: { ...view, schedule: weekly } }))
+  await page.route(`**/api/v1/databases/${DB}/backups`, (r) => r.fulfill({ json: { ...view, schedule: weekly, clock: { zone: 'Asia/Jakarta', offsetS: 25200 } } }))
   await page.route(`**/api/v1/databases/${DB}/backup-schedule`, (r) => {
     saved.push(r.request().postDataJSON())
     return r.fulfill({ json: { ...weekly, ...r.request().postDataJSON() } })
@@ -173,8 +173,10 @@ test('The schedule excludes tables with test restores on', async ({ page }) => {
   }
   await page.keyboard.press('Escape')
   await expect(page.getByText(/left out of the checks too/)).toBeVisible()
+  await expect(page.getByText(/time zone, Asia\/Jakarta, UTC\+7/)).toBeVisible()
   if (SHOTS) {
     const card = (title: string) => page.locator('.argus-section').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+    await card('Schedule').screenshot({ path: `${SHOTS}/schedule-zone.png` })
     await card('What').screenshot({ path: `${SHOTS}/schedule-what.png` })
     await card('Test restores').screenshot({ path: `${SHOTS}/schedule-tests.png` })
     await page.evaluate(() => document.documentElement.setAttribute('data-mantine-color-scheme', 'dark'))

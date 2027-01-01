@@ -196,6 +196,16 @@ describe('selective backups', () => {
     })))
   })
 
+  // "02:00" did not say whose 02:00: it is the control plane's zone.
+  it('names the time zone the schedule runs in beside each time', async () => {
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ testEvery: 'daily' }), clock: { zone: 'Asia/Jakarta', offsetS: 25200 } }))
+    live.backupCatalog.mockResolvedValue(catalog)
+    renderWithProviders(<BackupSettings db={db} />)
+    expect(await screen.findByText(/time zone, Asia\/Jakarta, UTC\+7/)).toBeTruthy()
+    expect(screen.getByText('UTC+7')).toBeTruthy()
+    expect(screen.getByLabelText('At (UTC+7)')).toBeTruthy()
+  })
+
   it('marks a backup with tables excluded, naming them on hover, and restores it into a new database only', async () => {
     const part = backup('b2', { selection: { excludeData: [{ schema: 'app', name: 'audit_log' }] } })
     live.databaseBackups.mockResolvedValue(view({ backups: [part] }))

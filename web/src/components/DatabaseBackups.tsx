@@ -1397,6 +1397,7 @@ export function BackupSettings({ db }: { db: Database }) {
   const patch = (p: Partial<BackupSchedule>) => setForm({ ...s, ...p })
   const dirty = JSON.stringify(pick(s)) !== JSON.stringify(pick(saved!))
   const last = data.backups.find((b) => b.state === 'done')
+  const zone = scheduleZone(data.clock)
   const save = async () => {
     try {
       const input = pick(s)
@@ -1426,7 +1427,7 @@ export function BackupSettings({ db }: { db: Database }) {
               <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
           </Group>}
           <Stack gap={0}>
-            <RhythmRow kind="full" db={db} on={s.enabled} fixed
+            <RhythmRow zone={zone.short} kind="full" db={db} on={s.enabled} fixed
               r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
               onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
                 ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
@@ -1436,10 +1437,10 @@ export function BackupSettings({ db }: { db: Database }) {
                 {productOf(db)} takes full backups only in Argus, for now. Each one is a complete copy of {db.dbname} that restores on its own.
               </Text>
             ) : <>
-              <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
+              <RhythmRow zone={zone.short} kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
                 onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
-              <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
+              <RhythmRow zone={zone.short} kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
                 onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
             </>}
@@ -1472,7 +1473,7 @@ export function BackupSettings({ db }: { db: Database }) {
             </Text>
           )}
           <Text size={FS.micro} c="dimmed" mt="sm">
-            Times are by the Argus control plane's own clock, not your browser's. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}, in your time. ` : ''}
+            Times are in the Argus control plane's time zone, {zone.long}{zone.browserDiffers ? ', not your browser\'s' : ', the same as your browser\'s'}. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}, in your time. ` : ''}
             {chainsOn(s) ? `When two fall at the same time the full runs. If a chain is broken (a backup was deleted, ${isMS(db) ? 'or another tool took a full or log backup' : isMy(db) ? 'or the server purged binary log files not yet copied' : 'or WAL summaries have a gap'}) the next run is a full and says why. ` : ''}
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
@@ -1488,7 +1489,7 @@ export function BackupSettings({ db }: { db: Database }) {
                 : undefined} />
           </SectionCard>
         )}
-        <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} checksRun={data.checksRun ?? isPG(db)} />
+        <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} checksRun={data.checksRun ?? isPG(db)} zone={zone.short} />
         <SectionCard title="Keep">
           <Group align="flex-end" gap="md">
             <NumberInput label="The last" value={s.keepLast} onChange={(v) => patch({ keepLast: Number(v) || 1 })} min={1} max={1000} w={120}
@@ -1638,8 +1639,28 @@ const ROW_WHAT: Record<BackupKind, (chains: boolean, engine: string) => string> 
     : 'Changes since the last backup. Skipped when a full or differential runs.',
 }
 
-function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
-  kind: BackupKind; r: Rhythm; onChange: (r: Rhythm) => void; on: boolean; fixed?: boolean; chains: boolean; db: Database
+/** "UTC+7", "UTC−3:30" or "UTC". */
+function offsetText(seconds: number): string {
+  if (!seconds) return 'UTC'
+  const m = Math.abs(seconds) / 60
+  return `UTC${seconds < 0 ? '−' : '+'}${Math.floor(m / 60)}${m % 60 ? `:${String(m % 60).padStart(2, '0')}` : ''}`
+}
+
+/**
+ * The zone a schedule's times are in, the control plane's: short beside a
+ * time field ("UTC", "UTC+7"), long in a sentence ("Asia/Jakarta, UTC+7").
+ * An older control plane does not say, so it is only named.
+ */
+function scheduleZone(clock?: BackupsView['clock']): { short: string; long: string; browserDiffers: boolean } {
+  const browser = -new Date().getTimezoneOffset() * 60
+  if (!clock) return { short: 'server time', long: 'the control plane\'s time zone', browserDiffers: true }
+  const off = offsetText(clock.offsetS)
+  const long = !clock.zone || clock.zone === off || clock.zone === 'UTC' ? off : `${clock.zone}, ${off}`
+  return { short: off, long, browserDiffers: browser !== clock.offsetS }
+}
+
+function RhythmRow({ kind, r, onChange, on, fixed, chains, db, zone }: {
+  kind: BackupKind; r: Rhythm; onChange: (r: Rhythm) => void; on: boolean; fixed?: boolean; chains: boolean; db: Database; zone: string
 }) {
   const active = fixed || r.every !== 'off'
   const at = `${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')}`
@@ -1670,6 +1691,7 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
               const m = /^(\d{1,2}):(\d{2})$/.exec(v)
               if (m && Number(m[1]) < 24 && Number(m[2]) < 60) onChange({ ...r, hour: Number(m[1]), minute: Number(m[2]) })
             }} />
+          {r.every !== 'hourly' && <Text size={FS.micro} c="dimmed" ff="monospace" style={{ alignSelf: 'center' }}>{zone}</Text>}
         </Group>
       )}
     </Group>
@@ -1679,8 +1701,9 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
 const MAX_CHECKS = 20
 
 /** When to test-restore, and the admin's own checks on the restored copy. */
-function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
+function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun, zone }: {
   s: BackupSchedule; saved: BackupSchedule; dirty: boolean; db: Database; patch: (p: Partial<BackupSchedule>) => void; checksRun: boolean
+  zone: string
 }) {
   const tryChecks = useTryBackupChecks()
   const [tried, setTried] = useState<CheckResult[] | null>(null)
@@ -1725,7 +1748,7 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
           </Box>
         )}
         {(s.testEvery === 'daily' || s.testEvery === 'weekly') && (
-          <TextInput key={`${s.testEvery}-${saved.testHour}-${saved.testMinute}`} label="At (control plane time)" w={190} ff="monospace" defaultValue={at}
+          <TextInput key={`${s.testEvery}-${saved.testHour}-${saved.testMinute}`} label={`At (${zone})`} w={190} ff="monospace" defaultValue={at}
             onChange={(e) => {
               const m = /^(\d{1,2}):(\d{2})$/.exec(e.currentTarget.value)
               if (m && Number(m[1]) < 24 && Number(m[2]) < 60) patch({ testHour: Number(m[1]), testMinute: Number(m[2]) })
