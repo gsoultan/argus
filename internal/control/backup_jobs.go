@@ -391,6 +391,12 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		}
 		if copied.up == nil {
 			copied.key, copied.size, copied.row.Kind = direct.key, direct.size, direct.row.Kind
+			// Said while it runs, not only once it is over.
+			if why := copied.relayNote(direct); why != "" {
+				if err := a.store.SetBackupNote(ctx, row.ID, why); err != nil {
+					a.log.Warn("backup: could not say why it goes through the control plane", "backup", row.ID, "error", err)
+				}
+			}
 		}
 		return copied.write(p)
 	}

@@ -1463,6 +1463,8 @@ export interface BackupTargetChoice {
   where: string
   /** The last check's error, when it failed. */
   problem?: string
+  /** A share the databases' servers write to themselves. */
+  direct?: boolean
 }
 
 export interface DatabaseBackup {

@@ -8,6 +8,7 @@ control plane on the other, and a real SMB server (ARGUS_TEST_SMB) between.
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -166,9 +167,15 @@ func TestBackupToAShareFallsBack(t *testing.T) {
 			}
 		}, "not a share's challenge"},
 	} {
+		running := ""
 		ag.seen = func(up bool, p []byte) ([]byte, bool) {
 			m, ok := uploadIn(p)
 			if !ok {
+				if up && p[0] == tunnel.FrameBackupResult {
+					// The file went up before it, so the reason is there.
+					_ = a.store.pool.QueryRow(context.Background(), `SELECT note FROM database_backups
+						WHERE state = 'running' AND database_id = $1::uuid`, db.ID).Scan(&running)
+				}
 				return p, true
 			}
 			c.change(up, &m)
@@ -178,6 +185,9 @@ func TestBackupToAShareFallsBack(t *testing.T) {
 		b, err := a.RunBackupPlan(t.Context(), db, admin, "test", tunnel.BackupDestControl, BackupPlan{Target: tg.ID})
 		if err != nil || b.State != "done" || b.SentFrom != sentFromControl || !strings.Contains(b.Note, c.note) {
 			t.Fatalf("%s: %+v %v", name, b, err)
+		}
+		if !strings.Contains(running, c.note) {
+			t.Errorf("%s: while it ran the console was told %q", name, running)
 		}
 		if d := time.Since(start); d > 40*time.Second {
 			t.Errorf("%s: took %s", name, d)

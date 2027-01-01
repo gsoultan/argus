@@ -90,6 +90,9 @@ const PROVIDER_WORD: Record<string, string> = {
   aws: 'Amazon S3', r2: 'Cloudflare R2', minio: 'MinIO', synology: 'Synology', other: 'S3-compatible', smb: 'SMB share',
 }
 
+/** Why a backup to a share whose switch is off does not go straight there. */
+const SHARE_OFF = 'Backups to this share go through the control plane, even from a server that can reach it, because its destination does not let servers write to it themselves.'
+
 /**
  * Where the copy off the server goes: the control plane's storage or one of
  * the organization's backup destinations, which admins add in Settings.
@@ -110,7 +113,9 @@ export function TargetPicker({ value, onChange, view, label = 'Kept in' }: {
         {picked
           ? (picked.problem ? `The last check of ${picked.where} failed: ${picked.problem}` : picked.kind === 's3'
             ? `${picked.where}. The database server sends it straight there when it can reach the bucket, and through the control plane when it cannot. It never sees the key.`
-            : `${picked.where}. The control plane passes it on as it arrives, keeping nothing on its own disk; the database server never sees the password.`)
+            : picked.direct
+              ? `${picked.where}. The database server writes it straight there when it can reach the share, and sends it through the control plane when it cannot. It never sees the password.`
+              : `${picked.where}. ${SHARE_OFF} An admin can let servers write to it themselves.`)
           : 'The same storage as recordings.'}{' '}
         <AnchorLink to="/settings" search={{ section: 'backup-destinations' }} size={FS.micro}>
           {targets.length ? 'Backup destinations' : 'Add an S3 bucket or SMB share'}
@@ -338,6 +343,8 @@ function RunningCard({ b, view, engine, onCancel }: { b: DatabaseBackup; view: B
   const stale = Date.now() - Date.parse(b.reportedAt) > view.staleAfterS * 1000
   const pct = last && last.bytes > 0 ? Math.min(99, Math.round((b.bytes / last.bytes) * 100)) : null
   const by = startedBy(b)
+  const target = view.targets?.find((t) => t.id === b.targetId)
+  const shareOff = b.destination !== 'server' && target?.kind === 'smb' && !target.direct
   return (
     <Box p="sm" style={{ border: '1px solid var(--mantine-color-azure-4)', borderRadius: 8, background: 'var(--mantine-color-azure-light)' }}>
       <Group gap="xs" wrap="nowrap">
@@ -354,6 +361,12 @@ function RunningCard({ b, view, engine, onCancel }: { b: DatabaseBackup; view: B
           {stale ? `nothing reported for ${relTime(b.reportedAt)}` : pct !== null ? `Last backup was ${bytes(last!.bytes)}, so this is about ${pct} %` : 'first backup'}
         </Text>
       </Group>
+      {b.note && <Text size={FS.micro} c="amber" mt={2}>{b.note}</Text>}
+      {shareOff && (
+        <Text size={FS.micro} c="dimmed" mt={2}>
+          {SHARE_OFF} An admin can turn that on in <AnchorLink to="/settings" search={{ section: 'backup-destinations' }} size={FS.micro}>Backup destinations</AnchorLink>.
+        </Text>
+      )}
       <Group justify="flex-end" mt={2}>
         <TimeLeft startedAt={b.startedAt} fraction={eta.fraction} expectedMs={eta.expectedMs}
           unknown="This is the first backup of this database, so there is no earlier one to measure against." />
@@ -955,6 +968,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
               <Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text>
               {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName}>{b.fileName}</Text>}
               {b.state === 'done' && b.sentFrom === 'server' && <Text size={FS.micro} c="dimmed">sent straight from the server</Text>}
+              {b.state === 'done' && b.sentFrom === 'control' && b.targetId && !b.note && <Text size={FS.micro} c="dimmed">sent through the control plane</Text>}
             </Table.Td>
             <Table.Td>
               <TestedCell b={b} test={latestTest.get(b.id)} verify={latestVerify.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
