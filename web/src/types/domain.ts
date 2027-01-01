@@ -1342,6 +1342,9 @@ export interface BackupSchedule {
   /** 0 keeps by count only. */
   keepDays: number
   nextRunAt: string | null
+  /** When the last scheduled backup, which was lost on the way, is tried
+   *  again; absent when none is waiting. */
+  retryAt?: string | null
   misses: number
   updatedBy: string
   updatedAt: string

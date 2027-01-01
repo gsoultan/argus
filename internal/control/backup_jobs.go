@@ -1,15 +1,12 @@
 package control
 
 import (
-	"cmp"
 	"context"
 	"crypto/ecdh"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -52,6 +49,10 @@ const (
 type backupJobs struct {
 	mu   sync.Mutex
 	stop map[string]context.CancelFunc
+	// lost are the ones the sweep gave up on rather than a person.
+	lost map[string]bool
+	// clearing is held while unfinished copies are removed.
+	clearing sync.Mutex
 }
 
 func (j *backupJobs) add(id string, cancel context.CancelFunc) {
@@ -67,6 +68,32 @@ func (j *backupJobs) remove(id string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	delete(j.stop, id)
+	delete(j.lost, id)
+}
+
+// lose ends a job whose agent stopped reporting; false is no such job here.
+func (j *backupJobs) lose(id string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	c, ok := j.stop[id]
+	if ok {
+		if j.lost == nil {
+			j.lost = map[string]bool{}
+		}
+		j.lost[id] = true
+		c()
+	}
+	return ok
+}
+
+// why is what a job that was stopped says of it.
+func (j *backupJobs) why(id string) string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.lost[id] {
+		return "the agent stopped reporting on this backup"
+	}
+	return "cancelled"
 }
 
 func (j *backupJobs) cancel(id string) bool {
@@ -272,9 +299,8 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		}
 		defer done()
 		files = f
-		if up, ok := canSendDirect(f); ok {
-			direct = &directUpload{a: a, ctx: ctx, up: up, files: f, db: db, row: row}
-		}
+		up, _ := canSendDirect(f)
+		direct = &directUpload{a: a, ctx: ctx, up: up, files: f, db: db, row: row}
 	}
 
 	// What came before sizes the free-space check: the last of the same
@@ -331,18 +357,12 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	var wmu sync.Mutex
 	defer cancelOnDone(jctx, st, &wmu)()
 
-	// The upload, when there is one: straight from the server to the
-	// bucket when it can reach it (backup_direct.go), else written through
-	// to a temp file here as chunks arrive, then placed under its key.
-	var spool *os.File
-	defer func() {
-		if spool != nil {
-			_ = spool.Close()
-			_ = os.Remove(spool.Name())
-		}
-	}()
-	var received, spoolChecked int64
-	storageKey, uploaded := "", false
+	// The copy, when there is one: straight from the server to the bucket
+	// when it can reach it (backup_direct.go), else passed on to where it
+	// is kept as it arrives (backup_stream.go).
+	copied := &streamedCopy{a: a, ctx: jctx, files: files, db: db, row: row}
+	defer copied.drop()
+	storageKey := ""
 	onUpload := func([]byte) error { return errors.New("the agent sent an upload message this job did not ask for") }
 	if direct != nil {
 		direct.st, direct.wmu, direct.ctx = st, &wmu, jctx
@@ -355,61 +375,15 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		if destination == tunnel.BackupDestServer {
 			return errors.New("the agent sent data for a backup that stays on the server")
 		}
-		if spool == nil {
-			// Made on the first chunk: a direct upload never needs it.
-			f, err := os.CreateTemp("", "argus-backup-*.argusdump")
-			if err != nil {
-				return errors.New("could not spool the upload: " + err.Error())
-			}
-			spool = f
+		if copied.up == nil {
+			copied.key, copied.size, copied.row.Kind = direct.key, direct.size, direct.row.Kind
 		}
-		if p == nil {
-			// Stored once the agent says what it wrote: the file's name
-			// can say its kind, which is only settled then.
-			uploaded = true
-			return spool.Sync()
-		}
-		if received-spoolChecked >= spoolCheckEvery || received == 0 {
-			spoolChecked = received
-			if err := spoolRoom(os.TempDir(), int64(len(p))); err != nil {
-				return err
-			}
-		}
-		n, err := spool.Write(p)
-		received += int64(n)
-		return err
+		return copied.write(p)
 	}, onUpload)
 	if err != nil {
 		res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
 		if jctx.Err() != nil {
-			res.Error = "cancelled"
-		}
-	}
-	sentFrom := ""
-	if err == nil && res.OK && direct != nil && direct.stored {
-		if !direct.matches(res) {
-			res = tunnel.BackupResult{Stage: "uploading", Error: "the file the server uploaded is not the one it reports writing"}
-		} else {
-			storageKey, sentFrom, direct.kept = direct.key, sentFromServer, true
-		}
-	} else if err == nil && res.OK && uploaded && spool != nil {
-		row.Kind = cmp.Or(res.Kind, row.Kind)
-		key := ""
-		if direct != nil {
-			key = direct.key // named when the direct upload began
-		}
-		storageKey, err = a.storeBackupFile(ctx, files, db, row, spool.Name(), key)
-		if err != nil {
-			res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
-		}
-		sentFrom = sentFromControl
-		switch {
-		case direct == nil:
-		case direct.why != "":
-			res.Note = joinNote(res.Note, "Sent through the control plane, not straight from "+db.Hostname+": "+direct.why)
-		default:
-			res.Note = joinNote(res.Note, "Sent through the control plane: the agent on "+db.Hostname+
-				" is too old to send backups straight to a bucket; update it")
+			res.Error = a.jobs.why(row.ID)
 		}
 	}
 	// An agent from before selective backups dumps the whole database
@@ -418,24 +392,27 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	if res.OK && !plan.Selection.Empty() && !res.Selected {
 		res = tunnel.BackupResult{Stage: "selection", Error: "the agent on " + db.Hostname +
 			" cannot back up part of a database; update it to the latest agent and try again"}
-		if storageKey != "" {
-			_ = files.Delete(ctx, storageKey)
-			storageKey = ""
-		}
 	}
-	if res.OK && destination != tunnel.BackupDestServer && sentFrom != sentFromServer {
-		switch {
-		case storageKey == "":
-			res = tunnel.BackupResult{Stage: "uploading", Error: "the agent reported success but no upload arrived"}
-		case received != res.Bytes:
-			res = tunnel.BackupResult{Stage: "uploading", Error: fmt.Sprintf("the upload is %d bytes, the agent wrote %d", received, res.Bytes)}
+	sentFrom := ""
+	if res.OK && direct != nil && direct.stored {
+		if !direct.matches(res) {
+			res = tunnel.BackupResult{Stage: "uploading", Error: "the file the server uploaded is not the one it reports writing"}
+		} else {
+			storageKey, sentFrom, direct.kept = direct.key, sentFromServer, true
 		}
-	}
-	if res.OK && storageKey != "" && res.SHA256 != "" && sentFrom == sentFromControl {
-		if sum, err := fileSHA256(spool.Name()); err != nil || sum != res.SHA256 {
-			res = tunnel.BackupResult{Stage: "uploading", Error: "the upload does not hash to what the agent wrote"}
-			_ = files.Delete(ctx, storageKey)
-			storageKey = ""
+	} else if res.OK && destination != tunnel.BackupDestServer {
+		if err := copied.keep(res); err != nil {
+			res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
+			if jctx.Err() != nil {
+				res.Error = a.jobs.why(row.ID)
+			}
+		} else {
+			storageKey, sentFrom, copied.kept = copied.up.Key(), sentFromControl, true
+			for _, note := range []string{copied.relayNote(direct), copied.kindNote(res.Kind)} {
+				if note != "" {
+					res.Note = joinNote(res.Note, note)
+				}
+			}
 		}
 	}
 	if res.OK && sentFrom != "" {
@@ -443,7 +420,11 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			a.log.Warn("backup: could not record how the copy was sent", "backup", row.ID, "error", err)
 		}
 	}
-	return a.finishBackup(ctx, db, row, res, storageKey, res.ServerVersion)
+	out, err := a.finishBackup(ctx, db, row, res, storageKey, res.ServerVersion)
+	if storageKey != "" && out.State == "done" {
+		_ = a.store.SetBackupUnfinished(context.WithoutCancel(ctx), row.ID, "")
+	}
+	return out, err
 }
 
 // spoolCheckEvery is how often an upload looks at the free space it spools to.
@@ -561,8 +542,25 @@ func (a *API) finishBackup(ctx context.Context, db Database, row DatabaseBackup,
 	}
 	a.auditDB(ctx, "db.backup_failed", "warn", row.StartedBy, db.Hostname,
 		fmt.Sprintf("Backup %s of %s failed while %s: %s", row.ID, db.Name, res.Stage, res.Error))
-	a.afterScheduledBackup(ctx, db, row, false, res.Error)
+	a.afterFailedBackup(ctx, db, row, res)
 	return out, errors.New(res.Error)
+}
+
+// afterFailedBackup puts a scheduled backup that was lost on the way up for
+// another try, or counts it as one that produced nothing.
+func (a *API) afterFailedBackup(ctx context.Context, db Database, row DatabaseBackup, res tunnel.BackupResult) {
+	if row.StartedBy == "schedule:"+db.ID && worthRetrying(res) {
+		at, err := a.store.RetryBackup(ctx, db.ID, row.Kind)
+		if err != nil {
+			a.log.Warn("backup: could not plan another try", "database", db.ID, "error", err)
+		}
+		if err == nil && !at.IsZero() {
+			a.auditDB(ctx, "db.backup_retry", "notice", row.StartedBy, db.Hostname,
+				fmt.Sprintf("The scheduled backup of %s will be tried again at %s.", db.Name, at.UTC().Format("15:04 UTC")))
+			return
+		}
+	}
+	a.afterScheduledBackup(ctx, db, row, false, res.Error)
 }
 
 // afterScheduledBackup counts a scheduled run's outcome toward the "in a
@@ -908,71 +906,17 @@ func (a *API) keptCopy(ctx context.Context, by string, db Database, r DatabaseRe
 // due schedules, stale jobs, test restores, and kept copies whose day is up.
 func (a *API) BackupSweep(ctx context.Context) {
 	now := time.Now()
-	if stale, err := a.store.FailStaleBackups(ctx, backupStaleAfter); err == nil {
-		for _, b := range stale {
-			a.log.Warn("backup: the agent stopped reporting", "backup", b.ID, "database", b.DatabaseID)
-		}
-	}
+	a.failLostBackups(ctx)
 	due, err := a.store.DueBackupSchedules(ctx, now)
 	if err != nil {
 		a.log.Error("backup: cannot list schedules", "error", err)
 		return
 	}
 	for _, s := range due {
-		db, err := a.store.Database(ctx, s.DatabaseID)
-		if err != nil || !slices.Contains(backupEngines, db.Engine) {
-			continue
-		}
-		by := "schedule:" + db.ID
-		kind, at := s.DueKind(now)
-		if at == nil {
-			continue
-		}
-		late := now.Sub(*at)
-		switch {
-		case late > backupMissedWindow || !db.TunnelConnected:
-			if late > backupMissedWindow || late > backupMissedWindow/2 {
-				// Past the window: a miss, counted and audited.
-				misses, _ := a.store.AdvanceBackupSchedule(ctx, s, true)
-				why := "the agent on " + db.Hostname + " was not connected at the scheduled time"
-				if kind != tunnel.BackupKindFull {
-					why = "the " + kind + " backup was missed: " + why
-				}
-				_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "missed", why)
-				a.auditDB(ctx, "db.backup_missed", "warn", by, db.Hostname,
-					fmt.Sprintf("The scheduled backup of %s was missed: %s (%d in a row).", db.Name, why, misses))
-				if misses == backupMissAlertAt {
-					a.alertBackup(ctx, db, "critical", "Backups of "+db.Name+" on "+db.Hostname+" are being missed",
-						fmt.Sprintf("%d scheduled backups in a row produced no backup; the last: %s.", misses, why))
-				}
-			}
-			// Else: wait for the agent, within the window.
-		default:
-			if _, err := a.store.AdvanceBackupSchedule(ctx, s, false); err != nil {
-				continue
-			}
-			plan := s.FullPlan(db.Engine)
-			if kind != tunnel.BackupKindFull {
-				plan = BackupPlan{Kind: kind, Format: tunnel.ChainFormat(db.Engine)}
-			}
-			plan.Target = s.TargetID
-			if kind == tunnel.BackupKindFull {
-				plan.Selection = s.Selection
-			}
-			go func(db Database, s BackupSchedule) {
-				if _, err := a.RunBackupPlan(context.WithoutCancel(ctx), db, by, "", s.Destination, plan); err != nil {
-					var invalid ErrInvalidDatabase
-					switch {
-					case errors.Is(err, ErrBackupRunning):
-						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "skipped", "the previous run was still going")
-					case errors.As(err, &invalid):
-						_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "failed", invalid.Reason)
-					}
-				}
-			}(db, s)
-		}
+		a.runDueBackup(ctx, now, s)
 	}
 	a.backupTestSweep(ctx, now)
+	go a.sweepLeftovers(ctx)
 	kept, err := a.store.KeptCopiesDue(ctx)
 	if err == nil {
 		for _, r := range kept {
@@ -987,23 +931,94 @@ func (a *API) BackupSweep(ctx context.Context) {
 	}
 }
 
+// failLostBackups ends the backups nothing has reported on for a while.
+func (a *API) failLostBackups(ctx context.Context) {
+	if stale, err := a.store.FailStaleBackups(ctx, backupStaleAfter); err == nil {
+		for _, b := range stale {
+			a.log.Warn("backup: the agent stopped reporting", "backup", b.ID, "database", b.DatabaseID)
+			if a.jobs.lose(b.ID) {
+				continue // its own end counts it
+			}
+			// Nobody runs it any more: the control plane was restarted.
+			if db, err := a.store.Database(ctx, b.DatabaseID); err == nil {
+				a.afterFailedBackup(ctx, db, b, tunnel.BackupResult{Stage: "uploading", Error: b.Error})
+			}
+		}
+	}
+}
+
+// runDueBackup starts what s has due, or records that it was missed.
+func (a *API) runDueBackup(ctx context.Context, now time.Time, s BackupSchedule) {
+	db, err := a.store.Database(ctx, s.DatabaseID)
+	if err != nil || !slices.Contains(backupEngines, db.Engine) {
+		return
+	}
+	by := "schedule:" + db.ID
+	kind, at := s.DueKind(now)
+	retry := s.dueRetry(now, kind, at)
+	if retry {
+		if !db.TunnelConnected {
+			return // as soon as its agent is back
+		}
+		kind, at = s.retryKind, &now
+	}
+	if at == nil {
+		return
+	}
+	late := now.Sub(*at)
+	switch {
+	case late > backupMissedWindow || !db.TunnelConnected:
+		if late > backupMissedWindow || late > backupMissedWindow/2 {
+			// Past the window: a miss, counted and audited.
+			misses, _ := a.store.AdvanceBackupSchedule(ctx, s, true)
+			why := "the agent on " + db.Hostname + " was not connected at the scheduled time"
+			if kind != tunnel.BackupKindFull {
+				why = "the " + kind + " backup was missed: " + why
+			}
+			_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "missed", why)
+			a.auditDB(ctx, "db.backup_missed", "warn", by, db.Hostname,
+				fmt.Sprintf("The scheduled backup of %s was missed: %s (%d in a row).", db.Name, why, misses))
+			if misses == backupMissAlertAt {
+				a.alertBackup(ctx, db, "critical", "Backups of "+db.Name+" on "+db.Hostname+" are being missed",
+					fmt.Sprintf("%d scheduled backups in a row produced no backup; the last: %s.", misses, why))
+			}
+		}
+		// Else: wait for the agent, within the window.
+	default:
+		if _, err := a.store.AdvanceBackupSchedule(ctx, s, false); err != nil {
+			return
+		}
+		if err := a.store.startedScheduled(ctx, s, kind, !retry); err != nil {
+			return
+		}
+		plan := s.FullPlan(db.Engine)
+		if kind != tunnel.BackupKindFull {
+			plan = BackupPlan{Kind: kind, Format: tunnel.ChainFormat(db.Engine)}
+		}
+		plan.Target = s.TargetID
+		if kind == tunnel.BackupKindFull {
+			plan.Selection = s.Selection
+		}
+		go func(db Database, s BackupSchedule) {
+			if _, err := a.RunBackupPlan(context.WithoutCancel(ctx), db, by, "", s.Destination, plan); err != nil {
+				var invalid ErrInvalidDatabase
+				switch {
+				case errors.Is(err, ErrBackupRunning) && retry:
+					_ = a.store.postponeRetry(ctx, db.ID, kind)
+				case errors.Is(err, ErrBackupRunning):
+					_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "skipped", "the previous run was still going")
+				case errors.As(err, &invalid):
+					_ = a.store.RecordBackupOutcome(ctx, db.ID, by, "failed", invalid.Reason)
+				}
+			}
+		}(db, s)
+	}
+}
+
 // backupStore is where control-plane copies go: the recordings store,
 // scoped to the organization. Nil when the install has none.
 func (a *API) backupStore(ctx context.Context) *storage.Scoped {
 	return a.scopedRecordings(ctx)
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // errNotSelectable is why a selection was refused.

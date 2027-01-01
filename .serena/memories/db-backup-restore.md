@@ -450,8 +450,8 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   `database_backup_schedules.target_id` (nullable, `ON DELETE SET NULL`);
   empty means the control plane's recordings store, as before.
 - Code: `internal/storage/target.go` (`Target`, `BucketFolder`),
-  `storage/smb.go` (go-smb2, signing required, sign-in per operation, write to
-  `.partial` then rename), `control/backup_targets.go` (store, routes
+  `internal/smbshare` (go-smb2, signing required; `link` reconnects, `Upload`
+  writes `.partial` then renames, `Get` resumes; `storage/smb.go` wraps it), `control/backup_targets.go` (store, routes
   `/api/v1/backup-targets`, `backupFilesFor`), console
   `BackupDestinations.tsx` (Settings › Backup destinations) and the "Kept in"
   `TargetPicker` in `DatabaseBackups.tsx`.
@@ -461,13 +461,27 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   and MD5 (`control/backup_direct.go`, `storage/direct.go`), the agent sends
   them (`agent/backup_direct.go`). Reach is found out by asking the bucket's
   address first (any answer counts, 15 s). Any failure → 'abort' with why,
-  then the old way: 'd' frames, spool in TMPDIR, PutKey, with the reason in
-  the backup's note. `database_backups.sent_from` (migration 149) is
+  then 'd' frames, passed on as they arrive (below), with the reason in the
+  backup's note. `database_backups.sent_from` (migration 149) is
   server/control. An agent too old for it just streams; the note says to
   update it. Signed links never go in an error (`withoutLink`, `s3Code`).
   The control plane checks the object's size, not its hash: the hash is
   checked by a verify or a restore. Shares and the recordings store always
   go through the control plane.
+- Streaming (2026-12, migration 150, `control/backup_stream.go`,
+  `storage/upload.go`): 'd' frames are written straight to a
+  `storage.Upload`, never to TMPDIR. `Direct` is offered for every
+  destination so the agent's 'begin' announces size, kind and hash first; a
+  non-bucket refuses it. Commit only after the result's size and SHA-256
+  match; a share that reconnected is read back and hashed. A destination away
+  for `streamPatience` (10 min) fails it; the agent waits `uploadStall`
+  (12 min) per data frame, older agents 30 s. `database_backups.unfinished`
+  (JSON key/ref/whole) is what to remove if the program ends first;
+  `sweepLeftovers` does, 15 min after the row ended.
+- Retry: a scheduled backup failing at stage start/uploading, or lost to a
+  restart, sets `retry_at`/`retry_kind`/`retries` on its schedule
+  (`backupRetries` 5, 20, 60 min); a retried failure does not count as a
+  miss. A dump the database refused is not retried.
 - Direct reads: `streamDown` first offers the agent a signed GET ('u' get,
   `offerDirect`) when `Answer.Direct` says it can and the file is in a
   bucket; the agent feeds it to the same `data` channel as 'd' frames
@@ -558,13 +572,13 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
 - In a destination the name is relative to its folder; in the control
   plane's storage it stays under `backups/<db>/`. The agent's own copy on
   the server is still `<id>.argusdump` (it finds files and manifests by id).
-- The upload is placed only after the agent's result, so `{type}` is the kind
+- The agent announces the kind before the upload, so `{type}` is the kind
   actually written (an incremental that fell back to a full says full).
 - Collisions: `database_backups.file_name` + unique index
   `database_backups_file_name` over (target, file_name) for running/done
   rows reserves the name; a probe `Get` on the destination counts anything
   but not-found as taken. Taken → `name_<id8>`, then `name_<id>`, then
-  Argus's own naming. Never overwrites (SMB PutKey removes dst first).
+  Argus's own naming. Never overwrites: an upload's Commit refuses a name that is taken on a share.
 - Back up now can name one backup: `BackupPlan.NamePattern` (POST
   `namePattern`; nil = schedule's, '' = Argus's own), kept on the row as
   `database_backups.name_pattern` (migration 147) because the name is

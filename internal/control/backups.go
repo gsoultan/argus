@@ -77,6 +77,11 @@ type BackupSchedule struct {
 	IncrMinute  int        `json:"incrMinute"`
 	IncrWeekday int        `json:"incrWeekday"`
 	IncrNextAt  *time.Time `json:"incrNextAt,omitempty"`
+	// RetryAt is when the last scheduled backup, which failed on the way,
+	// is tried again, and Retries how often it has been (backup_stream.go).
+	RetryAt   *time.Time `json:"retryAt,omitempty"`
+	Retries   int        `json:"retries"`
+	retryKind string
 	// Exists says a row was saved; the zero schedule is what the console
 	// shows before one is.
 	Exists bool `json:"exists"`
@@ -442,7 +447,7 @@ const scheduleCols = `database_id::text, enabled, every, at_hour, at_minute, wee
 	test_every, test_hour, test_minute, test_weekday, test_next_at, test_checks, test_overdue_at,
 	diff_every, diff_hour, diff_minute, diff_weekday, diff_next_at,
 	incr_every, incr_hour, incr_minute, incr_weekday, incr_next_at, coalesce(target_id::text, ''), selection, name_pattern,
-	verify_all, integrity`
+	verify_all, integrity, retry_at, retry_kind, retries`
 
 func scanSchedule(row rowScanner) (BackupSchedule, error) {
 	var b BackupSchedule
@@ -452,7 +457,7 @@ func scanSchedule(row rowScanner) (BackupSchedule, error) {
 		&b.TestEvery, &b.TestHour, &b.TestMinute, &b.TestWeekday, &b.TestNextAt, &checks, &b.TestOverdueAt,
 		&b.DiffEvery, &b.DiffHour, &b.DiffMinute, &b.DiffWeekday, &b.DiffNextAt,
 		&b.IncrEvery, &b.IncrHour, &b.IncrMinute, &b.IncrWeekday, &b.IncrNextAt, &b.TargetID, &sel, &b.NamePattern,
-		&b.VerifyAll, &b.Integrity)
+		&b.VerifyAll, &b.Integrity, &b.RetryAt, &b.retryKind, &b.Retries)
 	b.Selection = unmarshalSelection(sel)
 	b.Exists = err == nil
 	b.TestChecks = []tunnel.TestCheck{}
@@ -498,7 +503,7 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 		ON CONFLICT (database_id) DO UPDATE SET enabled = EXCLUDED.enabled, every = EXCLUDED.every,
 			at_hour = EXCLUDED.at_hour, at_minute = EXCLUDED.at_minute, weekday = EXCLUDED.weekday,
 			destination = EXCLUDED.destination, keep_last = EXCLUDED.keep_last, keep_days = EXCLUDED.keep_days,
-			next_run_at = EXCLUDED.next_run_at, misses = 0, updated_by = EXCLUDED.updated_by, updated_at = now(),
+			next_run_at = EXCLUDED.next_run_at, misses = 0, retry_at = NULL, retry_kind = '', retries = 0, updated_by = EXCLUDED.updated_by, updated_at = now(),
 			test_every = EXCLUDED.test_every, test_hour = EXCLUDED.test_hour, test_minute = EXCLUDED.test_minute,
 			test_weekday = EXCLUDED.test_weekday, test_next_at = EXCLUDED.test_next_at,
 			test_checks = EXCLUDED.test_checks, test_overdue_at = NULL,
@@ -523,8 +528,8 @@ func (s *Store) SetBackupSchedule(ctx context.Context, b BackupSchedule, actor s
 // DueBackupSchedules are the enabled schedules whose next run has passed.
 func (s *Store) DueBackupSchedules(ctx context.Context, now time.Time) ([]BackupSchedule, error) {
 	rows, err := s.db(ctx).Query(ctx, `SELECT `+scheduleCols+` FROM database_backup_schedules
-		WHERE enabled AND (next_run_at <= $1 OR diff_next_at <= $1 OR incr_next_at <= $1)
-		ORDER BY least(next_run_at, diff_next_at, incr_next_at)`, now)
+		WHERE enabled AND (next_run_at <= $1 OR diff_next_at <= $1 OR incr_next_at <= $1 OR retry_at <= $1)
+		ORDER BY least(next_run_at, diff_next_at, incr_next_at, retry_at)`, now)
 	if err != nil {
 		return nil, err
 	}

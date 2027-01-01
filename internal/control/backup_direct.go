@@ -53,10 +53,14 @@ const (
 	sentFromControl = "control"
 )
 
-// directUpload is the control plane's half of one direct upload.
+// directUpload is the control plane's half of one direct upload. Every
+// agent that can send one is asked to, whatever the destination: what it
+// says it will send names the file and sizes the copy that is passed on
+// from here (backup_stream.go) when it does not go direct.
 type directUpload struct {
-	a     *API
-	ctx   context.Context
+	a   *API
+	ctx context.Context
+	// up is nil for a destination that takes no direct upload.
 	up    storage.Direct
 	files backupFiles
 	db    Database
@@ -64,7 +68,9 @@ type directUpload struct {
 	st    tunnel.Stream
 	wmu   *sync.Mutex
 
-	begun    tunnel.BackupUpload
+	begun tunnel.BackupUpload
+	// size is the file's, once the agent has said it.
+	size     int64
 	key      string
 	uploadID string
 	// stored is set once the bucket holds the whole file under key; kept
@@ -109,15 +115,27 @@ func (d *directUpload) abandon() {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.ctx), 30*time.Second)
 	defer cancel()
+	var err error
 	if d.completing {
-		if err := d.files.Delete(ctx, d.key); err != nil {
-			d.a.log.Warn("backup: an unfinished upload may still be in its bucket", "backup", d.row.ID, "key", d.key, "error", err)
-		}
+		err = d.files.Delete(ctx, d.key)
 	}
 	if !d.stored {
-		_ = d.up.AbortUpload(ctx, d.key, d.uploadID)
+		err = errors.Join(err, d.files.DiscardUpload(ctx, d.key, d.uploadID))
+	}
+	if err != nil {
+		d.a.log.Warn("backup: an unfinished upload is still in its bucket; it will be removed later", "backup", d.row.ID, "key", d.key, "error", err)
+	} else {
+		d.remember("")
 	}
 	d.uploadID, d.begun, d.stored, d.completing = "", tunnel.BackupUpload{}, false, false
+}
+
+// remember writes down what the bucket holds and the backup does not keep
+// yet, for the sweep to remove if this program ends first.
+func (d *directUpload) remember(what string) {
+	if err := d.a.store.SetBackupUnfinished(context.WithoutCancel(d.ctx), d.row.ID, what); err != nil {
+		d.a.log.Warn("backup: could not record an unfinished upload", "backup", d.row.ID, "error", err)
+	}
 }
 
 // handle answers one 'u' frame. An error ends the job; a refusal is an
@@ -149,19 +167,23 @@ func (d *directUpload) beginUpload(m tunnel.BackupUpload) error {
 	if m.Bytes <= 0 || len(m.SHA256) != 64 {
 		return d.refuse(m, errors.New("an upload needs the file's size and hash"))
 	}
-	if m.Bytes > int64(tunnel.UploadMaxParts)*tunnel.UploadPartLimit {
-		return d.refuse(m, errors.New("the file is larger than a bucket takes in one upload"))
-	}
 	// The file's name can say its kind, which the agent knows now.
-	d.row.Kind = cmp.Or(m.Kind, d.row.Kind)
+	d.row.Kind, d.size = cmp.Or(m.Kind, d.row.Kind), m.Bytes
 	if d.key == "" {
 		d.key = d.a.backupFileKey(d.ctx, d.files, d.db, d.row)
+	}
+	if d.up == nil {
+		return d.reply(tunnel.BackupUpload{Op: m.Op, Error: "the destination is not a bucket; the control plane passes the file on"})
+	}
+	if m.Bytes > int64(tunnel.UploadMaxParts)*tunnel.UploadPartLimit {
+		return d.refuse(m, errors.New("the file is larger than a bucket takes in one upload"))
 	}
 	id, err := d.up.BeginUpload(d.ctx, d.key)
 	if err != nil {
 		return d.refuse(m, fmt.Errorf("the bucket would not start an upload: %w", err))
 	}
 	d.uploadID = id
+	d.remember(unfinished{Key: d.key, Ref: id}.String())
 	// A link for the endpoint only: the agent dials it before anything
 	// else, which is how it finds out whether it can reach the bucket.
 	u, _, err := d.up.PartLink(d.ctx, d.key, id, 1, "AAAAAAAAAAAAAAAAAAAAAA==", time.Minute)
@@ -211,6 +233,7 @@ func (d *directUpload) complete(m tunnel.BackupUpload) error {
 		parts[i] = storage.UploadedPart{N: p.N, ETag: p.ETag}
 	}
 	d.completing = true
+	d.remember(unfinished{Key: d.key, Ref: d.uploadID, Whole: true}.String())
 	cctx, cancel := context.WithTimeout(d.ctx, directCompleteWait)
 	defer cancel()
 	size, err := d.up.CompleteUpload(cctx, d.key, d.uploadID, parts)

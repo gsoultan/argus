@@ -322,6 +322,7 @@ type backupFiles interface {
 	PutKey(ctx context.Context, path, key string) (string, error)
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
+	storage.Uploader
 }
 
 // errNoControlStorage is a backup for the control plane with nowhere there

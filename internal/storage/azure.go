@@ -388,6 +388,14 @@ func (a *Azure) UploadKeyWith(ctx context.Context, path, key, sessionID, chainHe
 		resp.Body.Close()
 		ids = append(ids, id)
 	}
+	if err := a.commitBlocks(ctx, key, ids, hdr); err != nil {
+		return "", fmt.Errorf("upload %s: commit: %w", key, err)
+	}
+	return key, nil
+}
+
+// commitBlocks makes key of the blocks ids names, in order.
+func (a *Azure) commitBlocks(ctx context.Context, key string, ids []string, hdr http.Header) error {
 	var list bytes.Buffer
 	list.WriteString(`<?xml version="1.0" encoding="utf-8"?><BlockList>`)
 	for _, id := range ids {
@@ -399,10 +407,16 @@ func (a *Azure) UploadKeyWith(ctx context.Context, path, key, sessionID, chainHe
 	resp, err := a.do(ctx, http.MethodPut, a.blobURL(key, url.Values{"comp": {"blocklist"}}), hdr,
 		bytes.NewReader(list.Bytes()), int64(list.Len()))
 	if err != nil {
-		return "", fmt.Errorf("upload %s: commit: %w", key, err)
+		return err
 	}
-	resp.Body.Close()
-	return key, nil
+	return resp.Body.Close()
+}
+
+// azureAgain says whether err is the service being away rather than
+// refusing.
+func azureAgain(err error) bool {
+	e, ok := errors.AsType[*AzureError](err)
+	return !ok || e.Status >= 500 || e.Status == http.StatusTooManyRequests || e.Status == http.StatusRequestTimeout
 }
 
 // Get opens a recording for reading.

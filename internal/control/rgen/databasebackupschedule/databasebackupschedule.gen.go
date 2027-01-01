@@ -57,9 +57,12 @@ type Row struct {
 	NamePattern   string
 	VerifyAll     bool
 	Integrity     bool
+	RetryAt       runtime.Null[time.Time]
+	RetryKind     string
+	Retries       int32
 }
 
-const nCols = 35
+const nCols = 38
 
 // Query is a value type: composing one allocates nothing. Predicates
 // are a postfix token stream, so disjunction and negation are
@@ -195,6 +198,12 @@ func (q *Query) cursor(col uint32, r Row) {
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.VerifyAll)
 	case 34:
 		ok = runtime.Stash(q.bools[:], &q.nbo, r.Integrity)
+	case 35:
+		ok = runtime.Stash(q.tims[:], &q.ntm, r.RetryAt.V)
+	case 36:
+		ok = runtime.Stash(q.strs[:], &q.ns, r.RetryKind)
+	case 37:
+		ok = runtime.Stash(q.nums[:], &q.nn, int64(r.Retries))
 	}
 	q.over = q.over || !ok
 }
@@ -387,6 +396,9 @@ var (
 	NamePattern   = TextCol{32}
 	VerifyAll     = BoolCol{33}
 	Integrity     = BoolCol{34}
+	RetryAt       = NullTimeCol{35}
+	RetryKind     = TextCol{36}
+	Retries       = Int32Col{37}
 )
 
 // UUIDCol addresses a uuid column.
@@ -709,9 +721,9 @@ func (q *Query) leaf(p Pred) {
 		switch p.col {
 		case 0, 30:
 			ok = runtime.Stash(q.anyRaw[:], &q.nar, p.anyRaw)
-		case 2, 6, 11, 13, 18, 20, 25, 31, 32:
+		case 2, 6, 11, 13, 18, 20, 25, 31, 32, 36:
 			ok = runtime.Stash(q.anyStr[:], &q.nas, p.anyStr)
-		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
+		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28, 37:
 			ok = runtime.Stash(q.anyI32[:], &q.nai32, p.anyI32)
 		}
 	default:
@@ -720,11 +732,11 @@ func (q *Query) leaf(p Pred) {
 			ok = runtime.Stash(q.raws[:], &q.nr, p.raw)
 		case 1, 33, 34:
 			ok = runtime.Stash(q.bools[:], &q.nbo, p.bol)
-		case 2, 6, 11, 13, 20, 25, 32:
+		case 2, 6, 11, 13, 20, 25, 32, 36:
 			ok = runtime.Stash(q.strs[:], &q.ns, p.str)
-		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
+		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28, 37:
 			ok = runtime.Stash(q.nums[:], &q.nn, p.num)
-		case 9, 12, 17, 19, 24, 29:
+		case 9, 12, 17, 19, 24, 29, 35:
 			ok = runtime.Stash(q.tims[:], &q.ntm, p.tim)
 		case 18, 31:
 			ok = runtime.Stash(q.jsns[:], &q.njs, p.jsn)
@@ -1032,8 +1044,38 @@ func (q Query) VerifyAllEq(v bool) Query                   { return q.Where(Veri
 func (q Query) VerifyAllNotEq(v bool) Query                { return q.Where(VerifyAll.NotEq(v)) }
 func (q Query) IntegrityEq(v bool) Query                   { return q.Where(Integrity.Eq(v)) }
 func (q Query) IntegrityNotEq(v bool) Query                { return q.Where(Integrity.NotEq(v)) }
+func (q Query) RetryAtEq(v time.Time) Query                { return q.Where(RetryAt.Eq(v)) }
+func (q Query) RetryAtNotEq(v time.Time) Query             { return q.Where(RetryAt.NotEq(v)) }
+func (q Query) RetryAtGt(v time.Time) Query                { return q.Where(RetryAt.Gt(v)) }
+func (q Query) RetryAtGte(v time.Time) Query               { return q.Where(RetryAt.Gte(v)) }
+func (q Query) RetryAtLt(v time.Time) Query                { return q.Where(RetryAt.Lt(v)) }
+func (q Query) RetryAtLte(v time.Time) Query               { return q.Where(RetryAt.Lte(v)) }
+func (q Query) RetryAtIsNull() Query                       { return q.Where(RetryAt.IsNull()) }
+func (q Query) RetryAtIsNotNull() Query                    { return q.Where(RetryAt.IsNotNull()) }
+func (q Query) RetryKindEq(v string) Query                 { return q.Where(RetryKind.Eq(v)) }
+func (q Query) RetryKindNotEq(v string) Query              { return q.Where(RetryKind.NotEq(v)) }
+func (q Query) RetryKindGt(v string) Query                 { return q.Where(RetryKind.Gt(v)) }
+func (q Query) RetryKindGte(v string) Query                { return q.Where(RetryKind.Gte(v)) }
+func (q Query) RetryKindLt(v string) Query                 { return q.Where(RetryKind.Lt(v)) }
+func (q Query) RetryKindLte(v string) Query                { return q.Where(RetryKind.Lte(v)) }
+func (q Query) RetryKindEqLower(v string) Query            { return q.Where(RetryKind.EqLower(v)) }
+func (q Query) RetryKindLike(v string) Query               { return q.Where(RetryKind.Like(v)) }
+func (q Query) RetryKindILike(v string) Query              { return q.Where(RetryKind.ILike(v)) }
+func (q Query) RetryKindIn(v ...string) Query              { return q.Where(RetryKind.In(v...)) }
+func (q Query) RetryKindNotIn(v ...string) Query           { return q.Where(RetryKind.NotIn(v...)) }
+func (q Query) RetryKindHasPrefix(v string) Query          { return q.Where(RetryKind.HasPrefix(v)) }
+func (q Query) RetryKindHasSuffix(v string) Query          { return q.Where(RetryKind.HasSuffix(v)) }
+func (q Query) RetryKindContains(v string) Query           { return q.Where(RetryKind.Contains(v)) }
+func (q Query) RetriesEq(v int32) Query                    { return q.Where(Retries.Eq(v)) }
+func (q Query) RetriesNotEq(v int32) Query                 { return q.Where(Retries.NotEq(v)) }
+func (q Query) RetriesGt(v int32) Query                    { return q.Where(Retries.Gt(v)) }
+func (q Query) RetriesGte(v int32) Query                   { return q.Where(Retries.Gte(v)) }
+func (q Query) RetriesLt(v int32) Query                    { return q.Where(Retries.Lt(v)) }
+func (q Query) RetriesLte(v int32) Query                   { return q.Where(Retries.Lte(v)) }
+func (q Query) RetriesIn(v ...int32) Query                 { return q.Where(Retries.In(v...)) }
+func (q Query) RetriesNotIn(v ...int32) Query              { return q.Where(Retries.NotIn(v...)) }
 
-const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity" FROM "database_backup_schedules"`
+const selectPrefix = `SELECT "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity", "retry_at", "retry_kind", "retries" FROM "database_backup_schedules"`
 const countPrefix = `SELECT count(*) FROM "database_backup_schedules"`
 const existsPrefix = `SELECT 1 FROM "database_backup_schedules"`
 const existsSuffix = ` LIMIT 1`
@@ -1103,6 +1145,9 @@ var orderTable = [nCols][4]string{
 	{"\"name_pattern\"", "\"name_pattern\" DESC", "\"name_pattern\" ASC NULLS FIRST", "\"name_pattern\" DESC NULLS LAST"},
 	{"\"verify_all\"", "\"verify_all\" DESC", "\"verify_all\" ASC NULLS FIRST", "\"verify_all\" DESC NULLS LAST"},
 	{"\"integrity\"", "\"integrity\" DESC", "\"integrity\" ASC NULLS FIRST", "\"integrity\" DESC NULLS LAST"},
+	{"\"retry_at\"", "\"retry_at\" DESC", "\"retry_at\" ASC NULLS FIRST", "\"retry_at\" DESC NULLS LAST"},
+	{"\"retry_kind\"", "\"retry_kind\" DESC", "\"retry_kind\" ASC NULLS FIRST", "\"retry_kind\" DESC NULLS LAST"},
+	{"\"retries\"", "\"retries\" DESC", "\"retries\" ASC NULLS FIRST", "\"retries\" DESC NULLS LAST"},
 }
 
 // identTable is each column's bare quoted name, for the left side of a
@@ -1143,6 +1188,9 @@ var identTable = [nCols]string{
 	"\"name_pattern\"",
 	"\"verify_all\"",
 	"\"integrity\"",
+	"\"retry_at\"",
+	"\"retry_kind\"",
+	"\"retries\"",
 }
 
 var lowering = runtime.Lowering{
@@ -1165,7 +1213,7 @@ func orderOf(dir, col uint32) string {
 
 // fragTable is every predicate this table can produce, lowered at build
 // time. Runtime splices; it never formats.
-var fragTable = [35][34]runtime.Frag{
+var fragTable = [38][34]runtime.Frag{
 	{ // database_id
 		runtime.OpEq:    {A: "\"database_id\" = $"},
 		runtime.OpNotEq: {A: "\"database_id\" <> $"},
@@ -1530,6 +1578,42 @@ var fragTable = [35][34]runtime.Frag{
 		runtime.OpEq:    {A: "\"integrity\" = $"},
 		runtime.OpNotEq: {A: "\"integrity\" <> $"},
 	},
+	{ // retry_at
+		runtime.OpEq:        {A: "\"retry_at\" = $"},
+		runtime.OpNotEq:     {A: "\"retry_at\" <> $"},
+		runtime.OpGt:        {A: "\"retry_at\" > $"},
+		runtime.OpGte:       {A: "\"retry_at\" >= $"},
+		runtime.OpLt:        {A: "\"retry_at\" < $"},
+		runtime.OpLte:       {A: "\"retry_at\" <= $"},
+		runtime.OpIsNull:    {A: "\"retry_at\" IS NULL"},
+		runtime.OpIsNotNull: {A: "\"retry_at\" IS NOT NULL"},
+	},
+	{ // retry_kind
+		runtime.OpEq:            {A: "\"retry_kind\" = $"},
+		runtime.OpNotEq:         {A: "\"retry_kind\" <> $"},
+		runtime.OpGt:            {A: "\"retry_kind\" > $"},
+		runtime.OpGte:           {A: "\"retry_kind\" >= $"},
+		runtime.OpLt:            {A: "\"retry_kind\" < $"},
+		runtime.OpLte:           {A: "\"retry_kind\" <= $"},
+		runtime.OpEqLower:       {A: "lower(\"retry_kind\") = lower($", B: ")"},
+		runtime.OpLike:          {A: "\"retry_kind\" LIKE $"},
+		runtime.OpILike:         {A: "\"retry_kind\" ILIKE $"},
+		runtime.OpIn:            {A: "\"retry_kind\" = ANY($", B: ")"},
+		runtime.OpNotIn:         {A: "\"retry_kind\" <> ALL($", B: ")"},
+		runtime.OpTextHasPrefix: {A: "\"retry_kind\" LIKE (replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+		runtime.OpTextHasSuffix: {A: "\"retry_kind\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_')) ESCAPE '!'"},
+		runtime.OpTextContains:  {A: "\"retry_kind\" LIKE ('%' || replace(replace(replace($", B: ", '!', '!!'), '%', '!%'), '_', '!_') || '%') ESCAPE '!'"},
+	},
+	{ // retries
+		runtime.OpEq:    {A: "\"retries\" = $"},
+		runtime.OpNotEq: {A: "\"retries\" <> $"},
+		runtime.OpGt:    {A: "\"retries\" > $"},
+		runtime.OpGte:   {A: "\"retries\" >= $"},
+		runtime.OpLt:    {A: "\"retries\" < $"},
+		runtime.OpLte:   {A: "\"retries\" <= $"},
+		runtime.OpIn:    {A: "\"retries\" = ANY($", B: ")"},
+		runtime.OpNotIn: {A: "\"retries\" <> ALL($", B: ")"},
+	},
 }
 
 func fragOf(op, col uint32) runtime.Frag {
@@ -1611,7 +1695,7 @@ func (q Query) existsStmt(toks []runtime.Tok) *runtime.Stmt { return existsStmtF
 const (
 	distinctOpen = "SELECT DISTINCT ON ("
 	distinctSep  = ", "
-	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\" FROM \"database_backup_schedules\""
+	distinctTail = ") \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\", \"retry_at\", \"retry_kind\", \"retries\" FROM \"database_backup_schedules\""
 )
 
 // distinctCaches are AllDistinctOn's, without and with an offset. The
@@ -1881,6 +1965,15 @@ func scan(rv [][]byte, r *Row, sl *runtime.Slab) error {
 		return runtime.ShapeErr("integrity", "bool", 1, rv[34])
 	}
 	r.Integrity = runtime.Bool(rv[34])
+	if b := rv[35]; b != nil && len(b) != 8 {
+		return runtime.ShapeErr("retry_at", "timestamptz", 8, b)
+	}
+	r.RetryAt = runtime.Nullable(rv[35], runtime.Timestamptz)
+	r.RetryKind = sl.Str(rv[36])
+	if len(rv[37]) != 4 {
+		return runtime.ShapeErr("retries", "int4", 4, rv[37])
+	}
+	r.Retries = runtime.Int4(rv[37])
 	return nil
 }
 
@@ -1936,9 +2029,9 @@ func (q Query) bindPreds(b *binder) []any {
 			switch t.Col() {
 			case 0, 30:
 				v = runtime.Bind(v, b.anyRaw[:], q.anyRaw[:], &nar)
-			case 2, 6, 11, 13, 18, 20, 25, 31, 32:
+			case 2, 6, 11, 13, 18, 20, 25, 31, 32, 36:
 				v = runtime.Bind(v, b.anyStr[:], q.anyStr[:], &nas)
-			case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
+			case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28, 37:
 				v = runtime.Bind(v, b.anyI32[:], q.anyI32[:], &nai32)
 			}
 			continue
@@ -1948,11 +2041,11 @@ func (q Query) bindPreds(b *binder) []any {
 			v = runtime.Bind(v, b.raws[:], q.raws[:], &nr)
 		case 1, 33, 34:
 			v = runtime.Bind(v, b.bools[:], q.bools[:], &nbo)
-		case 2, 6, 11, 13, 20, 25, 32:
+		case 2, 6, 11, 13, 20, 25, 32, 36:
 			v = runtime.Bind(v, b.strs[:], q.strs[:], &ns)
-		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28:
+		case 3, 4, 5, 7, 8, 10, 14, 15, 16, 21, 22, 23, 26, 27, 28, 37:
 			v = runtime.Bind(v, b.nums[:], q.nums[:], &nn)
-		case 9, 12, 17, 19, 24, 29:
+		case 9, 12, 17, 19, 24, 29, 35:
 			v = runtime.Bind(v, b.tims[:], q.tims[:], &ntm)
 		case 18, 31:
 			v = runtime.Bind(v, b.jsns[:], q.jsns[:], &njs)
@@ -2163,7 +2256,7 @@ func (q Query) Prepare(b *Binder) (string, []any) {
 
 // insertSQL does not vary: the column list is fixed by the table, so
 // the placeholders are known at build time and nothing is spliced.
-const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity"`
+const insertSQL = `INSERT INTO "database_backup_schedules" ("database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity", "retry_at", "retry_kind", "retries") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38) RETURNING "database_id", "enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity", "retry_at", "retry_kind", "retries"`
 
 const updatePrefix = `UPDATE "database_backup_schedules" SET `
 const deletePrefix = `DELETE FROM "database_backup_schedules"`
@@ -2205,9 +2298,12 @@ const (
 	dNamePattern   uint64 = 1 << 31
 	dVerifyAll     uint64 = 1 << 32
 	dIntegrity     uint64 = 1 << 33
+	dRetryAt       uint64 = 1 << 34
+	dRetryKind     uint64 = 1 << 35
+	dRetries       uint64 = 1 << 36
 )
 
-const nUpdatable = 34
+const nUpdatable = 37
 
 // setFrags is every assignment this table can make, lowered at build time.
 var setFrags = [nUpdatable]runtime.Frag{
@@ -2245,6 +2341,9 @@ var setFrags = [nUpdatable]runtime.Frag{
 	{A: "\"name_pattern\" = $", B: ""},    // name_pattern
 	{A: "\"verify_all\" = $", B: ""},      // verify_all
 	{A: "\"integrity\" = $", B: ""},       // integrity
+	{A: "\"retry_at\" = $", B: ""},        // retry_at
+	{A: "\"retry_kind\" = $", B: ""},      // retry_kind
+	{A: "\"retries\" = $", B: ""},         // retries
 }
 
 // exprFrags is the SERVER-side assignment each column may take instead
@@ -2285,6 +2384,9 @@ var exprFrags = [nUpdatable]runtime.Frag{
 	{},                                                    // name_pattern has no server-side form
 	{},                                                    // verify_all has no server-side form
 	{},                                                    // integrity has no server-side form
+	{A: "\"retry_at\" = now()", B: ""},                    // retry_at = the database's clock
+	{},                                                    // retry_kind has no server-side form
+	{A: "\"retries\" = \"retries\" + 1", B: ""}, // retries = its own value plus one
 }
 
 // addFrags adds a bound amount to a counter's own value. A column set
@@ -2327,6 +2429,9 @@ var addFrags = [nUpdatable]runtime.Frag{
 	{}, // name_pattern cannot be added to
 	{}, // verify_all cannot be added to
 	{}, // integrity cannot be added to
+	{}, // retry_at cannot be added to
+	{}, // retry_kind cannot be added to
+	{A: "\"retries\" = \"retries\" + $", B: ""}, // retries = its own value plus an amount
 }
 
 // pkFrags addresses one row.
@@ -2373,9 +2478,12 @@ const (
 	iNamePattern   uint64 = 1 << 32
 	iVerifyAll     uint64 = 1 << 33
 	iIntegrity     uint64 = 1 << 34
+	iRetryAt       uint64 = 1 << 35
+	iRetryKind     uint64 = 1 << 36
+	iRetries       uint64 = 1 << 37
 )
 
-const nInsertable = 35
+const nInsertable = 38
 
 // insCols is the quoted column name for each insert bit.
 var insCols = [nInsertable]string{
@@ -2414,6 +2522,9 @@ var insCols = [nInsertable]string{
 	"\"name_pattern\"",
 	"\"verify_all\"",
 	"\"integrity\"",
+	"\"retry_at\"",
+	"\"retry_kind\"",
+	"\"retries\"",
 }
 
 // insParts and insPlaceholder come from the back end at build time; the
@@ -2422,7 +2533,7 @@ var insParts = runtime.InsertParts{Open: " (", Sep: ", ", Mid: ") VALUES (", Clo
 var insPlaceholder = runtime.Placeholder{}
 
 const insPrefix = "INSERT INTO \"database_backup_schedules\""
-const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\""
+const insReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\", \"retry_at\", \"retry_kind\", \"retries\""
 
 var insCache = runtime.NewMaskCache()
 
@@ -2441,7 +2552,7 @@ var updOpCache = runtime.NewMaskCache()
 // part of it. Without it m.Row() would hold what the row held BEFORE
 // the statement, so a caller reading back the counter it just
 // incremented would get the old number and never know.
-const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\""
+const updReturning = " RETURNING \"database_id\", \"enabled\", \"every\", \"at_hour\", \"at_minute\", \"weekday\", \"destination\", \"keep_last\", \"keep_days\", \"next_run_at\", \"misses\", \"updated_by\", \"updated_at\", \"test_every\", \"test_hour\", \"test_minute\", \"test_weekday\", \"test_next_at\", \"test_checks\", \"test_overdue_at\", \"diff_every\", \"diff_hour\", \"diff_minute\", \"diff_weekday\", \"diff_next_at\", \"incr_every\", \"incr_hour\", \"incr_minute\", \"incr_weekday\", \"incr_next_at\", \"target_id\", \"selection\", \"name_pattern\", \"verify_all\", \"integrity\", \"retry_at\", \"retry_kind\", \"retries\""
 
 // Masks reports how many distinct UPDATE shapes have compiled.
 func Masks() int { return updCache.Masks() }
@@ -3045,6 +3156,55 @@ func (m *Mut) SetIntegrity(v bool) {
 	m.expr &^= dIntegrity
 }
 
+func (m *Mut) SetRetryAt(v time.Time) {
+	m.row.RetryAt = runtime.Null[time.Time]{V: v, Valid: true}
+	m.dirty |= dRetryAt
+	m.expr &^= dRetryAt
+}
+
+// SetRetryAtNow assigns the database's clock, not this process's.
+func (m *Mut) SetRetryAtNow() {
+	m.expr |= dRetryAt
+	m.dirty &^= dRetryAt
+}
+
+// SetRetryAtNull writes SQL NULL. It is a separate method because a
+// zero value and an absent value are different facts.
+func (m *Mut) SetRetryAtNull() {
+	m.row.RetryAt = runtime.Null[time.Time]{}
+	m.dirty |= dRetryAt
+	m.expr &^= dRetryAt
+}
+
+func (m *Mut) SetRetryKind(v string) {
+	m.row.RetryKind = v
+	m.dirty |= dRetryKind
+	m.expr &^= dRetryKind
+}
+
+func (m *Mut) SetRetries(v int32) {
+	m.row.Retries = v
+	m.dirty |= dRetries
+	m.expr &^= dRetries
+}
+
+// IncRetries adds one to the column's own value, in the database.
+func (m *Mut) IncRetries() {
+	m.expr |= dRetries
+	m.dirty &^= dRetries
+}
+
+// AddRetries adds n to the column's OWN value, in the database, for
+// the same reason IncRetries does. It replaces any other assignment
+// to the column staged on m, as every setter does.
+//
+// Until the write, Row() holds n, not the column's value.
+func (m *Mut) AddRetries(n int32) {
+	m.row.Retries = n
+	m.dirty |= dRetries
+	m.expr |= dRetries
+}
+
 // Ins stages a new row, with a setter for every insertable column. A column
 // left unset is absent from the statement, so the database default applies;
 // a zero value that was set is written.
@@ -3146,6 +3306,12 @@ func (n *Ins) insertArgs(args []any) []any {
 			args = append(args, n.row.VerifyAll)
 		case 34:
 			args = append(args, n.row.Integrity)
+		case 35:
+			args = append(args, n.row.RetryAt.Arg())
+		case 36:
+			args = append(args, n.row.RetryKind)
+		case 37:
+			args = append(args, n.row.Retries)
 		}
 	}
 	return args
@@ -3525,6 +3691,38 @@ func (n *Ins) SetIntegrity(v bool) {
 	n.set |= iIntegrity
 }
 
+func (n *Ins) SetRetryAt(v time.Time) {
+	n.row.RetryAt = runtime.Null[time.Time]{V: v, Valid: true}
+	n.set |= iRetryAt
+}
+
+// SetRetryAtNull writes SQL NULL explicitly, which is not the same as
+// leaving the column unset and taking its default.
+func (n *Ins) SetRetryAtNull() {
+	n.row.RetryAt = runtime.Null[time.Time]{}
+	n.set |= iRetryAt
+}
+
+func (n *Ins) SetRetryKind(v string) {
+	n.row.RetryKind = v
+	n.set |= iRetryKind
+}
+
+func (n *Ins) SetRetries(v int32) {
+	n.row.Retries = v
+	n.set |= iRetries
+	n.add &^= iRetries
+}
+
+// AddRetriesOnConflict inserts v or, when an OnConflict target updates the
+// existing row, adds v to it in the same statement. Without a target, or
+// with DoNothing, it is SetRetries.
+func (n *Ins) AddRetriesOnConflict(v int32) {
+	n.row.Retries = v
+	n.set |= iRetries
+	n.add |= iRetries
+}
+
 // The conflict encoding: 0 none, 1 DO NOTHING on any unique index,
 // 2+2*i target i DO UPDATE, 3+2*i target i DO NOTHING.
 const conflictAny = 1
@@ -3560,7 +3758,7 @@ var conflictSpecs = []string{
 
 // assignable is the columns target i may overwrite, given the mask.
 func assignable(i uint8, mask uint64) []string {
-	set := make([]string, 0, 34)
+	set := make([]string, 0, 37)
 	for j, bit := range assignBits[i] {
 		if mask&(1<<bit) != 0 {
 			set = append(set, assignNames[i][j])
@@ -3573,11 +3771,11 @@ func assignable(i uint8, mask uint64) []string {
 // of each column it may overwrite. An empty row is a target whose key
 // covers every updatable column.
 var assignBits = [1][]uint8{
-	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34},
+	{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37},
 }
 
 var assignNames = [1][]string{
-	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity"},
+	{"enabled", "every", "at_hour", "at_minute", "weekday", "destination", "keep_last", "keep_days", "next_run_at", "misses", "updated_by", "updated_at", "test_every", "test_hour", "test_minute", "test_weekday", "test_next_at", "test_checks", "test_overdue_at", "diff_every", "diff_hour", "diff_minute", "diff_weekday", "diff_next_at", "incr_every", "incr_hour", "incr_minute", "incr_weekday", "incr_next_at", "target_id", "selection", "name_pattern", "verify_all", "integrity", "retry_at", "retry_kind", "retries"},
 }
 
 // OnConflictDatabaseID upserts on the unique index over (database_id).
@@ -3652,6 +3850,8 @@ func assignAdded(c string, add uint64) (string, bool) {
 		return "\"incr_minute\" = \"database_backup_schedules\".\"incr_minute\" + EXCLUDED.\"incr_minute\"", add&iIncrMinute != 0
 	case "incr_weekday":
 		return "\"incr_weekday\" = \"database_backup_schedules\".\"incr_weekday\" + EXCLUDED.\"incr_weekday\"", add&iIncrWeekday != 0
+	case "retries":
+		return "\"retries\" = \"database_backup_schedules\".\"retries\" + EXCLUDED.\"retries\"", add&iRetries != 0
 	}
 	return "", false
 }
@@ -3691,6 +3891,9 @@ var assignFor = map[string]string{
 	"name_pattern":    "\"name_pattern\" = EXCLUDED.\"name_pattern\"",
 	"verify_all":      "\"verify_all\" = EXCLUDED.\"verify_all\"",
 	"integrity":       "\"integrity\" = EXCLUDED.\"integrity\"",
+	"retry_at":        "\"retry_at\" = EXCLUDED.\"retry_at\"",
+	"retry_kind":      "\"retry_kind\" = EXCLUDED.\"retry_kind\"",
+	"retries":         "\"retries\" = EXCLUDED.\"retries\"",
 }
 
 func assignExcluded(c string) string { return assignFor[c] }
@@ -3778,7 +3981,7 @@ func Inserts() int { return insCache.Masks() }
 // the row back so database defaults land in r.
 func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 	if Hooks.BeforeCreate != nil {
-		n := Ins{row: *r, set: 0x7ffffffff}
+		n := Ins{row: *r, set: 0x3fffffffff}
 		if err := hooks.Apply(ctx, ex, Hooks.BeforeCreate, &n); err != nil {
 			return err
 		}
@@ -3791,7 +3994,7 @@ func Insert(ctx context.Context, ex runtime.Executor, r *Row) error {
 }
 
 func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
-	args := make([]any, 0, 35)
+	args := make([]any, 0, 38)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -3827,6 +4030,9 @@ func insertRow(ctx context.Context, ex runtime.Executor, r *Row) error {
 	args = append(args, r.NamePattern)
 	args = append(args, r.VerifyAll)
 	args = append(args, r.Integrity)
+	args = append(args, r.RetryAt.Arg())
+	args = append(args, r.RetryKind)
+	args = append(args, r.Retries)
 	rows, err := ex.Query(ctx, insertSQL, args)
 	if err != nil {
 		return err
@@ -3888,13 +4094,16 @@ var copyCols = []string{
 	"name_pattern",
 	"verify_all",
 	"integrity",
+	"retry_at",
+	"retry_kind",
+	"retries",
 }
 
 // rowSource walks a []Row for CopyFrom without copying any of it.
 type rowSource struct {
 	rows []Row
 	i    int
-	buf  [35]any
+	buf  [38]any
 }
 
 func (s *rowSource) Next() bool {
@@ -3941,6 +4150,9 @@ func (s *rowSource) Values() []any {
 	s.buf[32] = &r.NamePattern
 	s.buf[33] = &r.VerifyAll
 	s.buf[34] = &r.Integrity
+	s.buf[35] = r.RetryAt.Ptr()
+	s.buf[36] = &r.RetryKind
+	s.buf[37] = &r.Retries
 	return s.buf[:]
 }
 
@@ -3961,7 +4173,7 @@ func InsertAll(ctx context.Context, ex runtime.Executor, rows []Row) (int64, err
 func InsertOp(r Row) runtime.BatchOp {
 	const mask = 1<<nInsertable - 1 // every insertable column
 	st := stmtForInsertNoReturn(mask, 0, 0)
-	args := make([]any, 0, 35)
+	args := make([]any, 0, 38)
 	args = append(args, r.DatabaseID)
 	args = append(args, r.Enabled)
 	args = append(args, r.Every)
@@ -3997,6 +4209,9 @@ func InsertOp(r Row) runtime.BatchOp {
 	args = append(args, r.NamePattern)
 	args = append(args, r.VerifyAll)
 	args = append(args, r.Integrity)
+	args = append(args, r.RetryAt.Arg())
+	args = append(args, r.RetryKind)
+	args = append(args, r.Retries)
 	return runtime.BatchOp{SQL: st.SQL, Args: args}
 }
 
@@ -4304,6 +4519,12 @@ func (m Mut) updateArgs(args []any) []any {
 			args = append(args, m.row.VerifyAll)
 		case 33:
 			args = append(args, m.row.Integrity)
+		case 34:
+			args = append(args, m.row.RetryAt.Arg())
+		case 35:
+			args = append(args, m.row.RetryKind)
+		case 36:
+			args = append(args, m.row.Retries)
 		}
 	}
 	return args

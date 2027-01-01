@@ -40,7 +40,7 @@ export function BackupDestinations({ canEdit }: { canEdit: boolean }) {
   return (
     <>
       <SectionCard title="Backup destinations" icon={IconBucket} flush={list.length > 0}
-        description="Where database backups can go besides the database's own server: a bucket on Amazon S3, Cloudflare R2, MinIO or a Synology, or an SMB share on a NAS or Windows file server. Pick one in a database's backup settings or when backing up now. Files are encrypted before they leave the server, so the destination holds only ciphertext; a server sends its backup straight to a bucket it can reach, through links the control plane signs, and through the control plane otherwise. The key or password never reaches a database server."
+        description="Where database backups can go besides the database's own server: a bucket on Amazon S3, Cloudflare R2, MinIO or a Synology, or an SMB share on a NAS or Windows file server. Pick one in a database's backup settings or when backing up now. Files are encrypted before they leave the server, so the destination holds only ciphertext; a server sends its backup straight to a bucket it can reach, through links the control plane signs, and through the control plane otherwise, which passes it on as it arrives and keeps nothing on its own disk. The key or password never reaches a database server."
         action={canEdit && <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setEditing('new')}>Add destination</Button>}>
         {list.length === 0 ? (
           <Text size={FS.meta} c="dimmed">

@@ -86,6 +86,14 @@ describe('backup destinations in the backup forms', () => {
     expect(await screen.findAllByText('sent straight from the server')).toHaveLength(1)
   })
 
+  it('says when a scheduled backup lost on the way is tried again', async () => {
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString()
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ retryAt: soon }), backups: [backup('a', { state: 'failed', error: 'the share went away' })] }))
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText(/it will be tried again at/)).toBeTruthy()
+    expect(await screen.findByText(/^failed; again 5m from now$/)).toBeTruthy()
+  })
+
   it('sends a backup now to the destination picked, even with no control plane storage', async () => {
     live.databaseBackups.mockResolvedValue(view())
     live.backupCatalog.mockResolvedValue(catalog)

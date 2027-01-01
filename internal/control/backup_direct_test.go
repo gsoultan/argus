@@ -42,6 +42,8 @@ type shippingAgent struct {
 	up  atomic.Int64
 	// down counts the archive's bytes sent down it.
 	down atomic.Int64
+	// jobs are the ones the agent is still at.
+	jobs sync.WaitGroup
 }
 
 func newShippingAgent(t *testing.T, pub ed25519.PublicKey, host string, body []byte) *shippingAgent {
@@ -79,7 +81,9 @@ func (c *countUp) Write(p []byte) (int, error) {
 
 func (f *shippingAgent) open(ctx context.Context, _ string, hd tunnel.Header) (tunnel.Stream, tunnel.Answer, error) {
 	ctrl, ag := net.Pipe()
-	go f.run(context.WithoutCancel(ctx), &agent.Call{Header: hd, Stream: &countUp{Conn: ag, n: &f.up}, GrantKey: f.pub})
+	f.jobs.Go(func() {
+		f.run(context.WithoutCancel(ctx), &agent.Call{Header: hd, Stream: &countUp{Conn: ag, n: &f.up}, GrantKey: f.pub})
+	})
 	var ans tunnel.Answer
 	if err := tunnel.ReadJSON(ctrl, &ans); err != nil {
 		return nil, ans, err
@@ -110,13 +114,18 @@ func directSetup(t *testing.T, in TargetInput, body []byte) (*API, http.Handler,
 	}
 	ag := newShippingAgent(t, pub, db.agent(), body)
 	a.openAgent = ag.open
+	return a, h, db, admin, addTarget(t, h, in), ag
+}
+
+func addTarget(t *testing.T, h http.Handler, in TargetInput) BackupTarget {
+	t.Helper()
 	w := do(t, h, http.MethodPost, "/api/v1/backup-targets", "admin-token", formJSON(in))
 	if w.Code != http.StatusOK {
 		t.Fatalf("add the destination: %d %s", w.Code, w.Body)
 	}
 	var tg BackupTarget
 	_ = json.Unmarshal(w.Body.Bytes(), &tg)
-	return a, h, db, admin, tg, ag
+	return tg
 }
 
 // noSpool points the temp folder at an empty one, and says what was left or
@@ -185,7 +194,7 @@ func TestBackupFallsBackToTheControlPlane(t *testing.T) {
 	proxy := &httputil.ReverseProxy{Director: func(r *http.Request) { r.URL.Scheme, r.URL.Host = real.Scheme, real.Host }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.Method == http.MethodPut && q.Has("partNumber") {
+		if r.Method == http.MethodPut && q.Has("X-Amz-Signature") { // the server's; the control plane signs in a header
 			refused.Add(1)
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code><Resource>"+r.URL.String()+"</Resource></Error>")

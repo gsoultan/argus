@@ -78,6 +78,10 @@ const (
 	backupProgress  = 2 * time.Second
 	backupExt       = ".argusdump"
 	backupStreamTTL = 30 * time.Second
+	// uploadStall is how long the control plane may take to take a piece of
+	// the upload. It passes the file on as it arrives, so it takes nothing
+	// while the destination is away, and it waits ten minutes for that.
+	uploadStall = 12 * time.Minute
 )
 
 // Backup is the backup service.
@@ -196,9 +200,13 @@ type backupJob struct {
 }
 
 func (j *backupJob) send(typ byte, p []byte) error {
+	ttl := backupStreamTTL
+	if typ == tunnel.FrameBackupData {
+		ttl = uploadStall
+	}
 	j.wmu.Lock()
 	defer j.wmu.Unlock()
-	_ = j.stream.SetDeadline(time.Now().Add(backupStreamTTL))
+	_ = j.stream.SetDeadline(time.Now().Add(ttl))
 	err := tunnel.WriteFrame(j.stream, typ, p)
 	_ = j.stream.SetDeadline(time.Time{})
 	return err

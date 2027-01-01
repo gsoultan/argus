@@ -882,6 +882,7 @@ func _assertDatabaseBackupShape(m m0.DatabaseBackup) {
 		m.FileName,
 		m.NamePattern,
 		m.SentFrom,
+		m.Unfinished,
 		m.UploadedName,
 	}
 }
@@ -926,6 +927,9 @@ func _assertDatabaseBackupScheduleShape(m m0.DatabaseBackupSchedule) {
 		m.NamePattern,
 		m.VerifyAll,
 		m.Integrity,
+		m.RetryAt,
+		m.RetryKind,
+		m.Retries,
 	}
 }
 

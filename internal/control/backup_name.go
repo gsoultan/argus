@@ -213,19 +213,6 @@ func (a *API) backupFileKey(ctx context.Context, files backupFiles, db Database,
 	return key
 }
 
-// storeBackupFile places the uploaded file at path in files, under key, or
-// backupFileKey's when key is "".
-func (a *API) storeBackupFile(ctx context.Context, files backupFiles, db Database, row DatabaseBackup, path, key string) (string, error) {
-	if key == "" {
-		key = a.backupFileKey(ctx, files, db, row)
-	}
-	k, err := files.PutKey(ctx, path, key)
-	if err != nil {
-		return "", fmt.Errorf("storing the backup as %s failed: %w", key, err)
-	}
-	return k, nil
-}
-
 // describeNamePattern is a pattern in the audit log's words.
 func describeNamePattern(p string) string {
 	if p == "" {
