@@ -1,3 +1,4 @@
+import './backups.css'
 import { useEffect, useState } from 'react'
 import { SummaryTiles, type SummaryTile } from '~/components/DatabaseShell'
 import {
