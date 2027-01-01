@@ -267,6 +267,13 @@ func (s *Store) SetBackupUnfinished(ctx context.Context, id, what string) error 
 	return err
 }
 
+// SetBackupNote says something of a backup that still runs; its end writes
+// its own.
+func (s *Store) SetBackupNote(ctx context.Context, id, note string) error {
+	_, err := s.db(ctx).Exec(ctx, `UPDATE database_backups SET note = $2 WHERE id = $1::uuid AND state = 'running'`, id, note)
+	return err
+}
+
 type leftover struct{ id, target, what string }
 
 // leftovers are the backups that ended some time ago and left something at

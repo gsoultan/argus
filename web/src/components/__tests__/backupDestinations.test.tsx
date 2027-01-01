@@ -99,6 +99,19 @@ describe('a share the servers write to themselves', () => {
 })
 
 describe('backup destinations in the backup forms', () => {
+  it('says while it runs that a share is not written to by servers, and why one fell back', async () => {
+    const run = (over = {}) => backup('r', { state: 'running', stage: 'uploading', detail: '1 MB of 2 MB', targetId: 't-nas', ...over })
+    live.databaseBackups.mockResolvedValue(view({ running: run() }))
+    const first = renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText(/does not let servers write to it themselves/)).toBeTruthy()
+    first.unmount()
+    live.databaseBackups.mockResolvedValue(view({ targets: [{ ...nas, direct: true }, r2],
+      running: run({ note: 'Sent through the control plane, not straight from db-01: this server cannot write to nas.local' }) }))
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText(/this server cannot write to nas.local/)).toBeTruthy()
+    expect(screen.queryByText(/does not let servers write/)).toBeNull()
+  })
+
   it('names the destination a backup is kept in', async () => {
     live.databaseBackups.mockResolvedValue(view())
     renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)

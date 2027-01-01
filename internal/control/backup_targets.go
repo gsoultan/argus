@@ -684,6 +684,8 @@ type TargetChoice struct {
 	Where    string `json:"where"`
 	// Problem is the last check's error, when it failed.
 	Problem string `json:"problem,omitempty"`
+	// Direct is a share servers write to themselves.
+	Direct bool `json:"direct,omitempty"`
 }
 
 // targetChoices are the organization's destinations for the backup forms.
@@ -695,7 +697,7 @@ func (a *API) targetChoices(ctx context.Context) ([]TargetChoice, error) {
 	out := make([]TargetChoice, 0, len(ts))
 	for _, t := range ts {
 		out = append(out, TargetChoice{ID: t.ID, Name: t.Name, Kind: t.Kind, Provider: t.Provider,
-			Where: t.Where(), Problem: t.CheckError})
+			Where: t.Where(), Problem: t.CheckError, Direct: t.Direct})
 	}
 	return out, nil
 }
