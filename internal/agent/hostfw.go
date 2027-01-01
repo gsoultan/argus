@@ -1012,6 +1012,10 @@ func parseWinFirewall(b []byte) (tunnel.HostFirewall, error) {
 			rule.Sources = append(rule.Sources, winAddr(a))
 		}
 		rule.Argus = r.Group == winGroup
+		if rule.Argus {
+			// A database page's rule is named "argus <port>" (winportfw.go).
+			rule.ArgusPort = tunnel.ArgusCommentPort(r.Name)
+		}
 		fw.Rules = append(fw.Rules, rule)
 	}
 	fw.Hidden = doc.Off

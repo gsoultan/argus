@@ -48,6 +48,8 @@ func TestMSSQLConfIPaddress(t *testing.T) {
 
 func TestMSSQLNetworkRefusals(t *testing.T) {
 	ok := MSSQLNetwork{FirewallActive: true, Port: 1433}
+	win := MSSQLNetwork{FirewallActive: true, Port: 1433, Bind: "*", FirewallOnly: msWindowsAddresses}
+	winLocal := MSSQLNetwork{FirewallActive: true, Port: 1433, Bind: "127.0.0.1", FirewallOnly: msWindowsAddresses}
 	for _, c := range []struct {
 		n      MSSQLNetwork
 		op     tunnel.PGAdminOp
@@ -62,6 +64,13 @@ func TestMSSQLNetworkRefusals(t *testing.T) {
 		{ok, tunnel.PGAdminOp{Kind: tunnel.AdminNetworkSet, Reach: tunnel.ReachAny, Confirm: "db-01"}, "127.0.0.1", "approves it"},
 		{MSSQLNetwork{Unchangeable: "SQL Server on Windows keeps"}, tunnel.PGAdminOp{Reach: tunnel.ReachLocal}, "127.0.0.1", "on Windows"},
 		{ok, tunnel.PGAdminOp{Reach: tunnel.ReachLocal}, "127.0.0.1", ""},
+		// On Windows the addresses stay as they are: the firewall alone may
+		// change, so a choice that needs other addresses is refused, and one
+		// the addresses already fit goes ahead. It used to refuse everything.
+		{win, tunnel.PGAdminOp{Reach: tunnel.ReachSelected, Sources: []string{"10.0.0.61"}}, "127.0.0.1", ""},
+		{win, tunnel.PGAdminOp{Reach: tunnel.ReachLocal}, "127.0.0.1", "needs it to listen on 127.0.0.1; SQL Server on Windows"},
+		{winLocal, tunnel.PGAdminOp{Reach: tunnel.ReachSelected, Sources: []string{"10.0.0.61"}}, "127.0.0.1", "listen on every address"},
+		{winLocal, tunnel.PGAdminOp{Reach: tunnel.ReachLocal}, "127.0.0.1", ""},
 	} {
 		if got := msNetworkRefusal(c.n, c.op, "db-01", c.dbHost, ""); c.want == "" && got != "" || !strings.Contains(got, c.want) {
 			t.Errorf("%s from %s: %q, want %q", c.op.Reach, c.dbHost, got, c.want)
@@ -147,5 +156,18 @@ func TestMSSQLNetworkOnARealServer(t *testing.T) {
 	}
 	if !mysqlRecorded(t, m.dir, "UNSET network.ipaddress") || !mysqlRecorded(t, m.dir, "SET network.ipaddress = 127.0.0.1") {
 		t.Fatal("the changes are not in the recording")
+	}
+}
+
+// On Windows an approval is given for the firewall alone: the text must not
+// promise a change to network.ipaddress that Argus will not make.
+func TestMSSQLNetworkTextFirewallOnly(t *testing.T) {
+	op := tunnel.PGAdminOp{Reach: tunnel.ReachSelected, Sources: []string{"10.0.0.61"}, Restart: true}
+	got := msNetworkText(MSSQLNetwork{FirewallOnly: msWindowsAddresses}, op)
+	if got != tunnel.FirewallText(op.Reach, op.Sources) {
+		t.Errorf("Windows: %q", got)
+	}
+	if got := msNetworkText(MSSQLNetwork{}, op); !strings.Contains(got, "network.ipaddress") {
+		t.Errorf("Linux: %q", got)
 	}
 }

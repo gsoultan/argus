@@ -1,5 +1,6 @@
 import {
   firewallLines, listenFor, parseSource, privateNetworks, type PlanStep, type Reach, type ReachView,
+  firewallLabel,
 } from '~/lib/redisManage'
 
 /*
@@ -110,7 +111,7 @@ export function pgReachPlan(n: PGNetworkData, reach: Reach, sources: string[], r
   if (!fw || !n.firewallActive) {
     if (reach === 'selected') {
       block('no firewall is on, so Postgres cannot be limited to selected machines')
-      steps.push({ state: 'blocked', title: 'No firewall is on', detail: `Argus changes ufw or firewalld and never turns one on, since that can cut off SSH. Choose the private network, or turn a firewall on on ${host} first.` })
+      steps.push({ state: 'blocked', title: 'No firewall is on', detail: `Argus changes ufw, firewalld or Windows Firewall and never turns one on, since that can cut off SSH or Remote Desktop. Choose the private network, or turn a firewall on on ${host} first.` })
     } else {
       steps.push({ state: 'skip', title: 'No firewall is on', detail: reach === 'local' ? undefined : 'Nothing on this server limits who reaches the port; pg_hba.conf and the password do.' })
     }
@@ -118,10 +119,10 @@ export function pgReachPlan(n: PGNetworkData, reach: Reach, sources: string[], r
     block('a firewall rule Argus did not add already lets everyone in')
     steps.push({ state: 'blocked', title: 'A rule already lets everyone in', detail: `Remove it on the server first: ${(n.firewallOthers ?? []).join('; ')}` })
   } else if (fwLines.length) {
-    steps.push({ state: 'change', title: `Firewall on ${host} (${fw})`, lines: fwLines,
+    steps.push({ state: 'change', title: `Firewall on ${host} (${firewallLabel(fw)})`, lines: fwLines,
       detail: reach === 'local' ? 'Only the rules Argus added are removed.' : reach === 'any' ? 'Lets everyone reach the port.' : 'Lets these in and refuses the port to everyone else.' })
   } else {
-    steps.push({ state: 'ok', title: `Firewall on ${host} (${fw}): nothing to change` })
+    steps.push({ state: 'ok', title: `Firewall on ${host} (${firewallLabel(fw)}): nothing to change` })
   }
 
   if (listenChanges || n.pendingRestart) {

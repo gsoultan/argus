@@ -26,10 +26,11 @@ change to "who can connect" (tunnel/firewall.go).
 
 The daemon cannot change a firewall from its sandbox, so it runs
 `argus-agent firewall` as root through systemd-run, the request on stdin and
-the answer on stdout, like the software questions. Only ufw and firewalld
-are changed, and only the rules Argus added: ufw rules carry the comment
-"argus <port>", firewalld rules (which take no comment) are listed in a
-file in the agent's state directory. A firewall that is off stays off.
+the answer on stdout, like the software questions. Only ufw, firewalld and
+Windows Firewall are changed, and only the rules Argus added: ufw rules
+carry the comment "argus <port>", firewalld rules (which take no comment)
+are listed in a file in the agent's state directory, and Windows rules are
+named "argus <port>" (winportfw.go). A firewall that is off stays off.
 */
 
 const firewallTimeout = 45 * time.Second
@@ -372,8 +373,9 @@ func RunFirewall(in io.Reader, out io.Writer) int {
 // firewaller asks the server's firewall; the default runs the helper.
 type firewaller func(ctx context.Context, req tunnel.FirewallRequest) tunnel.FirewallResult
 
-// hostFirewall runs `argus-agent firewall` as root in a unit of its own.
-func hostFirewall(executable, stateDir string) firewaller {
+// helperFirewall runs `argus-agent firewall` as root in a unit of its own.
+// On Windows hostFirewall asks Windows Firewall itself (winportfw.go).
+func helperFirewall(executable, stateDir string) firewaller {
 	return func(ctx context.Context, req tunnel.FirewallRequest) tunnel.FirewallResult {
 		switch {
 		case os.Geteuid() != 0:
