@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 )
 
 /*
@@ -46,6 +47,32 @@ after which the control plane sends the rest as 'd' frames, then 'e', as it
 sends the whole file to an agent whose Answer does not say Direct. Whichever
 way it came, the job checks the file's SHA-256 before it opens it.
 
+A share (SMB) has no links to sign: whoever writes to it signs in to it. An
+agent that can (BackupUpload.Shares) opens the connection itself, when the
+destination lets servers do so, and has the control plane answer the share's
+challenge, so the account's password stays there (internal/smbshare,
+signin.go):
+
+	'u' begin {bytes, sha256, kind, shares}  ──▶
+	                                  ◀──  'u' begin {ok, share: {host, port, share, path}}
+	(opens a connection to the share)
+	'u' signin {n}                    ──▶
+	                                  ◀──  'u' signin {ok, n, token}: NTLM's first message
+	'u' signin {n, token: challenge}  ──▶
+	                                  ◀──  'u' signin {ok, n, token, key, mic}
+	(writes path.partial, renames it; signs in again after a dropped connection)
+	'u' done                          ──▶  looks at the file's size, when it can
+	                                  ◀──  'u' done {ok, key}
+
+A 'get' for a file on a share carries share in place of url, and the same
+sign-in goes on while the agent reads it.
+
+The tunnel itself can drop during the dump or while the file is on its way.
+The agent goes on with the dump, and keeps what it wrote until it hears what became of it (BackupRequest kept or dropped,
+GrantBackup.Ack), and a BackupJobSend for the same backup sends it again. The
+answer to its begin then says what is already there: key, all of it; offset,
+with a refusal, how much of it came up the tunnel before.
+
 GrantBackup.Direct says the control plane will answer 'u' frames. An agent
 that predates them ignores it and streams the file up; a control plane that
 predates them never sets it.
@@ -62,7 +89,27 @@ const (
 	UploadAbort = "abort"
 	// DownloadGet offers a link to the file a job reads.
 	DownloadGet = "get"
+	// ShareSignIn has the control plane sign in to a share.
+	ShareSignIn = "signin"
 )
+
+// ShareFile is a file on an SMB share.
+type ShareFile struct {
+	Host  string `json:"host"`
+	Port  int    `json:"port"`
+	Share string `json:"share"`
+	Path  string `json:"path"`
+}
+
+// Valid says whether f names a file on a share and nothing else.
+func (f *ShareFile) Valid() error {
+	if f == nil || f.Host == "" || f.Share == "" || f.Path == "" || f.Port < 1 || f.Port > 65535 ||
+		strings.ContainsAny(f.Host, `/\ `) || strings.ContainsAny(f.Share, `/\`) ||
+		strings.Contains(f.Path, "..") || strings.Contains(f.Path, `\`) {
+		return errors.New("the control plane did not name a file on a share")
+	}
+	return nil
+}
 
 // Part sizes for a direct upload. S3 takes at most 10,000 parts, each at
 // least 5 MiB but the last; a part is read from the file twice (its MD5,
@@ -109,6 +156,18 @@ type BackupUpload struct {
 	// key the file was stored under.
 	Parts []UploadedPart `json:"parts,omitempty"`
 	Key   string         `json:"key,omitempty"`
+	// Shares, in the agent's begin: it can write to a share. Share is the
+	// file's place on one, in a begin's answer and in a get.
+	Shares bool       `json:"shares,omitempty"`
+	Share  *ShareFile `json:"share,omitempty"`
+	// Offset, in a begin's refusal: how much of the file the control plane
+	// has; the 'd' frames go on from there.
+	Offset int64 `json:"offset,omitempty"`
+	// signin: what goes to and comes from the share, the session's key, and
+	// the signature over the ways to sign in. Never logged.
+	Token      []byte `json:"token,omitempty"`
+	SessionKey []byte `json:"sessionKey,omitempty"`
+	MIC        []byte `json:"mic,omitempty"`
 }
 
 // UploadedPart is a part the bucket took.

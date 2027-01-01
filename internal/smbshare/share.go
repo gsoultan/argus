@@ -39,6 +39,9 @@ type Config struct {
 // already encrypted (.argusdump), so the share never sees the data either.
 type Share struct {
 	cfg Config
+	// signIn signs in for an account whose password is not here
+	// (signin.go); nil signs in with cfg's.
+	signIn func(ctx context.Context) SignIn
 }
 
 // smbTimeout bounds signing in. A transfer is bounded by its context.
@@ -91,6 +94,36 @@ func (s *Share) Name() string {
 // itself.
 func smbError(what string, err error) error {
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// Place is where the share is.
+func (s *Share) Place() (host string, port int, share string) {
+	return s.cfg.Host, s.cfg.Port, s.cfg.Share
+}
+
+// Account is who signs in to it.
+func (s *Share) Account() string { return s.cfg.User }
+
+// Path is key's place in the share, from its top.
+func (s *Share) Path(key string) (string, error) { return s.path(key) }
+
+// Size is how large the file under key is.
+func (s *Share) Size(ctx context.Context, key string) (int64, error) {
+	p, err := s.path(key)
+	if err != nil {
+		return 0, err
+	}
+	l := &link{s: s, ctx: ctx}
+	defer l.close()
+	var n int64
+	err = l.do(func(sh *smb2.Share, _ *smb2.File) error {
+		st, err := sh.Stat(p)
+		if err == nil {
+			n = st.Size()
+		}
+		return err
+	})
+	return n, err
 }
 
 // path is key's place in the share. Keys use forward slashes, as on a

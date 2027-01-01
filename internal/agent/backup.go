@@ -107,7 +107,7 @@ func Backup(cfg BackupConfig) TunnelService {
 	}
 	cfg.leases = newClusterLeases(filepath.Join(cfg.Dir, "cluster"), cfg.Admin, cfg.Units, log)
 	cfg.leases.resume()
-	busy := &serverJobs{}
+	busy, kept := &serverJobs{}, &unsentDumps{}
 	return func(ctx context.Context, call *Call) {
 		if call.GrantKeyErr != nil {
 			call.Refuse(call.GrantKeyErr.Error())
@@ -134,30 +134,30 @@ func Backup(cfg BackupConfig) TunnelService {
 		// and a test restore, which copies a whole database, runs alone on
 		// the server.
 		switch b.Job {
-		case tunnel.BackupJobDump, tunnel.BackupJobRestore, tunnel.BackupJobIntegrity:
+		case tunnel.BackupJobDump, tunnel.BackupJobSend, tunnel.BackupJobRestore, tunnel.BackupJobIntegrity:
 			if !busy.take(b.DatabaseID) {
-				call.Refuse("another backup, restore or test restore is still running on this server")
+				call.Refuse("another backup, restore or test restore is " + tunnel.BackupBusy)
 				return
 			}
 			defer busy.give(b.DatabaseID)
 		case tunnel.BackupJobReplicaClone:
 			if !busy.takeAlone(b.DatabaseID) {
-				call.Refuse("a backup, restore or test restore is still running on this server")
+				call.Refuse("a backup, restore or test restore is " + tunnel.BackupBusy)
 				return
 			}
 			defer busy.give(b.DatabaseID)
 		case tunnel.BackupJobTest:
 			if !busy.takeAlone(b.DatabaseID) {
-				call.Refuse("another backup, restore or test restore is still running on this server; a test restore runs alone")
+				call.Refuse("another backup, restore or test restore is " + tunnel.BackupBusy + "; a test restore runs alone")
 				return
 			}
 			defer busy.give(b.DatabaseID)
 		}
-		if err := call.AcceptWith(tunnel.Answer{Session: b.BackupID, Direct: true}); err != nil {
+		if err := call.AcceptWith(tunnel.Answer{Session: b.BackupID, Direct: true, Shares: true}); err != nil {
 			return
 		}
 		j := &backupJob{cfg: cfg, log: log, g: g, b: b, stream: call.Stream, started: time.Now(), goOn: make(chan struct{}, 1),
-			upl: make(chan tunnel.BackupUpload, 1)}
+			upl: make(chan tunnel.BackupUpload, 1), verdict: make(chan string, 1), gone: make(chan struct{}), unsent: kept}
 		res := j.run(ctx)
 		if !res.OK {
 			log.Warn("tunnel: backup job failed", "job", b.Job, "database", b.Name, "backup", b.BackupID,
@@ -166,7 +166,8 @@ func Backup(cfg BackupConfig) TunnelService {
 			log.Info("tunnel: backup job done", "job", b.Job, "database", b.Name, "backup", b.BackupID,
 				"bytes", res.Bytes, "for", g.Email)
 		}
-		_ = j.send(tunnel.FrameBackupResult, tunnel.EncodeBackupMessage(res))
+		err = j.send(tunnel.FrameBackupResult, tunnel.EncodeBackupMessage(res))
+		j.settle(res, err == nil)
 		_ = call.Stream.Close()
 	}
 }
@@ -184,6 +185,13 @@ type backupJob struct {
 	// upl hands the control plane's answers about a direct upload to it
 	// (backup_direct.go).
 	upl chan tunnel.BackupUpload
+	// written is the dump this job shipped, and verdict what the control
+	// plane says became of it; gone is closed when the stream ends
+	// (backup_resend.go).
+	written *unsentDump
+	verdict chan string
+	gone    chan struct{}
+	unsent  *unsentDumps
 	// the latest progress, sent on a timer
 	pmu   sync.Mutex
 	stage string
@@ -258,6 +266,9 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	go func() {
 		ends := 0
 		defer close(data)
+		if j.gone != nil {
+			defer close(j.gone)
+		}
 		// A download in hand hands its bytes to data too: it is over
 		// before data closes.
 		var fetching sync.WaitGroup
@@ -266,15 +277,23 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 		for {
 			typ, p, err := fr.Next()
 			if err != nil {
-				cancel()
+				// A dump goes on without the control plane, which asks for
+				// it when the tunnel is back; only its copy needs one.
+				if !j.outlives() {
+					cancel()
+				}
 				return
 			}
 			switch typ {
 			case tunnel.FrameBackupRequest:
 				var req tunnel.BackupRequest
 				if json.Unmarshal(p, &req) == nil && req.Op == "cancel" {
+					j.judge("dropped")
 					cancel()
 					return
+				}
+				if req.Op == "kept" || req.Op == "dropped" {
+					j.judge(req.Op)
 				}
 				if req.Op == "go" && j.goOn != nil {
 					select {
@@ -335,6 +354,9 @@ func (j *backupJob) run(ctx context.Context) tunnel.BackupResult {
 	}()
 	if j.b.Job == tunnel.BackupJobHash {
 		return j.hashFetched(ctx, data)
+	}
+	if j.b.Job == tunnel.BackupJobSend {
+		return j.resend(ctx)
 	}
 	switch j.b.Engine {
 	case tunnel.EngineMSSQL:
@@ -689,19 +711,38 @@ func (j *backupJob) writeArchive(ctx context.Context, spec archiveSpec) tunnel.B
 
 // ship uploads a written backup when its destination asks for it.
 func (j *backupJob) ship(ctx context.Context, res tunnel.BackupResult) tunnel.BackupResult {
+	if j.written == nil {
+		j.written = j.unsentOf(res)
+	}
 	if j.b.Destination == tunnel.BackupDestServer {
 		return res
 	}
-	// Straight to the bucket when this server can reach it: the control
-	// plane signs each part's link and keeps the bucket's key.
-	if j.b.Direct && j.uploadDirect(ctx, res) {
-		return j.shipped(res)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if j.gone != nil {
+		go func() {
+			select {
+			case <-j.gone:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	// Straight to where it is kept when this server can reach it: the
+	// control plane signs each part's link, or signs in, and keeps the key.
+	var from int64
+	if j.b.Direct {
+		sent, had := j.uploadDirect(ctx, res)
+		if sent {
+			return j.shipped(res)
+		}
+		from = had
 	}
 	if ctx.Err() != nil {
 		return j.fail("uploading", errors.New("cancelled"))
 	}
 	j.progress("uploading", "", 0)
-	if err := j.upload(ctx, res.LocalPath, res.Bytes); err != nil {
+	if err := j.upload(ctx, res.LocalPath, from, res.Bytes); err != nil {
 		return j.fail("uploading", err)
 	}
 	return j.shipped(res)
@@ -710,7 +751,9 @@ func (j *backupJob) ship(ctx context.Context, res tunnel.BackupResult) tunnel.Ba
 // shipped is a dump whose copy off the server is where it goes.
 func (j *backupJob) shipped(res tunnel.BackupResult) tunnel.BackupResult {
 	if j.b.Destination == tunnel.BackupDestControl {
-		_ = os.Remove(res.LocalPath)
+		if !j.b.Ack {
+			_ = os.Remove(res.LocalPath)
+		}
 		res.LocalPath = ""
 	}
 	return res
@@ -774,14 +817,18 @@ func (j *backupJob) readTOC(ctx context.Context, path string, key []byte, verbos
 }
 
 // upload streams the file up the tunnel in BackupDataChunk pieces.
-func (j *backupJob) upload(ctx context.Context, path string, size int64) error {
+// The first from bytes are there already.
+func (j *backupJob) upload(ctx context.Context, path string, from, size int64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if _, err := f.Seek(from, io.SeekStart); err != nil {
+		return err
+	}
 	buf := make([]byte, tunnel.BackupDataChunk)
-	var sent int64
+	sent := from
 	for {
 		if ctx.Err() != nil {
 			return errors.New("cancelled")

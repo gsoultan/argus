@@ -382,7 +382,10 @@ type DatabaseBackup struct {
 	keep        []int
 	localPath   string
 	storageKey  string
-	wrappedKey  string
+	// told tells the agent what became of the backup it wrote, while its
+	// job runs.
+	told       func(kept bool)
+	wrappedKey string
 }
 
 // StorageKey and LocalPath are where the file is.

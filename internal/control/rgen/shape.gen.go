@@ -307,6 +307,7 @@ func _assertBackupTargetShape(m m0.BackupTarget) {
 		m.CreatedAt,
 		m.UpdatedBy,
 		m.UpdatedAt,
+		m.Direct,
 	}
 }
 

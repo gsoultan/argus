@@ -455,7 +455,7 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   `/api/v1/backup-targets`, `backupFilesFor`), console
   `BackupDestinations.tsx` (Settings › Backup destinations) and the "Kept in"
   `TargetPicker` in `DatabaseBackups.tsx`.
-- Direct upload (2026-12, s3 only): `GrantBackup.Direct` offers it; the
+- Direct upload (2026-12; s3, and smb with `direct`, below): `GrantBackup.Direct` offers it; the
   agent asks with 'u' frames (`tunnel/backup_direct.go`), the control plane
   starts a multipart upload and signs one PUT per part bound to its number
   and MD5 (`control/backup_direct.go`, `storage/direct.go`), the agent sends
@@ -466,8 +466,24 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   server/control. An agent too old for it just streams; the note says to
   update it. Signed links never go in an error (`withoutLink`, `s3Code`).
   The control plane checks the object's size, not its hash: the hash is
-  checked by a verify or a restore. Shares and the recordings store always
-  go through the control plane.
+  checked by a verify or a restore. Shares without `direct` and the
+  recordings store always go through the control plane.
+- Shares written by the server itself (2027-01, migration 151,
+  `backup_targets.direct`, off by default, admins turn it on): the agent's
+  `smbshare.NewSignedIn` opens the connection and relays NTLM ('u' signin);
+  the control plane answers the challenge (`control/backup_share.go`,
+  `smbshare/signin.go`) and returns the session key, never the password. The
+  agent then has the account's rights on the share for that session, hence
+  the switch, `maxShareSignIns` and the `db.backup_share_signin` audit event.
+  Reads (restore, verify) go the same way. The agent writes `.partial` and
+  renames; the control plane checks the size when it can reach the share.
+- A dropped tunnel (2027-01, `GrantBackup.Ack`, `Answer.Shares`): the agent
+  goes on with a dump, keeps the file and result (`agent/backup_resend.go`,
+  30 min, in memory) until it hears kept/dropped; the control plane waits
+  `resendPatience` (10 min, restarted while the agent says it is busy) and
+  opens a `send` job (`control/backup_resend.go`), which goes on from
+  `Offset`, or from nothing when it all arrived. A restarted control plane
+  or agent does not resume: the schedule's retry takes a new backup.
 - Streaming (2026-12, migration 150, `control/backup_stream.go`,
   `storage/upload.go`): 'd' frames are written straight to a
   `storage.Upload`, never to TMPDIR. `Direct` is offered for every

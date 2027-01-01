@@ -220,13 +220,13 @@ func (a *API) stillWorking(ctx context.Context, id, stage, detail string, bytes 
 // destination takes one from the server itself.
 func (c *streamedCopy) relayNote(direct *directUpload) string {
 	switch {
-	case direct == nil || direct.up == nil:
+	case direct == nil || direct.up == nil && direct.share == nil:
 		return ""
 	case direct.why != "":
 		return "Sent through the control plane, not straight from " + c.db.Hostname + ": " + direct.why
 	}
 	return "Sent through the control plane: the agent on " + c.db.Hostname +
-		" is too old to send backups straight to a bucket; update it"
+		" is too old to send backups straight to where they are kept; update it"
 }
 
 // kindNote says so when the file's name carries a kind the backup turned

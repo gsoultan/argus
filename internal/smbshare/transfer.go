@@ -18,6 +18,9 @@ type Options struct {
 	// Patience is how long it may be away before the transfer fails; 0
 	// fails on the first dropped connection.
 	Patience time.Duration
+	// Reach is how long to look for a share that has not answered yet, when
+	// it is shorter: a server with no way there should find out soon.
+	Reach time.Duration
 	// OnWait hears each time the transfer waits to connect again.
 	OnWait func(why error)
 	// Replace lets Commit take the place of a file already under the key.
@@ -56,7 +59,7 @@ func (s *Share) Start(ctx context.Context, key string, opt Options) (*Upload, er
 		return nil, err
 	}
 	u := &Upload{key: key, dst: dst, tmp: dst + PartialSuffix, opt: opt}
-	u.l = &link{s: s, ctx: ctx, patience: opt.Patience, onWait: opt.OnWait, open: u.open}
+	u.l = &link{s: s, ctx: ctx, patience: opt.Patience, reach: opt.Reach, onWait: opt.OnWait, open: u.open}
 	err = u.l.do(func(sh *smb2.Share, _ *smb2.File) error {
 		if opt.Size <= 0 {
 			return nil
@@ -208,13 +211,17 @@ func gone(sh *smb2.Share, name string) bool {
 // Abort removes what was written: the unfinished file, or the whole one
 // when it was committed. An error is that it may still be there.
 func (u *Upload) Abort() error {
-	u.l.drop()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(u.l.ctx), smbTimeout)
-	defer cancel()
 	p := u.tmp
 	if u.stored {
 		p = u.dst
 	}
+	err := u.l.remove(p)
+	u.l.drop()
+	if err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(u.l.ctx), smbTimeout)
+	defer cancel()
 	return u.l.s.remove(ctx, p, abortPatience)
 }
 

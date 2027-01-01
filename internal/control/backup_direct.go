@@ -32,6 +32,11 @@ are put together, and the hash and size the agent reports are the ones it
 reported for the file it wrote and read back; a verify later hashes the copy
 in the bucket itself (RunBackupVerify), as it does for any destination copy.
 
+A share takes one the same way when its destination lets servers write to
+it themselves (BackupTarget.Direct): the server opens the connection, and
+this side answers the share's challenge with the account's password, which
+stays here (backup_share.go).
+
 When the server cannot reach the bucket, or the bucket refuses a part, the
 agent says why and streams the file up as before: the backup still lands,
 and its note says it went through the control plane and why.
@@ -60,13 +65,18 @@ const (
 type directUpload struct {
 	a   *API
 	ctx context.Context
-	// up is nil for a destination that takes no direct upload.
+	// up is the destination's when it is a bucket, share when it is a share
+	// servers write to themselves. Neither is one that takes no direct
+	// upload.
 	up    storage.Direct
-	files backupFiles
-	db    Database
-	row   DatabaseBackup
-	st    tunnel.Stream
-	wmu   *sync.Mutex
+	share *shareSignIns
+	// copied is the copy that comes through here, when one does.
+	copied *streamedCopy
+	files  backupFiles
+	db     Database
+	row    DatabaseBackup
+	st     tunnel.Stream
+	wmu    *sync.Mutex
 
 	begun tunnel.BackupUpload
 	// size is the file's, once the agent has said it.
@@ -96,7 +106,10 @@ func (d *directUpload) reply(m tunnel.BackupUpload) error {
 	defer d.wmu.Unlock()
 	_ = d.st.SetDeadline(time.Now().Add(30 * time.Second))
 	defer d.st.SetDeadline(time.Time{})
-	return tunnel.WriteFrame(d.st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(m))
+	if err := tunnel.WriteFrame(d.st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(m)); err != nil {
+		return agentLost{err}
+	}
+	return nil
 }
 
 // refuse answers m with why, and drops whatever upload was begun.
@@ -151,8 +164,19 @@ func (d *directUpload) handle(p []byte) error {
 	case tunnel.UploadPart:
 		return d.partLink(m)
 	case tunnel.UploadDone:
+		if d.share != nil {
+			return d.completeShare(m)
+		}
 		return d.complete(m)
+	case tunnel.ShareSignIn:
+		if d.share == nil || d.uploadID == "" || d.stored {
+			return d.reply(tunnel.BackupUpload{Op: m.Op, N: m.N, Error: "nothing is being written to a share"})
+		}
+		return d.reply(d.share.answer(m))
 	case tunnel.UploadAbort:
+		if d.copied != nil && d.copied.up != nil {
+			return nil // it goes on through here
+		}
 		d.why = cmp.Or(m.Error, "the server gave up on it")
 		d.abandon()
 		return nil
@@ -161,16 +185,27 @@ func (d *directUpload) handle(p []byte) error {
 }
 
 func (d *directUpload) beginUpload(m tunnel.BackupUpload) error {
+	if d.stored && m.Bytes == d.begun.Bytes && m.SHA256 == d.begun.SHA256 {
+		// It was all there when the agent's connection dropped.
+		return d.reply(tunnel.BackupUpload{Op: m.Op, OK: true, Key: d.key})
+	}
 	if d.uploadID != "" {
 		return d.refuse(m, errors.New("an upload was already begun"))
 	}
 	if m.Bytes <= 0 || len(m.SHA256) != 64 {
 		return d.refuse(m, errors.New("an upload needs the file's size and hash"))
 	}
+	if c := d.copied; c != nil && c.up != nil {
+		c.ended = false
+		return d.reply(tunnel.BackupUpload{Op: m.Op, Offset: c.n, Error: "the rest goes through the control plane, as the start did"})
+	}
 	// The file's name can say its kind, which the agent knows now.
 	d.row.Kind, d.size = cmp.Or(m.Kind, d.row.Kind), m.Bytes
 	if d.key == "" {
 		d.key = d.a.backupFileKey(d.ctx, d.files, d.db, d.row)
+	}
+	if d.share != nil {
+		return d.beginShare(m)
 	}
 	if d.up == nil {
 		return d.reply(tunnel.BackupUpload{Op: m.Op, Error: "the destination is not a bucket; the control plane passes the file on"})
@@ -254,30 +289,47 @@ func (d *directUpload) matches(res tunnel.BackupResult) bool {
 
 // directStream is a job's stream to an agent that can fetch a backup
 // straight from its bucket (tunnel.Answer.Direct).
-type directStream struct{ tunnel.Stream }
+type directStream struct {
+	tunnel.Stream
+	// shares is the same for a share it signs in to through us.
+	shares bool
+	host   string
+}
 
 // directFetchTTL is how long a download's link is good for: a connection
 // that drops hours into a large file is resumed with the same link.
 const directFetchTTL = 12 * time.Hour
 
-// offerDirect offers the agent on st a link to b's file, when it can take
-// one and the file is in a bucket. all is that it has the whole file; else
+// offerDirect offers the agent on st a link to b's file, or its place on a
+// share, when it can take one and the file is where servers may fetch it. all is that it has the whole file; else
 // it has the first sent bytes, and the rest is the caller's to send. An
 // error is the job's end.
 func (a *API) offerDirect(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex, files backupFiles, b DatabaseBackup,
 	onSent func(int64)) (sent int64, all bool, err error) {
-	d, ok := canSendDirect(files)
-	if _, can := st.(directStream); !can || !ok {
+	ds, can := st.(directStream)
+	if !can {
 		return 0, false, nil
 	}
-	u, err := d.FileLink(ctx, b.storageKey, directFetchTTL)
-	if err != nil {
-		a.log.Warn("backup: could not sign a link to the file", "backup", b.ID, "error", err)
+	get := tunnel.BackupUpload{Op: tunnel.DownloadGet, Bytes: b.Bytes}
+	d, ok := canSendDirect(files)
+	sh := a.shareSignIns(ctx, files, ds.host, "system", b.ID)
+	switch {
+	case ok:
+		u, err := d.FileLink(ctx, b.storageKey, directFetchTTL)
+		if err != nil {
+			a.log.Warn("backup: could not sign a link to the file", "backup", b.ID, "error", err)
+			return 0, false, nil
+		}
+		get.URL = u.String()
+	case sh != nil && ds.shares:
+		if get.Share, err = sh.file(b.storageKey); err != nil {
+			return 0, false, nil
+		}
+	default:
 		return 0, false, nil
 	}
 	wmu.Lock()
-	err = tunnel.WriteFrame(st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(
-		tunnel.BackupUpload{Op: tunnel.DownloadGet, URL: u.String(), Bytes: b.Bytes}))
+	err = tunnel.WriteFrame(st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(get))
 	wmu.Unlock()
 	if err != nil {
 		return 0, false, fmt.Errorf("the agent stopped taking the backup: %w", err)
@@ -299,11 +351,21 @@ func (a *API) offerDirect(ctx context.Context, st tunnel.Stream, wmu *sync.Mutex
 			}
 		case tunnel.FrameBackupUpload:
 			var m tunnel.BackupUpload
-			if json.Unmarshal(p, &m) != nil || m.Op != tunnel.DownloadGet || m.Bytes < 0 || m.Bytes > b.Bytes {
+			bad := json.Unmarshal(p, &m) != nil
+			if !bad && m.Op == tunnel.ShareSignIn && get.Share != nil {
+				wmu.Lock()
+				err := tunnel.WriteFrame(st, tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(sh.answer(m)))
+				wmu.Unlock()
+				if err != nil {
+					return 0, false, fmt.Errorf("the agent stopped taking the backup: %w", err)
+				}
+				continue
+			}
+			if bad || m.Op != tunnel.DownloadGet || m.Bytes < 0 || m.Bytes > b.Bytes {
 				return 0, false, errors.New("the agent's answer about the backup could not be read")
 			}
 			if !m.OK {
-				a.log.Info("backup: the agent could not fetch the file from its bucket; sending it from here", "backup", b.ID,
+				a.log.Info("backup: the agent could not fetch the file from where it is kept; sending it from here", "backup", b.ID,
 					"sent", m.Bytes, "error", m.Error)
 			}
 			return m.Bytes, m.OK, nil
@@ -328,7 +390,7 @@ func skipTo(r io.Reader, n int64) error {
 }
 
 // errNotDirect is a file the agent could not hash where it is kept.
-var errNotDirect = errors.New("the server cannot fetch it from its bucket")
+var errNotDirect = errors.New("the server cannot fetch it from where it is kept")
 
 // hashDirect has the agent on db's server hash b's copy in its bucket, so a
 // copy that never has to leave its cloud is not brought here to be checked.
@@ -339,7 +401,7 @@ func (a *API) hashDirect(ctx context.Context, db Database, b DatabaseBackup, by 
 		return 0, "", err
 	}
 	defer done()
-	if _, ok := canSendDirect(files); !ok {
+	if _, ok := canSendDirect(files); !ok && a.shareSignIns(ctx, files, db.Hostname, "system", b.ID) == nil {
 		return 0, "", errNotDirect
 	}
 	grant, _, err := a.backupGrant(ctx, by, db, tunnel.GrantBackup{Job: tunnel.BackupJobHash, BackupID: b.ID, Reason: "verify a backup"})

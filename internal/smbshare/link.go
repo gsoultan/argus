@@ -1,6 +1,7 @@
 package smbshare
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,8 @@ type link struct {
 	s        *Share
 	ctx      context.Context
 	patience time.Duration
+	// reach bounds the wait before the share ever answered.
+	reach time.Duration
 	// onWait hears why the link is waiting to try again.
 	onWait func(why error)
 	// open opens the file the link is about, each time it connects.
@@ -83,7 +86,7 @@ func (l *link) do(fn func(sh *smb2.Share, f *smb2.File) error) error {
 		}
 		patience := l.patience
 		if !l.up {
-			patience = min(patience, firstPatience)
+			patience = min(patience, cmp.Or(l.reach, firstPatience))
 		}
 		if gone := time.Since(since); gone+wait > patience {
 			if patience > 0 {
@@ -138,13 +141,18 @@ func (l *link) connect() error {
 	// A server that takes the connection and then says nothing.
 	t := time.AfterFunc(smbTimeout, func() { _ = conn.Close() })
 	defer t.Stop()
-	d := &smb2.Dialer{
-		Negotiator: smb2.Negotiator{RequireMessageSigning: true},
-		Initiator:  &smb2.NTLMInitiator{User: l.s.cfg.User, Password: l.s.cfg.Password, Domain: l.s.cfg.Domain},
+	signIn := l.s.Signer()
+	if l.s.signIn != nil {
+		signIn = l.s.signIn(ctx)
 	}
+	who := &relayed{s: signIn}
+	d := &smb2.Dialer{Negotiator: smb2.Negotiator{RequireMessageSigning: true}, Initiator: who}
 	sess, err := d.DialConn(ctx, conn, addr)
 	if err != nil {
 		_ = conn.Close()
+		if who.err != nil {
+			err = refused{who.err}
+		}
 		return smbError("signing in to "+addr, err)
 	}
 	sctx, stop := context.WithCancel(l.ctx)
@@ -154,7 +162,11 @@ func (l *link) connect() error {
 		_ = conn.Close()
 		return smbError(`opening the share \\`+l.s.cfg.Host+`\`+l.s.cfg.Share, err)
 	}
-	l.conn, l.cancel, l.sess, l.sh, l.up = conn, stop, sess, sh, true
+	// Mount's own share has no context. A request to a connection that just
+	// died would wait on it forever, and so would the library's closing of
+	// a file nobody holds any more, which runs in the one goroutine every
+	// finalizer of the program shares.
+	l.conn, l.cancel, l.sess, l.sh, l.up = conn, stop, sess, sh.WithContext(sctx), true
 	return nil
 }
 
@@ -168,13 +180,41 @@ func (l *link) drop() {
 	l.conn, l.cancel, l.sess, l.sh, l.f = nil, nil, nil, nil, nil
 }
 
+// remove deletes p over the connection there is: a program that cannot sign
+// in again by itself (signin.go) has no other. Leaving the share closes the
+// file it was writing, which the share would not delete while it is open.
+func (l *link) remove(p string) error {
+	if l.conn == nil {
+		return net.ErrClosed
+	}
+	conn := l.conn
+	t := time.AfterFunc(smbTimeout, func() { _ = conn.Close() })
+	defer t.Stop()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), smbTimeout)
+	defer cancel()
+	if err := l.sh.WithContext(ctx).Umount(); err != nil {
+		return err
+	}
+	sh, err := l.sess.WithContext(ctx).Mount(l.s.cfg.Share)
+	if err != nil {
+		return err
+	}
+	sh = sh.WithContext(ctx)
+	if err := sh.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	_ = sh.Umount()
+	_ = l.sess.WithContext(ctx).Logoff()
+	return nil
+}
+
 // close closes the file and signs out, when the share is there to hear it.
 func (l *link) close() {
 	if l.conn == nil {
 		return
 	}
-	conn := l.conn
-	t := time.AfterFunc(smbTimeout, func() { _ = conn.Close() })
+	conn, stop := l.conn, l.cancel
+	t := time.AfterFunc(smbTimeout, func() { stop(); _ = conn.Close() })
 	defer t.Stop()
 	if l.ctx.Err() == nil {
 		if l.f != nil {
@@ -209,6 +249,9 @@ var passing = []uint32{
 // which trying again can mend, rather than an answer: a wrong password, no
 // permission, a full disk.
 func dropped(err error) bool {
+	if _, ok := errors.AsType[refused](err); ok {
+		return false
+	}
 	if re, ok := errors.AsType[*smb2.ResponseError](err); ok {
 		return slices.Contains(passing, re.Code)
 	}

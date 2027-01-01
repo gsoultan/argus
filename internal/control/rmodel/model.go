@@ -1446,6 +1446,7 @@ type BackupTarget struct {
 	CreatedAt    time.Time
 	UpdatedBy    string
 	UpdatedAt    time.Time
+	Direct       bool
 }
 
 func (m *BackupTarget) Schema(t *storm.Table) {
@@ -1460,6 +1461,7 @@ func (m *BackupTarget) Schema(t *storm.Table) {
 	t.Col(&m.CheckError).Default("''::text")
 	t.Col(&m.CreatedAt).Default("now()")
 	t.Col(&m.UpdatedAt).Default("now()")
+	t.Col(&m.Direct).Default("false")
 	t.CheckNamed("backup_targets_bucket_check", "(length(bucket) >= 1) AND (length(bucket) <= 255)")
 	t.CheckNamed("backup_targets_kind_check", "kind = ANY (ARRAY['s3'::text, 'smb'::text])")
 	t.CheckNamed("backup_targets_name_check", "(length(name) >= 1) AND (length(name) <= 80)")

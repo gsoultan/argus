@@ -2,6 +2,7 @@ package smbshare
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -307,6 +308,91 @@ func TestAShareWithoutRoomSaysSo(t *testing.T) {
 	}
 	if _, err := s.Get(t.Context(), "huge"+PartialSuffix); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("it left its unfinished file: %v", err)
+	}
+}
+
+// relay answers for the account as the control plane does for a server.
+type relay struct {
+	SignIn
+	t   *testing.T
+	pw  string
+	err error
+}
+
+func (r relay) Answer(c []byte) (Answer, error) {
+	if r.err != nil {
+		return Answer{}, r.err
+	}
+	a, err := r.SignIn.Answer(c)
+	if bytes.Contains(a.Token, []byte(r.pw)) || bytes.Contains(a.Key, []byte(r.pw)) {
+		r.t.Error("an answer holds the password")
+	}
+	return a, err
+}
+
+// A program that is not told the password signs in through one that is, as
+// often as the connection drops, and can clear up after itself when nobody
+// answers for it any more.
+func TestSigningInForSomeoneElse(t *testing.T) {
+	quick(t)
+	s, l := throughLine(t, fromEnv(t))
+	var no error
+	asked := 0
+	host, port, share := s.Place()
+	r, err := NewSignedIn(host, port, share, func(context.Context) SignIn {
+		asked++
+		return relay{s.Signer(), t, s.cfg.Password, no}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Path("for/other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := random(3*writeChunk + 5)
+	u, err := r.Start(t.Context(), p, Options{Patience: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = u.Write(want[:2*writeChunk])
+	l.cut()
+	_, _ = u.Write(want[2*writeChunk:])
+	if err := u.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if asked < 2 || !u.Reconnected() || !bytes.Equal(readAll(t, s, "for/other"), want) {
+		t.Fatalf("signed in %d times, or the file is not what was written", asked)
+	}
+	if n, err := s.Size(t.Context(), "for/other"); err != nil || n != int64(len(want)) {
+		t.Fatalf("size %d %v", n, err)
+	}
+	_ = s.Delete(t.Context(), "for/other")
+
+	// Nobody answers any more, in the middle of a file.
+	ctx, cancel := context.WithCancel(t.Context())
+	u, err = r.Start(ctx, p, Options{Patience: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = u.Write(want)
+	no = errors.New("no longer answering")
+	cancel()
+	if err := u.Abort(); err != nil {
+		t.Fatalf("clearing up without signing in again: %v", err)
+	}
+	if _, err := s.Size(t.Context(), "for/other"+PartialSuffix); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the unfinished file: %v", err)
+	}
+	// A refusal is not asked again.
+	asked = 0
+	if _, err := r.Start(t.Context(), p, Options{Patience: 20 * time.Second}); !errors.Is(err, no) || asked != 2 {
+		t.Fatalf("refused: %v, asked %d times", err, asked)
+	}
+	for _, c := range [][]byte{nil, []byte("x"), append([]byte("NTLMSSP\x00\x01"), make([]byte, 60)...), bytes.Repeat([]byte("A"), 9<<10)} {
+		if _, err := s.Signer().Answer(c); err == nil {
+			t.Errorf("%d bytes that are no challenge were answered", len(c))
+		}
 	}
 }
 

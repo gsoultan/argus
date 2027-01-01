@@ -145,7 +145,7 @@ func (a *API) openBackupStream(ctx context.Context, db Database, grant string) (
 		return nil, ans, agentUnreachableErr(db.Hostname, err)
 	}
 	if ans.Direct {
-		st = directStream{st}
+		st = directStream{st, ans.Shares, db.Hostname}
 	}
 	return st, ans, nil
 }
@@ -165,7 +165,7 @@ func backupFramesWith(st tunnel.Stream, onProgress func(tunnel.BackupProgress), 
 	for {
 		typ, p, err := fr.Next()
 		if err != nil {
-			return tunnel.BackupResult{}, fmt.Errorf("the agent went away before the job finished: %w", err)
+			return tunnel.BackupResult{}, agentLost{err}
 		}
 		switch typ {
 		case tunnel.FrameBackupProgress:
@@ -300,7 +300,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 		defer done()
 		files = f
 		up, _ := canSendDirect(f)
-		direct = &directUpload{a: a, ctx: ctx, up: up, files: f, db: db, row: row}
+		direct = &directUpload{a: a, ctx: ctx, up: up, share: a.shareSignIns(ctx, f, db.Hostname, by, row.ID), files: f, db: db, row: row}
 	}
 
 	// What came before sizes the free-space check: the last of the same
@@ -328,7 +328,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	}
 	gb := tunnel.GrantBackup{Job: tunnel.BackupJobDump, BackupID: row.ID,
 		Destination: destination, PublicKey: tunnel.EncodeBackupPublicKey(priv.PublicKey()), Reason: reason,
-		MinFreeBytes: minFree, Selection: plan.Selection, Direct: direct != nil}
+		MinFreeBytes: minFree, Selection: plan.Selection, Direct: direct != nil, Ack: true}
 	if tunnel.Chained(plan.Format) || plan.Kind != tunnel.BackupKindFull {
 		gb.Kind, gb.Format, gb.BaseID, gb.Summaries = plan.Kind, plan.Format, plan.BaseID, true
 		if db.Engine == tunnel.EngineMSSQL {
@@ -338,7 +338,7 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			gb.Summaries = plan.Kind == tunnel.BackupKindIncremental || (s.Enabled && s.TakesLog())
 		}
 	}
-	grant, g, err := a.backupGrant(ctx, by, db, gb)
+	grant, _, err := a.backupGrant(ctx, by, db, gb)
 	if err != nil {
 		return a.finishBackup(ctx, db, row, tunnel.BackupResult{Stage: "start", Error: "could not sign the job's grant"}, "", "")
 	}
@@ -351,11 +351,23 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	if err != nil {
 		return a.finishBackup(ctx, db, row, tunnel.BackupResult{Stage: "start", Error: err.Error()}, "", "")
 	}
-	defer st.Close()
-	_ = ans
-	_ = g
 	var wmu sync.Mutex
-	defer cancelOnDone(jctx, st, &wmu)()
+	stop := cancelOnDone(jctx, st, &wmu)
+	defer func() {
+		stop()
+		_ = st.Close()
+	}()
+	// The agent keeps the file it wrote until it hears what became of it.
+	row.told = func(kept bool) {
+		op := "dropped"
+		if kept {
+			op = "kept"
+		}
+		wmu.Lock()
+		defer wmu.Unlock()
+		_ = st.SetDeadline(time.Now().Add(30 * time.Second))
+		_ = tunnel.WriteFrame(st, tunnel.FrameBackupRequest, tunnel.EncodeBackupMessage(tunnel.BackupRequest{Op: op}))
+	}
 
 	// The copy, when there is one: straight from the server to the bucket
 	// when it can reach it (backup_direct.go), else passed on to where it
@@ -365,13 +377,14 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 	storageKey := ""
 	onUpload := func([]byte) error { return errors.New("the agent sent an upload message this job did not ask for") }
 	if direct != nil {
-		direct.st, direct.wmu, direct.ctx = st, &wmu, jctx
+		direct.st, direct.wmu, direct.ctx, direct.copied = st, &wmu, jctx, copied
 		defer direct.abandon()
 		onUpload = direct.handle
 	}
-	res, err := backupFramesWith(st, func(p tunnel.BackupProgress) {
+	onProgress := func(p tunnel.BackupProgress) {
 		_ = a.store.BackupProgress(ctx, row.ID, p.Stage, p.Detail, p.Bytes)
-	}, func(p []byte) error {
+	}
+	onData := func(p []byte) error {
 		if destination == tunnel.BackupDestServer {
 			return errors.New("the agent sent data for a backup that stays on the server")
 		}
@@ -379,7 +392,30 @@ func (a *API) RunBackupPlan(ctx context.Context, db Database, by, reason, destin
 			copied.key, copied.size, copied.row.Kind = direct.key, direct.size, direct.row.Kind
 		}
 		return copied.write(p)
-	}, onUpload)
+	}
+	res, err := backupFramesWith(st, onProgress, onData, onUpload)
+	for range maxResends {
+		if _, lost := errors.AsType[agentLost](err); !lost || !ans.Shares || jctx.Err() != nil {
+			break
+		}
+		a.log.Warn("backup: the agent's connection dropped; waiting for it to be back", "backup", row.ID, "error", err)
+		if direct != nil && !direct.stored {
+			direct.abandon()
+		}
+		stop()
+		stop = func() {}
+		_ = st.Close()
+		again, rerr := a.reopenForSend(jctx, db, by, gb, copied.n)
+		if rerr != nil {
+			err = fmt.Errorf("%w; %w", err, rerr)
+			break
+		}
+		st, stop = again, cancelOnDone(jctx, again, &wmu)
+		if direct != nil {
+			direct.st = again
+		}
+		res, err = backupFramesWith(st, onProgress, onData, onUpload)
+	}
 	if err != nil {
 		res = tunnel.BackupResult{Stage: "uploading", Error: err.Error()}
 		if jctx.Err() != nil {
@@ -504,6 +540,9 @@ func (a *API) finishBackup(ctx context.Context, db Database, row DatabaseBackup,
 	if err != nil {
 		a.log.Error("backup: could not record the outcome", "backup", row.ID, "error", err)
 		return row, err
+	}
+	if row.told != nil {
+		row.told(res.OK)
 	}
 	if res.OK {
 		where := map[string]string{tunnel.BackupDestServer: "on the server", tunnel.BackupDestControl: "in " + a.targetName(ctx, row.TargetID),

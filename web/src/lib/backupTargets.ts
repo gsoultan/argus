@@ -27,6 +27,8 @@ export interface BackupTarget {
   /** The access key id, or the SMB account. */
   accessKey: string
   domain: string
+  /** A share the databases' servers write to themselves, signed in by the control plane. */
+  direct?: boolean
   secretSet: boolean
   checkedAt?: string
   checkError: string
@@ -51,6 +53,7 @@ export interface TargetInput {
   useSSL: boolean
   accessKey: string
   domain: string
+  direct?: boolean
   secret?: string
 }
 
@@ -90,12 +93,12 @@ export function providerDefaults(p: TargetProvider): Partial<TargetInput> {
 
 export const emptyTarget = (): TargetInput => ({
   name: '', kind: 's3', provider: 'aws', endpoint: 's3.amazonaws.com', port: 0, bucket: '', folder: 'argus',
-  region: '', useSSL: true, accessKey: '', domain: '', secret: '',
+  region: '', useSSL: true, accessKey: '', domain: '', direct: false, secret: '',
 })
 
 export const inputOf = (t: BackupTarget): TargetInput => ({
   name: t.name, kind: t.kind, provider: t.provider, endpoint: t.endpoint, port: t.port, bucket: t.bucket,
-  folder: t.folder, region: t.region, useSSL: t.useSSL, accessKey: t.accessKey, domain: t.domain, secret: '',
+  folder: t.folder, region: t.region, useSSL: t.useSSL, accessKey: t.accessKey, domain: t.domain, direct: t.direct ?? false, secret: '',
 })
 
 /** Where a destination is, as a person would write it (BackupTarget.Where). */

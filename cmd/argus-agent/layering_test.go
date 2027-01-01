@@ -52,6 +52,10 @@ var shared = []string{
 	// argus-secret's sealing and read request: argus-secret seals each value
 	// to a key the agent made, and the agent opens it. Standard library only.
 	module + "internal/secretwire",
+	// Writing to and reading from an SMB share: the control plane's for
+	// every backup that passes through it, the agent's for a backup it sends
+	// straight to one. It brings go-smb2, and no other dependency.
+	module + "internal/smbshare",
 	module + "internal/tlsconfig",
 	module + "internal/tunnel",
 }
