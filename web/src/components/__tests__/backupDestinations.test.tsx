@@ -73,6 +73,31 @@ const catalog = {
 
 afterEach(() => vi.clearAllMocks())
 
+describe('a share the servers write to themselves', () => {
+  const share = (over: Partial<BackupTarget> = {}): BackupTarget => ({
+    id: 't-nas', name: 'Office NAS', kind: 'smb', provider: 'smb', endpoint: 'nas.local', port: 445, bucket: 'backups', folder: 'argus',
+    region: '', useSSL: true, accessKey: 'argus', domain: '', secretSet: true, checkError: '', backups: 3, schedules: 0,
+    createdBy: 'ann@example.com', updatedBy: 'ann@example.com', updatedAt: '2026-11-01T00:00:00Z', ...over,
+  })
+
+  it('is off until an admin turns it on, even for one that holds backups', async () => {
+    live.send.mockResolvedValue(share({ direct: true }))
+    renderWithProviders(<TargetForm target={share()} onClose={() => {}} />)
+    const on = screen.getByRole('switch', { name: /Let servers write to it themselves/ }) as HTMLInputElement
+    expect(on.checked).toBe(false)
+    expect(screen.getByText(/use an account that reaches only the backup folder/)).toBeTruthy()
+    fireEvent.click(on)
+    fireEvent.click(screen.getByText('Check and save'))
+    await waitFor(() => expect(live.send).toHaveBeenCalled())
+    expect(JSON.stringify(live.send.mock.calls[0])).toContain('"direct":true')
+  })
+
+  it('is not offered for a bucket, which needs no leave', () => {
+    renderWithProviders(<TargetForm onClose={() => {}} />)
+    expect(screen.queryByRole('switch', { name: /Let servers/ })).toBeNull()
+  })
+})
+
 describe('backup destinations in the backup forms', () => {
   it('names the destination a backup is kept in', async () => {
     live.databaseBackups.mockResolvedValue(view())
@@ -84,6 +109,14 @@ describe('backup destinations in the backup forms', () => {
     live.databaseBackups.mockResolvedValue(view({ backups: [backup('a', { targetId: 't-r2', sentFrom: 'server' }), backup('b', { targetId: 't-r2', sentFrom: 'control' })] }))
     renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
     expect(await screen.findAllByText('sent straight from the server')).toHaveLength(1)
+  })
+
+  it('says when a scheduled backup lost on the way is tried again', async () => {
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString()
+    live.databaseBackups.mockResolvedValue(view({ schedule: schedule({ retryAt: soon }), backups: [backup('a', { state: 'failed', error: 'the share went away' })] }))
+    renderWithProviders(<BackupsPanel database={db} level="dba" narrow={false} onBack={() => {}} admin />)
+    expect(await screen.findByText(/it will be tried again at/)).toBeTruthy()
+    expect(await screen.findByText(/^failed; again 5m from now$/)).toBeTruthy()
   })
 
   it('sends a backup now to the destination picked, even with no control plane storage', async () => {

@@ -36,8 +36,10 @@ the encrypted file in, instead of its own storage.
 The control plane keeps a destination's key or password; it never reaches a
 database server. A backup sent to a bucket is uploaded by the database's own
 server when it can reach it, through links the control plane signs part by
-part (backup_direct.go). Otherwise, and always for a share, the agent streams
-the file up and the control plane uploads it. A restore, a test or a verify
+part (backup_direct.go), and one sent to a share whose destination allows it
+is written by that server too, signed in by the control plane
+(backup_share.go). Otherwise the agent streams the file up and the control
+plane passes it on. A restore, a test or a verify
 fetches it back the same two ways. What is stored is the .argusdump, already encrypted to the
 organization's backup key: the destination holds ciphertext only.
 
@@ -71,8 +73,12 @@ type BackupTarget struct {
 	Region string `json:"region"`
 	UseSSL bool   `json:"useSSL"`
 	// AccessKey is the access key id, or the SMB account.
-	AccessKey  string     `json:"accessKey"`
-	Domain     string     `json:"domain"`
+	AccessKey string `json:"accessKey"`
+	Domain    string `json:"domain"`
+	// Direct lets a database's server write to the share itself, signed in
+	// through the control plane (backup_share.go). A bucket needs no leave:
+	// its links are for one file each.
+	Direct     bool       `json:"direct"`
 	SecretSet  bool       `json:"secretSet"`
 	CheckedAt  *time.Time `json:"checkedAt,omitempty"`
 	CheckError string     `json:"checkError"`
@@ -110,7 +116,7 @@ func (t BackupTarget) samePlace(o BackupTarget) bool {
 }
 
 const targetCols = `t.id::text, t.name, t.kind, t.provider, t.endpoint, t.port, t.bucket, t.folder, t.region,
-	t.use_ssl, t.access_key, t.domain, t.secret_sealed, t.checked_at, t.check_error,
+	t.use_ssl, t.access_key, t.domain, t.direct, t.secret_sealed, t.checked_at, t.check_error,
 	t.created_by, t.updated_by, t.updated_at,
 	(SELECT count(*) FROM database_backups b WHERE b.target_id = t.id AND b.storage_key <> ''),
 	(SELECT count(*) FROM database_backup_schedules s WHERE s.target_id = t.id)`
@@ -118,7 +124,7 @@ const targetCols = `t.id::text, t.name, t.kind, t.provider, t.endpoint, t.port, 
 func scanTarget(row rowScanner) (BackupTarget, error) {
 	var t BackupTarget
 	err := row.Scan(&t.ID, &t.Name, &t.Kind, &t.Provider, &t.Endpoint, &t.Port, &t.Bucket, &t.Folder,
-		&t.Region, &t.UseSSL, &t.AccessKey, &t.Domain, &t.sealed, &t.CheckedAt, &t.CheckError,
+		&t.Region, &t.UseSSL, &t.AccessKey, &t.Domain, &t.Direct, &t.sealed, &t.CheckedAt, &t.CheckError,
 		&t.CreatedBy, &t.UpdatedBy, &t.UpdatedAt, &t.Backups, &t.Schedules)
 	t.SecretSet = len(t.sealed) > 0
 	return t, err
@@ -165,10 +171,10 @@ func (s *Store) SaveBackupTarget(ctx context.Context, t BackupTarget, by string)
 		if t.ID == "" {
 			var id string
 			if err := tx.QueryRow(ctx, `INSERT INTO backup_targets (name, kind, provider, endpoint, port, bucket,
-					folder, region, use_ssl, access_key, domain, secret_sealed, checked_at, created_by, updated_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13, $13) RETURNING id::text`,
+					folder, region, use_ssl, access_key, domain, secret_sealed, checked_at, created_by, updated_by, direct)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13, $13, $14) RETURNING id::text`,
 				t.Name, t.Kind, t.Provider, t.Endpoint, t.Port, t.Bucket, t.Folder, t.Region, t.UseSSL,
-				t.AccessKey, t.Domain, t.sealed, by).Scan(&id); err != nil {
+				t.AccessKey, t.Domain, t.sealed, by, t.Direct).Scan(&id); err != nil {
 				return err
 			}
 			t.ID = id
@@ -188,9 +194,9 @@ func (s *Store) SaveBackupTarget(ctx context.Context, t BackupTarget, by string)
 			if _, err := tx.Exec(ctx, `UPDATE backup_targets SET name = $2, kind = $3, provider = $4,
 					endpoint = $5, port = $6, bucket = $7, folder = $8, region = $9, use_ssl = $10,
 					access_key = $11, domain = $12, secret_sealed = $13, checked_at = now(), check_error = '',
-					updated_by = $14, updated_at = now()
+					updated_by = $14, updated_at = now(), direct = $15
 				WHERE id = $1::uuid`, t.ID, t.Name, t.Kind, t.Provider, t.Endpoint, t.Port, t.Bucket, t.Folder,
-				t.Region, t.UseSSL, t.AccessKey, t.Domain, t.sealed, by); err != nil {
+				t.Region, t.UseSSL, t.AccessKey, t.Domain, t.sealed, by, t.Direct); err != nil {
 				return err
 			}
 		}
@@ -304,8 +310,15 @@ func openTarget(t BackupTarget, secret string) (storage.Target, error) {
 		}
 		return storage.InFolder(c, t.Folder), nil
 	case TargetSMB:
-		return storage.NewSMB(storage.SMBConfig{Host: t.Endpoint, Port: t.Port, Share: t.Bucket,
+		s, err := storage.NewSMB(storage.SMBConfig{Host: t.Endpoint, Port: t.Port, Share: t.Bucket,
 			Folder: t.Folder, User: t.AccessKey, Password: secret, Domain: t.Domain})
+		if err != nil {
+			return nil, err
+		}
+		if t.Direct {
+			return directShare{s}, nil
+		}
+		return s, nil
 	}
 	return nil, fmt.Errorf("unknown kind of backup destination %q", t.Kind)
 }
@@ -322,6 +335,7 @@ type backupFiles interface {
 	PutKey(ctx context.Context, path, key string) (string, error)
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	Delete(ctx context.Context, key string) error
+	storage.Uploader
 }
 
 // errNoControlStorage is a backup for the control plane with nowhere there
@@ -371,18 +385,20 @@ func (a *API) targetName(ctx context.Context, target string) string {
 // TargetInput is the form: Secret nil or blank keeps the saved one, for the
 // same place only.
 type TargetInput struct {
-	Name      string  `json:"name"`
-	Kind      string  `json:"kind"`
-	Provider  string  `json:"provider"`
-	Endpoint  string  `json:"endpoint"`
-	Port      int     `json:"port"`
-	Bucket    string  `json:"bucket"`
-	Folder    string  `json:"folder"`
-	Region    string  `json:"region"`
-	UseSSL    bool    `json:"useSSL"`
-	AccessKey string  `json:"accessKey"`
-	Domain    string  `json:"domain"`
-	Secret    *string `json:"secret"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Provider  string `json:"provider"`
+	Endpoint  string `json:"endpoint"`
+	Port      int    `json:"port"`
+	Bucket    string `json:"bucket"`
+	Folder    string `json:"folder"`
+	Region    string `json:"region"`
+	UseSSL    bool   `json:"useSSL"`
+	AccessKey string `json:"accessKey"`
+	Domain    string `json:"domain"`
+	// Direct left out keeps what is set.
+	Direct *bool   `json:"direct"`
+	Secret *string `json:"secret"`
 }
 
 var (
@@ -413,6 +429,13 @@ func (a *API) targetFrom(ctx context.Context, in TargetInput, cur *BackupTarget)
 	if !validFolder.MatchString(t.Folder) || strings.Contains(t.Folder, "..") {
 		return bad("the folder can hold letters, digits, spaces, _ . - and /, and cannot go up with ..")
 	}
+	switch {
+	case in.Direct != nil:
+		t.Direct = *in.Direct
+	case cur != nil:
+		t.Direct = cur.Direct
+	}
+	t.Direct = t.Direct && t.Kind == TargetSMB
 	switch t.Kind {
 	case TargetS3:
 		if t.Provider == "" {
@@ -572,8 +595,12 @@ func (a *API) saveBackupTarget(w http.ResponseWriter, r *http.Request, id string
 	if cur != nil {
 		action, verb = "backup_target.changed", "Changed"
 	}
+	who := ""
+	if out.Direct {
+		who = " Database servers write to it themselves, signed in by the control plane."
+	}
 	a.auditTarget(ctx, action, actor, out, fmt.Sprintf("%s the backup destination %s: %s, signing in as %s. "+
-		"It was checked by writing, reading back and deleting a file.", verb, out.Name, out.Where(), out.AccessKey))
+		"It was checked by writing, reading back and deleting a file.%s", verb, out.Name, out.Where(), out.AccessKey, who))
 	writeJSON(w, http.StatusOK, out)
 }
 

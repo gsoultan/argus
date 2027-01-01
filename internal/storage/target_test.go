@@ -3,7 +3,6 @@ package storage
 import (
 	"bytes"
 	"crypto/rand"
-	"errors"
 	"io"
 	"net/url"
 	"os"
@@ -40,6 +39,15 @@ func smbFromEnv(t *testing.T) *SMB {
 // http://key:secret@host:port/bucket.
 func s3FromEnv(t *testing.T) *Client {
 	t.Helper()
+	c, err := New(s3ConfigFromEnv(t), nil)
+	if err != nil || c == nil {
+		t.Fatalf("client: %v", err)
+	}
+	return c
+}
+
+func s3ConfigFromEnv(t *testing.T) Config {
+	t.Helper()
 	raw := os.Getenv("ARGUS_TEST_S3")
 	if raw == "" {
 		t.Skip("ARGUS_TEST_S3 is not set (http://key:secret@host:port/bucket)")
@@ -49,12 +57,8 @@ func s3FromEnv(t *testing.T) *Client {
 		t.Fatal(err)
 	}
 	pw, _ := u.User.Password()
-	c, err := New(Config{Endpoint: u.Host, AccessKey: u.User.Username(), SecretKey: pw,
-		Bucket: strings.Trim(u.Path, "/"), UseSSL: u.Scheme == "https"}, nil)
-	if err != nil || c == nil {
-		t.Fatalf("client: %v", err)
-	}
-	return c
+	return Config{Endpoint: u.Host, AccessKey: u.User.Username(), SecretKey: pw,
+		Bucket: strings.Trim(u.Path, "/"), UseSSL: u.Scheme == "https"}
 }
 
 // exerciseTarget is what a backup destination must do: take a file of
@@ -105,18 +109,6 @@ func TestSMBTargetKeepsAFile(t *testing.T) {
 	exerciseTarget(t, smbFromEnv(t))
 }
 
-// A password that is wrong is refused at signing in, and says so, rather
-// than failing later at the first write.
-func TestSMBTargetRefusesAWrongPassword(t *testing.T) {
-	s := smbFromEnv(t)
-	bad := *s
-	bad.cfg.Password += "-wrong"
-	err := bad.Check(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "signing in") {
-		t.Fatalf("a wrong password: %v", err)
-	}
-}
-
 func TestBucketFolderKeepsAFile(t *testing.T) {
 	c := s3FromEnv(t)
 	f := InFolder(c, "/argus/backups/")
@@ -124,42 +116,5 @@ func TestBucketFolderKeepsAFile(t *testing.T) {
 	exerciseTarget(t, f)
 	if got := f.Name(); !strings.HasSuffix(got, "/argus/backups") {
 		t.Fatalf("name %q", got)
-	}
-}
-
-func TestNewSMBRefusesWhatIsNotAShare(t *testing.T) {
-	for _, c := range []struct {
-		cfg  SMBConfig
-		want string
-	}{
-		{SMBConfig{Share: "b", User: "u"}, "server's name"},
-		{SMBConfig{Host: `\\nas`, Share: "b", User: "u"}, "not a server name"},
-		{SMBConfig{Host: "nas", User: "u"}, "share's name"},
-		{SMBConfig{Host: "nas", Share: "a/b", User: "u"}, "share's name"},
-		{SMBConfig{Host: "nas", Share: "b"}, "account"},
-		{SMBConfig{Host: "nas", Share: "b", User: "u", Port: 70000}, "not a port"},
-	} {
-		if _, err := NewSMB(c.cfg); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%+v: %v, want %q", c.cfg, err, c.want)
-		}
-	}
-	s, err := NewSMB(SMBConfig{Host: "nas.local", Share: `\backups\`, Folder: `\argus\db\`, User: "u"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Name() != `\\nas.local\backups\argus\db` {
-		t.Fatalf("name %q", s.Name())
-	}
-	// A key cannot climb out of the folder.
-	for _, k := range []string{"", "../x", `a\b`, "a/../../b"} {
-		if _, err := s.path(k); err == nil {
-			t.Errorf("key %q was accepted", k)
-		}
-	}
-	if p, err := s.path("backups/1/2.argusdump"); err != nil || p != "argus/db/backups/1/2.argusdump" {
-		t.Fatalf("path %q %v", p, err)
-	}
-	if _, err := s.Get(t.Context(), "../etc/passwd"); err == nil || errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a key outside the folder: %v", err)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/gsoultan/argus/internal/smbshare"
 )
 
 // Target is a place files are written to, read back from and removed by
@@ -19,6 +21,7 @@ type Target interface {
 	Check(ctx context.Context) error
 	// Name says where it is, for people.
 	Name() string
+	Uploader
 }
 
 var (
@@ -35,7 +38,7 @@ type BucketFolder struct {
 
 // InFolder puts b's keys under folder ("" is the bucket's top).
 func InFolder(b Bucket, folder string) *BucketFolder {
-	f := cleanFolder(folder)
+	f := smbshare.CleanFolder(folder)
 	if f != "" {
 		f += "/"
 	}

@@ -450,24 +450,54 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
   `database_backup_schedules.target_id` (nullable, `ON DELETE SET NULL`);
   empty means the control plane's recordings store, as before.
 - Code: `internal/storage/target.go` (`Target`, `BucketFolder`),
-  `storage/smb.go` (go-smb2, signing required, sign-in per operation, write to
-  `.partial` then rename), `control/backup_targets.go` (store, routes
+  `internal/smbshare` (go-smb2, signing required; `link` reconnects, `Upload`
+  writes `.partial` then renames, `Get` resumes; `storage/smb.go` wraps it), `control/backup_targets.go` (store, routes
   `/api/v1/backup-targets`, `backupFilesFor`), console
   `BackupDestinations.tsx` (Settings › Backup destinations) and the "Kept in"
   `TargetPicker` in `DatabaseBackups.tsx`.
-- Direct upload (2026-12, s3 only): `GrantBackup.Direct` offers it; the
+- Direct upload (2026-12; s3, and smb with `direct`, below): `GrantBackup.Direct` offers it; the
   agent asks with 'u' frames (`tunnel/backup_direct.go`), the control plane
   starts a multipart upload and signs one PUT per part bound to its number
   and MD5 (`control/backup_direct.go`, `storage/direct.go`), the agent sends
   them (`agent/backup_direct.go`). Reach is found out by asking the bucket's
   address first (any answer counts, 15 s). Any failure → 'abort' with why,
-  then the old way: 'd' frames, spool in TMPDIR, PutKey, with the reason in
-  the backup's note. `database_backups.sent_from` (migration 149) is
+  then 'd' frames, passed on as they arrive (below), with the reason in the
+  backup's note. `database_backups.sent_from` (migration 149) is
   server/control. An agent too old for it just streams; the note says to
   update it. Signed links never go in an error (`withoutLink`, `s3Code`).
   The control plane checks the object's size, not its hash: the hash is
-  checked by a verify or a restore. Shares and the recordings store always
-  go through the control plane.
+  checked by a verify or a restore. Shares without `direct` and the
+  recordings store always go through the control plane.
+- Shares written by the server itself (2027-01, migration 151,
+  `backup_targets.direct`, off by default, admins turn it on): the agent's
+  `smbshare.NewSignedIn` opens the connection and relays NTLM ('u' signin);
+  the control plane answers the challenge (`control/backup_share.go`,
+  `smbshare/signin.go`) and returns the session key, never the password. The
+  agent then has the account's rights on the share for that session, hence
+  the switch, `maxShareSignIns` and the `db.backup_share_signin` audit event.
+  Reads (restore, verify) go the same way. The agent writes `.partial` and
+  renames; the control plane checks the size when it can reach the share.
+- A dropped tunnel (2027-01, `GrantBackup.Ack`, `Answer.Shares`): the agent
+  goes on with a dump, keeps the file and result (`agent/backup_resend.go`,
+  30 min, in memory) until it hears kept/dropped; the control plane waits
+  `resendPatience` (10 min, restarted while the agent says it is busy) and
+  opens a `send` job (`control/backup_resend.go`), which goes on from
+  `Offset`, or from nothing when it all arrived. A restarted control plane
+  or agent does not resume: the schedule's retry takes a new backup.
+- Streaming (2026-12, migration 150, `control/backup_stream.go`,
+  `storage/upload.go`): 'd' frames are written straight to a
+  `storage.Upload`, never to TMPDIR. `Direct` is offered for every
+  destination so the agent's 'begin' announces size, kind and hash first; a
+  non-bucket refuses it. Commit only after the result's size and SHA-256
+  match; a share that reconnected is read back and hashed. A destination away
+  for `streamPatience` (10 min) fails it; the agent waits `uploadStall`
+  (12 min) per data frame, older agents 30 s. `database_backups.unfinished`
+  (JSON key/ref/whole) is what to remove if the program ends first;
+  `sweepLeftovers` does, 15 min after the row ended.
+- Retry: a scheduled backup failing at stage start/uploading, or lost to a
+  restart, sets `retry_at`/`retry_kind`/`retries` on its schedule
+  (`backupRetries` 5, 20, 60 min); a retried failure does not count as a
+  miss. A dump the database refused is not retried.
 - Direct reads: `streamDown` first offers the agent a signed GET ('u' get,
   `offerDirect`) when `Answer.Direct` says it can and the file is in a
   bucket; the agent feeds it to the same `data` channel as 'd' frames
@@ -558,13 +588,13 @@ tunnel `Validate` refuses other kinds, Parts, Checks and replace mode.
 - In a destination the name is relative to its folder; in the control
   plane's storage it stays under `backups/<db>/`. The agent's own copy on
   the server is still `<id>.argusdump` (it finds files and manifests by id).
-- The upload is placed only after the agent's result, so `{type}` is the kind
+- The agent announces the kind before the upload, so `{type}` is the kind
   actually written (an incremental that fell back to a full says full).
 - Collisions: `database_backups.file_name` + unique index
   `database_backups_file_name` over (target, file_name) for running/done
   rows reserves the name; a probe `Get` on the destination counts anything
   but not-found as taken. Taken → `name_<id8>`, then `name_<id>`, then
-  Argus's own naming. Never overwrites (SMB PutKey removes dst first).
+  Argus's own naming. Never overwrites: an upload's Commit refuses a name that is taken on a share.
 - Back up now can name one backup: `BackupPlan.NamePattern` (POST
   `namePattern`; nil = schedule's, '' = Argus's own), kept on the row as
   `database_backups.name_pattern` (migration 147) because the name is

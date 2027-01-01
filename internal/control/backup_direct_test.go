@@ -42,14 +42,31 @@ type shippingAgent struct {
 	up  atomic.Int64
 	// down counts the archive's bytes sent down it.
 	down atomic.Int64
+	// seen, when set, sees each frame either end sends, and can change it or
+	// cut the connection by returning false.
+	seen func(up bool, frame []byte) ([]byte, bool)
+	dir  string
+	// dumping, when set, is called in the middle of a dump.
+	dumping func() error
+	// last is the newest stream's end here.
+	last atomic.Pointer[net.Conn]
+	// jobs are the ones the agent is still at.
+	jobs sync.WaitGroup
 }
 
 func newShippingAgent(t *testing.T, pub ed25519.PublicKey, host string, body []byte) *shippingAgent {
-	return &shippingAgent{pub: pub, run: agent.Backup(agent.BackupConfig{
-		Verifier: &tunnel.GrantVerifier{Host: host}, Dir: t.TempDir(),
+	dir := t.TempDir()
+	f := &shippingAgent{pub: pub, dir: dir}
+	f.run = agent.Backup(agent.BackupConfig{
+		Verifier: &tunnel.GrantVerifier{Host: host}, Dir: dir,
 		Tool: func(_ context.Context, req agent.PGBackupRequest, stdin io.Reader, stdout, _ io.Writer) error {
 			switch req.Op {
 			case "dump":
+				if f.dumping != nil {
+					if err := f.dumping(); err != nil {
+						return err
+					}
+				}
 				_, err := stdout.Write(body)
 				return err
 			case "toc":
@@ -58,7 +75,8 @@ func newShippingAgent(t *testing.T, pub ed25519.PublicKey, host string, body []b
 				return err
 			}
 			return nil
-		}})}
+		}})
+	return f
 }
 
 // countUp counts the 'd' frames' bytes one end writes.
@@ -66,6 +84,8 @@ type countUp struct {
 	net.Conn
 	mu sync.Mutex
 	n  *atomic.Int64
+	// see is shippingAgent.seen for this end.
+	see func(frame []byte) ([]byte, bool)
 }
 
 func (c *countUp) Write(p []byte) (int, error) {
@@ -74,18 +94,43 @@ func (c *countUp) Write(p []byte) (int, error) {
 	if len(p) > 5 && p[0] == tunnel.FrameBackupData {
 		c.n.Add(int64(len(p)))
 	}
+	if c.see != nil {
+		q, ok := c.see(p)
+		if !ok {
+			_ = c.Conn.Close()
+			return 0, io.ErrClosedPipe
+		}
+		if _, err := c.Conn.Write(q); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
 	return c.Conn.Write(p)
 }
 
 func (f *shippingAgent) open(ctx context.Context, _ string, hd tunnel.Header) (tunnel.Stream, tunnel.Answer, error) {
 	ctrl, ag := net.Pipe()
-	go f.run(context.WithoutCancel(ctx), &agent.Call{Header: hd, Stream: &countUp{Conn: ag, n: &f.up}, GrantKey: f.pub})
+	up, down := &countUp{Conn: ag, n: &f.up}, &countUp{Conn: ctrl, n: &f.down}
+	f.last.Store(&ctrl)
+	if f.seen != nil {
+		up.see = func(p []byte) ([]byte, bool) { return f.seen(true, p) }
+		down.see = func(p []byte) ([]byte, bool) { return f.seen(false, p) }
+	}
+	f.jobs.Go(func() {
+		f.run(context.WithoutCancel(ctx), &agent.Call{Header: hd, Stream: up, GrantKey: f.pub})
+	})
 	var ans tunnel.Answer
 	if err := tunnel.ReadJSON(ctrl, &ans); err != nil {
 		return nil, ans, err
 	}
-	return &countUp{Conn: ctrl, n: &f.down}, ans, nil
+	if ans.Error != "" {
+		return nil, ans, tunnel.ErrRefused{Reason: ans.Error}
+	}
+	return down, ans, nil
 }
+
+// cut drops the newest stream.
+func (f *shippingAgent) cut() { _ = (*f.last.Load()).Close() }
 
 func hexSHA256(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -110,13 +155,18 @@ func directSetup(t *testing.T, in TargetInput, body []byte) (*API, http.Handler,
 	}
 	ag := newShippingAgent(t, pub, db.agent(), body)
 	a.openAgent = ag.open
+	return a, h, db, admin, addTarget(t, h, in), ag
+}
+
+func addTarget(t *testing.T, h http.Handler, in TargetInput) BackupTarget {
+	t.Helper()
 	w := do(t, h, http.MethodPost, "/api/v1/backup-targets", "admin-token", formJSON(in))
 	if w.Code != http.StatusOK {
 		t.Fatalf("add the destination: %d %s", w.Code, w.Body)
 	}
 	var tg BackupTarget
 	_ = json.Unmarshal(w.Body.Bytes(), &tg)
-	return a, h, db, admin, tg, ag
+	return tg
 }
 
 // noSpool points the temp folder at an empty one, and says what was left or
@@ -185,7 +235,7 @@ func TestBackupFallsBackToTheControlPlane(t *testing.T) {
 	proxy := &httputil.ReverseProxy{Director: func(r *http.Request) { r.URL.Scheme, r.URL.Host = real.Scheme, real.Host }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.Method == http.MethodPut && q.Has("partNumber") {
+		if r.Method == http.MethodPut && q.Has("X-Amz-Signature") { // the server's; the control plane signs in a header
 			refused.Add(1)
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code><Resource>"+r.URL.String()+"</Resource></Error>")
@@ -274,7 +324,7 @@ func TestDirectPartLinkTakesOnlyItsPart(t *testing.T) {
 	}
 }
 
-// A share takes no direct upload, and neither does the recordings store.
+// A share takes no direct upload unless an admin says so, and neither does the recordings store.
 func TestOnlyBucketsTakeDirectUploads(t *testing.T) {
 	c, err := openTarget(BackupTarget{Kind: TargetSMB, Endpoint: "nas", Bucket: "share", AccessKey: "u"}, "p")
 	if err != nil {

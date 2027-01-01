@@ -40,7 +40,7 @@ export function BackupDestinations({ canEdit }: { canEdit: boolean }) {
   return (
     <>
       <SectionCard title="Backup destinations" icon={IconBucket} flush={list.length > 0}
-        description="Where database backups can go besides the database's own server: a bucket on Amazon S3, Cloudflare R2, MinIO or a Synology, or an SMB share on a NAS or Windows file server. Pick one in a database's backup settings or when backing up now. Files are encrypted before they leave the server, so the destination holds only ciphertext; a server sends its backup straight to a bucket it can reach, through links the control plane signs, and through the control plane otherwise. The key or password never reaches a database server."
+        description="Where database backups can go besides the database's own server: a bucket on Amazon S3, Cloudflare R2, MinIO or a Synology, or an SMB share on a NAS or Windows file server. Pick one in a database's backup settings or when backing up now. Files are encrypted before they leave the server, so the destination holds only ciphertext; a server sends its backup straight to a bucket it can reach, through links the control plane signs, or to a share set to take backups from the servers, and through the control plane otherwise, which passes it on as it arrives and keeps nothing on its own disk. The key or password never reaches a database server."
         action={canEdit && <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => setEditing('new')}>Add destination</Button>}>
         {list.length === 0 ? (
           <Text size={FS.meta} c="dimmed">
@@ -192,6 +192,11 @@ export function TargetForm({ target, onClose }: { target?: BackupTarget; onClose
         </Grid>
         {!smb && f.provider !== 'aws' && f.provider !== 'r2' && (
           <Switch size="xs" label="TLS (https)" checked={f.useSSL} onChange={(e) => set({ useSSL: e.currentTarget.checked })} />
+        )}
+        {smb && (
+          <Switch size="xs" label="Let servers write to it themselves" checked={f.direct ?? false}
+            description="A backup goes straight from the database's server to the share when it can reach it, not through the control plane. The control plane signs the server in, and the password stays here. While a copy runs, that server can do on the share whatever this account can, so use an account that reaches only the backup folder."
+            onChange={(e) => set({ direct: e.currentTarget.checked })} />
         )}
         <Group gap={6} wrap="nowrap">
           {smb ? <IconFolderShare size={14} /> : <IconServer2 size={14} />}

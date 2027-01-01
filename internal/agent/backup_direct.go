@@ -56,20 +56,27 @@ func directClient() *http.Client {
 	}
 }
 
-// uploadDirect sends the written backup to its bucket. false is that it did
-// not get there, which the control plane has been told, with why: the
-// caller streams the file up the tunnel instead.
-func (j *backupJob) uploadDirect(ctx context.Context, res tunnel.BackupResult) bool {
-	begun, err := j.askUpload(ctx, tunnel.BackupUpload{Op: tunnel.UploadBegin, Bytes: res.Bytes, SHA256: res.SHA256, Kind: res.Kind})
-	if err == nil {
+// uploadDirect sends the written backup to its bucket or share. false is
+// that it did not get there, which the control plane has been told, with
+// why: the caller streams the file up the tunnel instead, from byte had on.
+func (j *backupJob) uploadDirect(ctx context.Context, res tunnel.BackupResult) (sent bool, had int64) {
+	begun, err := j.askUpload(ctx, tunnel.BackupUpload{Op: tunnel.UploadBegin, Bytes: res.Bytes, SHA256: res.SHA256, Kind: res.Kind, Shares: true})
+	switch {
+	case err != nil:
+		had = min(max(begun.Offset, 0), res.Bytes)
+	case begun.Key != "":
+		return true, 0 // it is there already
+	case begun.Share != nil:
+		err = j.sendToShare(ctx, res, begun)
+	default:
 		err = j.sendParts(ctx, res, begun)
 	}
 	if err == nil {
-		return true
+		return true, 0
 	}
-	j.log.Warn("tunnel: a backup did not go straight to its bucket", "backup", j.b.BackupID, "error", err)
+	j.log.Warn("tunnel: a backup did not go straight to where it is kept", "backup", j.b.BackupID, "error", err)
 	_ = j.send(tunnel.FrameBackupUpload, tunnel.EncodeBackupMessage(tunnel.BackupUpload{Op: tunnel.UploadAbort, Error: err.Error()}))
-	return false
+	return false, had
 }
 
 // askUpload sends m and waits for the control plane's answer to it.
@@ -79,19 +86,21 @@ func (j *backupJob) askUpload(ctx context.Context, m tunnel.BackupUpload) (tunne
 	}
 	t := time.NewTimer(directAnswer)
 	defer t.Stop()
-	select {
-	case ans := <-j.upl:
-		switch {
-		case ans.Op != m.Op || ans.N != m.N:
-			return ans, errors.New("the control plane answered another question")
-		case !ans.OK:
-			return ans, errors.New(ans.Error)
+	for {
+		select {
+		case ans := <-j.upl:
+			switch {
+			case ans.Op != m.Op || ans.N != m.N:
+				continue // late, to a question given up on
+			case !ans.OK:
+				return ans, errors.New(ans.Error)
+			}
+			return ans, nil
+		case <-t.C:
+			return m, errors.New("the control plane did not answer in time")
+		case <-ctx.Done():
+			return m, errors.New("cancelled")
 		}
-		return ans, nil
-	case <-t.C:
-		return m, errors.New("the control plane did not answer in time")
-	case <-ctx.Done():
-		return m, errors.New("cancelled")
 	}
 }
 
@@ -212,7 +221,11 @@ func putOnce(ctx context.Context, hc *http.Client, link tunnel.BackupUpload, bod
 // data as if it had come up the tunnel, with its end, or the control plane
 // is told how much of it did and sends the rest.
 func (j *backupJob) fetchDirect(ctx context.Context, m tunnel.BackupUpload, data chan<- []byte) {
-	got, err := j.fetch(ctx, m, data)
+	fetch := j.fetch
+	if m.Share != nil {
+		fetch = j.fetchFromShare
+	}
+	got, err := fetch(ctx, m, data)
 	if ctx.Err() != nil {
 		return
 	}

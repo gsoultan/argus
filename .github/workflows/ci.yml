@@ -105,8 +105,52 @@ jobs:
           cat "$RUNNER_TEMP/minio.log"
           exit 1
 
+      # A real SMB server, for the same. Its own configuration and folder, on
+      # a port that needs no root; only the account is the system's. The share
+      # is outside the runner's home, which other accounts cannot enter.
+      - name: Start the SMB server
+        run: |
+          command -v smbd && command -v smbclient || { sudo apt-get update -qq && sudo apt-get install -y -qq samba smbclient; }
+          d="$RUNNER_TEMP/smb"
+          mkdir -p "$d/run"
+          sudo useradd -M -s /usr/sbin/nologin argussmb
+          sudo install -d -o argussmb -m 700 /srv/argus-smb
+          cat > "$d/smb.conf" <<EOF
+          [global]
+            server role = standalone server
+            smb ports = 1445
+            bind interfaces only = yes
+            interfaces = 127.0.0.1/8
+            disable netbios = yes
+            pid directory = $d/run
+            lock directory = $d/run
+            state directory = $d/run
+            cache directory = $d/run
+            private dir = $d/run
+            ncalrpc dir = $d/run/rpc
+            log file = $d/log
+            server signing = mandatory
+            load printers = no
+          [argus]
+            path = /srv/argus-smb
+            read only = no
+            valid users = argussmb
+          EOF
+          printf 'argussmbpw\nargussmbpw\n' | sudo smbpasswd -c "$d/smb.conf" -s -a argussmb
+          sudo smbd -D -s "$d/smb.conf"
+          for _ in $(seq 30); do
+            smbclient -p 1445 -U argussmb%argussmbpw //127.0.0.1/argus -c 'mkdir probe; cd probe; cd ..; rmdir probe' > "$d/probe" 2>&1 &&
+              ! grep -q NT_STATUS "$d/probe" && exit 0
+            sleep 1
+          done
+          cat "$d/probe"
+          sudo cat "$d/log"
+          sudo dmesg | grep -i apparmor | tail -20
+          exit 1
+
       - name: Test
         env:
+          ARGUS_TEST_SMB: smb://argussmb:argussmbpw@127.0.0.1:1445/argus/it
           ARGUS_TEST_S3: http://argustest:argustestsecret@127.0.0.1:9100/argus-test
           ARGUS_TEST_DATABASE_URL: postgres://argus:argus@localhost:5433/argus?sslmode=disable
           ARGUS_TEST_AZURITE: http://127.0.0.1:10000/devstoreaccount1
@@ -117,9 +161,10 @@ jobs:
         # -count=1 because these tests also migrate the service database that
         # the drift check below reads. A cached result runs nothing, so a PR that
         # leaves internal/control alone would hand that check an empty database.
-        # internal/control alone takes 3 to 5 minutes under -race on a hosted
-        # runner, so 5m timed out runs that had nothing wrong with them.
-        run: go test -race -count=1 -timeout 10m $(go list ./... | grep -v '/node_modules/')
+        # internal/control and internal/agent take 6 to 10 minutes each under
+        # -race on a hosted runner, so 10m timed out runs that had nothing
+        # wrong with them.
+        run: go test -race -count=1 -timeout 20m $(go list ./... | grep -v '/node_modules/')
 
       - name: Check the agent links no control-plane code
         # The agent goes on every managed host; everything it links is attack

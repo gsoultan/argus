@@ -223,7 +223,10 @@ func TestOneBackupFileNamePerPlace(t *testing.T) {
 
 // What nameBackupFile asks of a destination: anything but a clear "not
 // there" keeps the name from being used.
-type probeFiles struct{ err error }
+type probeFiles struct {
+	storage.Uploader
+	err error
+}
 
 func (p probeFiles) PutKey(context.Context, string, string) (string, error) { return "", nil }
 func (p probeFiles) Delete(context.Context, string) error                   { return nil }

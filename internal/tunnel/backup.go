@@ -118,7 +118,13 @@ const (
 	// BackupJobHash fetches a backup from its bucket, hashes it and keeps
 	// nothing: how a copy that is also on the server is checked without
 	// bringing it to the control plane.
-	BackupJobHash    = "hash"
+	BackupJobHash = "hash"
+	// BackupJobSend sends a dump the agent finished after the tunnel
+	// dropped, or whose copy was on its way when it did.
+	BackupJobSend = "send"
+	// BackupBusy is in the refusal of a job while another runs: the dump
+	// that is to be sent may itself still be running.
+	BackupBusy       = "still running on this server"
 	BackupJobRestore = "restore"
 	BackupJobCatalog = "catalog"
 	// BackupJobPrune deletes backups retention no longer keeps on the server.
@@ -375,6 +381,9 @@ type GrantBackup struct {
 	// Direct offers a dump's copy off the server a direct upload to its
 	// bucket (backup_direct.go): the control plane answers 'u' frames.
 	Direct bool `json:"direct,omitempty"`
+	// Ack says the control plane will tell what became of a dump's copy
+	// (BackupRequest kept or dropped): until then the agent keeps the file.
+	Ack bool `json:"ack,omitempty"`
 }
 
 // GrantPart is one backup of a physical chain a restore reads.
@@ -470,7 +479,8 @@ func (b *GrantBackup) validateStopAt() error {
 // BackupRequest is what the control plane may ask of a running job.
 type BackupRequest struct {
 	// Op is cancel; or go, which lets a replica clone go on once the
-	// primary has its role (see ReplicaStageVerifier).
+	// primary has its role (see ReplicaStageVerifier); or kept or dropped,
+	// which says what became of a dump's copy (GrantBackup.Ack).
 	Op string `json:"op"`
 }
 
@@ -633,10 +643,11 @@ func (b *GrantBackup) Validate() error {
 	if b == nil {
 		return errors.New("it is not for a backup")
 	}
-	if b.Job == BackupJobHash {
-		// It touches no database and no file.
+	if b.Job == BackupJobHash || b.Job == BackupJobSend {
+		// It touches no database, and no file but one this agent's own dump
+		// wrote.
 		if !ValidBackupID.MatchString(b.BackupID) {
-			return errors.New("the grant does not name the backup it hashes")
+			return errors.New("the grant does not name the backup it is for")
 		}
 		return nil
 	}

@@ -195,6 +195,9 @@ type Answer struct {
 	// Direct is set when the agent can fetch a backup it is to read
 	// straight from its bucket (backup_direct.go).
 	Direct bool `json:"direct,omitempty"`
+	// Shares is the same for a share, and that a dump goes on when the
+	// tunnel drops (BackupJobSend).
+	Shares bool `json:"shares,omitempty"`
 }
 
 // Hello is the first message on a QUIC session, from the agent. The HTTPS

@@ -576,10 +576,22 @@ Postgres's own local socket.
   signing required). The database's server sends a backup straight to a
   bucket it can reach, through short-lived links the control plane signs for
   each part, so a server in AWS with a VPC endpoint for S3 keeps the traffic
-  there and the control plane needs no disk space for it. When the server
-  cannot reach the bucket, and always for a share, the backup goes through
-  the control plane instead, and the backup's note says why. Restores, test
-  restores and verifies fetch the file from the bucket the same way. A download
+  there. A share takes one from the servers too, once its destination says
+  that servers write to it themselves: the control plane signs the server in,
+  so the password stays where it is, but while a copy runs the server can do
+  on the share what that account can, so give it an account that reaches only
+  the backup folder. When the server cannot reach the bucket or share, the
+  backup goes through the control plane instead (the backup's note says why),
+  which passes it on as it arrives and keeps nothing on its
+  own disk. A destination that goes away in the middle is waited for, up to
+  ten minutes, and the file goes on from where it was; it takes its name only
+  once its size and hash are those of the file the agent wrote. When the connection between a server and Argus drops, the
+  server goes on with the backup, and hands it over from where it was once it
+  is connected again, if that is within ten minutes. A scheduled
+  backup lost on the way is tried again after 5, 20 and 60 minutes, unless
+  its next time comes first, and what a failed one left at the destination is
+  removed. Restores, test
+  restores and verifies fetch the file from the bucket or share the same way. A download
   from the console goes through the control plane. A destination's
   key or password never reaches a database server; it is sealed at rest and
   never shown again. Saving one writes, reads back and deletes a test file.

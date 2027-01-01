@@ -39,6 +39,8 @@ type dumpAgent struct {
 	t    *testing.T
 	pub  ed25519.PublicKey
 	body []byte
+	// lie reports another file's hash.
+	lie  bool
 	mu   sync.Mutex
 	jobs []string
 }
@@ -70,6 +72,9 @@ func (f *dumpAgent) open(_ context.Context, host string, hd tunnel.Header) (tunn
 			}
 			_ = tunnel.WriteFrame(ag, tunnel.FrameBackupEnd, nil)
 			sum := sha256.Sum256(f.body)
+			if f.lie {
+				sum[0] ^= 1
+			}
 			res = tunnel.BackupResult{OK: true, Bytes: int64(len(f.body)), SHA256: hex.EncodeToString(sum[:]),
 				WrappedKey: "wrapped", KeyID: "k1", Verified: true, Kind: tunnel.BackupKindFull, Format: tunnel.BackupFormatLogical}
 		}

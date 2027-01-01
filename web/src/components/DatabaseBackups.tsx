@@ -110,7 +110,7 @@ export function TargetPicker({ value, onChange, view, label = 'Kept in' }: {
         {picked
           ? (picked.problem ? `The last check of ${picked.where} failed: ${picked.problem}` : picked.kind === 's3'
             ? `${picked.where}. The database server sends it straight there when it can reach the bucket, and through the control plane when it cannot. It never sees the key.`
-            : `${picked.where}. The control plane uploads it; the database server never sees the password.`)
+            : `${picked.where}. The control plane passes it on as it arrives, keeping nothing on its own disk; the database server never sees the password.`)
           : 'The same storage as recordings.'}{' '}
         <AnchorLink to="/settings" search={{ section: 'backup-destinations' }} size={FS.micro}>
           {targets.length ? 'Backup destinations' : 'Add an S3 bucket or SMB share'}
@@ -420,6 +420,7 @@ function ScheduleLine({ s, database, admin, storage, targets }: {
         <Text size={FS.meta} c="dimmed">Nothing runs on its own{storage ? '' : '; there is no storage off the server, so backups can only stay on it'}.</Text>
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
+      {s.enabled && s.retryAt && <Text size={FS.micro} c="amber">The last scheduled backup failed on the way; it will be tried again at {absTime(s.retryAt)}.</Text>}
       {s.enabled && s.testEvery === 'off' && !selective(s.selection) && (
         <Tooltip label={`A backup that ${readTool(database.engine)} can read may still not restore. A test restore proves it on this server, then drops the copy.`} withArrow multiline w={300}>
           <Badge size="xs" color="amber" variant="light" leftSection={<IconFlask size={10} />}>never test-restored on a schedule</Badge>
@@ -525,7 +526,7 @@ function BackupTiles({ view, narrow }: { view: BackupsView; narrow: boolean }) {
   const lastTest = view.tests.find((t) => t.state !== 'running' && !isVerify(t))
   const tiles: SummaryTile[] = [
     { label: 'Last backup', value: last ? relTime(last.finishedAt ?? last.startedAt) : 'none yet',
-      note: failed ? 'the newest run failed' : last ? bytes(last.bytes) : undefined,
+      note: failed ? (s.enabled && s.retryAt ? `failed; again ${relTime(s.retryAt)}` : 'the newest run failed') : last ? bytes(last.bytes) : undefined,
       tone: failed ? 'denied' : last ? undefined : 'pending' },
     { label: 'Next', value: s.enabled && s.nextRunAt ? relTime(s.nextRunAt) : 'not scheduled',
       note: s.enabled ? s.every : 'turn on a schedule', tone: s.enabled ? undefined : 'pending' },

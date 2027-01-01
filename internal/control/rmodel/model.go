@@ -1148,6 +1148,10 @@ type DatabaseBackupSchedule struct {
 	// live database for corruption (migration 145).
 	VerifyAll bool
 	Integrity bool
+	// A failed scheduled backup's next try (migration 150).
+	RetryAt   *time.Time
+	RetryKind string
+	Retries   int32
 }
 
 func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
@@ -1209,6 +1213,8 @@ func (m *DatabaseBackupSchedule) Schema(t *storm.Table) {
 	t.Col(&m.NamePattern).Default("''::text")
 	t.Col(&m.VerifyAll).Default("true")
 	t.Col(&m.Integrity).Default("false")
+	t.Col(&m.RetryKind).Default("''::text")
+	t.Col(&m.Retries).Default("0")
 }
 
 // DatabaseBackupTest is table database_backup_tests: one test restore of a
@@ -1361,6 +1367,8 @@ type DatabaseBackup struct {
 	// How the copy off the server was sent: server, control or ''
 	// (migration 149).
 	SentFrom string
+	// What is at the destination and not kept, as JSON (migration 150).
+	Unfinished string
 	// The name of the pg_dump file it was uploaded from; '' is a backup
 	// Argus took (migration 148).
 	UploadedName string
@@ -1405,6 +1413,7 @@ func (m *DatabaseBackup) Schema(t *storm.Table) {
 	t.CheckNamed("database_backups_format_check", "format = ANY (ARRAY['logical'::text, 'physical'::text, 'native'::text])")
 	t.Index(&m.ChainID).Where("chain_id IS NOT NULL").Named("database_backups_chain_idx")
 	t.Col(&m.SentFrom).Default("''::text")
+	t.Col(&m.Unfinished).Default("''::text")
 	t.Col(&m.Target).ConstraintName("database_backups_target_id_fkey")
 	t.Col(&m.Target).OnDelete(storm.SetNull)
 	t.Col(&m.UploadedName).Default("''::text")
@@ -1437,6 +1446,7 @@ type BackupTarget struct {
 	CreatedAt    time.Time
 	UpdatedBy    string
 	UpdatedAt    time.Time
+	Direct       bool
 }
 
 func (m *BackupTarget) Schema(t *storm.Table) {
@@ -1451,6 +1461,7 @@ func (m *BackupTarget) Schema(t *storm.Table) {
 	t.Col(&m.CheckError).Default("''::text")
 	t.Col(&m.CreatedAt).Default("now()")
 	t.Col(&m.UpdatedAt).Default("now()")
+	t.Col(&m.Direct).Default("false")
 	t.CheckNamed("backup_targets_bucket_check", "(length(bucket) >= 1) AND (length(bucket) <= 255)")
 	t.CheckNamed("backup_targets_kind_check", "kind = ANY (ARRAY['s3'::text, 'smb'::text])")
 	t.CheckNamed("backup_targets_name_check", "(length(name) >= 1) AND (length(name) <= 80)")
