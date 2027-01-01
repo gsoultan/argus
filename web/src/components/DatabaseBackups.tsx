@@ -291,7 +291,9 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
           </Button>
         )}
       </Group>
-      <ScrollArea style={{ flex: 1 }} type="auto">
+      {/* Down only: a table wider than the panel scrolls in its own box
+          below, rather than sliding the tiles and cards off the left. */}
+      <ScrollArea style={{ flex: 1 }} type="auto" scrollbars="y">
         <Stack gap="md" p="md">
           {error && <Alert color="rose" variant="light">{(error as Error).message}</Alert>}
           {isPending && <Loader size="sm" />}
@@ -925,6 +927,8 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
     )
   }
   return (
+    <Box className="argus-backups">
+    <Table.ScrollContainer minWidth={0} type="native">
     <Table verticalSpacing="xs" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
       <Table.Thead><Table.Tr>
         <Table.Th>Backup</Table.Th><Table.Th>Type</Table.Th><Table.Th>State</Table.Th><Table.Th>Size</Table.Th><Table.Th>Where</Table.Th><Table.Th>Tested</Table.Th><Table.Th></Table.Th>
@@ -950,22 +954,22 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
               </Stack>
             </Table.Td>
             <Table.Td><StateBadge state={b.state} /></Table.Td>
-            <Table.Td><Text size={FS.meta}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
-            <Table.Td>
+            <Table.Td data-none={b.state !== 'done' || undefined}><Text size={FS.meta} style={{ whiteSpace: 'nowrap' }}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
+            <Table.Td className="argus-backup-where" data-none={b.state !== 'done' || undefined}>
               <Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text>
-              {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName}>{b.fileName}</Text>}
+              {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName} style={{ overflowWrap: 'anywhere' }}>{b.fileName}</Text>}
               {b.state === 'done' && b.sentFrom === 'server' && <Text size={FS.micro} c="dimmed">sent straight from the server</Text>}
             </Table.Td>
-            <Table.Td>
+            <Table.Td data-none={b.state !== 'done' || undefined}>
               <TestedCell b={b} test={latestTest.get(b.id)} verify={latestVerify.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
             </Table.Td>
             <Table.Td>
               {b.state === 'done' && (
-                <Group gap={4} justify="flex-end" wrap="nowrap">
+                <Group gap={4} justify="flex-end" wrap="nowrap" className="argus-backup-actions">
                   {canRestore && (
                     <Tooltip label={`Hash every copy against the checksum recorded at backup time, and read it to the end with ${readTool(database.engine)}. Nothing is restored.`}
                       withArrow multiline w={280}>
-                      <Button size="compact-xs" variant="subtle" leftSection={<IconRosetteDiscountCheck size={12} />}
+                      <Button size="compact-xs" variant="subtle" leftSection={<IconRosetteDiscountCheck size={12} />} className="argus-compact" aria-label="Verify"
                         disabled={Boolean(view.verifying)} loading={verify.isPending && verify.variables?.backupId === b.id}
                         onClick={() => void onVerify(b)}>
                         Verify
@@ -998,6 +1002,8 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
         ))}
       </Table.Tbody>
     </Table>
+    </Table.ScrollContainer>
+    </Box>
   )
 }
 
