@@ -118,7 +118,13 @@ func TestUploadsToABucket(t *testing.T) {
 	exerciseUpload(t, f, partMin+12345)
 }
 
-func TestUploadsToAzure(t *testing.T) { exerciseUpload(t, azurite(t), partMin+12345) }
+func TestUploadsToAzure(t *testing.T) {
+	a := azurite(t)
+	if err := a.EnsureBucket(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	exerciseUpload(t, a, partMin+12345)
+}
 
 // A bucket that fails a while is waited for, a refusal is not, and the
 // answer to the last request can be lost.
