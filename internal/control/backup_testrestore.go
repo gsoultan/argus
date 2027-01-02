@@ -69,6 +69,9 @@ type TestReport struct {
 	// Previous is the passing test this one was compared with.
 	PreviousID    string `json:"previousId,omitempty"`
 	PreviousBytes int64  `json:"previousBytes,omitempty"`
+	// Selection is what the tested backup left out, nil for nothing: those
+	// tables are left out of the comparisons too.
+	Selection *tunnel.BackupSelection `json:"selection,omitempty"`
 }
 
 // TestCheckOutcome is one check: built in or the admin's, ok, warn or fail.
@@ -104,10 +107,16 @@ const (
 )
 
 // evaluateTest judges an agent's result against the last passing test of
-// the same database (prev, nil for none). It returns the state, the report
-// and, when it did not pass, why in one line.
-func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport, string) {
-	rep := TestReport{Steps: []tunnel.TestStep{}, Checks: []TestCheckOutcome{}, Tables: []TestTableRows{}}
+// the same database (prev, nil for none). sel is what the tested backup
+// left out, nil for nothing: a table it left out, or kept without its rows,
+// is not held against the copy, beside the live database or the last test.
+// It returns the state, the report and, when it did not pass, why in one
+// line.
+func evaluateTest(res tunnel.BackupResult, prev *BackupTest, sel *tunnel.BackupSelection) (string, TestReport, string) {
+	if sel.Empty() {
+		sel = nil
+	}
+	rep := TestReport{Steps: []tunnel.TestStep{}, Checks: []TestCheckOutcome{}, Tables: []TestTableRows{}, Selection: sel}
 	t := res.Test
 	if t != nil {
 		rep.Steps = append(rep.Steps, t.Steps...)
@@ -202,9 +211,12 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 			inCopy[tr.Name] = tr.Rows
 		}
 		var far, notIn []string
+		left := 0
 		for _, lv := range t.Live {
 			rows, ok := inCopy[lv.Name]
 			switch {
+			case sel.Left(lv.Name):
+				left++
 			case !ok:
 				if !strings.HasPrefix(lv.Name, trashSchema) {
 					notIn = append(notIn, lv.Name)
@@ -213,7 +225,10 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 				far = append(far, fmt.Sprintf("%s: %d rows, about %d live", lv.Name, rows, lv.Rows))
 			}
 		}
-		value := fmt.Sprintf("%d live tables compared", len(t.Live))
+		value := fmt.Sprintf("%d live tables compared", len(t.Live)-left)
+		if left > 0 {
+			value += fmt.Sprintf(", %d the backup leaves out or keeps without rows", left)
+		}
 		if len(far) > 0 {
 			value = fmt.Sprintf("%d tables hold under half the rows the live one does: %s", len(far), firstFew(far))
 		}
@@ -244,7 +259,7 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 			continue
 		}
 		total += tr.Rows
-		if strings.HasPrefix(tr.Name, trashSchema) || row.Previous == nil {
+		if strings.HasPrefix(tr.Name, trashSchema) || row.Previous == nil || sel.Left(tr.Name) {
 			continue
 		}
 		p := *row.Previous
@@ -266,8 +281,11 @@ func evaluateTest(res tunnel.BackupResult, prev *BackupTest) (string, TestReport
 		why = append(why, fmt.Sprintf("%d tables could not be counted in time", uncounted))
 	}
 
-	// Size.
-	if prev != nil && prev.Bytes > 0 && d.Bytes*2 < prev.Bytes {
+	// Size, beside a last test of a backup that left out the same tables:
+	// leaving a large table out halves a copy by design.
+	if prev != nil && !sameSelection(prev.Report.Selection, sel) {
+		add("Size", "builtin", "ok", fmt.Sprintf("%s; the last test was of a backup that left out other tables, so not compared", humanSize(d.Bytes)))
+	} else if prev != nil && prev.Bytes > 0 && d.Bytes*2 < prev.Bytes {
 		add("Size", "builtin", "warn", fmt.Sprintf("%s, was %s", humanSize(d.Bytes), humanSize(prev.Bytes)))
 		why = append(why, "the copy is less than half the size of the last one")
 	} else if prev != nil && prev.Bytes > 0 {
@@ -471,7 +489,9 @@ func (s *Store) LastGoodTest(ctx context.Context, dbID string) (*BackupTest, err
 // test has reached a verdict on, or ErrBackupNotFound.
 func (s *Store) UntestedBackup(ctx context.Context, dbID string) (DatabaseBackup, error) {
 	b, err := scanBackup(s.db(ctx).QueryRow(ctx, `SELECT `+backupCols+` FROM database_backups b
-		WHERE b.database_id = $1::uuid AND b.state = 'done' AND b.selection IS NULL AND b.uploaded_name = ''
+		WHERE b.database_id = $1::uuid AND b.state = 'done' AND b.uploaded_name = ''
+		  AND (b.selection IS NULL OR (b.selection->'schemas' IS NULL AND b.selection->'tables' IS NULL
+		       AND b.selection->'functions' IS NULL))
 		  AND NOT EXISTS (SELECT 1 FROM database_backup_tests t WHERE t.backup_id = b.id AND t.kind = 'restore'
 		                  AND t.state <> 'skipped')
 		ORDER BY b.started_at DESC LIMIT 1`, dbID))

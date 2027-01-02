@@ -1606,6 +1606,9 @@ export interface BackupsView {
   /** Whether an admin's own checks run on this engine's test restores
    *  (Postgres, MySQL, ClickHouse; not SQL Server). */
   checksRun?: boolean
+  /** The control plane's time zone, which a schedule's times are in.
+   *  Absent from an older control plane. */
+  clock?: { zone: string; offsetS: number }
 }
 
 /** One corruption check of the live database with the engine's own checker

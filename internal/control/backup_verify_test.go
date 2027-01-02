@@ -20,7 +20,7 @@ console read. The agent side runs against real servers in internal/agent.
 // it says why it cannot compare instead.
 func TestEvaluateTestWithoutATableOfContents(t *testing.T) {
 	r := okTest(map[string]int64{"dbo.orders": 10}, nil)
-	state, rep, why := evaluateTest(r, nil)
+	state, rep, why := evaluateTest(r, nil, nil)
 	if state != "passed" || why != "" {
 		t.Fatalf("no table of contents: %s (%s)", state, why)
 	}
@@ -31,7 +31,7 @@ func TestEvaluateTestWithoutATableOfContents(t *testing.T) {
 	// than claim 0 of 0 is fine.
 	r.Test.Data.Indexes = 0
 	r.Test.Live = []tunnel.TableRows{{Name: "dbo.orders", Rows: 12}}
-	if _, rep, _ := evaluateTest(r, nil); checkState(rep, "Indexes are valid") != "" {
+	if _, rep, _ := evaluateTest(r, nil, nil); checkState(rep, "Indexes are valid") != "" {
 		t.Fatalf("an index check with no indexes: %+v", rep.Checks)
 	}
 }
@@ -39,18 +39,18 @@ func TestEvaluateTestWithoutATableOfContents(t *testing.T) {
 func TestEvaluateTestCorruptionCheckOfTheCopy(t *testing.T) {
 	r := okTest(map[string]int64{"public.orders": 10}, []string{"public.orders"})
 	r.Test.Data.Checker = &tunnel.IntegrityResult{Tool: "pg_amcheck", Checked: 14}
-	if state, rep, _ := evaluateTest(r, nil); state != "passed" || checkState(rep, "No corruption") != "ok" {
+	if state, rep, _ := evaluateTest(r, nil, nil); state != "passed" || checkState(rep, "No corruption") != "ok" {
 		t.Fatalf("a clean copy: %s %+v", state, rep.Checks)
 	}
 	r.Test.Data.Checker.Problems = []string{`btree index "shop.public.orders_pkey": mismatch between parent key and child high key`}
-	state, rep, why := evaluateTest(r, nil)
+	state, rep, why := evaluateTest(r, nil, nil)
 	if state != "failed" || checkState(rep, "No corruption") != "fail" || !strings.Contains(why, "pg_amcheck found 1 problems") {
 		t.Fatalf("a corrupt copy: %s (%s)", state, why)
 	}
 	// The checker could not run: a warning, not a pass and not a failure.
 	r.Test.Data.Checker = nil
 	r.Test.Steps = append(r.Test.Steps, tunnel.TestStep{Name: "Corruption check", OK: false, Detail: "pg_amcheck is not installed"})
-	if state, rep, _ := evaluateTest(r, nil); state != "warned" || checkState(rep, "No corruption") != "warn" {
+	if state, rep, _ := evaluateTest(r, nil, nil); state != "warned" || checkState(rep, "No corruption") != "warn" {
 		t.Fatalf("a checker that did not run: %s %+v", state, rep.Checks)
 	}
 }
@@ -58,13 +58,13 @@ func TestEvaluateTestCorruptionCheckOfTheCopy(t *testing.T) {
 func TestEvaluateTestAgainstTheLiveDatabase(t *testing.T) {
 	r := okTest(map[string]int64{"orders": 900_000, "customers": 100}, []string{"orders", "customers"})
 	r.Test.Live = []tunnel.TableRows{{Name: "orders", Rows: 950_000}, {Name: "customers", Rows: 120}}
-	if state, rep, _ := evaluateTest(r, nil); state != "passed" || checkState(rep, "Against the live database") != "ok" {
+	if state, rep, _ := evaluateTest(r, nil, nil); state != "passed" || checkState(rep, "Against the live database") != "ok" {
 		t.Fatalf("close to live: %s %+v", state, rep.Checks)
 	}
 	// A copy far below the live estimate, and a table the live database has
 	// and the copy lacks, are warnings: the backup is older than now.
 	r.Test.Live = []tunnel.TableRows{{Name: "orders", Rows: 4_000_000}, {Name: "customers", Rows: 120}, {Name: "invoices", Rows: 5}}
-	state, rep, why := evaluateTest(r, nil)
+	state, rep, why := evaluateTest(r, nil, nil)
 	if state != "warned" || checkState(rep, "Against the live database") != "warn" {
 		t.Fatalf("far below live: %s %+v (%s)", state, rep.Checks, why)
 	}

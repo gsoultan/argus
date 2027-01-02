@@ -148,3 +148,48 @@ test('Back up now on a phone', async ({ page }) => {
   await expect(dialog.getByText('Back up now, 1 table without rows')).toBeVisible()
   await shoot(page, 'backup-now-phone')
 })
+
+// "Exclude tables" was greyed out in the schedule while test restores were
+// on. Now it is offered beside them; only "Only what I pick" waits for tests
+// to be turned off.
+test('The schedule excludes tables with test restores on', async ({ page }) => {
+  await routes(page, [])
+  const saved: object[] = []
+  const weekly = { ...schedule, testEvery: 'weekly', testNextAt: ago(-3 * 86_400_000), verifyAll: true }
+  await page.route(`**/api/v1/databases/${DB}/backups`, (r) => r.fulfill({ json: { ...view, schedule: weekly, clock: { zone: 'Asia/Jakarta', offsetS: 25200 } } }))
+  await page.route(`**/api/v1/databases/${DB}/backup-schedule`, (r) => {
+    saved.push(r.request().postDataJSON())
+    return r.fulfill({ json: { ...weekly, ...r.request().postDataJSON() } })
+  })
+  await signIn(page)
+  await page.setViewportSize({ width: 1400, height: 1000 })
+  await page.goto(`/databases/${DB}/settings?tab=backups`)
+  await expect(page.getByText(/Turn them off to back up only what you pick/)).toBeVisible()
+  await page.getByText('Exclude tables', { exact: true }).click()
+  const pick = page.getByRole('combobox', { name: 'Tables to exclude' })
+  for (const t of ['public.audit_log', 'public.sessions']) {
+    await pick.click()
+    await page.getByRole('option', { name: t }).click()
+  }
+  await page.keyboard.press('Escape')
+  await expect(page.getByText(/left out of the checks too/)).toBeVisible()
+  await expect(page.getByText(/time zone, Asia\/Jakarta, UTC\+7/)).toBeVisible()
+  if (SHOTS) {
+    const card = (title: string) => page.locator('.argus-section').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+    await card('Schedule').screenshot({ path: `${SHOTS}/schedule-zone.png` })
+    await card('What').screenshot({ path: `${SHOTS}/schedule-what.png` })
+    await card('Test restores').screenshot({ path: `${SHOTS}/schedule-tests.png` })
+    await page.evaluate(() => document.documentElement.setAttribute('data-mantine-color-scheme', 'dark'))
+    await card('What').screenshot({ path: `${SHOTS}/schedule-what-dark.png` })
+    await page.evaluate(() => document.documentElement.setAttribute('data-mantine-color-scheme', 'light'))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await card('What').screenshot({ path: `${SHOTS}/schedule-what-phone.png` })
+    await page.setViewportSize({ width: 1400, height: 1000 })
+  }
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect.poll(() => saved.length).toBe(1)
+  expect(saved[0]).toMatchObject({
+    testEvery: 'weekly',
+    selection: { excludeData: [{ schema: 'public', name: 'audit_log' }, { schema: 'public', name: 'sessions' }] },
+  })
+})

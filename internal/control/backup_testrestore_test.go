@@ -47,7 +47,7 @@ func TestEvaluateTestPassesWarnsAndFails(t *testing.T) {
 
 	// A clean restore with every table, compared with the last pass.
 	state, rep, why := evaluateTest(okTest(map[string]int64{"public.orders": 620000, "public.customers": 185000}, expected,
-		tunnel.CheckResult{Name: "Recent orders", OK: true, Value: "true"}), passedBefore(before, 4<<30))
+		tunnel.CheckResult{Name: "Recent orders", OK: true, Value: "true"}), passedBefore(before, 4<<30), nil)
 	if state != "passed" || why != "" {
 		t.Fatalf("clean restore: %s (%s)", state, why)
 	}
@@ -61,7 +61,7 @@ func TestEvaluateTestPassesWarnsAndFails(t *testing.T) {
 	// A table emptied since the last pass is a warning, not a failure; the
 	// trash schema emptying is expected.
 	state, rep, why = evaluateTest(okTest(map[string]int64{"public.orders": 0, "public.customers": 185000, "argus_trash.old_1": 0},
-		expected), passedBefore(before, 4<<30))
+		expected), passedBefore(before, 4<<30), nil)
 	if state != "warned" || !strings.Contains(why, "emptied or halved") || checkState(rep, "Rows") != "warn" {
 		t.Fatalf("emptied table: %s (%s)", state, why)
 	}
@@ -72,37 +72,74 @@ func TestEvaluateTestPassesWarnsAndFails(t *testing.T) {
 	// pg_restore ignoring errors is a warning.
 	r := okTest(map[string]int64{"public.orders": 1, "public.customers": 1}, expected)
 	r.Test.Warnings = 3
-	if state, _, _ := evaluateTest(r, nil); state != "warned" {
+	if state, _, _ := evaluateTest(r, nil, nil); state != "warned" {
 		t.Fatalf("ignored errors: %s", state)
 	}
 
 	// A missing table, an invalid index, or a check of yours failing fails.
 	r = okTest(map[string]int64{"public.orders": 1}, expected)
-	if state, rep, why := evaluateTest(r, nil); state != "failed" || len(rep.Missing) != 1 || !strings.Contains(why, "missing") {
+	if state, rep, why := evaluateTest(r, nil, nil); state != "failed" || len(rep.Missing) != 1 || !strings.Contains(why, "missing") {
 		t.Fatalf("missing table: %s %v (%s)", state, rep.Missing, why)
 	}
 	r = okTest(map[string]int64{"public.orders": 1, "public.customers": 1}, expected)
 	r.Test.Data.InvalidIndexes = 1
-	if state, _, _ := evaluateTest(r, nil); state != "failed" {
+	if state, _, _ := evaluateTest(r, nil, nil); state != "failed" {
 		t.Fatalf("invalid index: %s", state)
 	}
 	r = okTest(map[string]int64{"public.orders": 1, "public.customers": 1}, expected,
 		tunnel.CheckResult{Name: "Recent orders", Value: "false"})
-	if state, rep, why := evaluateTest(r, nil); state != "failed" || checkState(rep, "Recent orders") != "fail" ||
+	if state, rep, why := evaluateTest(r, nil, nil); state != "failed" || checkState(rep, "Recent orders") != "fail" ||
 		!strings.Contains(why, `"Recent orders" returned false`) {
 		t.Fatalf("a failing check: %s (%s)", state, why)
 	}
 
 	// Not enough room is skipped, not failed: nothing was tested.
 	state, _, why = evaluateTest(tunnel.BackupResult{Stage: "room", Error: "not enough room for a copy",
-		Test: &tunnel.BackupTestResult{Dropped: true}}, nil)
+		Test: &tunnel.BackupTestResult{Dropped: true}}, nil, nil)
 	if state != "skipped" || !strings.Contains(why, "room") {
 		t.Fatalf("no room: %s (%s)", state, why)
 	}
 	// A restore that broke is a failure that says where.
-	state, _, why = evaluateTest(tunnel.BackupResult{Stage: "restoring", Error: "pg_restore failed: out of memory"}, nil)
+	state, _, why = evaluateTest(tunnel.BackupResult{Stage: "restoring", Error: "pg_restore failed: out of memory"}, nil, nil)
 	if state != "failed" || !strings.HasPrefix(why, "failed while restoring") {
 		t.Fatalf("broken restore: %s (%s)", state, why)
+	}
+}
+
+// A backup that leaves tables out is judged on what it holds. Before, a
+// table kept without its rows was warned about beside the live database
+// and the last test, and the copy was "half the size" of the last whole one.
+func TestEvaluateTestLeavesOutWhatTheBackupLeftOut(t *testing.T) {
+	sel := &tunnel.BackupSelection{
+		ExcludeTables: []tunnel.BackupObject{{Schema: "public", Name: "audit"}},
+		ExcludeData:   []tunnel.BackupObject{{Schema: "public", Name: "sessions"}},
+	}
+	r := okTest(map[string]int64{"public.orders": 620000, "public.sessions": 0}, []string{"public.orders"})
+	r.Test.Data.Bytes = 1 << 30
+	r.Test.Live = []tunnel.TableRows{{Name: "public.orders", Rows: 621000}, {Name: "public.sessions", Rows: 90000},
+		{Name: "public.audit", Rows: 5000000}}
+	prev := passedBefore(map[string]int64{"public.orders": 612450, "public.sessions": 88000}, 4<<30)
+	state, rep, why := evaluateTest(r, prev, sel)
+	if state != "passed" || why != "" {
+		t.Fatalf("%s (%s): %+v", state, why, rep.Checks)
+	}
+	for _, c := range rep.Checks {
+		if c.Name == "Against the live database" && (!strings.Contains(c.Value, "1 live tables compared") ||
+			!strings.Contains(c.Value, "2 the backup leaves out") || strings.Contains(c.Value, "not in it")) {
+			t.Fatalf("live: %q", c.Value)
+		}
+	}
+	if rep.Selection == nil || !rep.Selection.Except() {
+		t.Fatalf("the report does not say what was left out: %+v", rep.Selection)
+	}
+	// The next test of the same kind of backup compares sizes again.
+	prev.Report.Selection = sel
+	if _, rep, why := evaluateTest(r, prev, sel); checkState(rep, "Size") != "warn" || !strings.Contains(why, "half the size") {
+		t.Fatalf("size: %s %+v", why, rep.Checks)
+	}
+	// The same result of a whole-database backup still warns.
+	if state, _, _ := evaluateTest(r, passedBefore(map[string]int64{"public.sessions": 88000}, 1<<30), nil); state != "warned" {
+		t.Fatalf("whole: %s", state)
 	}
 }
 
@@ -274,4 +311,25 @@ func containsTest(list []BackupTest, id string) bool {
 		}
 	}
 	return false
+}
+
+// The schedule's times are in the control plane's zone, and the console
+// did not say which: "02:00" read as the browser's time or UTC. The view
+// now names the zone and its offset.
+func TestControlClockNamesTheZoneSchedulesRunIn(t *testing.T) {
+	jakarta := time.FixedZone("WIB", 7*3600)
+	before := time.Local
+	t.Cleanup(func() { time.Local = before })
+	time.Local = jakarta
+	if c := controlClock(time.Now()); c.Zone != "WIB" || c.OffsetS != 7*3600 {
+		t.Fatalf("fixed zone: %+v", c)
+	}
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Skip("no zone database here")
+	}
+	time.Local = loc
+	if c := controlClock(time.Now()); c.Zone != "Asia/Jakarta" || c.OffsetS != 7*3600 {
+		t.Fatalf("named zone: %+v", c)
+	}
 }

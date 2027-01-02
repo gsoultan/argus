@@ -33,7 +33,7 @@ import {
 } from '~/components/BackupKinds'
 import { DownloadBackup, RestoreOutcomes, RestoreServer, UploadBackupModal, isPgDump } from '~/components/BackupElsewhere'
 import { toLocalInput } from '~/components/DatabasePITR'
-import { SelectionBadge, SelectionPicker, describeSelection, excluding, selective } from '~/components/BackupSelection'
+import { SelectionBadge, SelectionPicker, describeSelection, excluding, picking, selective } from '~/components/BackupSelection'
 import { BackupNowFileName, FileNameField, namePatternError } from '~/components/BackupFileName'
 import { FS, SP, INK } from '~/theme'
 import type {
@@ -434,7 +434,7 @@ function ScheduleLine({ s, database, admin, storage, targets }: {
       )}
       {s.enabled && s.nextRunAt && <Text size={FS.micro} c="dimmed">Next: {absTime(s.nextRunAt)}</Text>}
       {s.enabled && s.retryAt && <Text size={FS.micro} c="amber">The last scheduled backup failed on the way; it will be tried again at {absTime(s.retryAt)}.</Text>}
-      {s.enabled && s.testEvery === 'off' && !selective(s.selection) && (
+      {s.enabled && s.testEvery === 'off' && !picking(s.selection) && (
         <Tooltip label={`A backup that ${readTool(database.engine)} can read may still not restore. A test restore proves it on this server, then drops the copy.`} withArrow multiline w={300}>
           <Badge size="xs" color="amber" variant="light" leftSection={<IconFlask size={10} />}>never test-restored on a schedule</Badge>
         </Tooltip>
@@ -994,7 +994,7 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target><ActionIcon variant="subtle" size="sm" aria-label="More"><IconDotsVertical size={14} /></ActionIcon></Menu.Target>
                       <Menu.Dropdown>
-                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={selective(b.selection) || Boolean(b.uploadedName) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
+                        <Menu.Item leftSection={<IconFlask size={14} />} disabled={picking(b.selection) || Boolean(b.uploadedName) || Boolean(view.testing) || Boolean(view.running) || !database.tunnelConnected}
                           onClick={() => void onTest(b)}>
                           Test restore: restore a copy, check it, drop it
                         </Menu.Item>
@@ -1411,6 +1411,7 @@ export function BackupSettings({ db }: { db: Database }) {
   const patch = (p: Partial<BackupSchedule>) => setForm({ ...s, ...p })
   const dirty = JSON.stringify(pick(s)) !== JSON.stringify(pick(saved!))
   const last = data.backups.find((b) => b.state === 'done')
+  const zone = scheduleZone(data.clock)
   const save = async () => {
     try {
       const input = pick(s)
@@ -1440,7 +1441,7 @@ export function BackupSettings({ db }: { db: Database }) {
               <Button size="compact-sm" radius="xl" variant={presetOf(s) === 'custom' ? 'light' : 'default'} disabled tabIndex={-1}>Custom</Button>
           </Group>}
           <Stack gap={0}>
-            <RhythmRow kind="full" db={db} on={s.enabled} fixed
+            <RhythmRow zone={zone.short} kind="full" db={db} on={s.enabled} fixed
               r={{ every: s.every, hour: s.atHour, minute: s.atMinute, weekday: s.weekday }}
               onChange={(r) => patch({ every: r.every as BackupSchedule['every'], atHour: r.hour, atMinute: r.minute, weekday: r.weekday,
                 ...(r.every === 'hourly' && s.testEvery === 'after' ? { testEvery: 'daily' as const } : {}) })}
@@ -1450,10 +1451,10 @@ export function BackupSettings({ db }: { db: Database }) {
                 {productOf(db)} takes full backups only in Argus, for now. Each one is a complete copy of {db.dbname} that restores on its own.
               </Text>
             ) : <>
-              <RhythmRow kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
+              <RhythmRow zone={zone.short} kind="differential" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.diffEvery ?? 'off', hour: s.diffHour ?? s.atHour, minute: s.diffMinute ?? s.atMinute, weekday: s.diffWeekday ?? 0 }}
                 onChange={(r) => patch({ diffEvery: r.every, diffHour: r.hour, diffMinute: r.minute, diffWeekday: r.weekday })} />
-              <RhythmRow kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
+              <RhythmRow zone={zone.short} kind="incremental" db={db} on={s.enabled} chains={chainsOn(s)}
                 r={{ every: s.incrEvery ?? 'off', hour: s.incrHour ?? s.atHour, minute: s.incrMinute ?? s.atMinute, weekday: s.incrWeekday ?? 0 }}
                 onChange={(r) => patch({ incrEvery: r.every, incrHour: r.hour, incrMinute: r.minute, incrWeekday: r.weekday })} />
             </>}
@@ -1486,7 +1487,7 @@ export function BackupSettings({ db }: { db: Database }) {
             </Text>
           )}
           <Text size={FS.micro} c="dimmed" mt="sm">
-            Times are by the Argus control plane's own clock, not your browser's. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}, in your time. ` : ''}
+            Times are in the Argus control plane's time zone, {zone.long}{zone.browserDiffers ? ', not your browser\'s' : ', the same as your browser\'s'}. {s.enabled && saved?.nextRunAt && !dirty ? `Next full ${absTime(saved.nextRunAt)}, in your time. ` : ''}
             {chainsOn(s) ? `When two fall at the same time the full runs. If a chain is broken (a backup was deleted, ${isMS(db) ? 'or another tool took a full or log backup' : isMy(db) ? 'or the server purged binary log files not yet copied' : 'or WAL summaries have a gap'}) the next run is a full and says why. ` : ''}
             A run missed while the agent is offline happens when it is back, if less than 6 hours late; three misses in a row are flagged on the list.
           </Text>
@@ -1494,11 +1495,15 @@ export function BackupSettings({ db }: { db: Database }) {
         {isPG(db) && (
           <SectionCard title="What">
             <SelectionPicker databaseId={db.id} value={s.selection ?? null} onChange={(v) => patch({ selection: v })}
-              disabledWhy={chainsOn(s) ? 'Differentials and incrementals copy the whole server. Turn them off to back up only part of the database.'
-                : s.testEvery !== 'off' ? 'Test restores check backups of the whole database. Turn them off to back up only part of it.' : undefined} />
+              disabledWhy={chainsOn(s) ? 'Differentials and incrementals copy the whole server. Turn them off to back up only part of the database.' : undefined}
+              pickWhy={s.testEvery !== 'off'
+                ? (picking(s.selection)
+                  ? 'Test restores cannot check a backup of only what you pick. Turn them off, or exclude tables instead.'
+                  : 'Test restores check the whole database, or everything but the tables you exclude. Turn them off to back up only what you pick.')
+                : undefined} />
           </SectionCard>
         )}
-        <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} checksRun={data.checksRun ?? isPG(db)} />
+        <TestRestoreSettings s={s} saved={saved!} dirty={dirty} db={db} patch={patch} checksRun={data.checksRun ?? isPG(db)} zone={zone.short} />
         <SectionCard title="Keep">
           <Group align="flex-end" gap="md">
             <NumberInput label="The last" value={s.keepLast} onChange={(v) => patch({ keepLast: Number(v) || 1 })} min={1} max={1000} w={120}
@@ -1648,8 +1653,28 @@ const ROW_WHAT: Record<BackupKind, (chains: boolean, engine: string) => string> 
     : 'Changes since the last backup. Skipped when a full or differential runs.',
 }
 
-function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
-  kind: BackupKind; r: Rhythm; onChange: (r: Rhythm) => void; on: boolean; fixed?: boolean; chains: boolean; db: Database
+/** "UTC+7", "UTC−3:30" or "UTC". */
+function offsetText(seconds: number): string {
+  if (!seconds) return 'UTC'
+  const m = Math.abs(seconds) / 60
+  return `UTC${seconds < 0 ? '−' : '+'}${Math.floor(m / 60)}${m % 60 ? `:${String(m % 60).padStart(2, '0')}` : ''}`
+}
+
+/**
+ * The zone a schedule's times are in, the control plane's: short beside a
+ * time field ("UTC", "UTC+7"), long in a sentence ("Asia/Jakarta, UTC+7").
+ * An older control plane does not say, so it is only named.
+ */
+function scheduleZone(clock?: BackupsView['clock']): { short: string; long: string; browserDiffers: boolean } {
+  const browser = -new Date().getTimezoneOffset() * 60
+  if (!clock) return { short: 'server time', long: 'the control plane\'s time zone', browserDiffers: true }
+  const off = offsetText(clock.offsetS)
+  const long = !clock.zone || clock.zone === off || clock.zone === 'UTC' ? off : `${clock.zone}, ${off}`
+  return { short: off, long, browserDiffers: browser !== clock.offsetS }
+}
+
+function RhythmRow({ kind, r, onChange, on, fixed, chains, db, zone }: {
+  kind: BackupKind; r: Rhythm; onChange: (r: Rhythm) => void; on: boolean; fixed?: boolean; chains: boolean; db: Database; zone: string
 }) {
   const active = fixed || r.every !== 'off'
   const at = `${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')}`
@@ -1680,6 +1705,7 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
               const m = /^(\d{1,2}):(\d{2})$/.exec(v)
               if (m && Number(m[1]) < 24 && Number(m[2]) < 60) onChange({ ...r, hour: Number(m[1]), minute: Number(m[2]) })
             }} />
+          {r.every !== 'hourly' && <Text size={FS.micro} c="dimmed" ff="monospace" style={{ alignSelf: 'center' }}>{zone}</Text>}
         </Group>
       )}
     </Group>
@@ -1689,14 +1715,18 @@ function RhythmRow({ kind, r, onChange, on, fixed, chains, db }: {
 const MAX_CHECKS = 20
 
 /** When to test-restore, and the admin's own checks on the restored copy. */
-function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
+function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun, zone }: {
   s: BackupSchedule; saved: BackupSchedule; dirty: boolean; db: Database; patch: (p: Partial<BackupSchedule>) => void; checksRun: boolean
+  zone: string
 }) {
   const tryChecks = useTryBackupChecks()
   const [tried, setTried] = useState<CheckResult[] | null>(null)
   const checks = s.testChecks ?? []
   const setChecks = (c: TestCheck[]) => { setTried(null); patch({ testChecks: c }) }
   const off = s.testEvery === 'off'
+  // A backup of only what was picked cannot be tested; one that leaves
+  // tables out is tested on what it holds.
+  const picked = picking(s.selection)
   const at = `${String(s.testHour).padStart(2, '0')}:${String(s.testMinute).padStart(2, '0')}`
   const onTry = async () => {
     try {
@@ -1719,9 +1749,9 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
           <SegmentedControl value={s.testEvery} onChange={(v) => patch({ testEvery: v as BackupSchedule['testEvery'] })}
             data={[
               { label: 'off', value: 'off' },
-              { label: 'after every backup', value: 'after', disabled: s.every === 'hourly' },
-              { label: 'daily', value: 'daily' },
-              { label: 'weekly', value: 'weekly' },
+              { label: 'after every backup', value: 'after', disabled: s.every === 'hourly' || (picked && off) },
+              { label: 'daily', value: 'daily', disabled: picked && off },
+              { label: 'weekly', value: 'weekly', disabled: picked && off },
             ]} />
         </Box>
         {s.testEvery === 'weekly' && (
@@ -1732,7 +1762,7 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
           </Box>
         )}
         {(s.testEvery === 'daily' || s.testEvery === 'weekly') && (
-          <TextInput key={`${s.testEvery}-${saved.testHour}-${saved.testMinute}`} label="At (control plane time)" w={190} ff="monospace" defaultValue={at}
+          <TextInput key={`${s.testEvery}-${saved.testHour}-${saved.testMinute}`} label={`At (${zone})`} w={190} ff="monospace" defaultValue={at}
             onChange={(e) => {
               const m = /^(\d{1,2}):(\d{2})$/.exec(e.currentTarget.value)
               if (m && Number(m[1]) < 24 && Number(m[2]) < 60) patch({ testHour: Number(m[1]), testMinute: Number(m[2]) })
@@ -1740,6 +1770,8 @@ function TestRestoreSettings({ s, saved, dirty, db, patch, checksRun }: {
         )}
       </Group>
       <Text size={FS.micro} c="dimmed" mt="sm">
+        {picked && off && 'Test restores cannot check a backup of only what you pick; exclude tables instead to test it. '}
+        {!off && excluding(s.selection) && 'Tables the backup leaves out, or keeps without rows, are left out of the checks too. '}
         {s.every === 'hourly' && 'After every backup is not offered with hourly backups; test daily or weekly instead. '}
         {s.testEvery === 'after' && 'The newest backup is tested a minute after each scheduled run. '}
         {!off && !dirty && saved.testNextAt ? `Next test ${absTime(saved.testNextAt)}, in your time. ` : ''}

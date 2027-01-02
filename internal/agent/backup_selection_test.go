@@ -294,4 +294,35 @@ func TestExceptBackupLeavesOutWhatWasExcluded(t *testing.T) {
 	}
 	// The emptied table's sequence still works.
 	mustExec(t, to, `INSERT INTO `+q(app)+`."Session Cache" (v) VALUES ('z')`)
+
+	// A test restore of it used to be refused outright. With the same
+	// restore list it restores with no errors, and expects only the tables
+	// the backup holds rows of: the table left out and the one kept without
+	// rows are not reported missing.
+	scratch := fmt.Sprintf("argus_test_%08x", time.Now().UnixNano()&0xffffffff)
+	t.Cleanup(func() { mustExec(t, withDB(dsn, "postgres"), "DROP DATABASE IF EXISTS "+scratch) })
+	tg := testGrant(g, h.data.Bytes(), dk, scratch, "local", nil)
+	tg.Backup.Keep = h.result.Keep
+	tr := runJob(t, svc, pub, key, tg, nil)
+	if !tr.answer.OK || !tr.result.OK || tr.result.Test == nil || tr.result.Test.Data == nil {
+		t.Fatalf("test restore: %s %s at %s", tr.answer.Error, tr.result.Error, tr.result.Stage)
+	}
+	res := tr.result.Test
+	if res.Warnings != 0 || !res.Dropped {
+		t.Fatalf("test restore: %d warnings, dropped %v: %+v", res.Warnings, res.Dropped, res.Steps)
+	}
+	expected := strings.Join(res.Expected, ",")
+	if !strings.Contains(expected, app+".customers") || strings.Contains(expected, "audit") || strings.Contains(expected, "Session Cache") {
+		t.Fatalf("expected: %v", res.Expected)
+	}
+	rows := map[string]int64{}
+	for _, tb := range res.Data.Tables {
+		rows[tb.Name] = tb.Rows
+	}
+	if rows[app+".customers"] != 2 || rows[app+".Session Cache"] != 0 {
+		t.Fatalf("copy: %v", rows)
+	}
+	if _, ok := rows[app+".audit_2026"]; ok {
+		t.Fatalf("the table left out is in the copy: %v", rows)
+	}
 }

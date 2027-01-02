@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -167,7 +168,7 @@ func (j *backupJob) testRestore(ctx context.Context, data <-chan []byte) tunnel.
 	errLines := &progressLines{job: j, restore: true}
 	counting := &countReader{r: src.r, job: j}
 	err := j.cfg.Tool(ctx, PGBackupRequest{Op: "restore", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser,
-		Database: t.Scratch, Existing: true, Low: true}, counting, io.Discard, errLines)
+		Database: t.Scratch, Existing: true, Low: true, Keep: j.b.Keep}, counting, io.Discard, errLines)
 	werr := src.wait()
 	out.RestoreMS = time.Since(st).Milliseconds()
 	out.Warnings = errLines.warnings
@@ -320,7 +321,26 @@ func (j *backupJob) tocTables(ctx context.Context, path string, key []byte) ([]s
 	if err := j.cfg.Tool(ctx, PGBackupRequest{Op: "toc", Socket: j.socket(), Port: j.b.Port, User: j.b.AdminUser}, dr, &toc, &errb); err != nil {
 		return nil, fmt.Errorf("pg_restore cannot read the archive: %s", strings.TrimSpace(lastLine(errb.String())))
 	}
-	return tocDataTables(toc.String()), nil
+	return keptTables(toc.String(), j.b.Keep), nil
+}
+
+// keptTables is tocDataTables of what a restore with keep (nil for all of
+// it) applies: a backup that leaves tables out is restored with a list.
+func keptTables(list string, keep []int) []string {
+	if len(keep) == 0 {
+		return tocDataTables(list)
+	}
+	ids := make(map[string]bool, len(keep))
+	for _, id := range keep {
+		ids[strconv.Itoa(id)] = true
+	}
+	var kept []string
+	for _, line := range strings.Split(list, "\n") {
+		if id, _, ok := strings.Cut(strings.TrimSpace(line), ";"); ok && ids[id] {
+			kept = append(kept, line)
+		}
+	}
+	return tocDataTables(strings.Join(kept, "\n"))
 }
 
 // tocDataTables reads pg_restore --list for its TABLE DATA entries:

@@ -211,8 +211,8 @@ func (b *BackupSchedule) validate() error {
 		if b.DiffEvery != "off" || b.IncrEvery != "off" {
 			return ErrInvalidDatabase{"a schedule that backs up only some of the database takes full backups; turn differentials and incrementals off, or back up the whole database"}
 		}
-		if b.TestEvery != "off" {
-			return ErrInvalidDatabase{"test restores are for backups of the whole database; turn them off, or back up the whole database"}
+		if b.TestEvery != "off" && !b.Selection.Testable() {
+			return ErrInvalidDatabase{"test restores check the whole database, or everything but the tables left out; turn them off, or exclude tables instead of picking"}
 		}
 	} else {
 		b.Selection = nil
