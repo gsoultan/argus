@@ -296,7 +296,9 @@ export function BackupsPanel({ database, level, narrow, onBack, admin }: {
           </Button>
         )}
       </Group>
-      <ScrollArea style={{ flex: 1 }} type="auto">
+      {/* Down only: a table wider than the panel scrolls in its own box
+          below, rather than sliding the tiles and cards off the left. */}
+      <ScrollArea style={{ flex: 1 }} type="auto" scrollbars="y">
         <Stack gap="md" p="md">
           {error && <Alert color="rose" variant="light">{(error as Error).message}</Alert>}
           {isPending && <Loader size="sm" />}
@@ -938,6 +940,9 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
     )
   }
   return (
+    <Box className="argus-backups">
+    <style href="argus-backups" precedence="argus">{LIST_CSS}</style>
+    <Table.ScrollContainer minWidth={0} type="native">
     <Table verticalSpacing="xs" style={{ border: '1px solid var(--color-line)', borderRadius: 8 }}>
       <Table.Thead><Table.Tr>
         <Table.Th>Backup</Table.Th><Table.Th>Type</Table.Th><Table.Th>State</Table.Th><Table.Th>Size</Table.Th><Table.Th>Where</Table.Th><Table.Th>Tested</Table.Th><Table.Th></Table.Th>
@@ -963,23 +968,23 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
               </Stack>
             </Table.Td>
             <Table.Td><StateBadge state={b.state} /></Table.Td>
-            <Table.Td><Text size={FS.meta}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
-            <Table.Td>
+            <Table.Td data-none={b.state !== 'done' || undefined}><Text size={FS.meta} style={{ whiteSpace: 'nowrap' }}>{b.state === 'done' ? bytes(b.bytes) : '—'}</Text></Table.Td>
+            <Table.Td className="argus-backup-where" data-none={b.state !== 'done' || undefined}>
               <Text size={FS.meta} c="dimmed">{b.state === 'done' ? whereIs(b, view.targets) : '—'}</Text>
-              {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName}>{b.fileName}</Text>}
+              {b.state === 'done' && b.fileName && <Text size={FS.micro} c="dimmed" ff="monospace" lineClamp={1} title={b.fileName} style={{ overflowWrap: 'anywhere' }}>{b.fileName}</Text>}
               {b.state === 'done' && b.sentFrom === 'server' && <Text size={FS.micro} c="dimmed">sent straight from the server</Text>}
               {b.state === 'done' && b.sentFrom === 'control' && b.targetId && !b.note && <Text size={FS.micro} c="dimmed">sent through the control plane</Text>}
             </Table.Td>
-            <Table.Td>
+            <Table.Td data-none={b.state !== 'done' || undefined}>
               <TestedCell b={b} test={latestTest.get(b.id)} verify={latestVerify.get(b.id)} good={view.lastGood?.backupId === b.id} onReport={onReport} />
             </Table.Td>
             <Table.Td>
               {b.state === 'done' && (
-                <Group gap={4} justify="flex-end" wrap="nowrap">
+                <Group gap={4} justify="flex-end" wrap="nowrap" className="argus-backup-actions">
                   {canRestore && (
                     <Tooltip label={`Hash every copy against the checksum recorded at backup time, and read it to the end with ${readTool(database.engine)}. Nothing is restored.`}
                       withArrow multiline w={280}>
-                      <Button size="compact-xs" variant="subtle" leftSection={<IconRosetteDiscountCheck size={12} />}
+                      <Button size="compact-xs" variant="subtle" leftSection={<IconRosetteDiscountCheck size={12} />} className="argus-compact" aria-label="Verify"
                         disabled={Boolean(view.verifying)} loading={verify.isPending && verify.variables?.backupId === b.id}
                         onClick={() => void onVerify(b)}>
                         Verify
@@ -1012,8 +1017,58 @@ function BackupTable({ view, database, level, onRestore, onReport }: {
         ))}
       </Table.Tbody>
     </Table>
+    </Table.ScrollContainer>
+    </Box>
   )
 }
+
+/* The backups list. Where the panel is too narrow for every action's words,
+   Verify and Download drop theirs and keep the icon, its tooltip and its
+   accessible name; Restore keeps its word. Narrower still, as on a laptop
+   beside the section menu or on a phone, each backup stops being a row of
+   seven columns and becomes a block: when and who on top, then its type,
+   state, size, place and test, then its actions, so nothing runs off the
+   right. Measured against the list's own width, not the window's. Rendered with the
+   list, not in a stylesheet: app.tokens.css is on every page's weight budget,
+   and a stylesheet of its own would be one more file the service worker
+   precaches for everyone. React hoists it into the head once. */
+const LIST_CSS = `
+.argus-backups {
+  container-type: inline-size;
+}
+.argus-backup-where {
+  min-width: 120px;
+}
+@container (max-width: 1099px) {
+  .argus-backup-actions .argus-compact .mantine-Button-label { display: none; }
+  .argus-backup-actions .argus-compact .mantine-Button-section[data-position='left'] { margin-inline-end: 0; }
+}
+@container (max-width: 859px) {
+  .argus-backups thead { display: none; }
+  .argus-backups table,
+  .argus-backups tbody { display: block; }
+  .argus-backups tr.argus-backup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px 16px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--color-line);
+  }
+  .argus-backups tr.argus-backup:last-child { border-bottom: 0; }
+  .argus-backups tr.argus-backup > td {
+    display: block;
+    padding: 0 !important;
+    border: 0;
+    min-width: 0;
+  }
+  .argus-backups tr.argus-backup > td:first-child { flex-basis: 100%; }
+  .argus-backups tr.argus-backup > td.argus-backup-where { flex: 1 1 160px; }
+  .argus-backups tr.argus-backup > td:last-child { flex-basis: 100%; }
+  .argus-backups tr.argus-backup > td:last-child:empty,
+  .argus-backups tr.argus-backup > td[data-none] { display: none; }
+}
+`
 
 const KINDS: BackupKind[] = ['full', 'differential', 'incremental']
 

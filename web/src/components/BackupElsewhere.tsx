@@ -52,16 +52,16 @@ export function DownloadBackup({ database, b }: { database: Database; b: Databas
   if (fromServer && !database.tunnelConnected) {
     return (
       <Tooltip label={`This backup is only on ${database.hostname}, whose agent is not connected. Connect it to download.`} withArrow multiline w={260}>
-        <Button size="compact-xs" variant="subtle" data-disabled aria-disabled onClick={(e) => e.preventDefault()} leftSection={<IconDownload size={12} />}>Download</Button>
+        <Button size="compact-xs" variant="subtle" data-disabled aria-disabled onClick={(e) => e.preventDefault()} leftSection={<IconDownload size={12} />} className="argus-compact" aria-label="Download">Download</Button>
       </Tooltip>
     )
   }
   if (!isPgDump(database, b)) {
-    return <Button size="compact-xs" variant="subtle" component="a" href={encrypted} loading={asking} onClick={(e) => void ask(e)} leftSection={<IconDownload size={12} />}>Download</Button>
+    return <Button size="compact-xs" variant="subtle" component="a" href={encrypted} loading={asking} onClick={(e) => void ask(e)} leftSection={<IconDownload size={12} />} className="argus-compact" aria-label="Download" title="Download">Download</Button>
   }
   return (
     <Menu position="bottom-end" withinPortal width={320}>
-      <Menu.Target><Button size="compact-xs" variant="subtle" loading={asking} leftSection={<IconDownload size={12} />}>Download</Button></Menu.Target>
+      <Menu.Target><Button size="compact-xs" variant="subtle" loading={asking} leftSection={<IconDownload size={12} />} className="argus-compact" aria-label="Download" title="Download">Download</Button></Menu.Target>
       <Menu.Dropdown>
         <Menu.Item component="a" href={plainDownloadUrl(database.id, b.id)} onClick={(e) => void ask(e)}>
           <Text size={FS.meta} fw={600}>For pg_restore or pgAdmin</Text>
