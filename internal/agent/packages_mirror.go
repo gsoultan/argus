@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -40,12 +39,19 @@ sources are a lasting change.
 // and the main archive a run can point apt at instead.
 type AptMirror struct {
 	// Host is the mirror (id.archive.ubuntu.com), To the main archive
-	// (archive.ubuntu.com), Why what apt said.
+	// (archive.ubuntu.com), Why what apt said (for a refused file, the
+	// mirror's answer: "403 Forbidden").
 	Host string `json:"host"`
 	To   string `json:"to"`
 	Why  string `json:"why"`
 	// Files are the sources files naming Host, under /etc/apt.
 	Files []string `json:"files"`
+	// File is, when the mirror answered but refused a file an upgrade
+	// needed, that file's name, and RefusedAt when
+	// (packages_mirror_refused.go); both absent for a mirror that stopped
+	// answering.
+	File      string     `json:"file,omitempty"`
+	RefusedAt *time.Time `json:"refused_at,omitempty"`
 }
 
 var (
@@ -139,17 +145,10 @@ func mirrorFix(ctx context.Context, out []byte, codename string) *AptMirror {
 	if m == nil || codename == "" {
 		return nil
 	}
-	seen := map[string]bool{}
-	for _, e := range aptSourceEntries() {
-		if e.on && e.host == m.Host && !seen[e.file] {
-			seen[e.file] = true
-			m.Files = append(m.Files, e.file)
-		}
-	}
+	m.Files = mirrorFiles(m.Host)
 	if len(m.Files) == 0 || !archiveAnswers(ctx, m.To, codename) {
 		return nil
 	}
-	sort.Strings(m.Files)
 	return m
 }
 
@@ -243,5 +242,7 @@ func (a *PackageApplier) switchMirror(ctx context.Context, m AptMirror, keep str
 		}
 		return "", errors.New(why + "; the files were put back as they were")
 	}
+	// A file the mirror refused is no longer asked of it.
+	forgetMirrorRefusal(a.Plan.StateDir)
 	return "pointed apt at " + m.To + " instead of " + m.Host, nil
 }

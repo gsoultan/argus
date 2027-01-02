@@ -248,6 +248,10 @@ func (a *PackageApplier) catchUpFailed(ctx context.Context, info *ReleaseInfo, c
 	}
 	retry := "On the server, run `sudo apt -o APT::Get::Always-Include-Phased-Updates=true full-upgrade` and fix " +
 		"what it says" + forPackages(failed) + "."
+	if oe := a.mirrorRefused(ctx, "apt-get full-upgrade (the updates for "+info.Current+", installed first)", out,
+		started, info, "/var/log/apt/term.log"); oe != nil {
+		return oe
+	}
 	if dpkgChangedSince(started) == ChangedNo {
 		return &outcomeError{
 			msg: fmt.Sprintf("not upgraded, nothing was changed: installing the updates waiting for %s first "+

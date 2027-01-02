@@ -196,3 +196,22 @@ change, said so.
   it: interrupted, part way, repaired; the next check lists what is left
   (112 updates) and blocks another release upgrade until they are in.
 - The upgrader's "NvidiaDetection returned a error" (no lspci) is noise.
+
+## A mirror that refuses a file (2027-01-02)
+
+- apt update read id.archive.ubuntu.com, then do-release-upgrade got 403 for
+  one .deb and aborted, saying "check your Internet connection". The switch
+  in `packages_mirror.go` was offered only when apt update failed.
+- `packages_mirror_refused.go`: when every failed fetch of an upgrade step
+  (do-release-upgrade's main.log, Debian's apt-get, the catch-up
+  full-upgrade) is from one country mirror and a HEAD on the main archive
+  for the same path answers 200, the refusal is kept in
+  `<state>/mirror-refused.json` and, if dpkg changed nothing, the run says
+  so. `withRefusedMirror` adds it to every report's `apt_sources.mirror`
+  (`file`, `refused_at` set) for 7 days or until apt no longer names the
+  mirror; merged in `Packages.maybeCheck`, the helper's `writeReport` and
+  `applyAptSourcesFix`, so the fingerprint agrees. A successful
+  `switchMirror` forgets it. The next release run asks the mirror for the
+  file again before any change and stops if it still refuses.
+- Console: the release card shows the refused-file alert with the
+  apt_sources_fix button; the Waiting to install card leaves it to it.

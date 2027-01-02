@@ -919,6 +919,12 @@ func (p *Packages) maybeCheck(ctx context.Context) {
 		r = prev
 		p.Log.Warn("packages: check failed", "error", err)
 	}
+	if r.Manager == "apt" {
+		// A file the country mirror refused during an upgrade: apt-get
+		// update reads the mirror fine, so only what the run kept says so
+		// (packages_mirror_refused.go).
+		r.AptSources = withRefusedMirror(p.StateDir, p.now(), r.AptSources)
+	}
 	p.report = &r
 	if err := writeFileAtomic(filepath.Join(p.StateDir, packagesReportFile), mustJSON(r), 0o600); err != nil {
 		p.Log.Error("packages: cannot keep the report", "error", err)

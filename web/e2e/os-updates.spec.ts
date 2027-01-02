@@ -162,3 +162,76 @@ test("a third party's source apt could not check is named, and its key can be in
     await page.screenshot({ path: `${SHOTS}/unsigned-phone.png`, fullPage: true })
   }
 })
+
+// The upgrade of 2027-01-02: id.archive.ubuntu.com answered 403 Forbidden
+// for one package of the new release and do-release-upgrade gave up before
+// changing anything, telling the person to check their Internet connection.
+// Now the result names the mirror, and the release card offers the switch
+// to archive.ubuntu.com, asked and approved like any change to apt's sources.
+test('a mirror that refused a file the upgrade needs is named, with the switch beside the upgrade', async ({ page }) => {
+  const now = Date.now()
+  const at = (ms: number) => new Date(now - ms).toISOString()
+  let asked: unknown = null
+  await page.route('**/api/v1/assets/a-closed-healthy/packages/runs', async (r) => {
+    asked = r.request().postDataJSON()
+    await r.fulfill({ status: 202, json: { id: 'r2', hostname: 'closed-healthy', assetHostname: 'closed-healthy',
+      mode: 'apt_sources_fix', packages: [], holds: [], reboot: 'never', trigger: 'manual', state: 'queued',
+      requestedBy: 'dev@northwind.id', requestedAt: at(0), updatedAt: at(0),
+      step: '', message: '', planned: 0, upgraded: [], restarted: [], rebootRequired: false, rebooted: false } })
+  })
+  const why = 'the mirror id.archive.ubuntu.com answered 403 Forbidden for libgpgmepp7_2.0.0-2_amd64.deb'
+  await page.route('**/api/v1/assets/a-closed-healthy/packages', (r) => r.fulfill({ json: {
+    hostname: 'closed-healthy', enrolled: true, reported: true, supported: true, canReboot: true, canUpgradeRelease: true,
+    checking: false, checkAsked: false, heardAt: at(10_000),
+    report: {
+      checked_at: at(60_000), manager: 'apt', supported: true, utc_offset_minutes: 420, updates: [],
+      release: { distro: 'ubuntu', current: 'Ubuntu 24.04.3 LTS', version: '24.04', next: '26.04',
+        next_name: 'Ubuntu 26.04 LTS', tool: 'do-release-upgrade' },
+      apt_sources: {
+        fingerprint: 'e'.repeat(64),
+        mirror: { host: 'id.archive.ubuntu.com', to: 'archive.ubuntu.com', files: ['sources.list'],
+          why: '403 Forbidden',
+          file: 'libgpgmepp7_2.0.0-2_amd64.deb', refused_at: at(90_000) },
+      },
+    },
+    rule: rules()[0], holds: [], timeZone: 'Asia/Jakarta', clockOffsetMinutes: 420, nextWindow: null,
+    runs: [{ id: 'r1', hostname: 'closed-healthy', assetHostname: 'closed-healthy', mode: 'release_upgrade',
+      release: '26.04', packages: [], holds: [], reboot: 'if_needed', trigger: 'manual', state: 'failed',
+      requestedBy: 'dev@northwind.id', requestedAt: at(8 * 60_000), decidedBy: null, decidedAt: null,
+      sentAt: at(8 * 60_000), startedAt: at(7 * 60_000), finishedAt: at(90_000), updatedAt: at(90_000),
+      step: 'upgrade', planned: 0, upgraded: [], restarted: [], rebootRequired: false, rebooted: false,
+      batchId: null, batchPosition: null,
+      message: 'do-release-upgrade could not download libgpgmepp7_2.0.0-2_amd64.deb from the mirror id.archive.ubuntu.com, ' +
+        "which answered 403 Forbidden, so it stopped before changing any package: nothing was changed and the server is still on Ubuntu 24.04.3 LTS. This is the mirror, not the server's Internet connection: the main archive archive.ubuntu.com has that file.",
+      outcome: { changed: 'no', why, next: [
+        'On the Updates tab, press Use archive.ubuntu.com… and approve it: Argus points apt at archive.ubuntu.com instead of id.archive.ubuntu.com, keeps a copy of each file it changes in /var/backups/argus-apt-sources, and puts them back if apt cannot read archive.ubuntu.com.',
+        'Ask for the upgrade to Ubuntu 26.04 LTS again.'] } }],
+  } }))
+  await signIn(page)
+  await page.goto('/assets/a-closed-healthy?tab=updates')
+  const alert = page.getByTestId('mirror-alert')
+  await expect(alert).toHaveCount(1)
+  await expect(alert).toContainText('The mirror id.archive.ubuntu.com refused a file the upgrade needs')
+  await expect(alert).toContainText('id.archive.ubuntu.com answered 403 Forbidden, while archive.ubuntu.com has it')
+  await expect(alert).toContainText("That is the mirror, not this server's Internet connection")
+  await expect(alert).toContainText('Then upgrade to Ubuntu 26.04 LTS again')
+  await expect(page.getByText(why, { exact: false }).first()).toBeVisible()
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/mirror-refused.png`, fullPage: true })
+  await alert.getByRole('button', { name: 'Use archive.ubuntu.com…' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Points every entry naming id.archive.ubuntu.com at archive.ubuntu.com')
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/mirror-refused-confirm.png` })
+  await dialog.getByRole('button', { name: 'Use archive.ubuntu.com instead of id.archive.ubuntu.com' }).click()
+  await expect.poll(() => asked).toEqual({ mode: 'apt_sources_fix', reboot: 'never', expect: 'e'.repeat(64) })
+  if (SHOTS) {
+    await page.keyboard.press('Escape')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.reload()
+    await expect(page.getByTestId('mirror-alert')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/mirror-refused-dark.png`, fullPage: true })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.reload()
+    await expect(page.getByTestId('mirror-alert')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/mirror-refused-phone.png`, fullPage: true })
+  }
+})

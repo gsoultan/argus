@@ -74,6 +74,13 @@ func (a *PackageApplier) applyRelease(ctx context.Context) PackageRunStatus {
 	case len(info.Blockers) > 0:
 		return a.unchanged("not upgraded, nothing was changed: " + strings.Join(info.Blockers, "; "))
 	}
+	// A mirror that refused a file the last try needed, asked again before
+	// anything changes: the updates for the current release come first,
+	// and would otherwise be installed only for the upgrade to fail at the
+	// same file (packages_mirror_refused.go).
+	if oe := a.mirrorStillRefuses(ctx, info); oe != nil {
+		return a.failWith(oe.msg, oe.outcome)
+	}
 	if info.Tool == releaseToolUbuntu || info.Tool == releaseToolDebian {
 		if err := a.answerGrub(ctx); err != nil {
 			return a.unchanged(err.Error())
@@ -242,11 +249,7 @@ func (e *releaseRecovered) Error() string { return e.msg }
 func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, out, term []byte, log, to string) error {
 	why := tail(out, 400)
 	failed := dpkgFailed(term)
-	since := a.snapshot().StartedAt
-	if !a.releaseSince.IsZero() {
-		since = a.releaseSince
-	}
-	changed := dpkgChangedSince(since)
+	changed := dpkgChangedSince(a.changesSince())
 	if changed == ChangedNo {
 		fmt.Fprintln(a.lw, "argus: "+tool+" stopped before dpkg changed any package; nothing was changed")
 		a.lw.Flush()
@@ -310,6 +313,15 @@ func (a *PackageApplier) aptPartWay(ctx context.Context, tool string, code int, 
 		msg:     fmt.Sprintf("%s failed (exit %d), %s.%s %s Its log is %s. %s", tool, code, where, failedOn, said, log, why),
 		outcome: RunOutcome{Changed: changed, Why: why, Next: next},
 	}
+}
+
+// changesSince is when the upgrade itself started changing packages: the
+// run's start, or after the updates for the current release went in.
+func (a *PackageApplier) changesSince() time.Time {
+	if !a.releaseSince.IsZero() {
+		return a.releaseSince
+	}
+	return a.snapshot().StartedAt
 }
 
 // releaseLeft says what keeps the release to from being finished, after a
@@ -413,6 +425,12 @@ func (a *PackageApplier) upgradeUbuntu(ctx context.Context, info *ReleaseInfo) e
 	}
 	var logged bytes.Buffer
 	mainLog.read(&logged)
+	// A file the country mirror refused, which the main archive has: said
+	// as that, not as the upgrader's "check your Internet connection".
+	if oe := a.mirrorRefused(ctx, "do-release-upgrade", append(logged.Bytes(), b.Bytes()...), a.changesSince(),
+		info, ubuntuUpgradeLogs[0]); oe != nil {
+		return oe
+	}
 	why, restored := distUpgradeFailure(logged.Bytes())
 	if why == "" {
 		why = tail(b.Bytes(), 400)
@@ -557,7 +575,13 @@ func (a *PackageApplier) upgradeDebian(ctx context.Context, m pkgManager, info *
 			return err
 		}
 		if code != 0 {
-			err := a.aptPartWay(ctx, "apt-get "+step[0], code, b.Bytes(), b.Bytes(), "/var/log/apt/term.log", info.Next)
+			var err error
+			if mo := a.mirrorRefused(ctx, "apt-get "+step[0], b.Bytes(), a.changesSince(), info,
+				"/var/log/apt/term.log"); mo != nil {
+				err = mo
+			} else {
+				err = a.aptPartWay(ctx, "apt-get "+step[0], code, b.Bytes(), b.Bytes(), "/var/log/apt/term.log", info.Next)
+			}
 			var oe *outcomeError
 			if errors.As(err, &oe) && oe.outcome.Changed == ChangedNo {
 				// Nothing was installed: apt goes back on the old release,

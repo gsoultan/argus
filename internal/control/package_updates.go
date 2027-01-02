@@ -214,6 +214,10 @@ type AptMirror struct {
 	To    string   `json:"to"`
 	Why   string   `json:"why"`
 	Files []string `json:"files"`
+	// File and RefusedAt are a mirror that answered but refused a file an
+	// upgrade needed (internal/agent/packages_mirror_refused.go).
+	File      string     `json:"file,omitempty"`
+	RefusedAt *time.Time `json:"refused_at,omitempty"`
 }
 
 // AptUnsigned is a third-party source apt would not read for its

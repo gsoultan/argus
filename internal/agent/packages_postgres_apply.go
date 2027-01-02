@@ -409,6 +409,10 @@ func (a *PackageApplier) applyAptSourcesFix(ctx context.Context) PackageRunStatu
 	f := aptSourcesFix(osr, pgdg, unreachable, refused, unsigned)
 	if mirror != nil {
 		f = mirrorSourcesFix(*mirror)
+	} else {
+		// A file the mirror refused during an upgrade, as the report
+		// offered it (packages_mirror_refused.go).
+		f = withRefusedMirror(a.Plan.StateDir, a.Now(), f)
 	}
 	if f == nil {
 		a.writeReportNow(ctx)
