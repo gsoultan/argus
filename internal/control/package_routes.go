@@ -1295,7 +1295,11 @@ func aptSourcesWhat(src *AptSourcesFix) string {
 	}
 	var w []string
 	if m := src.Mirror; m != nil {
-		w = append(w, "point apt at "+m.To+" instead of the mirror "+m.Host+" in /etc/apt/"+
+		why := ""
+		if m.File != "" {
+			why = " (it refused " + m.File + ")"
+		}
+		w = append(w, "point apt at "+m.To+" instead of the mirror "+m.Host+why+" in /etc/apt/"+
 			strings.Join(m.Files, ", /etc/apt/"))
 	}
 	for _, u := range src.Unsigned {

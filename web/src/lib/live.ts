@@ -2737,6 +2737,12 @@ export interface AptMirror {
   why: string
   /** Sources files naming the mirror, under /etc/apt. */
   files: string[]
+  /**
+   * The file the mirror refused during an upgrade, and when, while the main
+   * archive has it; absent for a mirror that stopped answering.
+   */
+  file?: string
+  refused_at?: string
 }
 
 /**

@@ -385,6 +385,7 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
   const [asking, setAsking] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [preparing, setPreparing] = useState(false)
+  const [switching, setSwitching] = useState(false)
   // A distribution Argus does not upgrade says nothing here; one it does,
   // without its tool or with upgrades turned off, says what to change.
   if (!rel.next) {
@@ -398,6 +399,7 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
     )
   }
   const blockers = rel.blockers ?? []
+  const refused = v.report?.apt_sources?.mirror?.file ? v.report.apt_sources.mirror : undefined
   // What stands in the way and can be cleared from here: the updates waiting
   // for the current release. Held ones too, or the blocker never clears.
   const waiting = (v.report?.updates ?? []).map((u) => u.name)
@@ -456,6 +458,10 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
             release, and Argus calls it done only once the server says it is on {rel.next_name}.
           </Text>
         )}
+        {refused && (
+          <MirrorDown mirror={refused} canEdit={canEdit} busy={busy} onSwitch={() => setSwitching(true)}
+            then={`Then upgrade to ${rel.next_name} again. Until then, Argus asks ${refused.host} for the file again before an upgrade changes anything, and stops if it still refuses.`} />
+        )}
         {v.autoRelease && <AutoReleaseNote auto={v.autoRelease} offset={windowOffset(v)} clock={clockLabel(v)} />}
         {rel.stranded && rel.stranded.count > 0 && (
           <Stranded stranded={rel.stranded} release={rel} asset={asset} canEdit={canEdit} busy={busy} />
@@ -464,6 +470,9 @@ function ReleaseUpgrade({ view: v, release: rel, asset, assetId, name, canEdit, 
       </Stack>
       {preparing && <ConfirmRabbitMQ assetId={assetId} name={name} view={v} release={rel} onClose={() => setPreparing(false)} />}
       {asking && <ConfirmRelease assetId={assetId} name={name} view={v} release={rel} onClose={() => setAsking(false)} />}
+      {switching && v.report?.apt_sources && (
+        <ConfirmSources assetId={assetId} name={name} view={v} src={v.report.apt_sources} onClose={() => setSwitching(false)} />
+      )}
       {installing && (
         <ConfirmRun assetId={assetId} name={name} mode={anyHeld ? 'selected' : 'all'} names={waiting} view={v}
           onClose={() => setInstalling(false)} />
@@ -766,25 +775,39 @@ function Unreachable({ sources, canEdit, busy, onTurnOff }: {
   )
 }
 
-function MirrorDown({ mirror: m, canEdit, busy, onSwitch }: {
+function MirrorDown({ mirror: m, canEdit, busy, onSwitch, then }: {
   mirror: AptMirror
   canEdit: boolean
   busy: boolean
   onSwitch: () => void
+  /** What to do once switched, for a mirror that refused a file an upgrade needed. */
+  then?: string
 }) {
+  const files = <>
+    <Code>/etc/apt/{m.files[0]}</Code>{m.files.length > 1 ? ` and ${m.files.length - 1} more` : ''}
+  </>
   return (
-    <Box px="md" pt="sm">
-      <Alert color="amber" p="xs" icon={<IconAlertTriangle size={16} />} title={`The mirror ${m.host} is not answering`}>
+    <Box px={then ? 0 : 'md'} pt={then ? 0 : 'sm'}>
+      <Alert color="amber" p="xs" icon={<IconAlertTriangle size={16} />} data-testid="mirror-alert"
+        title={m.file ? `The mirror ${m.host} refused a file the upgrade needs` : `The mirror ${m.host} is not answering`}>
         <Stack gap={SP.cozy}>
-          <Text size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
-            apt said: {inSentence(m.why)}. {m.to} answers, so apt can use it instead. Mirrors often come back by
-            {' '}themselves; switching is a lasting change to <Code>/etc/apt/{m.files[0]}</Code>
-            {m.files.length > 1 ? ` and ${m.files.length - 1} more` : ''}.
-          </Text>
+          {m.file ? (
+            <Text size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
+              {m.refused_at ? <>On {absTime(m.refused_at)}, the </> : 'The '}upgrade could not download
+              {' '}<Code>{m.file}</Code>: {m.host} answered {inSentence(m.why)}, while {m.to} has it. That is the
+              {' '}mirror, not this server&apos;s Internet connection, and nothing was changed. apt can use {m.to}
+              {' '}instead; switching is a lasting change to {files}.{then ? ` ${then}` : ''}
+            </Text>
+          ) : (
+            <Text size={FS.meta} lh={1.5} style={{ overflowWrap: 'anywhere' }}>
+              apt said: {inSentence(m.why)}. {m.to} answers, so apt can use it instead. Mirrors often come back by
+              {' '}themselves; switching is a lasting change to {files}.
+            </Text>
+          )}
           {canEdit && (
             <Group gap={SP.cozy} wrap="wrap">
-              <Button size="compact-sm" variant="default" disabled={busy}
-                title={busy ? 'Once the run going now has ended' : undefined} onClick={onSwitch}>
+              <Button size="compact-sm" variant={then ? 'white' : 'default'} color={then ? 'amber' : undefined}
+                disabled={busy} title={busy ? 'Once the run going now has ended' : undefined} onClick={onSwitch}>
                 Use {m.to}…
               </Button>
               <Text size={FS.meta} c="dimmed">A copy is kept, so it can be put back.</Text>
@@ -935,7 +958,10 @@ function Packages({ view: v, assetId, name, canEdit, busy }: {
   const chosen = picked ?? new Set(updates.filter((u) => !held.get(u.name) && !u.new).map((u) => u.name))
   const [filter, setFilter] = useState<Filter>('all')
   const [confirm, setConfirm] = useState<null | { mode: 'all' | 'security' | 'selected'; names: string[] }>(null)
-  const mirror = v.report?.apt_sources?.mirror
+  const offered = v.report?.apt_sources?.mirror
+  // A file refused during an upgrade is said on the release card, beside
+  // the button it stopped.
+  const mirror = offered?.file && v.report?.release?.next ? undefined : offered
   const unreachable = v.report?.apt_sources?.unreachable ?? []
   const refused = v.report?.apt_sources?.refused ?? []
   const unsigned = v.report?.apt_sources?.unsigned ?? []

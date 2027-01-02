@@ -513,6 +513,9 @@ func (a *PackageApplier) writeReport(ctx context.Context, m pkgManager) {
 	if err != nil {
 		r.Error = err.Error()
 	}
+	if _, apt := m.(aptManager); apt {
+		r.AptSources = withRefusedMirror(a.Plan.StateDir, a.Now(), r.AptSources)
+	}
 	if err := writeFileAtomic(filepath.Join(a.Plan.StateDir, packagesReportFile), mustJSON(r), 0o600); err != nil {
 		a.Log.Error("packages: cannot keep the report", "error", err)
 	}

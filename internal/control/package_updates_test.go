@@ -1478,3 +1478,15 @@ func TestAptSourcesWhatMirror(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A switch asked after the mirror refused a file during an upgrade names
+// that file in the audit entry, so the record says why sources changed.
+func TestAptSourcesWhatMirrorRefused(t *testing.T) {
+	got := aptSourcesWhat(&AptSourcesFix{Mirror: &AptMirror{Host: "id.archive.ubuntu.com", To: "archive.ubuntu.com",
+		Files: []string{"sources.list"}, File: "libgpgmepp7_2.0.0-2_amd64.deb"}})
+	want := "point apt at archive.ubuntu.com instead of the mirror id.archive.ubuntu.com (it refused " +
+		"libgpgmepp7_2.0.0-2_amd64.deb) in /etc/apt/sources.list"
+	if !strings.HasPrefix(got, want) {
+		t.Errorf("got %q", got)
+	}
+}

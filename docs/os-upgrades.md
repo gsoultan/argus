@@ -287,6 +287,18 @@ archive, keeps the files as they were in `/var/backups/argus-apt-sources`,
 runs apt update, and puts the files back if apt still cannot read it.
 Nothing changes until someone presses it.
 
+A mirror can also answer apt update and then refuse a package the upgrade
+needs (`403 Forbidden` for one `.deb`, seen on `id.archive.ubuntu.com`):
+do-release-upgrade then gives up before changing anything and blames the
+Internet connection. When every file that could not be fetched came from the
+country mirror and the main archive has the same file, the run says so
+instead ("the mirror answered 403 Forbidden for libgpgmepp7_….deb; nothing
+was changed"), Argus keeps the refusal for seven days, and the release card
+offers the same **Use archive.ubuntu.com…** switch, which needs approval like
+any other run. Before the next release upgrade changes anything, the mirror
+is asked for that file again; if it still refuses, the run stops there
+rather than installing the current release's updates first.
+
 If the upgrade tool fails part way, the server is **not** rebooted. The
 helper runs `dpkg --configure -a` and `apt-get -f install` to finish what can
 be finished (giving `grub-pc` the boot disk first), then reads the server
