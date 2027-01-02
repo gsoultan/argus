@@ -249,6 +249,26 @@ func (p *Provider) Resize(ctx context.Context, a cloud.Account, actor cloud.Acto
 	return cloud.Result{ResourceID: id, RequestID: requestID(out.ResultMetadata)}, nil
 }
 
+// PowerState reads the instance's state from AWS now.
+func (p *Provider) PowerState(ctx context.Context, a cloud.Account, actor cloud.Actor, region, id string) (string, error) {
+	c, err := p.client(ctx, a, actor, region)
+	if err != nil {
+		return "", err
+	}
+	out, err := c.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+	if err != nil {
+		return "", errors.New(plain(err))
+	}
+	for _, r := range out.Reservations {
+		for _, i := range r.Instances {
+			if awssdk.ToString(i.InstanceId) == id && i.State != nil {
+				return string(i.State.Name), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("AWS has no instance %s in %s", id, region)
+}
+
 // SetTags adds or changes tags and removes others.
 func (p *Provider) SetTags(ctx context.Context, a cloud.Account, actor cloud.Actor, region, id string, set map[string]string, remove []string) (cloud.Result, error) {
 	c, err := p.client(ctx, a, actor, region)
@@ -551,3 +571,4 @@ func sortedValues(m map[string]string) []string {
 
 var _ cloud.Manager = (*Provider)(nil)
 var _ cloud.BulkPower = (*Provider)(nil)
+var _ cloud.PowerStater = (*Provider)(nil)

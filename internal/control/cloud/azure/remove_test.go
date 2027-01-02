@@ -163,3 +163,20 @@ func TestADiskAzureNamesElsewhereStopsThePlan(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A resize of a running VM waits on its power state between steps, read
+// with the VM, so it needs nothing beyond reading the VM.
+func TestPowerStateReadsTheVMsPowerState(t *testing.T) {
+	p, m, a := removable(t)
+	st, err := p.PowerState(context.Background(), a, "ada@example.com", "eastus", web1)
+	if err != nil || st != "running" {
+		t.Fatalf("state = %q, %v", st, err)
+	}
+	m.vmBody = strings.Replace(web1Body("Delete", "Detach", "Detach"), "PowerState/running", "PowerState/deallocated", 1)
+	if st, _ := p.PowerState(context.Background(), a, "ada@example.com", "eastus", web1); st != "stopped" {
+		t.Fatalf("a deallocated VM is stopped, got %q", st)
+	}
+	if len(m.changed()) != 0 {
+		t.Errorf("reading the state changed something: %v", m.changed())
+	}
+}

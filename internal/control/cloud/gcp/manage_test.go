@@ -797,3 +797,16 @@ func TestAnImageIsMadeOfTheBootDiskAndLaunchedFrom(t *testing.T) {
 		t.Fatalf("posts = %v", g.posts)
 	}
 }
+
+// A resize of a running VM waits on its status between steps, read from
+// Google then and there, in the words inventory uses.
+func TestPowerStateReadsTheVMsStatus(t *testing.T) {
+	p, g, acct := newManageFake(t, "argus-0123", ManageDescription("argus-0123"))
+	st, err := p.PowerState(context.Background(), acct, "alice@example.com", "us-central1", "101")
+	if err != nil || st != "running" {
+		t.Fatalf("state = %q, %v", st, err)
+	}
+	if len(g.posts) != 0 {
+		t.Fatalf("reading the state changed something: %v", g.posts)
+	}
+}

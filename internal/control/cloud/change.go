@@ -259,6 +259,15 @@ type Configurer interface {
 	Configure(ctx context.Context, a Account, actor Actor, region, id string, s InstanceSettings) (Result, error)
 }
 
+// PowerStater is a Manager that reads one instance's power state from the
+// provider now, rather than from the last inventory: "running", "stopped",
+// "pending" or "stopping" as inventory words them. A change made of steps
+// (stop, resize, start) reads it to know a step has finished before the
+// next begins.
+type PowerStater interface {
+	PowerState(ctx context.Context, a Account, actor Actor, region, id string) (string, error)
+}
+
 // Consoler is a Manager that reads what an instance wrote to its serial
 // console: its boot log, for a server that does not answer.
 type Consoler interface {
